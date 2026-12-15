@@ -21,6 +21,7 @@ import basis
 import closing
 import page700
 import recovery
+import transport
 from fa_process import (
     ChartRefused, Executable, FeedSlot, Refusal, encode, persist, require, save, unique, verify_signed_input,
 )
@@ -44,6 +45,91 @@ DETAIL_EXPECTED = dict(sources=64, summary_legs=2, mismatches_caught=3,
                        max_bytes=8192, oversize="FA-REF-192", single_leg="FA-REF-192", exit_129=2)
 INTAKE_EXPECTED = dict(generated_intake="FA-REF-084", unreviewed_feed="FA-REF-192",
                        grade="AgentUpload", reviewed_sources=1)
+TRANSPORT_EXPECTED = dict(receipts=1003, cents=125_000_000, native_rows=2, gross_legs=2,
+                          native_bytes=316, recovered=1, opened=1, substitutions_refused=4,
+                          raw_rows=86, matching_reports=11)
+
+
+def transport_lines():
+    """A non-power-of-two month with repeat amounts and multiple peaks."""
+    q, r = divmod(125_000_000, 1003)
+    return [dict(id=f"RCPT-{i:04d}", contract=f"K-{i%37:03d}", point=f"PL-{i%7}",
+                 gas_day=f"2026-03-{i%31+1:02d}", cents=q + int(i < r))
+            for i in reversed(range(1003))]
+
+
+def compare_reports(raw, summarized):
+    """Compare business results, excluding book-specific identifiers and digests."""
+    require(raw["book"] != summarized["book"], "comparison requires two distinct FA books")
+    reports = ("certificate.trial", "analysis", "tax.net_cents", "basis.loss.net", "basis.presentation.net")
+    paths = (*reports, *("close." + path for path in reports), "close.change")
+    for path in paths:
+        left, right = raw, summarized
+        for name in path.split("."):
+            left, right = left[name], right[name]
+        require(left and encode(left) == encode(right), f"source grouping changed {path}")
+    return len(paths)
+
+
+def transport_coverage(directory, result, fa, baseline):
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
+            "transport reconciliation requires a signed month")
+    first = result["first"]
+    require(baseline["mode"] == result["mode"] and baseline["fa"] == result["fa"]
+            and baseline["compiler"] == result["compiler"] and baseline["entries"] == result["entries"] == 4,
+            "source comparison requires the same pins and all four signed feeds")
+    raw, = [r for r in baseline["first"]["feeds"] if r["batch_key"] == transport.KEY]
+    matches = compare_reports(baseline["first"], first)
+    binding = first["transport"]
+    revenue, = [r for r in first["feeds"] if r["batch_key"] == transport.KEY]
+    vid = revenue["entry"]
+    dispatch = (directory / (vid + ".pending")).read_bytes()
+    require(vid == binding["entry"] == first["recovery"][0]["entry"]
+            and tl.blake3_hex(dispatch) == binding["pending_blake3"] == first["recovery"][0]["pending_blake3"]
+            and first["close"]["posting"]["state"] == "Closed", "missing original transport pin")
+    intent = json.loads(dispatch, object_pairs_hook=unique)
+    require("signed_input" in intent and intent["transport"]["root"] == binding["root"],
+            "missing signed monthly commitment")
+    slot = FeedSlot(fa, directory, intent)
+    receipt, created = slot.recover("operator")
+    correction = first["close"]["posting"]["receipt"]
+    require(not created and receipt["vid"] == vid and receipt["recorded_at"] < correction["recorded_at"],
+            "receipt changed after close")
+    kind, feed = slot.read("subledger", "verify-feed", vid)
+    require(kind == "external_subledger_reconciled" and feed["reconciled"] is True
+            and feed["document_oid"] == revenue["document_oid"], "native workpaper changed")
+    proof = transport.open_receipt(slot, "RCPT-0520")
+    file = save(directory / "transport-proof.json", proof)
+    opened = transport.load(file, 16384)
+    checked = transport.verify(opened, feed["document_oid"])
+    require(opened["receipt"]["line"] == next(l for l in transport_lines() if l["id"] == "RCPT-0520")
+            and all(checked[k] == binding[k] for k in checked)
+            and checked["cents"] == first["analysis"]["investor"]["transport_revenue"],
+            "incorrect receipt or reported revenue")
+    refused = 0
+    for field in ("amount", "sibling", "index", "book"):
+        altered = deepcopy(opened)
+        value = altered["receipt"]
+        if field == "amount":
+            value["line"]["cents"] += 1
+        elif field == "sibling":
+            value["siblings"][0][1] += 1
+        elif field == "index":
+            value["index"] += 1
+        else:
+            altered["book"] = first["close"]["tax"]["book"]
+        try:
+            transport.verify(altered, feed["document_oid"])
+        except Refusal:
+            refused += 1
+        else:
+            raise Refusal("altered transport proof accepted")
+    measured = dict(receipts=checked["count"], cents=checked["cents"], native_rows=feed["detail_rows"],
+                    gross_legs=len(feed["summary_legs"]), native_bytes=revenue["encoded_bytes"],
+                    recovered=int(not created), opened=int(opened == proof), substitutions_refused=refused,
+                    raw_rows=raw["detail_rows"], matching_reports=matches)
+    require(measured == TRANSPORT_EXPECTED, "incomplete transportation check")
+    return measured
 
 
 def probe(observed, expected):
@@ -493,6 +579,7 @@ def main():
             "recovery": tl.blake3_file(str(SAT / "recovery.py")),
             "basis": tl.blake3_file(str(SAT / "basis.py")),
             "closing": tl.blake3_file(str(SAT / "closing.py")),
+            "transport": tl.blake3_file(str(SAT / "transport.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -585,6 +672,14 @@ def main():
                     and totals == m.accumulate([r for flow in m.assumptions(0).values() for r in flow]),
                     "repeated receipts changed the signed March trial balance")
             pins["detailed_outbox"] = tl.blake3_file(str(directory / "packet.json"))
+            directory = work / "preflight-source"
+            directory.mkdir(mode=0o700)
+            requests, combined = m.scenario(directory, book_id, comp, 0, ledger=transport_lines())
+            retained_input_checks(directory, requests)
+            sourced, = [r for r in requests if "transport" in r]
+            require(combined == totals and len(sourced["detail"]["rows"]) == 2
+                    and sourced["transport"]["count"] == 1003, "signed source changed gross accounts")
+            pins["transport_outbox"] = tl.blake3_file(str(directory / "packet.json"))
             emit("outbox.preflight", "PASS")
             phase = "recovery.preflight"
             runs = [recovery.schedule(comp, seed) for seed in (42, 43)]
@@ -671,12 +766,26 @@ def main():
             close_root = work / "closing"
             close_root.mkdir(mode=0o700)
             closed = m.run_months(close_root, fa, comp, 1, binaries["fa-verify"],
-                                  basis_inputs=basis.DEFAULTS, late_depreciation=123)
+                                  basis_inputs=basis.DEFAULTS, late_depreciation=123,
+                                  receipts=[2_900_000]*42 + [3_200_000])
             save(close_root / "result.json", closed)
             directory = close_root / "episode-00/regulatory"
             pins["closing_result"] = tl.blake3_bytes(encode(closed))
             pins["adjusting_outbox"] = tl.blake3_file(str(directory / "adjustment.outbox"))
             emit(ROWS[5], "PASS", comparison=(CLOSE_EXPECTED, close_coverage(directory, closed)))
+            phase = "transport"
+            source_root = work / "transport"
+            source_root.mkdir(mode=0o700)
+            sourced_month = m.run_months(source_root, fa, comp, 1, binaries["fa-verify"],
+                                         basis_inputs=basis.DEFAULTS, late_depreciation=123,
+                                         ledger=transport_lines(), recovery=True)
+            save(source_root / "result.json", sourced_month)
+            directory = source_root / "episode-00/regulatory"
+            pins["transport_result"] = tl.blake3_bytes(encode(sourced_month))
+            close_coverage(directory, sourced_month)
+            measured = transport_coverage(directory, sourced_month, fa, closed)
+            pins["receipt_proof"] = tl.blake3_file(str(directory / "transport-proof.json"))
+            emit("transport.receipt", "PASS", comparison=(TRANSPORT_EXPECTED, measured))
             phase = "monthly"
             result = m.run_months(work, fa, comp, 50, binaries["fa-verify"], check_tamper=True)
             require(result["differential_episodes"] == 50 and result["entries"] == 200,

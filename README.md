@@ -443,6 +443,58 @@ The FA-only run records the two orderings as `reference`. The central harness us
 LabRuntime schedules (seeds 42 and 43), a pinned daemon and a signed outbox, then rechecks the
 receipts after daemon shutdown. Killing a daemon across 1,000 seeds is a separate acceptance row.
 
+### Verify one gas-day receipt against FA
+
+For a larger synthetic March, save the following as `march.json`. Each row records one receipt in USD
+cents. Use a unique ID for each receipt, even when two receipts have identical amounts.
+
+```json
+[
+  {"id":"T1","gas_day":"2026-03-01","contract":"K1","point":"P1","cents":40000000},
+  {"id":"T2","gas_day":"2026-03-01","contract":"K2","point":"P2","cents":40000000},
+  {"id":"T3","gas_day":"2026-03-02","contract":"K1","point":"P1","cents":45000000}
+]
+```
+
+```bash
+sat=satellites/fpline-fa-conformance
+python3 -B "$sat/monthly.py" --reference --transport-ledger march.json \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3" \
+    --recovery --basis --late-depreciation-cents 123
+```
+
+Supply 1–4,096 rows in up to 1 MiB for one fresh March 2026 simulation. Amounts must be positive
+integers up to 10¹² cents. IDs, contracts and points are case-sensitive ASCII tokens of 1–48 characters.
+Start with a letter or digit and use only letters, digits, dots, underscores or hyphens.
+Choose one of `--transport-ledger`, `--receipts-cents` or `--outbox`.
+
+The runner sorts by receipt ID and builds a Merkle mountain range. Each subtree commits to its count
+and total. The original receipts stay in the simulation directory. FA receives two money rows, a debit
+to 131 and a credit to 489.2. Both carry a digest tied to their side and the same source records.
+The FA workpaper is 316 bytes regardless of receipt count. The signed compiler path independently
+computes the source commitment and requires the original records when reloading the signed outbox.
+
+Find the revenue entry under `first.transport.entry` in `result.json`. Use the matching sender's
+`Recovery input` path and separately retained digest to open a single receipt. Choose a new proof file.
+
+```bash
+python3 -B "$sat/recovery.py" --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" --receipt-id T3 --proof-out t3.json
+```
+
+A reviewer can check the proof offline using an independently trusted `document_oid` from
+`fa subledger verify-feed ENTRY --book BOOK --json` for the original revenue entry.
+
+```bash
+python3 -B "$sat/transport.py" --proof t3.json --document-oid "$DOCUMENT_OID"
+```
+
+The verifier reconstructs the exact FA workpaper, document commitment and book-specific identifier.
+For T3 it reports 45,000,000 cents within a total of 125,000,000 cents. The proof discloses the selected
+row, book ID and sibling counts and subtotals. A one-row subtree reveals its amount. This proves
+inclusion against that document. The simulation supplies no independent evidence of payment.
+
 ### Explain the difference between regulatory and GAAP income
 
 Add `--basis` to the [monthly gas simulation](satellites/fpline-fa-conformance/monthly.py) to run

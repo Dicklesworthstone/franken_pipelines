@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.path.insert(0, str(ROOT / "crates/fpline-service"))
 import testlog_v1 as tl
+import transport
 from fa_process import Executable, FeedSlot, Indeterminate, SandboxBook, encode, persist, require, save, unique
 
 DATE = "2026-03-31"
@@ -166,9 +167,14 @@ def from_signed_month(directory, book_id, compiler, paths):
     return packet, inputs, secret
 
 
-def scenario(directory, book_id, compiler, i, paths=None, receipts=None):
+def scenario(directory, book_id, compiler, i, paths=None, receipts=None, ledger=None):
     packet = secret = None
     flows = assumptions(i)
+    bound = None
+    if ledger is not None:
+        require(i == 0 and not paths and receipts is None, "conflicting transportation sources")
+        file, bound = transport.retain(directory, ledger)
+        flows["rev"] = [leg("debit", "131", bound["cents"]), leg("credit", "489.2", bound["cents"])]
     if receipts is not None:
         require(not paths, "retained outboxes already specify all receipts")
         flows["rev"] = receipt_rows(receipts)
@@ -178,31 +184,43 @@ def scenario(directory, book_id, compiler, i, paths=None, receipts=None):
         packet, inputs, secret = from_signed_month(directory, book_id, compiler, paths)
     elif compiler:
         secret = secrets.token_hex(32).encode()
-        amounts = [",".join(map(str, receipts))] if receipts is not None else []
-        packet = compiler_call(compiler, "month", book_id, str(i), *amounts, secret=secret)
-    return preflight(directory, book_id, compiler, inputs, packet, secret, DATE)
+        if bound:
+            packet = compiler_call(compiler, "month-transport", book_id, file, secret=secret)
+        else:
+            amounts = [",".join(map(str, receipts))] if receipts is not None else []
+            packet = compiler_call(compiler, "month", book_id, str(i), *amounts, secret=secret)
+    return preflight(directory, book_id, compiler, inputs, packet, secret, DATE, transport_source=bound)
 
 
 def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
-              command="compile", source_binding=None):
+              command="compile", source_binding=None, transport_source=None):
     expected = accumulate([r for rows in inputs.values() for r in rows])
     if compiler is None:
         # A separately labelled FA-only run. No simulated shadow fold or Rust receipt.
         requests = []
         for key, rows in inputs.items():
             basis = [key, rows] if source_binding is None else [key, rows, source_binding]
+            sourced = transport_source if key == transport.KEY else None
+            if sourced:
+                basis.append(sourced)
             source = tl.blake3_hex(encode(basis))
             detail = dict(feed="fpline", batch_key=key, effective_date=date,
-                          rows=[dict(r, source_digest=tl.blake3_hex(encode([source, j, r])))
-                                for j, r in enumerate(rows)])
+                          rows=transport.detail(rows, sourced) if sourced else [
+                              dict(r, source_digest=tl.blake3_hex(encode([source, j, r])))
+                              for j, r in enumerate(rows)])
             requests.append(dict(detail=detail, entry=entry(book_id, key), source=source,
                                  dispatch=tl.blake3_hex(encode([book_id, detail]))))
+            if sourced:
+                requests[-1]["transport"] = sourced
         save(directory / "reference-inputs.json", requests)
         return requests, expected
     save(directory / "packet.json", packet)
     require(packet["basis_state"] == "ShadowUncertified", "incorrect basis")
     # Take the real serialized outbox path, including signature verification and parsing.
     files = [save(directory / f"{j}.outbox", doc) for j, doc in enumerate(packet["outbox"])]
+    if transport_source:
+        command = "compile-transport"
+        files.insert(0, directory / ("transport-" + transport_source["source_sha256"] + ".json"))
     reloaded = compiler_call(compiler, command, book_id, "RC", "operator", *files,
                              secret=secret)
     require(reloaded == packet, "retained outbox does not reproduce packet")
@@ -215,7 +233,7 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
     require(Counter(map(encode, trial)) == Counter(map(encode, packet["shadow"])), "fold mismatch")
     requests = reloaded["requests"]
     sources = {doc["body"]["idempotency_key"]: (i, doc) for i, doc in enumerate(packet["outbox"])}
-    require(len(sources) == len(files) and sources.keys() == inputs.keys(), "wrong signed source set")
+    require(len(sources) == len(packet["outbox"]) and sources.keys() == inputs.keys(), "wrong signed source set")
     require(Counter(r["detail"]["batch_key"] for r in requests) == Counter(inputs.keys()),
             "different entry set")
     for r in requests:
@@ -225,9 +243,16 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
         require(doc["body_digest"] == r["source"] and r["intent"]["legs"] == inputs[key]
                 and r["intent"]["idempotency_key"] == key
                 and r["intent"]["effective_date"] == date, "intent changed")
-        want = [dict(row, source_digest=tl.blake3_hex(
-            b"fpline.fa.source-line.v1\0" + r["source"].encode() + struct.pack("<Q", n)))
-                for n, row in enumerate(inputs[key])]
+        if transport_source and key == transport.KEY:
+            require(doc["body"]["evidence_refs"] == [f"fpline.synthetic.transport.v1/{transport_source['count']}"]
+                    and doc["body"]["workpaper"]["workpaper_digest"] == "blake3:" + transport_source["root"],
+                    "signed transportation commitment differs from source")
+            want = transport.detail(inputs[key], transport_source)
+            r["transport"] = transport_source
+        else:
+            want = [dict(row, source_digest=tl.blake3_hex(
+                b"fpline.fa.source-line.v1\0" + r["source"].encode() + struct.pack("<Q", n)))
+                    for n, row in enumerate(inputs[key])]
         require(detail == dict(feed="fpline", effective_date=date, batch_key=key, rows=want)
                 and entry(book_id, key) == r["entry"], "foreign workpaper or destination")
         dispatch = dict(vid=r["entry"], key=key, source=r["source"], detail=detail, intent=r["intent"])
@@ -314,6 +339,10 @@ def stage_feed(book, request, *, date=DATE):
             and d["feed"] == detail["feed"] == "fpline" and d["effective_date"] == date
             and d["encoded_bytes"] == workpaper.stat().st_size <= d["max_encoded_bytes"] == 8192
             and bytes.fromhex(d["bytes"]) == workpaper.read_bytes(), "changed workpaper")
+    if "transport" in request:
+        raw, commit, oid = transport.native(book.id, request["transport"])
+        require(bytes.fromhex(d["bytes"]) == raw and d["doc_commit"] == commit
+                and d["document_oid"] == oid, "transportation source does not reproduce the FA workpaper")
     return dict(legs=legs, native=d, detail_sha256=hashlib.sha256(encode(detail)).hexdigest())
 
 
@@ -359,6 +388,9 @@ def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None,
         expectation["fad_pin"] = daemon.pin
     if "signed_input" in request:
         expectation["signed_input"] = request["signed_input"]
+    if "transport" in request:
+        expectation["transport"] = request["transport"]
+        expectation["native_sha256"] = hashlib.sha256(bytes.fromhex(d["bytes"])).hexdigest()
     slot = FeedSlot(book.binary, book.directory, expectation, daemon=daemon)
     pin = tl.blake3_hex(encode(expectation))
     # Export the trusted lookup anchor before the only send, including when
@@ -523,7 +555,10 @@ def analysis(report, tax, *, other_cash_uses=0):
 
 
 def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
-               basis_inputs=None, recovery=False, daemon=None, late_depreciation=None, receipts=None):
+               basis_inputs=None, recovery=False, daemon=None, late_depreciation=None, receipts=None,
+               ledger=None):
+    require(ledger is None or (samples == 1 and not paths and receipts is None),
+            "supply one transportation source for one fresh month")
     require(receipts is None or (samples == 1 and not paths), "use one month or retained inputs")
     if late_depreciation is not None:
         from closing import check_cents, close_month
@@ -537,7 +572,7 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         book = prepare(fa, directory / "regulatory", gas)
         if i == 0:
             prepare(fa, root / "oil", oil, period=False)
-        requests, balances = scenario(book.directory, book.id, compiler, i, paths, receipts)
+        requests, balances = scenario(book.directory, book.id, compiler, i, paths, receipts, ledger)
         # Size and prepare every feed before any document upload or posting.
         staged = [stage_feed(book, r) for r in requests]
         schedules = {}
@@ -555,6 +590,11 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         output["feeds"] = [dict(entry=vid, **{k: row["native"][k] for k in
                                 ("batch_key", "detail_rows", "summary_legs", "encoded_bytes", "document_oid")})
                            for vid, row in zip(entries, staged, strict=True)]
+        if ledger is not None:
+            revenue, = [r for r in requests if "transport" in r]
+            dispatch = book.directory / (revenue["entry"] + ".pending")
+            output["transport"] = dict(revenue["transport"], entry=revenue["entry"],
+                                       pending_blake3=tl.blake3_hex(dispatch.read_bytes()))
         if schedules:
             output["recovery"] = list(schedules.values())
         if i == 0 and basis_inputs is not None:
@@ -586,6 +626,8 @@ def main():
                         help="four retained March simulation files, signature secret via stdin")
     parser.add_argument("--receipts-cents", type=Path, metavar="FILE",
                         help="replace the March transportation example with a JSON list of positive cents")
+    parser.add_argument("--transport-ledger", type=Path, metavar="FILE",
+                        help="fold identified March gas-day receipts into two traceable FA money legs")
     parser.add_argument("--verifier", type=Path)
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--samples", type=int, default=1)
@@ -601,6 +643,11 @@ def main():
             "retained simulation requires a compiler and exactly one episode")
     require(1 <= args.samples <= 50 and args.scratch and args.scratch.is_dir(),
             "provide a scratch directory and 1..50 samples")
+    ledger = None
+    if args.transport_ledger:
+        require(not args.outbox and not args.receipts_cents and args.samples == 1,
+                "supply one transportation source for one fresh month")
+        ledger = transport.canonical(transport.load(args.transport_ledger))
     receipts = None
     if args.receipts_cents:
         require(not args.outbox and args.samples == 1, "supply receipts only for one fresh simulation")
@@ -628,7 +675,7 @@ def main():
                 if args.verifier else None)
     result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox,
                         basis_inputs=inputs, recovery=args.recovery,
-                        late_depreciation=args.late_depreciation_cents, receipts=receipts)
+                        late_depreciation=args.late_depreciation_cents, receipts=receipts, ledger=ledger)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 
@@ -636,5 +683,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as err:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError) as err:
         sys.exit(f"FA month stopped: {err}")

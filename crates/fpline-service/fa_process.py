@@ -128,6 +128,17 @@ class FeedSlot:
         receipt, _ = self.recover(self.expected["principal"])
         return receipt
 
+    def transport_source(self):
+        digest = self.expected["transport"]["source_sha256"]
+        require(re.fullmatch("[a-f0-9]{64}", digest), "bad transportation source identity")
+        path = self.directory / ("transport-" + digest + ".json")
+        require(not path.is_symlink() and path.is_file(), "missing transportation source")
+        with path.open("rb") as stream:
+            raw = stream.read(1_048_577)
+        require(len(raw) <= 1_048_576 and hashlib.sha256(raw).hexdigest() == digest,
+                "transportation source changed")
+        return raw
+
     def check_scope(self, principal):
         require(principal == self.expected["principal"] and self.binary.pin == self.expected["pin"]
                 and not self.path.is_symlink() and self.path.is_dir()
@@ -141,6 +152,10 @@ class FeedSlot:
             detail = self.base.with_suffix(".json").read_bytes()
             require(hashlib.sha256(detail).hexdigest() == self.expected["detail_sha256"],
                     "original feed detail changed")
+        if "transport" in self.expected:
+            self.transport_source()
+            require(hashlib.sha256(self.base.with_suffix(".bin").read_bytes()).hexdigest()
+                    == self.expected["native_sha256"], "native transportation detail changed")
         return plan
 
     @contextmanager
@@ -228,6 +243,14 @@ class FeedSlot:
                     and all(feed[k] == evidence[k] for k in ("document_oid", "doc_commit"))
                     and sorted(map(encode, feed["summary_legs"])) == sorted(map(encode, x["legs"])),
                     "durable source, reviewer or register mismatch")
+            if "transport" in x:
+                event, workpaper = self.read("document", "read", feed["document_oid"])
+                require(event == "document_read" and workpaper["view"] == "full"
+                        and workpaper["oid"] == feed["document_oid"]
+                        and workpaper["doc_commit"] == feed["doc_commit"]
+                        and workpaper["kind"] == "Workpaper" and workpaper["grade"] == "AgentUpload"
+                        and hashlib.sha256(bytes.fromhex(workpaper["bytes_hex"])).hexdigest()
+                        == x["native_sha256"], "FA retained a different transportation workpaper")
             # Keep the native ledger and subledger observations alongside the
             # writer's raw acknowledgement. On restart, compare fresh reads.
             proof = self.base.with_suffix(".reconciled.json")

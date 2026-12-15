@@ -1,5 +1,6 @@
 """Admission policy regressions, independent of FA installation."""
 import concurrent.futures
+from copy import deepcopy
 from pathlib import Path
 import sys
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import (
     ROWS, admission, close_coverage, detail_coverage, fit_trigger, probe, reason_coverage,
-    recovery_coverage, scale_trigger,
+    recovery_coverage, scale_trigger, transport_coverage,
 )
 from fa_process import Refusal, encode, persist, unique, validate_reply
 import basis
@@ -16,6 +17,66 @@ import closing
 import monthly
 import json
 import page700
+import transport
+
+
+class TransportProofs(unittest.TestCase):
+    # Derived independently using b3sum and the pinned FA CLI on the README input.
+    book = "e583fed3e4edce9481e6a8833b188ae4"
+    oid = "fc7b3f3ede31b242eaf5350fecf851032623076b178e1c4a64587dcc2a0ab86e"
+    rows = [dict(id="T1", gas_day="2026-03-01", contract="K1", point="P1", cents=40_000_000),
+            dict(id="T2", gas_day="2026-03-01", contract="K2", point="P2", cents=40_000_000),
+            dict(id="T3", gas_day="2026-03-02", contract="K1", point="P1", cents=45_000_000)]
+
+    def test_reproduce_native_workpaper_from_each_position(self):
+        expected, _ = transport.fold(self.rows)
+        self.assertEqual(expected["root"], "809199572d0ecd109d7f7ac627464b5c61a54af30b2573c957d19f5604f48bfe")
+        self.assertEqual(expected["cents"], 125_000_000)
+        self.assertNotEqual(expected["debit"], expected["credit"])
+        for line in self.rows:
+            folded, proof = transport.fold(self.rows[::-1], line["id"])
+            self.assertEqual(folded, expected)
+            self.assertEqual(transport.verify(dict(book=self.book, receipt=proof), self.oid), expected)
+            self.assertEqual(proof["line"], line)
+        for count in (1, 2, 4, 7, 8, 9, 17):
+            lines = [dict(self.rows[0], id=f"R{i:02d}", cents=i+1) for i in range(count)]
+            for line in lines:
+                result, proof = transport.fold(lines, line["id"])
+                self.assertEqual(transport.rebuild(proof), result)
+                self.assertEqual(result["cents"], count*(count+1)//2)
+
+    def test_rejects_offsetting_changes_and_proof_substitutions(self):
+        _, original = transport.fold(self.rows, "T1")
+        changed = deepcopy(self.rows)
+        changed[0]["cents"] += 1
+        changed[1]["cents"] -= 1
+        altered, other = transport.fold(changed, "T1")
+        self.assertEqual(altered["cents"], 125_000_000)
+        with self.assertRaises(Refusal):
+            transport.verify(dict(book=self.book, receipt=other), self.oid)
+        for update in (dict(line=dict(original["line"], contract="K2")), dict(count=4), dict(index=1),
+                       dict(index=False), dict(siblings=[]), dict(siblings=[[1, 40000001, "0"*64]]),
+                       dict(peaks=original["peaks"]*2), dict(peaks=[[2, 45000000, "f"*64]]),
+                       dict(undisclosed=True)):
+            with self.subTest(change=update), self.assertRaises(Refusal):
+                transport.verify(dict(book=self.book, receipt={**original, **update}), self.oid)
+        with self.assertRaises(Refusal):
+            transport.verify(dict(book="11"*16, receipt=original), self.oid)
+        with self.assertRaises(Refusal):
+            transport.verify(dict(book=self.book, receipt=original), "e"*64)
+        with self.assertRaises(Refusal):
+            transport.fold(self.rows, "missing")
+
+    def test_refuses_ambiguous_or_ineligible_lines(self):
+        line = self.rows[0]
+        for invalid in (None, [], [line, line], [line]*4097, [dict(line, gas_day="2026-04-01")],
+                        [dict(line, gas_day="2026-03-32")], [dict(line, point="A/B")],
+                        [dict(line, contract="")], [dict(line, cents=True)], [dict(line, cents=1.5)],
+                        [dict(line, cents=0)], [dict(line, cents=10**12+1)], [dict(line, dth=4)]):
+            with self.assertRaises(Refusal):
+                transport.canonical(invalid)
+        with self.assertRaisesRegex(Refusal, "signed month"):
+            transport_coverage(None, dict(mode="fa-only", differential_episodes=0), None, None)
 
 
 class Controls(unittest.TestCase):

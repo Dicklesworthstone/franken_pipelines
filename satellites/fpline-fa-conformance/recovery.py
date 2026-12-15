@@ -109,10 +109,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pending", type=Path, required=True)
     parser.add_argument("--pending-blake3", required=True, help="original dispatch pin from the sender")
+    parser.add_argument("--receipt-id", help="open one transportation line after native reconciliation")
+    parser.add_argument("--proof-out", type=Path, help="new file for the portable receipt proof")
     parser.add_argument("--fa", required=True, type=Path)
     parser.add_argument("--fa-blake3", required=True)
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
     args = parser.parse_args()
+    require((args.receipt_id is None) == (args.proof_out is None), "supply both --receipt-id and --proof-out")
     require(args.scratch and args.scratch.is_dir(), "provide scratch directory")
     pending = args.pending.resolve(strict=True)
     raw = pending.read_bytes()
@@ -126,8 +129,16 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix="fa-observe-", dir=args.scratch.resolve()))
     binary = Executable(scratch, args.fa, "fa", args.fa_blake3, m.tl.blake3_file)
     slot = FeedSlot(binary, pending.parent, expected)
+    if args.receipt_id is not None:
+        require("transport" in expected, "this feed has no transport source")
     receipt, recorded = slot.recover("operator")
-    print(json.dumps(dict(receipt=receipt, receipt_created=recorded), sort_keys=True))
+    result = dict(receipt=receipt, receipt_created=recorded)
+    if args.receipt_id is not None:
+        import transport
+        proof = transport.open_receipt(slot, args.receipt_id)
+        save(args.proof_out, proof)
+        result.update(proof=str(args.proof_out), receipt_id=args.receipt_id)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

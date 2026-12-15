@@ -3,6 +3,7 @@
 mod adjustment;
 mod page700;
 mod recovery;
+mod transport;
 use fpline_core::hash::hash;
 use fpline_fa_bridge::{native::*, *};
 use fpline_formats::testlog::{Value as V, encode_sorted_json, parse_source_json};
@@ -70,7 +71,12 @@ fn operation(amount: i128, debit: &str, credit: &str, name: &str) -> PostEntry {
 
 // Exercise the real AFUDC and group depreciation code. Each scenario is
 // a separate synthetic March book with a distinct amount and world.
-fn month(sample: u32, secret: &str, receipts: Option<&str>) -> Result<Vec<OutboxDocument>> {
+fn month(
+    sample: u32,
+    secret: &str,
+    receipts: Option<&str>,
+    transport: Option<&transport::Summary>,
+) -> Result<Vec<OutboxDocument>> {
     let x = i128::from(sample);
     let plant = 1_000_000_000 + x * 100_000;
     let dep = compute_monthly_depreciation(plant, plant, Rational::new(3, 100)?)?;
@@ -91,7 +97,12 @@ fn month(sample: u32, secret: &str, receipts: Option<&str>) -> Result<Vec<Outbox
     })?;
     let receipt = |amount| operation(amount, "131", "489.2", "Transportation receipts");
     let mut revenue = receipt(125_000_000 + x * 123);
-    if let Some(list) = receipts {
+    if let Some(s) = transport {
+        if receipts.is_some() || sample != 0 {
+            return Err("expected one March transport source".into());
+        }
+        revenue = receipt(i128::from(s.cents));
+    } else if let Some(list) = receipts {
         let mut lines = Vec::new();
         for field in list.split(',') {
             let amount: i128 = field.parse()?;
@@ -133,7 +144,12 @@ fn month(sample: u32, secret: &str, receipts: Option<&str>) -> Result<Vec<Outbox
             source.push('/');
             source.push_str(&hash(list.as_bytes()).to_hex());
         }
-        let workpaper_digest = format!("blake3:{}", hash(source.as_bytes()).to_hex());
+        let workpaper_digest = if let ("rev", Some(s)) = (slot, transport) {
+            source = s.marker();
+            format!("blake3:{}", s.root)
+        } else {
+            format!("blake3:{}", hash(source.as_bytes()).to_hex())
+        };
         let key = OutboxKey::parse(&format!(
             "fpline1:sim.w7kq2ma.{sample:08x}:fa.{slot}:RC:{ENTITY}.A:PM2026-03:g0"
         ))?;
@@ -165,8 +181,20 @@ fn packet(
     dest: &Destination,
     chart: &ChartOfAccounts,
 ) -> Result<V> {
+    packet_with_source(docs, secret, dest, chart, None)
+}
+
+fn packet_with_source(
+    docs: &[OutboxDocument],
+    secret: &str,
+    dest: &Destination,
+    chart: &ChartOfAccounts,
+    source: Option<&transport::Summary>,
+) -> Result<V> {
     let period = docs.first().ok_or("empty input")?.body.key.period();
-    let (fold, requests) = compile_month(docs, secret, chart, &period, PeriodStatus::Open, dest)?;
+    let (fold, mut requests) =
+        compile_month(docs, secret, chart, &period, PeriodStatus::Open, dest)?;
+    transport::bind(docs, &mut requests, source)?;
     let mut rows = Vec::new();
     for req in requests {
         let digest = req.dispatch_digest()?;
@@ -268,12 +296,30 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
         [op, book_id, sample, rest @ ..] if op == "month" && rest.len() <= 1 => {
             let dest = destination(book_id, "RC", "operator")?;
             let secret = signing_input(input)?;
-            let docs = month(sample.parse()?, &secret, rest.first().map(String::as_str))?;
+            let docs = month(sample.parse()?, &secret, rest.first().map(String::as_str), None)?;
             packet(&docs, &secret, &dest, &chart)
         }
+        [op, id, file] if op == "month-transport" => {
+            let source = transport::Summary::read(file)?;
+            let dest = destination(id, "RC", "operator")?;
+            let secret = signing_input(input)?;
+            let docs = month(0, &secret, None, Some(&source))?;
+            packet_with_source(&docs, &secret, &dest, &chart, Some(&source))
+        }
         [op, id, book, operator, files @ ..]
-            if matches!(op.as_str(), "compile" | "compile-oil") && !files.is_empty() =>
+            if matches!(op.as_str(), "compile" | "compile-oil" | "compile-transport") && !files.is_empty() =>
         {
+            let (source, files) = if op == "compile-transport" {
+                let [file, docs @ ..] = files else {
+                    return Err("missing transportation source".into());
+                };
+                if docs.len() != 4 {
+                    return Err("expected four signed March flows".into());
+                }
+                (Some(transport::Summary::read(file)?), docs)
+            } else {
+                (None, files)
+            };
             let chart = if op == "compile-oil" {
                 page700::chart()?
             } else {
@@ -293,11 +339,12 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
                     .ok_or("oversize outbox set")?;
                 log.append_json_bytes(&buf)?;
             }
-            packet(log.documents(), &secret, &dest, &chart)
+            packet_with_source(log.documents(), &secret, &dest, &chart, source.as_ref())
         }
         _ => Err(concat!(
             "expected chart 201|352, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
             "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
+            "month-transport BOOK_ID SOURCE, compile-transport BOOK_ID BOOK PRINCIPAL SOURCE OUTBOX..., ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
         .into()),
