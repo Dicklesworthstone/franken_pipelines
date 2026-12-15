@@ -248,7 +248,7 @@ def portable(slot, name, cert, totals, verifier, key):
     canonical, = [c["detail"] for c in checks if c["check"] == "canonical_report"]
     require(bundle["certificate_digest"] == cert["oid"] and bundle["known_at"] == cert["known_at"]
             and bundle["report_mode"] == "stock" and bundle["output_digest"] == canonical["output_digest"]
-            and bundle["rows"] == compare_rows(checks, slot.expected["book"], totals),
+            and bundle["rows"] == compare_rows(checks, slot.id, totals),
             "portable report differs from this certified March")
     return dict(digest=bundle["bundle_digest"], rows=bundle["rows"], checks=len(checks))
 

@@ -113,6 +113,7 @@ def main():
     parser.add_argument("--proof-out", type=Path, help="new file for the portable receipt proof")
     parser.add_argument("--revision-proof", type=Path,
                         help="verify both documents, posted changes and retained March balances")
+    parser.add_argument("--month-blake3", help="also reopen tax and GAAP books using the original month pin")
     parser.add_argument("--verifier", type=Path, help="also check both retained reports with pinned fa-verify")
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--checkpoint-key", help="separately trusted FA book checkpoint public key")
@@ -120,6 +121,8 @@ def main():
     parser.add_argument("--fa-blake3", required=True)
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
     args = parser.parse_args()
+    require(args.month_blake3 is None or (args.revision_proof and m.transport.DIGEST.fullmatch(args.month_blake3)),
+            "cross-book recovery needs --revision-proof and the original March BLAKE3")
     portable = (args.verifier, args.verifier_blake3, args.checkpoint_key)
     require(all(x is None for x in portable) or
             (args.revision_proof and all(portable) and m.transport.DIGEST.fullmatch(args.checkpoint_key)),
@@ -142,20 +145,21 @@ def main():
     slot = FeedSlot(binary, pending.parent, expected)
     if args.receipt_id is not None or args.revision_proof is not None:
         require("transport" in expected, "this feed has no transport source")
-    receipt, recorded = slot.recover("operator")
-    result = dict(receipt=receipt, receipt_created=recorded)
-    if args.revision_proof is not None:
-        import revision
-        import transport
-        proof = transport.load(args.revision_proof, revision.LIMIT)
-        result.update(simulation=True, independent_review=False,
-                      revision=revision.reconcile(slot, receipt, proof, verifier=verifier,
-                                                  checkpoint_key=args.checkpoint_key))
-    if args.receipt_id is not None:
-        import transport
-        proof = transport.open_receipt(slot, args.receipt_id)
-        save(args.proof_out, proof)
-        result.update(proof=str(args.proof_out), receipt_id=args.receipt_id)
+    with slot.observe("operator") as (receipt, recorded):
+        result = dict(receipt=receipt, receipt_created=recorded)
+        if args.revision_proof is not None:
+            import revision
+            proof = m.transport.load(args.revision_proof, revision.LIMIT)
+            result.update(simulation=True, independent_review=False,
+                          revision=revision.reconcile(slot, receipt, proof, verifier=verifier,
+                                                      checkpoint_key=args.checkpoint_key))
+            if args.month_blake3 is not None:
+                import downstream
+                result["downstream"] = downstream.recover(slot, result["revision"], args.month_blake3, verifier)
+        if args.receipt_id is not None:
+            proof = m.transport.open_receipt(slot, args.receipt_id)
+            save(args.proof_out, proof)
+            result.update(proof=str(args.proof_out), receipt_id=args.receipt_id)
     print(json.dumps(result, sort_keys=True))
 
 

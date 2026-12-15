@@ -628,6 +628,10 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         offline = portable(book, report, verifier, check_tamper=check_tamper) if verifier else None
         output = dict(sample=i, book=book.id, entries=entries, certificate=report, tax=tax,
                       analysis=analysis(report, tax), offline=offline)
+        if prepared:
+            from closing import tax_proof
+            tax_proof(book, tax_layer, tax, dict(book=book.id, certificate=report["oid"], offline=offline,
+                      known_at=report["known_at"], net={k: d-c for k, (d, c) in balances.items()}), verifier)
         output["feeds"] = [dict(entry=vid, **{k: row["native"][k] for k in
                                 ("batch_key", "detail_rows", "summary_legs", "encoded_bytes", "document_oid")})
                            for vid, row in zip(entries, staged, strict=True)]
@@ -648,12 +652,15 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
                                           prepared=prepared, revenue_feed=revenue)
         save(directory / "month.json", output)
         summaries.append(output)
-    return dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
+    result = dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
                 simulation=True, independent_review=False, admission="NOT-RUN",
                 fa=fa.pin, compiler=compiler.pin if compiler else None,
                 charts={"201": len(gas), "352": len(oil)}, episodes=len(summaries),
                 differential_episodes=len(summaries) if compiler else 0,
                 entries=sum(len(s["entries"]) for s in summaries), first=summaries[0])
+    if revised_ledger is not None:
+        result["month_blake3"] = tl.blake3_hex(encode(summaries[0]))
+    return result
 
 
 def main():
@@ -727,6 +734,8 @@ def main():
                         late_depreciation=args.late_depreciation_cents, receipts=receipts, ledger=ledger,
                         revised_ledger=revised)
     save(root / "result.json", result)
+    if "month_blake3" in result:
+        print(f"Retain March BLAKE3 {result['month_blake3']} separately for recovery", file=sys.stderr)
     print(json.dumps(result, sort_keys=True))
 
 

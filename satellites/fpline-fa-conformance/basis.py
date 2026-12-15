@@ -14,6 +14,7 @@ DEFAULTS = {"deferral": 7_500_001, "premium": 4_000_003,
 LOSS = ("ASC980-NotApplied", "AFUDC-EquityVsCapInt")
 PRESENTATION = ("CostOfRemovalReclass", "AcqAdjVsPushdown", "LeaseClassification")
 NATIVE = "STAT-RECLASS"
+TAX = "M1-TEMP-DEPRECIATION"
 BRIDGE_FORMAT = b"fa:book-to-book-bridge:v1"
 EXTRA = [
     dict(code=code, name=name, type=ty, unit="USD",
@@ -40,7 +41,7 @@ def account_id(book_id, code):
     return m.vertex(b"fa:vid:account:v1", bytes.fromhex(book_id), code.encode())[::-1].hex()
 
 
-def bridge_bytes(recon):
+def bridge_bytes(recon, reason=NATIVE):
     """Re-encode FA's public v1 bridge from the JSON projection, including every explanation."""
     def fixed(value, size):
         require(re.fullmatch(r"[0-9a-f]{" + str(2 * size) + "}", value), "invalid FA identifier")
@@ -55,6 +56,8 @@ def bridge_bytes(recon):
     def amount(value):
         return number(m.signed(value), 16, True)
 
+    require(reason in (NATIVE, TAX), "unsupported March reconciliation reason")
+    tag = {NATIVE: b"\x08", TAX: b"\x04"}[reason]
     rows = recon["rows"]
     parts = [BRIDGE_FORMAT, fixed(recon["parent_book_id"], 16), number(recon["parent_known_at"], 8),
              fixed(recon["layered_book_id"], 16), number(recon["layered_known_at"], 8), number(len(rows))]
@@ -66,13 +69,13 @@ def bridge_bytes(recon):
                       amount(row["parent_net"]), amount(row["adjustments_net"]),
                       amount(row["layered_net"]), number(len(row["explanations"]))])
         for exp in row["explanations"]:
-            require(exp["reason_code"] == NATIVE and exp["permanent"] is False, "wrong FA reason")
+            require(exp["reason_code"] == reason and exp["permanent"] is False, "wrong FA reason")
             parts.extend([fixed(exp["entry"], 16)[::-1], fixed(exp["rule_version_oid"], 32),
-                          b"\x08", amount(exp["net_delta"])])
+                          tag, amount(exp["net_delta"])])
     return b"".join(parts)
 
 
-def check_bridge(recon, parent, layer_id, prefix, expected):
+def check_bridge(recon, parent, layer_id, prefix, expected, *, reason=NATIVE):
     """Every account, including zero and offsetting movements, must reconcile independently."""
     require(recon["parent_book_id"] == parent["book"] and parent["book"] != layer_id
             and layer_id == recon["layered_book_id"]
@@ -99,7 +102,7 @@ def check_bridge(recon, parent, layer_id, prefix, expected):
             observed[code, exp["entry"], exp["rule_version_oid"], m.signed(exp["net_delta"])] += 1
     require(seen == net and not sum(net.values()) and wanted == observed,
             "FPLINE-REF-514 missing, duplicate or substituted adjustment")
-    raw = bridge_bytes(recon)
+    raw = bridge_bytes(recon, reason)
     digest = m.tl.blake3_hex(BRIDGE_FORMAT + struct.pack("<I", len(raw)) + raw)
     require(raw.hex() == recon["bytes"] and digest == recon["bridge_digest"],
             "canonical bridge differs from reconciliation")
@@ -148,14 +151,20 @@ def references(legs):
             for r in legs if not r["account"].startswith("SIM-")}
 
 
-def extend_parent(book, report, inputs, verifier):
-    """Add two explicit scenario facts after the original month's certificate."""
+def input_paper(certificate, inputs):
     legs = [m.leg("debit", "182.3", inputs["deferral"]), m.leg("debit", "114", inputs["premium"]),
             m.leg("credit", "131", inputs["deferral"] + inputs["premium"])]
     intent = dict(effective_date=m.DATE, idempotency_key="sim-basis-input",
                   description="Synthetic recoverable cost and acquisition premium", legs=legs)
-    source = post(book, intent, dict(synthetic=True, original=report["oid"], inputs=inputs,
-                  intent=intent, accounts=references(legs), units="USD cents"))
+    return dict(synthetic=True, original=certificate, inputs=inputs, intent=intent,
+                accounts=references(legs), units="USD cents")
+
+
+def extend_parent(book, report, inputs, verifier):
+    """Add two explicit scenario facts after the original month's certificate."""
+    paper = input_paper(report["oid"], inputs)
+    legs = paper["intent"]["legs"]
+    source = post(book, paper["intent"], paper)
     totals = {code: list(pair) for code, pair in report["trial"].items()}
     for code, pair in m.accumulate(legs).items():
         before = totals.get(code, [0, 0])
@@ -216,6 +225,19 @@ def compare_sources(native, portable):
     return b
 
 
+def rule_paper(parent, layer, label, reason, deltas):
+    require(sum(deltas.values()) == 0 and all(type(d) is int and d for d in deltas.values()),
+            "unbalanced or empty adjustment")
+    legs = [m.leg("debit" if delta > 0 else "credit", code, abs(delta), code in ("107", "419.1"))
+            for code, delta in deltas.items()]
+    intent = dict(effective_date=m.DATE, idempotency_key="sim-" + reason,
+                  description="Synthetic " + reason, legs=legs)
+    return dict(schema="fpline.sim.basis/1", synthetic=True, reason=reason, native=NATIVE,
+                parent=parent["book"], parent_certificate=parent["certificate"], layer=layer,
+                scenario=label, period=m.PERIOD, accounts=references(legs), intent=intent,
+                source=parent["source"]["rule"])
+
+
 def run_layer(book, gas, parent, label, rules, treatments, verifier, *, adjusted=False):
     directory = "adjusted-" + label if adjusted else label
     layer = m.prepare(book.binary, book.directory.parent / directory, gas + EXTRA)
@@ -233,17 +255,8 @@ def run_layer(book, gas, parent, label, rules, treatments, verifier, *, adjusted
 
     for reason in rules:
         deltas = treatments[reason]
-        require(sum(deltas.values()) == 0 and all(type(d) is int and d for d in deltas.values()),
-                "unbalanced or empty adjustment")
-        legs = [m.leg("debit" if delta > 0 else "credit", code, abs(delta), code in ("107", "419.1"))
-                for code, delta in deltas.items()]
-        intent = dict(effective_date=m.DATE, idempotency_key="sim-" + reason,
-                      description="Synthetic " + reason, legs=legs)
-        paper = dict(schema="fpline.sim.basis/1", synthetic=True, reason=reason, native=NATIVE,
-                     parent=book.id, parent_certificate=parent["certificate"], layer=layer.id,
-                     scenario=label, period=m.PERIOD, accounts=references(legs), intent=intent,
-                     source=parent["source"]["rule"])
-        item = post(layer, intent, paper, reason=reason)
+        paper = rule_paper(parent, layer.id, label, reason, deltas)
+        item = post(layer, paper["intent"], paper, reason=reason)
         item["changes"] = deltas
         history.append(item)
         if len(history) == 1:
@@ -313,7 +326,9 @@ def check_tax_history(book, layer, output, parent, *, adjusted=False):
             and refused["refusal_id"] == refused["refusal"]["code"] == "FA-REF-194"
             and message and int(message[1]) >= parent["known_at"] > anchor,
             "expected refusal of unpropagated parent change")
-    original = layer.one(*args, "--parent-certificate", book.directory / "march.cert",
+    journal = output["tax"].get("journal")
+    at = ("--as-known-at", str(journal["known_at"])) if journal else ()
+    original = layer.one(*args, "--parent-certificate", book.directory / "march.cert", *at,
                          event="book_to_book_reconciled")
     require(encode(original) == (layer.directory / "reconciliation.json").read_bytes()
             and original["parent_known_at"] == output["certificate"]["known_at"]

@@ -19,6 +19,7 @@ sys.path.insert(0, str(SAT))
 import monthly as m
 import basis
 import closing
+import downstream
 import page700
 import recovery
 import revision as revisions
@@ -50,6 +51,8 @@ INTAKE_EXPECTED = dict(generated_intake="FA-REF-084", unreviewed_feed="FA-REF-19
 TRANSPORT_EXPECTED = dict(receipts=1003, cents=125_000_000, native_rows=2, gross_legs=2,
                           native_bytes=316, recovered=1, opened=1, substitutions_refused=4,
                           raw_rows=86, matching_reports=11)
+CROSS_BOOK_EXPECTED = dict(books=7, reconciliations=6, rules=12, accounts=68,
+                           journal_rows=24, stale_parents_refused=3)
 REVISION_EXPECTED = {
     "transfer": dict(edits=2, unchanged=1001, signed=0, cash=0, operating=0, pretax=0, taxable=0,
                      later_entries=0, gross_accounts=0, portable_rows=20, checkpoints=3),
@@ -154,6 +157,51 @@ def revised_lines(case):
         require(case == "increase", "unknown revision")
         rows[0].update(id="RCPT-1003", cents=rows[0]["cents"] + 456)
     return rows
+
+
+def downstream_coverage(slot, result, checked, verifier):
+    pin = result["month_blake3"]
+    try:
+        downstream.retained(slot, ("0" if pin[0] != "0" else "1") + pin[1:], checked)
+    except Refusal as exc:
+        require(str(exc) == "wrong retained month pin", "month substitution failed elsewhere")
+    else:
+        raise Refusal("different retained month accepted")
+    recovered = downstream.recover(slot, checked, pin, verifier)
+    first = result["first"]
+    latest = first["close"]
+    require(recovered["change"] == latest["change"] and recovered["month_blake3"] == pin
+            and recovered["before"]["tax"]["parent"] == first["certificate"]["oid"]
+            and recovered["original_trial"]["digest"] == first["offline"]["digest"],
+            "wrong original tax stock or recovered income")
+    cash = recovered["movements"]["tax"]["131"]
+    require(cash["basis_inputs"] == -(basis.DEFAULTS["deferral"] + basis.DEFAULTS["premium"])
+            and cash["regulatory_adjustment"] == latest["change"]["cash_operating_surplus"]
+            and cash["journal_adjustment"] == 0, "earlier basis inputs attributed to cash correction")
+    refused = 0
+    for label, view in recovered["after"].items():
+        require(view["parent"] == latest["certificate"]["oid"], "adjustment not anchored on corrected March")
+        # Re-query the real FA layer against its predecessor's genuine but stale certificate.
+        source = "march" if label == "tax" else "extended"
+        directory = slot.directory.parent / ("adjusted-" + label)
+        raw = slot.binary.run(["recon", "book-to-book", "--period", m.PERIOD, "--parent-book", slot.path,
+                               "--parent-certificate", slot.directory / (source + ".cert"),
+                               "--book", directory / "book", "--via", "direct", "--json"], directory)
+        event = json.loads(raw.stdout, object_pairs_hook=unique)
+        prior = first["certificate"] if label == "tax" else first["basis"]["parent"]["report"]
+        message = (f"parent book {slot.id} is at known-at {prior['known_at']}, which supersedes "
+                   f"layer anchor {latest['certificate']['known_at']}; propagate parent restatement first")
+        require(event["v"] == 1 and event["event"] == "error" and event["authority"]["principal"] == "operator"
+                and event["book"] in (None, view["book"]) and raw.returncode == event["data"]["exit"] == 3
+                and event["data"]["refusal_id"] == "FA-REF-194" and event["data"]["message"] == message,
+                f"unexpected stale parent disposition for {label}")
+        refused += 1
+    views = [view for stage in ("before", "after") for view in recovered[stage].values()]
+    observed = dict(books=recovered["books"], reconciliations=len(views), stale_parents_refused=refused,
+                    rules=sum(len(v["rules"]) for v in views), accounts=sum(v["accounts"] for v in views),
+                    journal_rows=sum(v["portable"]["rows"] for v in views))
+    require(observed == CROSS_BOOK_EXPECTED, "incomplete cross-book recovery")
+    return observed
 
 
 def revision_coverage(root, result, fa, case, verifier):
@@ -288,7 +336,7 @@ def revision_coverage(root, result, fa, case, verifier):
                     gross_accounts=len(settled["gross_changes"]), checkpoints=settled["checkpoints"]["states"],
                     portable_rows=paired["parent"]["rows"] + paired["current"]["rows"])
     require(measured == REVISION_EXPECTED[case], f"unexpected {case} result")
-    return measured
+    return measured, downstream_coverage(slot, result, checked, verifier)
 
 
 def probe(observed, expected):
@@ -741,6 +789,7 @@ def main():
             "transport": tl.blake3_file(str(SAT / "transport.py")),
             "revision": tl.blake3_file(str(SAT / "revision.py")),
             "settlement": tl.blake3_file(str(SAT / "settlement.py")),
+            "downstream": tl.blake3_file(str(SAT / "downstream.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -958,8 +1007,10 @@ def main():
                 save(revision_root / "result.json", revised)
                 pins["revision_" + variant] = tl.blake3_bytes(encode(revised))
                 pins["proof_" + variant] = tl.blake3_file(str(revision_root / "episode-00/revision-proof.json"))
-                measured = revision_coverage(revision_root, revised, fa, variant, binaries["fa-verify"])
+                pins["month_" + variant] = "blake3:" + revised["month_blake3"]
+                measured, layers = revision_coverage(revision_root, revised, fa, variant, binaries["fa-verify"])
                 emit(phase, "PASS", comparison=(expected_revision, measured))
+                emit(phase + ".books", "PASS", comparison=(CROSS_BOOK_EXPECTED, layers))
             phase = "monthly"
             result = m.run_months(work, fa, comp, 50, binaries["fa-verify"], check_tamper=True)
             require(result["differential_episodes"] == 50 and result["entries"] == 200,

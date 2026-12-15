@@ -248,6 +248,10 @@ def tax_proof(book, layer, tax, parent, verifier):
     require(native["layered_known_at"] == journal["known_at"]
             and native["parent_known_at"] == parent["known_at"]
             and native["parent_book_id"] == book.id, "tax report at another revision")
+    expected = [dict(entry=tax["entry"], rule=tax["rule"],
+                     changes={"403": tax["adjustment_cents"], "108": -tax["adjustment_cents"]})]
+    require(basis.check_bridge(native, parent, layer.id, journal["known_at"], expected,
+                               reason=basis.TAX) == tax["net_cents"], "different tax register")
     tax.update(book=layer.id, journal=journal)
     if verifier:
         tax["offline"] = m.portable(layer, journal, verifier, name="journal")

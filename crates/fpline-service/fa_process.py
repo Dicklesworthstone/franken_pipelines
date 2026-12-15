@@ -100,7 +100,40 @@ def validate_reply(raw, expected):
     return receipt
 
 
-class FeedSlot:
+class BookReader:
+    """Scope fresh queries on a retained simulation book without opening a writer."""
+    def __init__(self, binary, directory, book_id, *, via="direct"):
+        require(re.fullmatch(r"[0-9a-f]{32}", book_id), "bad retained book identifier")
+        self.id = book_id
+        self.binary = binary
+        self.directory = directory
+        self.path = directory / "book"
+        self.via = via
+
+    def read(self, *args):
+        result = self.binary.run([*args, "--via", self.via, "--book", self.path, "--json"], self.directory)
+        event = json.loads(result.stdout, object_pairs_hook=unique)
+        if (result.returncode == 6 and event["v"] == 1 and event["event"] == "error"
+                and event["book"] in (None, self.id)
+                and event["data"]["exit"] == 6 and event["data"]["refusal_id"] == "FA-REF-018"):
+            raise Indeterminate("FA-REF-018 writer lease held")
+        if result.returncode:
+            verb = " ".join(args[:2] if args[0] in ("entry", "document", "certificate", "recon", "subledger",
+                                                      "checkpoint", "explain", "verify") else args[:1])
+            data = event["data"]
+            reason = data.get("refusal_id") or data.get("class") or "unknown"
+            raise Refusal(f"{self.directory.name} book {self.id} {verb} read failed "
+                          f"(exit {result.returncode}, {reason})")
+        require(event["v"] == 1 and event["authority"]["principal"] == "operator",
+                "wrong recovery reader")
+        if (event["event"] == "entry_lookup_unknown" and event["data"]["status"] == "Unknown"
+                and event["book"] in (None, self.id)):
+            raise Indeterminate("entry lookup unknown, original writer may still publish")
+        require(event["book"] == self.id, "recovery returned another book")
+        return event["event"], event["data"]
+
+
+class FeedSlot(BookReader):
     """Single-use feed dispatch and read-only reconciliation of its durable outcome."""
     def __init__(self, binary, directory, expected, *, daemon=None):
         require(re.fullmatch(r"[0-9a-f]{32}", expected["entry"])
@@ -108,15 +141,12 @@ class FeedSlot:
                 and expected["pin"] == binary.pin and expected["principal"] == "operator"
                 and expected["external_feed"] is True and expected["directory"] == str(directory.resolve()),
                 "feed destination or principal conflict")
-        self.binary = binary
+        super().__init__(binary, directory, expected["book"], via="fad" if daemon else "direct")
         self.daemon = daemon
-        self.via = "fad" if daemon else "direct"
         if daemon:
             require(daemon.pin == expected["fad_pin"] and daemon.fingerprint() == daemon.version,
                     "wrong FA daemon")
-        self.directory = directory
         self.expected = expected
-        self.path = directory / "book"
         self.base = directory / expected["entry"]
         self.pending = self.base.with_suffix(".pending")
         self.ack = self.base.with_suffix(".ack.ndjson")
@@ -194,23 +224,13 @@ class FeedSlot:
                     writer.kill()
                     writer.wait()
 
-    def read(self, *args):
-        result = self.binary.run([*args, "--via", self.via, "--book", self.path, "--json"], self.directory)
-        event = json.loads(result.stdout, object_pairs_hook=unique)
-        if (result.returncode == 6 and event["v"] == 1 and event["event"] == "error"
-                and event["book"] in (None, self.expected["book"])
-                and event["data"]["exit"] == 6 and event["data"]["refusal_id"] == "FA-REF-018"):
-            raise Indeterminate("FA-REF-018 writer lease held")
-        require(result.returncode == 0, f"recovery read failed, exit {result.returncode}")
-        require(event["v"] == 1 and event["authority"]["principal"] == "operator",
-                "wrong recovery reader")
-        if (event["event"] == "entry_lookup_unknown" and event["data"]["status"] == "Unknown"
-                and event["book"] in (None, self.expected["book"])):
-            raise Indeterminate("entry lookup unknown, original writer may still publish")
-        require(event["book"] == self.expected["book"], "recovery returned another book")
-        return event["event"], event["data"]
-
     def recover(self, principal):
+        with self.observe(principal) as outcome:
+            return outcome
+
+    @contextmanager
+    def observe(self, principal):
+        """Hold the dispatch lock through any subsequent reads of the same books."""
         # The lock only serializes observers. Failure to find an entry never
         # establishes that the original FA writer has been fenced.
         with self.pending.open("rb") as lock:
@@ -261,7 +281,8 @@ class FeedSlot:
                 save(proof, verified)
             if self.receipt.exists():
                 require(self.receipt.read_bytes() == encode(receipt), "different final receipt")
-                return receipt, False
+                yield receipt, False
+                return
             # A monitor must never mistake a partial file for a final receipt.
             # Retain the staged bytes across a crash and link exactly once.
             ready = self.base.with_suffix(".verified")
@@ -271,7 +292,7 @@ class FeedSlot:
                 save(ready, receipt)
             os.link(ready, self.receipt)
             sync_parent(self.receipt)
-            return receipt, True
+            yield receipt, True
 
 
 class Executable:

@@ -14,6 +14,7 @@ from fa_conformance_harness import (
 from fa_process import Indeterminate, Refusal, encode, persist, unique, validate_reply
 import basis
 import closing
+import downstream
 import monthly
 import json
 import page700
@@ -215,6 +216,68 @@ class RevisionSettlement(unittest.TestCase):
                 settlement.compare_rows(checks, book, expected)
         with self.assertRaises(Refusal):
             settlement.compare_rows([check], "ab"*16, expected)
+
+
+class DownstreamReconciliation(unittest.TestCase):
+    def test_cash_and_earlier_scenario_inputs_are_separate_even_when_offsetting(self):
+        prior = ({"131": 500, "489.2": -500}, {})
+        final = ({"131": 500, "489.2": -505, "182.3": 2, "114": 3}, {})
+        gross = {"131": dict(debit=5, credit=0), "489.2": dict(debit=0, credit=5)}
+        inputs = dict(deferral=2, premium=3)
+        rows = downstream.movements(prior, final, gross, inputs, 0)
+        self.assertEqual(rows["131"], dict(before=500, after=500, basis_inputs=-5,
+                                          regulatory_adjustment=5, journal_adjustment=0))
+        self.assertEqual(rows["489.2"]["regulatory_adjustment"], -5)
+        self.assertEqual(rows["182.3"]["basis_inputs"], 2)
+        with self.assertRaises(Refusal):
+            downstream.movements(prior, final, gross, None, 0)
+        with self.assertRaises(Refusal):
+            downstream.movements(prior, final, {}, inputs, 0)
+
+    def test_catch_up_and_tax_journal_recompute_without_a_plug(self):
+        prior = ({"403": 125, "108": -125}, {"403": 25, "108": -25})
+        current = ({"403": 279, "108": -279}, {"403": 56, "108": -56})
+        gross = {"403": dict(debit=123, credit=0), "108": dict(debit=0, credit=123)}
+        rows = downstream.movements(prior, current, gross, None, 31)
+        self.assertEqual(rows["403"]["journal_adjustment"], 31)
+        self.assertEqual(rows["108"]["journal_adjustment"], -31)
+        for other in ((current[0], prior[1]), (prior[0], current[1]),
+                      (current[0], {**current[1], "other": 1})):
+            with self.assertRaises(Refusal):
+                downstream.movements(prior, other, gross, None, 31)
+        with self.assertRaises(Refusal):
+            downstream.movements(prior, current, gross, None, 30)
+
+    def test_tax_rule_must_be_for_the_exact_stock_even_when_cents_match(self):
+        stock = dict(certificate="1"*64, net={"403": 102})
+        saved = dict(parent_certificate=stock["certificate"], entry="a"*32, rule="b"*64,
+                     reason="TaxBasis", native_reason="M1-TEMP-DEPRECIATION", adjustment_cents=26)
+        (item, intent, assumption), = downstream.tax_item(saved, stock)
+        self.assertEqual(item["changes"], {"403": 26, "108": -26})
+        self.assertEqual(assumption["extra_cents"], 26)
+        self.assertEqual(monthly.accumulate(intent["legs"]), {"403": [26, 0], "108": [0, 26]})
+        for bad in (dict(parent_certificate="2"*64), dict(reason=basis.LOSS[0]),
+                    dict(native_reason=basis.NATIVE), dict(adjustment_cents=25)):
+            with self.subTest(bad=bad), self.assertRaises(Refusal):
+                downstream.tax_item(dict(saved, **bad), stock)
+
+    def test_equal_rule_amounts_do_not_make_their_sources_interchangeable(self):
+        stock = dict(book="1"*32, certificate="a"*64, source={"rule": "b"*64},
+                     net={"419.1": -1, "107": 3, "432": -2, "108": -1, "182.3": 1, "114": 1})
+        inputs = dict.fromkeys(basis.DEFAULTS, 1)
+        rules = {str(n)*64: dict(reason=reason, deltas=basis.changes(stock, inputs)[reason],
+                                 entry=str(n)*32, income_change=-1, doc_commit="f"*64)
+                 for n, reason in enumerate(basis.LOSS, 1)}
+        saved = dict(book="3"*32, rules=rules)
+        items = downstream.scenario_items(saved, stock, "loss", inputs)
+        self.assertEqual({p["reason"] for _, _, p in items}, set(basis.LOSS))
+        self.assertTrue(all(p["source"] == stock["source"]["rule"] for _, _, p in items))
+        for bad in (dict(reason=basis.LOSS[1]), dict(deltas=rules["2"*64]["deltas"]),
+                    dict(income_change=0)):
+            altered = deepcopy(saved)
+            altered["rules"]["1"*64].update(bad)
+            with self.assertRaises(Refusal):
+                downstream.scenario_items(altered, stock, "loss", inputs)
 
 
 class Controls(unittest.TestCase):

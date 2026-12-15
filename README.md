@@ -571,6 +571,46 @@ Without these extra arguments, `settlement.portable` is null. The native check s
 the book's recorded checkpoint history when present. A simulation with no checkpoints reports
 `settlement.checkpoints` as null. The workflow covers a single revision in an isolated March book.
 
+### Trace a correction across tax and GAAP books
+
+For a fresh revision, `monthly.py` prints `Retain March BLAKE3` and a digest of
+`episode-00/month.json`. Save that digest separately as `MONTH_BLAKE3` along with the original
+revenue dispatch pin. The digest binds the book identities, report versions and, when available,
+the public keys for the adjustment books. Keep the simulation directory intact.
+
+```bash
+python3 -B "$sat/recovery.py" --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --revision-proof "$EPISODE/revision-proof.json" --month-blake3 "$MONTH_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3" \
+    --checkpoint-key "$CHECKPOINT_PUBLIC_KEY"
+```
+
+Recovery reads the pinned month and queries the retained FA books. It checks both tax journals
+against their original regulatory certificates. With `--basis` on the monthly run it also checks
+the two GAAP scenarios at both dates, for seven books in all. Each rule has to explain its own
+entries, dimensions, reviewed workpaper and account movements. The verifier options also check
+the portable journals and repeat the reconciliations using signed parent reports. Omit all three
+verifier options for native reads alone. Earlier runs without the original tax journal certificate
+still support the receipt checks without `--month-blake3`.
+
+Inspect `downstream.change` for income and cash effects in cents. For individual accounts,
+`downstream.movements` uses debits minus credits. In the T2 example the first tax report precedes
+the GAAP scenario inputs. The later one includes them. The following changes come from different
+postings even though they appear in the same comparison.
+
+| Tax view account | Earlier scenario inputs | Regulatory correction | Tax journal change |
+| --- | ---: | ---: | ---: |
+| 131 Cash | −$115,000.04 | −$1.23 | $0.00 |
+| 403 Depreciation expense | $0.00 | +$1.23 | +$0.31 |
+| 489.2 Transportation revenue | $0.00 | +$1.23 | $0.00 |
+
+The cash effect of the correction is −$1.23. The debit to transportation revenue reduces income.
+The two GAAP comparisons start after the scenario inputs, so those inputs do not recur in their
+changes. If any book changes during review, recovery refuses to combine the observations.
+
+### Check a receipt revision offline
+
 For a separate offline review, get both document IDs independently from FA for the **same original
 revenue entry** in `episode-00/regulatory/book`. Use `data.document_oid` from
 `fa subledger verify-feed ENTRY --book BOOK --json` and the supporting document's
