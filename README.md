@@ -530,12 +530,46 @@ income by $2.77. Omit `--late-depreciation-cents` to isolate the receipt change.
 
 Set `EPISODE` to the run's `episode-00` directory. With the retained book and the sender's original
 revenue dispatch pin, one command checks the entire change against FA. It reads the original feed,
-evidence history and supplemental workpaper without resubmitting anything or relying on `close.json`.
+evidence history, adjustment entries and retained March certificates without resubmitting anything
+or relying on `close.json`.
 
 ```bash
 python3 -B "$sat/recovery.py" --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
     --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" --revision-proof "$EPISODE/revision-proof.json"
 ```
+
+Read `revision.settlement` in the result. Its `parent` and `current` fields give FA's certificate
+status and the entries that changed each report. A transfer alone leaves both balances `Current`.
+For the example above, the parent is `SupersededBy` the depreciation and revenue entries. Recovery
+follows each entry to its reviewed workpaper and approval, replays the reports at their original
+book sequences, and compares every debit and credit in cents.
+
+| Account | Additional debits | Additional credits |
+| --- | ---: | ---: |
+| 131 Cash | 0 | 123 |
+| 489.2 Transportation revenue | 123 | 0 |
+| 403 Depreciation expense | 123 | 0 |
+| 108 Accumulated depreciation | 0 | 123 |
+
+The `balances` field traces cash and revenue to their contributing entries. If a corrected
+workpaper is attached but its monetary adjustment is missing, recovery stops as unresolved.
+Keep the original dispatch and investigate the book before taking any further action.
+
+For a run exported with `fa-verify`, retain the book's checkpoint public key separately at creation
+(the simulation exposes it in `first.offline.public_key`). To repeat the independent checks, pass
+that trusted key and the pinned verifier. This recomputes every account in both retained bundles,
+checks the signatures on the production receipts and compares both reports to the native FA book.
+
+```bash
+python3 -B "$sat/recovery.py" --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" --revision-proof "$EPISODE/revision-proof.json" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3" \
+    --checkpoint-key "$CHECKPOINT_PUBLIC_KEY"
+```
+
+Without these extra arguments, `settlement.portable` is null. The native check still verifies
+the book's recorded checkpoint history when present. A simulation with no checkpoints reports
+`settlement.checkpoints` as null. The workflow covers a single revision in an isolated March book.
 
 For a separate offline review, get both document IDs independently from FA for the **same original
 revenue entry** in `episode-00/regulatory/book`. Use `data.document_oid` from

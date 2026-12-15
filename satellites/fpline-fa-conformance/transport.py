@@ -139,6 +139,11 @@ def rebuild(proof):
 
 def native(book, result):
     """Recreate FA external detail v1 and its single-chunk Workpaper commitment."""
+    return native_pair(book, KEY, ("131", "489.2"), result["cents"], (result["debit"], result["credit"]))
+
+
+def native_pair(book, key, accounts, cents, digests):
+    """Encode one gross debit and one gross credit in the legal-entity dimension."""
     import monthly as m
     require(isinstance(book, str) and re.fullmatch("[a-f0-9]{32}", book), "bad FA book")
     bid = bytes.fromhex(book)
@@ -147,14 +152,14 @@ def native(book, result):
         return struct.pack("<I", len(value)) + value
 
     day = (date.fromisoformat(m.DATE) - date(1970, 1, 1)).days
-    header = (b"fa:external-subledger-detail:v1" + bid + prefix(b"fpline") + prefix(KEY.encode())
+    header = (b"fa:external-subledger-detail:v1" + bid + prefix(b"fpline") + prefix(key.encode())
               + struct.pack("<iI", day, 2))
     entity = m.vertex(b"fa:vid:dimension-value:v1", bid, b"legal_entity", m.ENTITY.encode())
     rows = []
-    for side, name, account in ((0, "debit", b"131"), (1, "credit", b"489.2")):
+    for side, account, digest in zip((0, 1), accounts, digests, strict=True):
         # Native unit 0 is USD. Only the legal-entity dimension is present.
-        rows.append(bytes.fromhex(result[name]) + m.vertex(b"fa:vid:account:v1", bid, account)
-                    + struct.pack("<BI", side, 0) + result["cents"].to_bytes(16, "little", signed=True)
+        rows.append(bytes.fromhex(digest) + m.vertex(b"fa:vid:account:v1", bid, account.encode())
+                    + struct.pack("<BI", side, 0) + cents.to_bytes(16, "little", signed=True)
                     + struct.pack("<II", 1, 1) + entity)
     raw = header + b"".join(sorted(rows))
     require(len(raw) <= 4096, "expected a single FA Workpaper chunk")

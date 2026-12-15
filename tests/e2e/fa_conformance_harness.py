@@ -22,6 +22,7 @@ import closing
 import page700
 import recovery
 import revision as revisions
+import settlement
 import transport
 from fa_process import (
     ChartRefused, Executable, FeedSlot, Refusal, encode, persist, require, save, unique, verify_signed_input,
@@ -50,9 +51,12 @@ TRANSPORT_EXPECTED = dict(receipts=1003, cents=125_000_000, native_rows=2, gross
                           native_bytes=316, recovered=1, opened=1, substitutions_refused=4,
                           raw_rows=86, matching_reports=11)
 REVISION_EXPECTED = {
-    "transfer": dict(edits=2, unchanged=1001, signed=0, cash=0, operating=0, pretax=0, taxable=0),
-    "refund": dict(edits=1, unchanged=1002, signed=1, cash=-123, operating=-246, pretax=-246, taxable=-277),
-    "increase": dict(edits=2, unchanged=1002, signed=1, cash=456, operating=456, pretax=456, taxable=456),
+    "transfer": dict(edits=2, unchanged=1001, signed=0, cash=0, operating=0, pretax=0, taxable=0,
+                     later_entries=0, gross_accounts=0, portable_rows=20, checkpoints=3),
+    "refund": dict(edits=1, unchanged=1002, signed=1, cash=-123, operating=-246, pretax=-246, taxable=-277,
+                   later_entries=2, gross_accounts=4, portable_rows=20, checkpoints=3),
+    "increase": dict(edits=2, unchanged=1002, signed=1, cash=456, operating=456, pretax=456, taxable=456,
+                     later_entries=1, gross_accounts=2, portable_rows=20, checkpoints=3),
 }
 
 
@@ -152,7 +156,7 @@ def revised_lines(case):
     return rows
 
 
-def revision_coverage(root, result, fa, case):
+def revision_coverage(root, result, fa, case, verifier):
     require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1
             and result["entries"] == 4, "revision requires a signed month")
     first = result["first"]
@@ -177,13 +181,50 @@ def revision_coverage(root, result, fa, case):
             "missing or duplicated revision evidence")
     support, = evidence["supplements"][0]["documents"]
     proof = transport.load(directory.parent / "revision-proof.json", revisions.LIMIT)
-    checked = revisions.reconcile(slot, report["original_receipt"], proof)
+    key = first["offline"]["public_key"]
+    checked = revisions.reconcile(slot, report["original_receipt"], proof, verifier=verifier, checkpoint_key=key)
     require(support["role"] == "Support" and checked["original_oid"] == feed["document_oid"]
             and checked["revised_oid"] == support["document_oid"]
             and all(report[k] == v for k, v in checked.items())
             and checked["original"] == transport.fold(transport_lines())[0]
             and checked["revised"] == transport.fold(revised_lines(case))[0],
             "two-document proof differs from submitted receipts")
+    settled = checked["settlement"]
+    paired = settled["portable"]
+    later = [p["receipt"]["vid"] for p in (latest["posting"], report["posting"]) if p]
+    require(settled["parent"]["later_entries"] == later
+            and settled["parent"]["status"] == ("SupersededBy" if later else "Current")
+            and settled["current"]["oid"] == latest["certificate"]["oid"]
+            and settled["current"]["status"] == "Current"
+            and settled["checkpoints"]["oid"] == latest["offline"]["checkpoint"]
+            and paired["parent"]["digest"] == first["basis"]["parent"]["offline"]["digest"]
+            and paired["current"]["digest"] == latest["offline"]["digest"]
+            and paired["public_key"] == key and paired["verifier"] == verifier.pin,
+            "native certificate history or portable balances changed at restart")
+    if case == "refund":
+        # Use another real FA book's key. A valid receipt from this book must still fail.
+        other_key = latest["tax"]["offline"]["public_key"]
+        require(key != other_key, "expected distinct native signing keys")
+        try:
+            settlement.portable(slot, "adjusted", settled["current"], latest["certificate"]["trial"],
+                                verifier, other_key)
+        except Refusal as exc:
+            require(str(exc) == "offline verification failed", "wrong-key control missed the verifier")
+        else:
+            raise Refusal("foreign checkpoint key accepted")
+        # Reject a substituted approval even when the source and posted legs match.
+        fix = settled["revenue"]
+        _, entry = slot.read("entry", "show", fix["entry"])
+        _, explanation = slot.read("explain", "evidence", fix["entry"])
+        _, detail = slot.read("explain", "entry", fix["entry"])
+        approval, = [r for r in explanation["closure"]["members"] if r["kind"] == "approval"]
+        approval["recorded_at"] = entry["recorded_at"]
+        try:
+            settlement.approval_evidence(explanation, entry, detail["evidence"][0])
+        except Refusal:
+            pass
+        else:
+            raise Refusal("approval after posting accepted")
     altered = deepcopy(proof)
     del altered["steps"][next(i for i, step in enumerate(proof["steps"]) if "before" in step)]
     try:
@@ -242,7 +283,10 @@ def revision_coverage(root, result, fa, case):
             "incomplete revised statement replay")
     measured = dict(edits=len(checked["edits"]), unchanged=checked["unchanged"], signed=count,
                     cash=change["cash_operating_surplus"], operating=change["regulatory_operating_income"],
-                    pretax=change["gaap_pretax"], taxable=change["tax_income"])
+                    pretax=change["gaap_pretax"], taxable=change["tax_income"],
+                    later_entries=len(settled["parent"]["later_entries"]),
+                    gross_accounts=len(settled["gross_changes"]), checkpoints=settled["checkpoints"]["states"],
+                    portable_rows=paired["parent"]["rows"] + paired["current"]["rows"])
     require(measured == REVISION_EXPECTED[case], f"unexpected {case} result")
     return measured
 
@@ -696,6 +740,7 @@ def main():
             "closing": tl.blake3_file(str(SAT / "closing.py")),
             "transport": tl.blake3_file(str(SAT / "transport.py")),
             "revision": tl.blake3_file(str(SAT / "revision.py")),
+            "settlement": tl.blake3_file(str(SAT / "settlement.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -913,7 +958,7 @@ def main():
                 save(revision_root / "result.json", revised)
                 pins["revision_" + variant] = tl.blake3_bytes(encode(revised))
                 pins["proof_" + variant] = tl.blake3_file(str(revision_root / "episode-00/revision-proof.json"))
-                measured = revision_coverage(revision_root, revised, fa, variant)
+                measured = revision_coverage(revision_root, revised, fa, variant, binaries["fa-verify"])
                 emit(phase, "PASS", comparison=(expected_revision, measured))
             phase = "monthly"
             result = m.run_months(work, fa, comp, 50, binaries["fa-verify"], check_tamper=True)

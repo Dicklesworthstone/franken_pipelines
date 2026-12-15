@@ -112,11 +112,18 @@ def main():
     parser.add_argument("--receipt-id", help="open one transportation line after native reconciliation")
     parser.add_argument("--proof-out", type=Path, help="new file for the portable receipt proof")
     parser.add_argument("--revision-proof", type=Path,
-                        help="verify receipt changes against the original source and attached FA workpaper")
+                        help="verify both documents, posted changes and retained March balances")
+    parser.add_argument("--verifier", type=Path, help="also check both retained reports with pinned fa-verify")
+    parser.add_argument("--verifier-blake3")
+    parser.add_argument("--checkpoint-key", help="separately trusted FA book checkpoint public key")
     parser.add_argument("--fa", required=True, type=Path)
     parser.add_argument("--fa-blake3", required=True)
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
     args = parser.parse_args()
+    portable = (args.verifier, args.verifier_blake3, args.checkpoint_key)
+    require(all(x is None for x in portable) or
+            (args.revision_proof and all(portable) and m.transport.DIGEST.fullmatch(args.checkpoint_key)),
+            "supply --revision-proof, --verifier, --verifier-blake3 and --checkpoint-key together for portable checks")
     require((args.receipt_id is None) == (args.proof_out is None), "supply both --receipt-id and --proof-out")
     require(args.scratch and args.scratch.is_dir(), "provide scratch directory")
     pending = args.pending.resolve(strict=True)
@@ -130,6 +137,8 @@ def main():
             and expected["directory"] == str(pending.parent), "not the original simulation slot")
     scratch = Path(tempfile.mkdtemp(prefix="fa-observe-", dir=args.scratch.resolve()))
     binary = Executable(scratch, args.fa, "fa", args.fa_blake3, m.tl.blake3_file)
+    verifier = (Executable(scratch, args.verifier, "fa-verify", args.verifier_blake3, m.tl.blake3_file)
+                if args.verifier else None)
     slot = FeedSlot(binary, pending.parent, expected)
     if args.receipt_id is not None or args.revision_proof is not None:
         require("transport" in expected, "this feed has no transport source")
@@ -139,7 +148,9 @@ def main():
         import revision
         import transport
         proof = transport.load(args.revision_proof, revision.LIMIT)
-        result.update(simulation=True, revision=revision.reconcile(slot, receipt, proof))
+        result.update(simulation=True, independent_review=False,
+                      revision=revision.reconcile(slot, receipt, proof, verifier=verifier,
+                                                  checkpoint_key=args.checkpoint_key))
     if args.receipt_id is not None:
         import transport
         proof = transport.open_receipt(slot, args.receipt_id)

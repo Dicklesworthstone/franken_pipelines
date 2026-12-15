@@ -192,6 +192,14 @@ def scenario(directory, book_id, compiler, i, paths=None, receipts=None, ledger=
     return preflight(directory, book_id, compiler, inputs, packet, secret, DATE, transport_source=bound)
 
 
+def feed_rows(rows, source, *, signed_input):
+    def digest(n, row):
+        if signed_input:
+            return tl.blake3_hex(b"fpline.fa.source-line.v1\0" + source.encode() + struct.pack("<Q", n))
+        return tl.blake3_hex(encode([source, n, row]))
+    return [dict(row, source_digest=digest(n, row)) for n, row in enumerate(rows)]
+
+
 def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
               command="compile", source_binding=None, transport_source=None):
     expected = accumulate([r for rows in inputs.values() for r in rows])
@@ -205,9 +213,8 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
                 basis.append(sourced)
             source = tl.blake3_hex(encode(basis))
             detail = dict(feed="fpline", batch_key=key, effective_date=date,
-                          rows=transport.detail(rows, sourced) if sourced else [
-                              dict(r, source_digest=tl.blake3_hex(encode([source, j, r])))
-                              for j, r in enumerate(rows)])
+                          rows=transport.detail(rows, sourced) if sourced else
+                          feed_rows(rows, source, signed_input=False))
             requests.append(dict(detail=detail, entry=entry(book_id, key), source=source,
                                  dispatch=tl.blake3_hex(encode([book_id, detail]))))
             if sourced:
@@ -250,9 +257,7 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
             want = transport.detail(inputs[key], transport_source)
             r["transport"] = transport_source
         else:
-            want = [dict(row, source_digest=tl.blake3_hex(
-                b"fpline.fa.source-line.v1\0" + r["source"].encode() + struct.pack("<Q", n)))
-                    for n, row in enumerate(inputs[key])]
+            want = feed_rows(inputs[key], r["source"], signed_input=True)
         require(detail == dict(feed="fpline", effective_date=date, batch_key=key, rows=want)
                 and entry(book_id, key) == r["entry"], "foreign workpaper or destination")
         dispatch = dict(vid=r["entry"], key=key, source=r["source"], detail=detail, intent=r["intent"])
@@ -264,7 +269,11 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
 
 
 def native_legs(book, rows):
-    bid = bytes.fromhex(book.id)
+    return native_legs_for_id(book.id, rows)
+
+
+def native_legs_for_id(book_id, rows):
+    bid = bytes.fromhex(book_id)
     def dim(n, name, value):
         vid = vertex(b"fa:vid:dimension-value:v1", bid, name.encode(), value.encode())
         return dict(dimension=n, value=vid[::-1].hex())
@@ -418,16 +427,49 @@ def certified(book, expected, *, period=PERIOD, name="march"):
             "trial-balance replay changed bytes")
     require(encode(trial["data"]) == encode(replay) and replay["balanced"] is True
             and replay["known_at"] == cert["data"]["known_at"], "certificate mismatch")
+    balances = trial_cents(replay)
+    require(expected == balances, "native debit/credit totals differ from input")
+    return dict(oid=cert["data"]["oid"], output_digest=cert["data"]["output_digest"],
+                replay_sha256=hashlib.sha256(original).hexdigest(),
+                known_at=replay["known_at"], trial=balances)
+
+
+def trial_cents(replay):
     balances = {}
     for row in replay["rows"]:
         code = row["code"]
         require(code not in balances and not cents(row["credits_pending"])
                 and not cents(row["debits_pending"]), "duplicate account or pending balance")
         balances[code] = [cents(row["debits"]), cents(row["credits"])]
-    require(expected == balances, "native debit/credit totals differ from input")
-    return dict(oid=cert["data"]["oid"], output_digest=cert["data"]["output_digest"],
-                replay_sha256=hashlib.sha256(original).hexdigest(),
-                known_at=replay["known_at"], trial=balances)
+    return balances
+
+
+def verify_report(verifier, bundle, receipt, key, oid, *, output=None):
+    # Never run a command string supplied by the producer. Pin the key and
+    # certificate independently of the bundle under review.
+    require(transport.DIGEST.fullmatch(key) and transport.DIGEST.fullmatch(oid)
+            and all(p.is_file() and not p.is_symlink() for p in (bundle, receipt)),
+            "missing report bundle, receipt or invalid trust anchor")
+    result = verifier.run(["report", bundle, "--key", key, "--receipt", receipt,
+                           "--expect", oid, "--json"], bundle.parent)
+    if output is not None:
+        persist(output, result.stdout)
+    data = json.loads(result.stdout, object_pairs_hook=unique)
+    require(data["v"] == 1 and data["tool"] == "fa-verify" and data["command"] == "report",
+            "bad verifier envelope")
+    return result.returncode, data
+
+
+def verified_checks(verifier, bundle, receipt, key, oid, *, output=None):
+    code, valid = verify_report(verifier, bundle, receipt, key, oid, output=output)
+    checks = valid["checks"]
+    # fa-verify's production receipt identifies the signer by checkpoint::signer_key_id.
+    signer = tl.blake3_hex(b"fa:signer-key:v1" + bytes.fromhex(key))
+    require(code == 0 and valid["verdict"] == "verified" and checks
+            and all(c["result"] == "pass" for c in checks)
+            and [c["detail"]["signed_by"] for c in checks if c["check"] == "production_receipt"
+                 and c["scope"] == "signature"] == [signer], "offline verification failed")
+    return checks
 
 
 def portable(book, report, verifier, *, check_tamper=False, name="march"):
@@ -443,23 +485,10 @@ def portable(book, report, verifier, *, check_tamper=False, name="march"):
                       "--out", bundle, "--receipt-out", receipt, event="bundle_produced")
     require(export["scope"] == "report" and export["checkpoint_public_key"] == key
             and export["byte_len"] == bundle.stat().st_size, "incorrect bundle or trust root")
-    # Never run a command string supplied by the producer. Trust the checkpoint
-    # collected before export and bind the expected certificate explicitly.
-    def verify(file, name):
-        result = verifier.run(["report", file, "--key", key, "--receipt", receipt,
-                               "--expect", report["oid"], "--json"], directory)
-        persist(directory / name, result.stdout)
-        data = json.loads(result.stdout, object_pairs_hook=unique)
-        require(data["v"] == 1 and data["tool"] == "fa-verify" and data["command"] == "report",
-                "bad verifier envelope")
-        return result.returncode, data
-    code, valid = verify(bundle, prefix + "verified.json")
-    require(code == 0 and valid["verdict"] == "verified" and valid["checks"]
-            and all(c["result"] == "pass" for c in valid["checks"])
-            and any(c["check"] == "production_receipt" for c in valid["checks"]),
-            "offline verification failed")
+    checks = verified_checks(verifier, bundle, receipt, key, report["oid"],
+                             output=directory / (prefix + "verified.json"))
     if "trial" in report:
-        proof, = [c["detail"] for c in valid["checks"] if c["check"] == "report_bundle"]
+        proof, = [c["detail"] for c in checks if c["check"] == "report_bundle"]
         require(proof["bundle_digest"] == export["digest"] and proof["certificate_digest"] == report["oid"]
                 and proof["known_at"] == report["known_at"] and proof["report_mode"] == "stock"
                 and proof["rows"] == len(report["trial"]) and proof["output_digest"] == report["output_digest"],
@@ -468,11 +497,12 @@ def portable(book, report, verifier, *, check_tamper=False, name="march"):
         changed = bytearray(bundle.read_bytes())
         changed[len(changed) // 2] ^= 1
         wrong = persist(directory / (prefix + "one-byte-change.fab"), changed)
-        code, failed = verify(wrong, prefix + "tampered.json")
+        code, failed = verify_report(verifier, wrong, receipt, key, report["oid"],
+                                     output=directory / (prefix + "tampered.json"))
         require(code == 8 and failed["verdict"] == "failed", "expected exit 8 for altered bundle")
     return dict(verifier=verifier.pin, digest=export["digest"], checkpoint=checkpoint["oid"],
                 public_key=key, bundle=bundle.name, receipt=receipt.name,
-                checks=len(valid["checks"]), tamper_checked=check_tamper)
+                checks=len(checks), tamper_checked=check_tamper)
 
 def signed(amount):
     return -cents(amount[1:]) if amount.startswith("-") else cents(amount)

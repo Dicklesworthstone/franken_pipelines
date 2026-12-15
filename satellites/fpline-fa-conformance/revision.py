@@ -100,7 +100,7 @@ def verify(proof, original_oid, revised_oid):
                 delta_cents=delta, allocation_deltas=amounts)
 
 
-def reconcile(slot, receipt, proof):
+def reconcile(slot, receipt, proof, *, verifier=None, checkpoint_key=None):
     """Read both anchors from the recovered book. Do not trust a local close report."""
     dispatch = slot.expected
     vid = dispatch["entry"]
@@ -138,8 +138,12 @@ def reconcile(slot, receipt, proof):
             and document["grade"] == "AgentUpload" and document["oid"] == oid
             and document["doc_commit"] == support["doc_commit"] == commit
             and bytes.fromhex(document["bytes_hex"]) == raw, "different supplemental workpaper")
-    return dict(checked, entry=vid, supplement=supplement, original_closure=closure["original_digest"],
-                revised_closure=closure["digest"])
+    import settlement
+    result = dict(checked, entry=vid, supplement=supplement, original_closure=closure["original_digest"],
+                  revised_closure=closure["digest"])
+    result["settlement"] = settlement.reconcile(slot, receipt, result, verifier=verifier,
+                                              checkpoint_key=checkpoint_key)
+    return result
 
 
 def prepare(book, ledger, corrected, source, native, compiler):
@@ -173,17 +177,22 @@ def prepare(book, ledger, corrected, source, native, compiler):
                 source_hashes=(original["source_sha256"], revised["source_sha256"]))
 
 
-def attach(book, prepared, original):
-    """Append evidence after close. The original entry and feed must still replay."""
-    import monthly as m
-    report = prepared["report"]
+def original_slot(book, original):
     vid = original["entry"]
     pending = (book.directory / (vid + ".pending")).read_bytes()
     require(t.tl.blake3_hex(pending) == original["pending_blake3"], "wrong original dispatch")
     intent = json.loads(pending, object_pairs_hook=unique)
     require(intent["key"] == t.KEY and intent["entry"] == vid and intent["book"] == book.id,
             "wrong revenue feed")
-    slot = FeedSlot(book.binary, book.directory, intent)
+    return FeedSlot(book.binary, book.directory, intent)
+
+
+def attach(book, prepared, original):
+    """Append evidence after close. The original entry and feed must still replay."""
+    import monthly as m
+    report = prepared["report"]
+    vid = original["entry"]
+    slot = original_slot(book, original)
     receipt, created = slot.recover("operator")
     require(not created, "original revenue must already be reconciled")
     command = ("explain", "evidence", vid)

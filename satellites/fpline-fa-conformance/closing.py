@@ -342,5 +342,34 @@ def close_month(book, gas, output, inputs, verifier, tax_layer, amount, feed, co
     if inputs:
         result["replayed"].append(replay(book, "extended", prior))
     result["replayed"].append(replay(book, "adjusted", report))
+    if revision:
+        from revision import original_slot, reconcile, LIMIT
+        from transport import load
+        slot = original_slot(book, output["transport"])
+        receipt, created = slot.recover("operator")
+        require(not created and receipt == revision["original_receipt"], "original posting changed at close")
+        anchor = output["basis"]["parent"]["offline"] if inputs else output["offline"]
+        checked = reconcile(slot, receipt, load(book.directory.parent / "revision-proof.json", LIMIT),
+                            verifier=verifier, checkpoint_key=anchor["public_key"] if verifier else None)
+        observed = checked.pop("settlement")
+        require(all(revision[k] == v for k, v in checked.items())
+                and observed["parent"]["oid"] == prior["oid"] and observed["current"]["oid"] == report["oid"]
+                and observed["closed_at"] == closed["recorded_at"], "wrong revision or trial balance")
+        for kind, expected in (("revenue", revision["posting"]), ("depreciation", posting)):
+            seen = observed[kind]
+            require((seen is None) == (expected is None), "unexpected adjustment at recovery")
+            if expected:
+                require(seen["entry"] == expected["receipt"]["vid"]
+                        and seen["entry_digest"] == expected["receipt"]["entry_digest"]
+                        and seen["approval"] == expected["approval"]["approval_vid"]
+                        and seen["proposal_digest"] == expected["approval"]["approved_digest"]
+                        and seen["workpaper"] == expected["workpaper"] and seen["review"] == expected["review"],
+                        "different authority at recovery")
+        if verifier:
+            require(observed["checkpoints"]["oid"] == result["offline"]["checkpoint"]
+                    and observed["portable"]["parent"]["digest"] == anchor["digest"]
+                    and observed["portable"]["current"]["digest"] == result["offline"]["digest"],
+                    "recovered report bundles or checkpoint differ from export")
+        revision["settlement"] = observed
     save(book.directory.parent / "close.json", result)
     return result

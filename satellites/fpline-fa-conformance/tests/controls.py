@@ -11,13 +11,14 @@ from fa_conformance_harness import (
     ROWS, admission, close_coverage, detail_coverage, fit_trigger, probe, reason_coverage,
     recovery_coverage, scale_trigger, transport_coverage,
 )
-from fa_process import Refusal, encode, persist, unique, validate_reply
+from fa_process import Indeterminate, Refusal, encode, persist, unique, validate_reply
 import basis
 import closing
 import monthly
 import json
 import page700
 import revision
+import settlement
 import transport
 
 
@@ -151,6 +152,69 @@ class ReceiptRevisions(unittest.TestCase):
         for delta in (0, False, True, 1.5, 4096 * 10**12, -4096 * 10**12):
             with self.assertRaises(Refusal):
                 closing.revenue_legs(delta)
+
+
+class RevisionSettlement(unittest.TestCase):
+    def test_attachment_is_not_a_posting(self):
+        book = TransportProofs.book
+        catch_up = monthly.entry(book, settlement.ADJ_KEY)
+        cash = monthly.entry(book, settlement.FIX_KEY)
+        current = dict(status="Current", later_entries=[])
+        posted = dict(status="SupersededBy", later_entries=[catch_up, cash])
+        self.assertFalse(settlement.impacts(book, current, 0))
+        self.assertTrue(settlement.impacts(book, posted, -123))
+        self.assertTrue(settlement.impacts(book, dict(posted, later_entries=[catch_up]), 0))
+        self.assertFalse(settlement.impacts(book, dict(posted, later_entries=[cash]), 456))
+        for observation in (current, dict(posted, later_entries=[catch_up])):
+            with self.assertRaisesRegex(Indeterminate, "no matching posted cash adjustment"):
+                settlement.impacts(book, observation, 1)
+        for later in ([cash, catch_up], [cash, cash], [catch_up, cash, cash], ["a"*32, cash]):
+            with self.assertRaises(Refusal):
+                settlement.impacts(book, dict(posted, later_entries=later), 1)
+        for wrong in (dict(posted, status="Current"), dict(current, status="SupersededBy")):
+            with self.assertRaises(Refusal):
+                settlement.impacts(book, wrong, 1 if wrong["later_entries"] else 0)
+        with self.assertRaises(Refusal):
+            settlement.impacts(book, posted, 0)
+        with self.assertRaises(Refusal):
+            settlement.impacts("ab"*16, posted, 456)
+
+    def test_verify_both_sides_of_all_accounts(self):
+        prior = {"131": [1000, 40], "489.2": [0, 1000], "403": [10, 0], "108": [0, 10]}
+        current = {"131": [1000, 45], "489.2": [5, 1000], "403": [13, 0], "108": [0, 13]}
+        report = dict(original=dict(cents=1000), revised=dict(cents=995), delta_cents=-5)
+        self.assertEqual(settlement.gross_changes(prior, current, report, 3), {
+            "131": {"debit": 0, "credit": 5}, "489.2": {"debit": 5, "credit": 0},
+            "403": {"debit": 3, "credit": 0}, "108": {"debit": 0, "credit": 3},
+        })
+        for code in current:
+            inflated = dict(current, **{code: [v+1 for v in current[code]]})
+            with self.subTest(code=code), self.assertRaises(Refusal):
+                settlement.gross_changes(prior, inflated, report, 3)
+        with self.assertRaises(Refusal):
+            settlement.gross_changes(prior, current, dict(report, delta_cents=5), 3)
+        with self.assertRaises(Refusal):
+            settlement.gross_changes(prior, current, report, 0)
+        with self.assertRaises(Refusal):
+            settlement.gross_changes(prior, dict(current, extra=[0, 0]), report, 3)
+
+    def test_portable_amounts_are_book_scoped_and_gross(self):
+        book = TransportProofs.book
+        account = monthly.vertex(b"fa:vid:account:v1", bytes.fromhex(book), b"131")[::-1].hex()
+        row = dict(account=account, code="131", debits="1000", credits="45", unit=0,
+                   debits_pending="0", credits_pending="0")
+        check = dict(scope="recomputation", check="trial_balance_row", detail=row)
+        expected = {"131": [1000, 45]}
+        self.assertEqual(settlement.compare_rows([check], book, expected), 1)
+        for change in (dict(unit=False), dict(unit=1), dict(credits_pending="1"), dict(account="0"*32),
+                       dict(debits="1001", credits="46"), dict(debits=1000), dict(code="403")):
+            with self.subTest(change=change), self.assertRaises(Refusal):
+                settlement.compare_rows([dict(check, detail=dict(row, **change))], book, expected)
+        for checks in ([], [check, check], [dict(check, scope="signature")]):
+            with self.assertRaises(Refusal):
+                settlement.compare_rows(checks, book, expected)
+        with self.assertRaises(Refusal):
+            settlement.compare_rows([check], "ab"*16, expected)
 
 
 class Controls(unittest.TestCase):
