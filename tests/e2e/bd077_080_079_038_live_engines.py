@@ -20,6 +20,8 @@
      `evaluate_arm_refusals`).
   8. BD-048/BD-096: `question.run` + newly wired read/compute verbs, daemon
      restart `--as-of` determinism, and final `replay.verify`.
+  9. BD-288: synthetic source workbooks through candidate comparison,
+     Form 6 identity history and the numeric-only evidence trace.
 """
 
 from __future__ import annotations
@@ -170,6 +172,54 @@ def _company_answer(rc: int, envelope: dict[str, Any], anchor: str) -> dict[str,
     }
 
 
+def _identity_sources(repo_root: Path, path: Path, terms: str, valid: dict[str, int], available: int):
+    """Exercise the offline reader on synthetic inputs. Keep issuer authority separate."""
+    sys.path.insert(0, str(repo_root / "crates/fpline-crosswalk/tests"))
+    import test_identity_sources as inputs
+
+    rows = deepcopy(inputs.ROWS)
+    rows["opid"][0][0] = 47
+    for row in rows["county"]:
+        if row[2] == 1:
+            row[2] = 47
+    blobs, manifest, review = inputs.setup_sources(rows, terms_pin=terms)
+    manifest["vintage"] = "2024"
+    for item in manifest["sources"].values():
+        item.update(valid=valid, available_at=available)
+        item["raw"]["retrieved_at_unix"] = available
+    raw = manifest["sources"]["opid"]["raw"]
+    raw["locator"] = raw["locator"].replace("2026-10", "2025-04")
+    blobs["registry"] = blobs["registry"].replace(b"2026-10", b"2025-04")
+    manifest["registry_sha256"] = hashlib.sha256(blobs["registry"]).hexdigest()
+    review.update(reviewed_at=available + DAY, manifest_terms_sha256=terms, review_terms_sha256=terms)
+    request = inputs.comparison([47])
+    request["query"]["valid"] = valid
+    path.mkdir()
+    query = path / "query.json"
+    query.write_text(json.dumps(request), encoding="utf-8")
+    argv = inputs.write_inputs(path, blobs, manifest, review) + ["--cut", str(available + DAY), "--sequence", "3"]
+
+    def read_output(mode: str, selector: str):
+        data = subprocess.check_output([*argv, mode, selector], timeout=20)
+        try:
+            return json.loads(data)
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"invalid JSON from the identity reader {mode}") from error
+
+    evidence = read_output("--evidence", "opid:2:opid")
+    candidates = read_output("--candidates", str(query))
+
+    # Derive the expected trace independently of the reader's returned digests.
+    expected = {k: hashlib.sha256((path / k).read_bytes()).hexdigest()
+                for k in ("opid", "county", "eia", "manifest", "review")}
+    expected["content"] = raw["cas_root"]
+    schema = {"table": "Records", "header_row": 1, "format": "xlsx", "role": "opid",
+              "columns": inputs.COLUMNS["opid"], "parser": "fpline.identity-sources", "version": "1"}
+    schema_bytes = (json.dumps(schema, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    expected["schema"] = hashlib.sha256(schema_bytes).hexdigest()
+    return evidence, candidates, expected
+
+
 def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str) -> dict[str, Any]:
     os.environ.setdefault("FPLINE_RUNNER_OPERATOR", "owner")
     os.environ.setdefault("FPLINE_RUNNER_MODEL_FAMILY", "gemini")
@@ -187,6 +237,9 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         "bin:fplined": fplined_dig,
         "commit": commit_dig,
         "fixtures": py_dig,
+        "identity_fixture": tl.blake3_file(str(repo_root / "crates/fpline-crosswalk/tests/test_identity_sources.py")),
+        "identity_reader": tl.blake3_file(str(repo_root / "crates/fpline-crosswalk/tools/read_identity_sources.py")),
+        "workbook_reader": tl.blake3_file(str(repo_root / "crates/fpline-ratebase/tools/read_rm26_workpaper.py")),
         "mutation_library": FAULT_LIB_DIGEST,
         "registry": reg_dig,
         "stack_lock": lock_dig,
@@ -316,8 +369,13 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             ks_sources = [ks_map_sha, ks_cer_sha, ks_fil_sha, basis_bbl_src]
             cer_sources = [cer_map_sha, cer_tol_sha, cer_ann_sha, cer_q_sha, cer_series_sha, cer_heat_sha, basis_dth_src]
             pct_sources = [pct_src_sha, pct_map_dig, basis_bbl_src]
-            opid_raw, opid_schema, opid_table = _sha("opid.raw"), _sha("opid.schema"), _h("opid.table")
-            opid_manifest, opid_review = _h("opid.manifest"), _h("opid.review")
+            p24_s, p24_e = _unix(2024, 1, 1), _unix(2025, 1, 1)
+            lin_avail = _unix(2025, 4, 21)
+            opid_valid = {"start": p24_s, "end": p24_e}
+            opid_record, candidates, expected = _identity_sources(
+                repo_root, files_dir / "identity", terms_dig, opid_valid, lin_avail)
+            opid_raw, opid_schema, opid_table = expected["opid"], expected["schema"], expected["content"]
+            opid_manifest, opid_review = expected["manifest"], expected["review"]
             opid_sources = [opid_raw, opid_schema, opid_table, opid_manifest, opid_review]
             all_sources = [*wp_sources, *lin_sources, *ks_sources, *cer_sources, *pct_sources, *opid_sources]
 
@@ -376,6 +434,36 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 field_map={cer_series_sha: ["cer.gas.series"], cer_heat_sha: ["cer.gas.series"]},
             )
             use_pct, use_pct_f = make_use("internal-tariff-pct", pct_sources, terms_dig)
+
+            candidate_file = wfile("identity-candidates", candidates)
+            ex, screened, _, exec_r, ms = cli.invoke(
+                cred_path,
+                ["ratebase", "screen", "run", "--recipe", "crosswalk_candidates",
+                 "--crosswalk-file", str(candidate_file)],
+                "ratebase.screen", {"recipe": "crosswalk_candidates",
+                                    "crosswalk_json": candidate_file.read_text(encoding="utf-8")}, None,
+            )
+            pairs = (screened.get("data") or {}).get("pairs", [])
+            candidate = pairs[0] if len(pairs) == 1 else {}
+            expected_overlap = tl.capture_typed_value({
+                "rc": 0, "count": 1, "candidate": "opid-47", "states": "agree",
+                "detail": {"kind": "set_overlap", "scheme": "usps", "intersection": 2,
+                           "union": 3, "jaccard": "2/3"},
+            })
+            observed_overlap = tl.capture_typed_value({
+                "rc": ex, "count": len(pairs), "candidate": candidate.get("candidate_id"),
+                "states": candidate.get("comparisons", {}).get("states"),
+                "detail": candidate.get("details", {}).get("states"),
+            })
+            overlap_ok = expected_overlap == observed_overlap
+            writer.emit(
+                step="w25.identity_source_overlap",
+                inputs={k: "sha256:" + expected[k] for k in ("opid", "county", "eia", "manifest", "review")},
+                expected=dict(expected_overlap, src="spec:BD-288"), observed=observed_overlap, cmp_op="eq",
+                verdict="PASS" if overlap_ok else "FAIL", decision="accepted",
+                reason=None if overlap_ok else "Synthetic operator footprint differs from the two-state overlap",
+                refusal=None, fault=None, exec_rec=exec_r, elapsed_ms=ms,
+            )
 
             def ingest_f_act(subj: str, cid: str, fid: str, p_s: int, p_e: int, pub: int, src: str, jur: str = "ica") -> None:
                 ingest_w("admitted_legal_fact", subj, {
@@ -559,9 +647,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             # 2. BD-077: Lineage Reconstruction + compare_workpaper
             # ==================================================================
             p19_s, p19_e = _unix(2019, 1, 1), _unix(2020, 1, 1)
-            p24_s, p24_e = _unix(2024, 1, 1), _unix(2025, 1, 1)
             lin_pub = _unix(2025, 4, 20)
-            lin_avail = _unix(2025, 4, 21)
             lin_ext = {"parser": "xbrl", "parser_version": "v1"}
             lin_pol = {"type": "latest_as_known_at", "at": cut_unix}
             lin_scope = {"world": WORLD, "context": "CELL-FIL", "principal": PRINCIPAL, "observation_policy": obs_pol}
@@ -691,20 +777,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                         })
 
             assertion = {"entity_kind": "company", "entity_id": company_id(1), "scheme": "phmsa_opid", "identifier": "47"}
-            opid_valid = {"start": p24_s, "end": p24_e}
-            history["evidence"].append({
-                "ref_id": "phmsa47", "type": "snapshot", "grain": "phmsa_opid", "source_key": "opid-2024",
-                "url": "https://example.org/operators", "retrieved_at_unix": lin_avail, "raw_sha256": opid_raw,
-                "content_digest": opid_table, "schema_sha256": opid_schema, "valid": opid_valid,
-                "parser": {"parser": "opid", "parser_version": "1"}, "table": "operators", "row": "47", "column": "id",
-                "issuer_assertion": assertion, **admission(opid_raw, opid_schema, opid_table),
-                "manifest": {"source": opid_manifest, "opid_sha256": opid_raw, "county_mileage_sha256": _sha("miles"),
-                             "eia176_company_sha256": _sha("eia176"), "vintage": "2024", **admission(opid_manifest),
-                             "review_source": opid_review, "review_admission": admission(opid_review)},
-            })
+            history["evidence"].append(dict(opid_record, issuer_assertion=assertion))
             history["links"].append({
-                "ref_id": "operator47", **assertion, "valid": opid_valid, "evidence_refs": ["phmsa47"],
-                "method": {"type": "issuer_exact", "evidence_ref": "phmsa47"}, **admission(opid_raw),
+                "ref_id": "operator47", **assertion, "valid": opid_valid, "evidence_refs": [opid_record["ref_id"]],
+                "method": {"type": "issuer_exact", "evidence_ref": opid_record["ref_id"]}, **admission(opid_raw),
             })
             ingest_w("admitted_crosswalk_history", history_id, history)
             bad_history = deepcopy(history)
@@ -868,12 +944,13 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             pins = snapshot.get("manifest") or {}
             emit_step("w25.opid_manifest_without_source_text", ms, (
                 ex == 0 and trace.get("untrusted") == [] and "https://example.org" not in str(trace)
+                and opid_record["url"] not in str(trace)
                 and opid_row["url_ref"] is None and opid_row["locator"]["row_ref"] is None
                 and snapshot["grain"] == "phmsa_opid" and snapshot["schema_sha256"] == opid_schema
                 and snapshot["content_digest"] == opid_table and len(pins["digest"]) == 64
                 and pins["source"] == opid_manifest and pins["review_source"] == opid_review
-                and pins["opid_sha256"] == opid_raw and pins["county_mileage_sha256"] == _sha("miles")
-                and pins["eia176_company_sha256"] == _sha("eia176") and pins["vintage"] == "2024"
+                and pins["opid_sha256"] == opid_raw and pins["county_mileage_sha256"] == expected["county"]
+                and pins["eia176_company_sha256"] == expected["eia"] and pins["vintage"] == "2024"
                 and any(e["locator"].get("fact_id") == lin_plan_rows[0]["disposition"]["operands"][1]["initial"]["fact_id"]
                         for e in trace["evidence"])
             ), "accepted", exec_rec=exec_r)
@@ -1580,7 +1657,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     )
     return {
         "bead": "BD-077",
-        "covers": ["BD-077", "BD-076", "BD-072", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
+        "covers": ["BD-077", "BD-076", "BD-072", "BD-288", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
         "verdict": rcpt["verdict"],
         "steps_total": rcpt["steps_total"],
         "steps_pass": rcpt["steps_pass"],

@@ -116,7 +116,7 @@ valid = true
                 "columns": deepcopy(COLUMNS[role])}
         sources[role] = item
     sources["opid"].update(who_role="curator", how="synthetic manual control")
-    sources["eia"]["scope"] = "eia176_company_only"
+    sources["eia"].update(scope="eia176_company_only", valid={"start": 1672531200, "end": 1735689600})
     blobs["registry"] = "\n".join(registry).encode()
     manifest = {"schema": "fpline.identity-sources/1", "sources": sources, "curator": "curator",
                 "registry_sha256": sha(blobs["registry"]), "vintage": "synthetic-2026"}
@@ -158,7 +158,10 @@ class IdentitySources(unittest.TestCase):
             self.assertNotIn(b"Traceback", result.stderr)
             return
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        try:
+            return json.loads(result.stdout)
+        except (UnicodeError, json.JSONDecodeError) as error:
+            self.fail(f"expected a UTF-8 JSON response for {extra}: {error}")
 
     def replace(self, role, data):
         self.blobs[role] = data
@@ -210,6 +213,9 @@ class IdentitySources(unittest.TestCase):
         before = self.invoke()
         raw = self.sources["opid"]["raw"]
         raw["locator"] = raw["locator"].replace("2026-10", "2026-11")
+        self.invoke(refusal=240)
+        self.blobs["registry"] = self.blobs["registry"].replace(b"2026-10", b"2026-11")
+        self.manifest["registry_sha256"] = sha(self.blobs["registry"])
         after = self.invoke()
         self.assertEqual(before["tables"]["opid"]["schema_sha256"], after["tables"]["opid"]["schema_sha256"])
         self.assertNotEqual(before["manifest"]["source"], after["manifest"]["source"])
@@ -230,6 +236,41 @@ class IdentitySources(unittest.TestCase):
                              {ev["raw_sha256"], ev["content_digest"], ev["schema_sha256"]})
         self.invoke("--evidence", "eia:7:company_name", refusal=246)
 
+    def test_empty_selectors_cannot_fall_back_to_full_table_output(self):
+        for option in ("--evidence", "--candidates", "--verify"):
+            with self.subTest(option=option):
+                self.invoke(option, "", refusal=246)
+
+    def test_eia_annual_comparisons_are_row_specific(self):
+        self.replace("eia", source_bytes("eia", [*ROWS["eia"], [7, "Northern, Inc.", "MN", 2023]]))
+        request = comparison([])
+        request.update(eia_rows=[4, 3, 2])
+        request["query"]["valid"] = {"start": 1704067200, "end": 1735689600}
+        path = self.tmp / "companies"
+        path.write_bytes(json.dumps(request).encode())
+        records = self.invoke("--candidates", path)["universe"]
+        self.assertEqual([r["id"] for r in records], ["eia176-7-row-2", "eia176-8-row-3", "eia176-7-row-4"])
+        self.assertEqual(len({r["source"] for r in records}), 3)
+        for profile in records:
+            self.assertEqual(profile["states"], {"unavailable": "no-mileage-footprint"})
+            self.assertEqual(profile["name"], {"available": "Northern, Inc."})
+        ev = self.invoke("--evidence", "eia:4:eia_company_id")
+        self.assertEqual(records[2]["valid"], {"start": 1672531200, "end": 1704067200})
+        self.assertEqual(ev["valid"], records[2]["valid"])
+        self.assertEqual(records[0]["valid"], request["query"]["valid"])
+        self.sources["eia"]["valid"] = request["query"]["valid"]
+        self.invoke(refusal=208)
+
+    def test_candidate_inputs_must_bind_the_policy_and_query(self):
+        path = self.tmp / "query"
+        for update, code in [({"query": {}}, 242), ({"policy": {}}, 242),
+                             ({"eia_rows": [2, 2]}, 242), ({"eia_rows": [10]}, 246)]:
+            path.write_bytes(json.dumps(dict(comparison([1]), **update)).encode())
+            self.invoke("--candidates", path, refusal=code)
+        request = comparison([1])
+        request["query"]["source"] = "0" * 64
+        path.write_bytes(json.dumps(request).encode())
+        self.invoke("--candidates", path, refusal=246)
 
     def test_candidate_geography_is_scoped_and_missing_is_not_disagreement(self):
         path = self.tmp / "query"
@@ -295,7 +336,7 @@ class IdentitySources(unittest.TestCase):
         original = self.blobs["registry"]
         # The OPID file is manually acquired. The first permitted automated
         # download is the county workbook, whose permission this case revokes.
-        self.assertTrue(self.invoke("--summary")["row_counts"]["opid"] == 3)
+        self.assertEqual(self.invoke("--summary")["row_counts"]["opid"], 3)
         for old, new, code in [(b"phmsa.files.opid_list", b"wrong-key", 240),
                                (b"valid = true", b"valid = false", 340),
                                (b'"permitted"', b'"prohibited"', 340),
@@ -324,6 +365,20 @@ class IdentitySources(unittest.TestCase):
         self.invoke(refusal=246)
         self.review.update(reviewer="different", approved=False)
         self.invoke(refusal=246)
+
+    def test_cross_source_receipts_and_mismatched_release(self):
+        self.sources["county"]["receipt_id"] = self.sources["opid"]["receipt_id"]
+        self.invoke(refusal=246)
+        self.sources["county"]["receipt_id"] = "different-receipt"
+        self.sources["eia"]["raw"]["locator"] = URLS["eia"].replace("companies.csv", "other.csv")
+        self.invoke(refusal=240)
+
+    def test_inconsistent_state_fips_quarantines_full_release(self):
+        for code, state in [("38001", "MN"), ("27003", "ND")]:
+            rows = deepcopy(ROWS["county"])
+            rows.append([code, state, 3, "North", "Oil", "1.50"])
+            self.replace("county", source_bytes("county", rows))
+            self.invoke(refusal=242)
 
     def test_damaged_tables_refuse_without_partial_output(self):
         for role in ("opid", "county"):

@@ -50,6 +50,66 @@ set refuses at construction; absence must be declared as unavailable. Physical
 validity must overlap under half-open intervals. Duplicate IDs, foreign worlds
 and a query that rebinds an indexed ID to different content refuse.
 
+### Offline identity sources (BD-288)
+
+From the repository root, use Python 3.11 or newer with three local public
+captures, the custodian's manifest, and a separately supplied review SHA-256.
+Keep the results internal. The full output includes published company names.
+The command reads the pinned registry at `registries/sources.toml` by default.
+An archived registry can be selected with `--registry`.
+
+```bash
+reader=(python3 -I -B crates/fpline-crosswalk/tools/read_identity_sources.py
+  --manifest "$manifest" --review "$review" --review-sha256 "$review_sha256"
+  --opid "$operators" --county "$mileage" --eia "$companies"
+  --cut "$decision_unix_seconds" --sequence "$served_cell_src_sequence")
+"${reader[@]}" --summary
+"${reader[@]}" --verify "$saved_report"
+"${reader[@]}" --manifest-only
+"${reader[@]}" --evidence opid:2:opid
+"${reader[@]}" --candidates "$selection"
+```
+
+With no output selector, stdout contains the canonical UTF-8 JSON report.
+`--verify` compares all saved bytes against a new parse, including coordinates,
+raw tokens and exact quantities. `--summary` includes the report SHA-256 and
+observed counts alongside the planning estimates. The estimates are diagnostic.
+Refusals write a code to stderr and no rows to stdout.
+
+The `fpline.identity-review/1` JSON names the reviewer, approval, review time,
+manifest SHA-256 and the terms pins for manifest and review. The reviewed
+`fpline.identity-sources/1` manifest names the curator, vintage, registry
+SHA-256 and exactly three sources keyed by `opid`, `county` and `eia`.
+Each includes its receipt, release, terms, acquisition method, classification,
+availability, half-open validity and raw object metadata. The registry must
+authorize the exact URL. An OPID card can also use `{yyyy-mm}` for its dated
+folder. OPID requires a manual receipt. NPMS county mileage and the EIA-176
+company table require keyless bulk access with explicit automated permission.
+The reader checks these bindings offline. Its caller must authenticate the
+review, source rights, CAS custody and served anchor.
+
+Each source selects one table, header row and ordered pairs of field name and
+published header. The two PHMSA tables require XLSX. EIA also accepts a UTF-8
+company CSV with a header in record 1. Extra populated columns, formulas in
+the selected table, changed headers and incomplete rows refuse the parse.
+`tests/test_identity_sources.py` contains executable synthetic examples of
+all three schemas, including optional `flag:*` operator fields.
+
+`--evidence ROLE:ROW:FIELD` selects an Excel row or logical CSV record
+(one-based, including the header). It emits one snapshot for
+`admitted_crosswalk_history`, including the same reviewed three-source manifest
+as `--manifest-only`. The caller supplies any independently established issuer
+assertion. The reader never creates one.
+
+`--candidates` accepts JSON with the existing comparison `policy` and `query`
+objects and a nonempty selection of `opids`, `eia_rows`, or both. Pass the
+result to `fpline ratebase screen run --recipe crosswalk_candidates
+--crosswalk-file FILE`. Only positive miles contribute states and counties.
+Zero miles and absent observations remain distinguishable. Each selected EIA
+row retains its company ID and year, and contributes its published name.
+The company state cannot stand in for mileage coverage. The native engine
+owns normalization, comparison, blocking and policy validation.
+
 ### Source identity and historical reads
 
 `identity` keeps company UUIDs distinct from key-point UUIDs. FERC CID, legacy
@@ -194,8 +254,9 @@ and refusal precedence. They do not substitute for the official source audit.
 
 ## Known gaps
 
-This increment does not supply source acquisition, the complete official filer
-population, durable CELL-FIL rows, the product
-`xwalk get`/`explain` CLI, or the independent labelled BD-073 audit.
-No score constitutes GATE-NET-XWALK-01 or GATE-DATA-02 acceptance. Native Rust
-regressions need the genuine remote runner or central CI; no bead is closed.
+The offline reader depends on authorized source capture and independently
+reviewed inputs. Missing registry entries or unresolved terms prevent use
+with the official releases. The Wave 25 service scenario exercises
+`alignment xwalk get` and `alignment xwalk explain` with synthetic records.
+Official-source replay, complete filer coverage and the independently labelled
+BD-073 audit remain prerequisites for the corresponding data and identity gates.

@@ -4,10 +4,12 @@ The custodian supplies the review SHA-256 out of band. No networking, source
 registration, issuer assertion, audit verdict or permission grant happens here.
 """
 import argparse
+import calendar
 import csv
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
+from hmac import compare_digest
 import io
 import json
 from pathlib import Path
@@ -31,7 +33,7 @@ VERSION = "1"
 MAX_ROWS = 100_000
 MAX_RAW = 64 << 20
 MAX_REPORT = 256 << 20
-SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+SCOPE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,254}[A-Za-z0-9])?")
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -67,13 +69,13 @@ def timestamp(value):
 
 
 def token(value):
-    return (isinstance(value, str) and 0 < len(value) <= 4096 and bool(value.strip())
-            and all(ord(c) >= 32 for c in value))
+    return (isinstance(value, str) and 0 < len(value.encode()) <= 4096 and bool(value.strip())
+            and all(ord(c) >= 32 and not 127 <= ord(c) <= 159 for c in value))
 
 
 def bound_file(path, size, expected):
     data = xlsx.read_bounded(path, size)
-    check(pin(data) == digest(expected), 246, "file differs from independent SHA-256")
+    check(compare_digest(pin(data), digest(expected)), 246, "file differs from independent SHA-256")
     return data
 
 
@@ -106,7 +108,7 @@ def check_source(role, item, registry, review, seq):
     check(set(valid) == {"start", "end"} and timestamp(valid["start"]) < timestamp(valid["end"]),
           221, "invalid physical validity")
     url = raw["locator"]
-    check(token(url) and url.isascii() and url == url.strip() and "\\" not in url,
+    check(token(url) and url.isascii() and " " not in url and "\\" not in url,
           246, "invalid receipt locator")
     loc = urlsplit(url)
     check(loc.scheme == "https" and not loc.query and not loc.fragment and ".." not in loc.path.split("/"),
@@ -124,7 +126,10 @@ def check_source(role, item, registry, review, seq):
               and item.get("scope") == "eia176_company_only", 343, "expected the NGQS company table only")
     card = one(registry.get("sources", []), "source_key", key, 240)
     terms = one(registry.get("access_terms", []), "id", card.get("access_terms"), 340)
-    check(urlsplit(card["url_template"]).netloc == loc.netloc, 240, "receipt host differs from SourceCard")
+    template = card["url_template"]
+    if role == "opid":
+        template = template.replace("{yyyy-mm}", loc.path.split("/")[-2])
+    check(template == url, 240, "receipt locator differs from SourceCard")
     check(terms["licence_class"] == "L0", 343, "restricted source class")
     check(card["access"] == "public_keyless" and terms["key_requirement"] == "none",
           342, "source is not keyless")
@@ -173,6 +178,8 @@ def read_release(args):
     sources = manifest["sources"]
     for role, item in sources.items():
         check_source(role, item, registry, review, args.sequence)
+    check(len({s["receipt_id"] for s in sources.values()}) == len(KEYS),
+          246, "reused receipt identifier")
     for field in ("raw_sha256", "cas_root"):
         check(len({s["raw"][field] for s in sources.values()}) == len(KEYS), 246, "reused source " + field)
     return manifest, review
@@ -278,18 +285,29 @@ def parse_table(role, item, blob):
     stream = xlsx_rows(blob, item) if item["format"] == "xlsx" else csv_rows(blob)
     fields, headers = zip(*item["columns"])
     rows = []
+    expanded_bytes = 0
     ids = set()
     try:
         header = next(stream, None)
         check(header == (item["header_row"], list(headers)), 242, "missing, moved or changed headers")
         for number, cells in stream:
             check(len(rows) < MAX_ROWS and len(cells) == len(fields), 242, "row or column bound")
+            # A small shared string table can expand into millions of tokens.
+            expanded_bytes += sum(len(cell.encode()) for cell in cells)
+            check(expanded_bytes <= MAX_RAW and (len(rows) + 1) * len(fields) <= 2_000_000,
+                  270, "expanded table exceeds input bound")
             raw = dict(zip(fields, cells))
             values = typed_row(role, raw)
             if role == "opid":
                 check(values["opid"] not in ids, 242, "duplicate OPID in operator list")
                 ids.add(values["opid"])
-            rows.append({"row": number, "raw": raw, "values": values})
+            record = {"row": number, "raw": raw, "values": values}
+            if role == "eia":
+                # A single annual release can contain several report years.
+                year = values["report_year"]
+                start, end = (calendar.timegm((y, 1, 1, 0, 0, 0)) for y in (year, year + 1))
+                record["valid"] = intersect(item["valid"], {"start": start, "end": end})
+            rows.append(record)
     except Refused:
         raise
     except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError, OverflowError,
@@ -304,6 +322,12 @@ def parse_table(role, item, blob):
             "source": item, "columns": {name: letters(i) if item["format"] == "xlsx" else heading
                                         for i, (name, heading) in enumerate(item["columns"], 1)},
             "rows": rows}
+
+
+def intersect(left, right):
+    valid = {"start": max(left["start"], right["start"]), "end": min(left["end"], right["end"])}
+    check(valid["start"] < valid["end"], 208, "disjoint source validity intervals")
+    return valid
 
 
 def geography(rows):
@@ -367,7 +391,7 @@ def evidence(report, selector):
             "source_key": KEYS[role], "url": raw["locator"], "retrieved_at_unix": raw["retrieved_at_unix"],
             "raw_sha256": raw["raw_sha256"], "content_digest": raw["cas_root"],
             "schema_sha256": table["schema_sha256"], "parser": table["parser"],
-            "table": item["table"], "row": label, "column": column, "valid": item["valid"],
+            "table": item["table"], "row": label, "column": column, "valid": row.get("valid", item["valid"]),
             "manifest": report["manifest"],
             **admission(item["available_at"], [raw["raw_sha256"], raw["cas_root"], table["schema_sha256"]],
                         item["terms_sha256"])}
@@ -375,55 +399,78 @@ def evidence(report, selector):
 
 def candidate_request(report, request):
     """Build the existing crosswalk_candidates wire input for a named comparison set."""
-    check(set(request) == {"opids", "policy", "query"} and isinstance(request["query"], dict)
-          and isinstance(request["policy"], dict), 242, "expected opids, policy and query")
-    opids = request["opids"]
-    check(isinstance(opids, list) and 0 < len(opids) <= 4096
-          and all(type(n) is int for n in opids) and len(set(opids)) == len(opids),
-          242, "expected distinct OPIDs within the candidate bound")
+    query, policy = request.get("query"), request.get("policy")
+    check(request.keys() <= {"opids", "eia_rows", "policy", "query"}
+          and isinstance(query, dict) and {"source", "id", "valid"} <= query.keys()
+          and isinstance(policy, dict) and set(policy) == {
+              "source", "id", "state_threshold", "county_threshold", "coordinate_reference",
+              "lat_tol_microdegrees", "lon_tol_microdegrees"}, 242, "expected a query and comparison policy")
+    digest(query["source"])
+    digest(policy["source"])
+    opids, eia_rows = request.get("opids", []), request.get("eia_rows", [])
+    for selected in (opids, eia_rows):
+        check(isinstance(selected, list) and all(type(n) is int and n > 0 for n in selected)
+              and len(set(selected)) == len(selected), 242, "expected distinct positive identifiers")
+    check(0 < len(opids) + len(eia_rows) <= 4096, 242, "invalid candidate count")
     operators = {r["values"]["opid"]: r for r in report["tables"]["opid"]["rows"]}
     op_valid = report["tables"]["opid"]["source"]["valid"]
     geo_valid = report["tables"]["county"]["source"]["valid"]
     universe = []
+
+    def profile(identifier, name, valid, row, geo=None):
+        check(len(name.encode()) <= 4096, 270, "candidate name exceeds the wire bound")
+        # Bind each comparison to the precise source row and its dependencies.
+        source = pin(encode([report["manifest"], PARSER, VERSION, identifier, row, geo]))
+        return {"id": identifier, "source": source, "valid": valid, "name": {"available": name},
+                "commodity": {"unavailable": "no-common-commodity-mapping"},
+                "coordinates": {"unavailable": "no-public-coordinates"}}
+
+    def members(geo, field, scheme):
+        if not geo or not geo[field]:
+            return {"unavailable": "no-positive-mileage" if geo else "no-county-observation"}
+        check(len(geo[field]) <= 4096, 270, "too many geography members")
+        return {"available": {"scheme": scheme, "members": geo[field]}}
+
     for opid in sorted(opids):
         check(opid in operators, 246, "requested OPID absent from this vintage")
         operator = operators[opid]
         geo = report["geography"].get(str(opid))
         # Geography is time-specific. Never carry a later footprint back to
         # a query about an earlier year, or treat an empty set as disagreement.
-        valid = dict(op_valid)
-        if geo:
-            valid = {"start": max(op_valid["start"], geo_valid["start"]),
-                     "end": min(op_valid["end"], geo_valid["end"])}
-            check(valid["start"] < valid["end"], 208, "disjoint operator and county vintages")
-        def members(field, scheme):
-            if not geo or not geo[field]:
-                return {"unavailable": "no-positive-mileage" if geo else "no-county-observation"}
-            return {"available": {"scheme": scheme, "members": geo[field]}}
-        # The profile pins the reviewed release and parser as well as the row
-        # and every mileage observation used, including zero-mile counties.
-        source = pin(encode([report["manifest"], PARSER, VERSION, operator, geo]))
-        universe.append({"id": f"opid-{opid}", "source": source, "valid": valid,
-                         "name": {"available": operator["values"]["operator_name"]},
-                         "commodity": {"unavailable": "no-common-commodity-mapping"},
-                         "states": members("states", "usps"), "counties": members("counties", "fips"),
-                         "coordinates": {"unavailable": "no-public-coordinates"}})
-    result = {"universe": universe, "policy": request["policy"], "query": request["query"]}
-    check(len(encode(result)) <= 1024 * 1024, 270, "candidate request exceeds the wire bound")
+        valid = intersect(op_valid, geo_valid) if geo else op_valid
+        entry = profile(f"opid-{opid}", operator["values"]["operator_name"], valid, operator, geo)
+        entry.update(states=members(geo, "states", "usps"), counties=members(geo, "counties", "fips"))
+        universe.append(entry)
+    if eia_rows:
+        companies = {r["row"]: r for r in report["tables"]["eia"]["rows"]}
+        for number in sorted(eia_rows):
+            check(number in companies, 246, "missing EIA company row")
+            row = companies[number]
+            values = row["values"]
+            entry = profile(f"eia176-{values['eia_company_id']}-row-{number}",
+                            values["company_name"], row["valid"], row)
+            # A company's reported state does not establish a pipeline footprint.
+            entry.update(states={"unavailable": "no-mileage-footprint"},
+                         counties={"unavailable": "no-mileage-footprint"})
+            universe.append(entry)
+    result = {"universe": universe, "policy": policy, "query": query}
+    check(len(encode({"recipe": "crosswalk_candidates", "crosswalk_json": encode(result).decode()}))
+          <= 1024 * 1024, 270, "candidate request exceeds the wire bound")
     return result
 
 
 def run(args):
     report = extract(args)
-    if args.evidence:
+    if args.evidence is not None:
         return evidence(report, args.evidence)
-    if args.candidates:
+    if args.candidates is not None:
         return candidate_request(report, xlsx.json_object(xlsx.read_bounded(args.candidates, 1 << 20)))
     if args.manifest_only:
         return report["manifest"]
-    if args.summary or args.verify:
+    if args.summary or args.verify is not None:
         rebuilt = encode(report)
-        if args.verify:
+        check(len(rebuilt) <= MAX_REPORT, 270, "report exceeds output bound")
+        if args.verify is not None:
             check(xlsx.read_bounded(args.verify, MAX_REPORT) == rebuilt, 247, "saved report differs from reparse")
         return {"report_sha256": pin(rebuilt), "manifest": report["manifest"],
                 "row_counts": {role: len(table["rows"]) for role, table in report["tables"].items()},
@@ -434,7 +481,7 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("review", "review-sha256", "manifest", *KEYS):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--registry", default=ROOT / "registries/sources.toml")
