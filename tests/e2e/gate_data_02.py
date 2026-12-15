@@ -54,6 +54,34 @@ def _no_partial_trace(data, anchor, code):
     )
 
 
+def _filing_diff(data, start, end, expected_rows, *, seen=None, complete=True):
+    """Check ordered logical admissions against the independent re-extraction inventory."""
+    seen = len(expected_rows) if seen is None else seen
+    entries = data["entries"]
+    if not (
+        data["from_anchor"] == data["from_cut"]["anchor_id"] == start
+        and data["to_anchor"] == data["to_cut"]["anchor_id"] == end
+        and data["delta_count"] == len(entries) == len(expected_rows)
+        and data["seen_delta_count"] == seen
+        and data["counts"] == ({"filing.admitted": seen} if seen else {})
+        and data["complete"] is complete
+        and (data["next_cursor"] is None if complete else
+             isinstance(data["next_cursor"], str) and bool(data["next_cursor"]))
+        and len({e["record_ref"] for e in entries}) == len(entries)
+    ):
+        return False
+    for entry, source in zip(entries, expected_rows):
+        if not (
+            set(entry) == {"record_type", "record_ref", "context", "subject", "kind", "issuer_vintage"}
+            and entry["record_type"] == "delta" and entry["context"] == "CELL-FIL"
+            and entry["kind"] == "filing.admitted" and entry["subject"] == source["fact"]
+            and entry["issuer_vintage"] == source["issuer"]
+            and len(entry["record_ref"]) == 64 and all(c in "0123456789abcdef" for c in entry["record_ref"])
+        ):
+            return False
+    return True
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl099-", dir="/tmp"))
     binaries = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True))
@@ -74,7 +102,10 @@ def main():
     def emit(step, ok, execution=None, elapsed=0, refusal=None, evidence=None):
         question = step.startswith(("question.", "restart.question", "vintage."))
         source = "spec:BD-048" if question else ("spec:BD-099" if refusal else "fixture:" + pins["fixtures"])
-        log.emit(step=step, gate=None if question else GATE, stage=None, inputs={**inputs, **(evidence or {})},
+        diff = step.startswith("diff.")
+        if diff:
+            source = "spec:BD-027"
+        log.emit(step=step, gate=None if question or diff else GATE, stage=None, inputs={**inputs, **(evidence or {})},
                  expected={"t": "bool", "v": True, "src": source},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if refusal else "accepted", reason=None if ok else step + " failed",
@@ -131,18 +162,38 @@ def main():
                                     filing_config=Path(config) if config else None)
             client = km.Client(sock, binaries["fpline"], pins["bin:fpline"])
             rows = json.loads(Path(inventory).read_text(encoding="utf-8"))
+            first, amended = rows
+            first["issuer"] = {"kind": "originally_filed", "revision": None}
+            amended["issuer"] = {"kind": "amended", "revision": 1}
+            a, b, c = first["before"], first["cut"], amended["cut"]
+            def diff(start, end, limit=100):
+                return ["anchor", "diff", "--from", start, "--to", end, "--kind", "filing.admitted",
+                        "--limit", str(limit)]
             current = ["gate", "run", GATE, "--cut", rows[-1]["cut"]]
             if epoch:
+                invoke("diff.restart", diff(a, c), lambda d: d == whole and _filing_diff(d, a, c, rows))
                 invoke("restart.trace", current + ["--expected-digest", full["trace_digest"]],
                        lambda d: d == full)
                 for row in rows:
                     invoke("restart.question", question(row, row["cut"], row["decision"]),
                            lambda d: d == answers[row["fact"]])
             else:
+                original = invoke("diff.original", diff(a, b), lambda d: _filing_diff(d, a, b, [first]))
+                revision = invoke("diff.amendment", diff(b, c), lambda d: _filing_diff(d, b, c, [amended]))
+                whole = invoke("diff.full", diff(a, c), lambda d: _filing_diff(d, a, c, rows)
+                               and d["entries"] == original["entries"] + revision["entries"])
+                invoke("diff.identity", diff(b, b), lambda d: _filing_diff(d, b, b, []))
+                page = invoke("diff.page", diff(a, c, 1), lambda d: _filing_diff(d, a, c, [first], complete=False)
+                              and d["entries"] == original["entries"])
+                resume = diff(a, c, 7) + ["--cursor", page["next_cursor"]]
+                invoke("diff.bad_filter", resume + ["--subject", first["fact"]],
+                       lambda d: not set(d).intersection({"entries", "counts", "next_cursor"}), expected=(7, 305))
+                invoke("diff.page", resume, lambda d: _filing_diff(d, a, c, [amended], seen=2)
+                       and d["entries"] == revision["entries"])
                 older = invoke("census.facts", ["gate", "run", GATE, "--cut", rows[0]["cut"]],
                                lambda d: census(d, rows[:1]))
                 full = invoke("census.raw", current, lambda d: census(d, rows))
-                for index, row in enumerate(rows):
+                for row in rows:
                     evidence = {"raw": "sha256:" + row["sha"], "cas": "blake3:" + row["root"],
                                 "parser_version": tl.blake3_bytes(row["version"].encode()),
                                 "fact": "blake3:" + row["digest"]}
@@ -160,16 +211,14 @@ def main():
                     invoke("reparse.object", ["filing", "get", row["fact"], "--as-of", row["cut"]],
                            lambda d: d["fact_digest"] == row["digest"] and d["extraction"] == proof["extraction"]
                            and d["source_sha256"] == row["sha"], evidence=evidence)
-                    issuer = [{"kind": "originally_filed", "revision": None}, {"kind": "amended", "revision": 1}][index]
                     version = invoke("vintage.retained", [
                         "survey", "vintage", "get", "--fact-id", row["fact"], "--anchor", row["cut"],
                         "--cut-unix-secs", str(row["decision"])],
-                        lambda d: d["input_basis"] == "retained_filing" and d["issuer_vintage"] == issuer
+                        lambda d: d["input_basis"] == "retained_filing" and d["issuer_vintage"] == row["issuer"]
                         and d["fact_digest"] == row["digest"] and d["cell_fil_seq"] == row["admission"],
                         evidence=evidence)
                     answers[row["fact"]] = invoke("question.trace", question(row, row["cut"], row["decision"]),
                         lambda d: _verified_question(d, row, proof, version), evidence=evidence)
-                first, amended = rows
                 invoke("question.exact", question(first, amended["cut"]),
                        lambda d: d["read_label"] == "exact_admission" and d["cut_unix_secs"] is None
                        and d["fact_id"] == first["fact"] and d["issuer_vintage"]["kind"] == "originally_filed")

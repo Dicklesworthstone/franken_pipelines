@@ -341,6 +341,89 @@ fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_gran
 }
 
 #[test]
+fn filing_diff_counts_only_currently_authorized_admissions_and_rechecks_cursors() {
+    let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
+    let mut rig = Rig::new(&[&original, &revised]);
+    let (raw, witness) = rig.input(&original, 0);
+    let before = call(&mut rig, "doctor.run", Args::new(), None).envelope.anchor().unwrap().to_owned();
+    let first = rig.admit(&original, &raw, &witness, "diff-original", 100, AvailabilityTime::at(at(20)), None);
+    let (raw2, witness2) = rig.input(&revised, 200);
+    let second = rig.admit(&revised, &raw2, &witness2, "diff-revision", 300,
+        AvailabilityTime::at(at(250)), Some(original.extracted.fact().id().clone()));
+    let heads = rig.node.ledger().all_heads();
+    let query = Args::from([
+        ("from".into(), JsonValue::string(&before)),
+        ("to".into(), JsonValue::string(&second.anchor)),
+        ("kind".into(), JsonValue::string("filing.admitted")),
+        ("limit".into(), JsonValue::unsigned(1)),
+    ]);
+    let empty = |reply: ServiceReply| {
+        assert_ok(&reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["entries"], JsonValue::Array(vec![]));
+        assert_eq!(data["counts"], JsonValue::Object(Args::new()));
+        assert_eq!(data["seen_delta_count"], JsonValue::unsigned(0));
+        assert_eq!(data["complete"], JsonValue::Bool(true));
+        assert_eq!(data["next_cursor"], JsonValue::Null);
+        assert!(reply.envelope.next_actions().is_empty());
+    };
+    // OperatorRead alone does not grant even admission existence.
+    empty(call(&mut rig, "anchor.diff", query.clone(), None));
+    configure(&mut rig);
+    let one = call(&mut rig, "anchor.diff", query.clone(), None);
+    assert_ok(&one);
+    let next = one.envelope.next_actions().first().unwrap().args().clone();
+    let two = call(&mut rig, "anchor.diff", next.clone(), None);
+    assert_ok(&two);
+    for (reply, commit, kind, count) in [
+        (&one, &first, "originally_filed", 1), (&two, &second, "amended", 2),
+    ] {
+        let data = reply.envelope.data();
+        let JsonValue::Array(rows) = &data["entries"] else { panic!("missing rows") };
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.get("subject").unwrap().as_str(), Some(commit.receipt.fact.as_str()));
+        assert_eq!(row.get("issuer_vintage").unwrap().get("kind").unwrap().as_str(), Some(kind));
+        assert!(row.get("value").is_none() && row.get("raw_token").is_none());
+        assert_eq!(data["seen_delta_count"], JsonValue::unsigned(count));
+        assert_eq!(data["complete"], JsonValue::Bool(count == 2));
+    }
+    let mut by_id = query.clone();
+    by_id.remove("kind");
+    by_id.insert("subject".into(), JsonValue::string(first.receipt.fact.as_str()));
+    let selected = call(&mut rig, "anchor.diff", by_id.clone(), None);
+    assert_ok(&selected);
+    assert_eq!(selected.envelope.data()["entries"], one.envelope.data()["entries"]);
+    assert_eq!(selected.envelope.data()["complete"], JsonValue::Bool(true));
+    let mut generic = query.clone();
+    generic.remove("kind");
+    generic.insert("limit".into(), JsonValue::unsigned(100));
+    let log = Args::from([("context".into(), JsonValue::string("CELL-FIL"))]);
+    let logs = call(&mut rig, "log.show", log, None);
+    assert_ok(&logs);
+    let log_bytes = String::from_utf8(logs.envelope.encode_line().unwrap()).unwrap();
+    for batch in rig.node.ledger().batches_for(ContextId::CellFil) {
+        assert!(!log_bytes.contains(&batch.batch_id));
+    }
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig);
+    let expired = call(&mut rig, "anchor.diff", next, None);
+    assert_eq!(expired.envelope.refusal().unwrap().code(), 305);
+    assert!(!expired.envelope.data().contains_key("counts"));
+    empty(call(&mut rig, "anchor.diff", query, None));
+    empty(call(&mut rig, "anchor.diff", by_id, None));
+    let all = call(&mut rig, "anchor.diff", generic, None);
+    assert_ok(&all);
+    let bytes = String::from_utf8(all.envelope.encode_line().unwrap()).unwrap();
+    for id in [first.receipt.fact.as_str(), second.receipt.fact.as_str(), "filing.admitted"] {
+        assert!(!bytes.contains(id));
+    }
+    assert_eq!(heads, rig.node.ledger().all_heads());
+}
+
+#[test]
 fn filing_question_pins_revision_provenance_and_current_permissions() {
     use fpline_service::{CallerSurface, ServiceRoleCap};
     let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);

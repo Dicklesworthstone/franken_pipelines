@@ -904,9 +904,23 @@ Successful replies retain exact component/source views and add `mapping_admissio
 
 `anchor.diff` requires `PublicRead` or `OperatorRead`, a canonical retained `from`, and accepts an optional `to` (default `latest`), exact `subject`/`kind` filters, `limit` from 1 through 100 (default 100), and an opaque `cursor`. An omitted or latest target resolves once; a continuation keeps that exact target. Both cuts must still resolve to retained ledger heads in forward publication and context-head order. Stale or reversed cuts return refusal 561/exit 6 with an eligible refresh action.
 
-The response echoes `from_anchor`/`to_anchor` and lane-scoped `from_cut`/`to_cut`. All ten context heads are keyed opaque commitments, including genesis commitments for absent contexts. Delta rows expose context, subject, kind and a keyed `record_ref` over the complete retained batch and delta ordinal. Raw sequence numbers and batch IDs are not returned. Epoch rows expose `registry_epoch`, `schema_epoch` or `policy_epoch` as their subject, `epoch` as their kind, and the recorded old/new epochs.
+The response echoes `from_anchor`/`to_anchor` and lane-scoped `from_cut`/`to_cut`. All twelve known context heads are keyed opaque commitments, including genesis commitments for absent contexts. Delta rows expose context, subject, kind and a keyed `record_ref` over the complete retained batch and delta ordinal. Raw sequence numbers and batch IDs are not returned. Epoch rows expose `registry_epoch`, `schema_epoch` or `policy_epoch` as their subject, `epoch` as their kind, and the recorded old/new epochs.
 
-Entries are ordered by context, batch and delta, followed by recorded epoch transitions in publication order. Combining adjacent intervals requires canonical normalization of these identities and ordering, rather than raw concatenation of page arrays. `delta_count` counts the current page; `seen_delta_count` and `counts` are cumulative visible-only values and become complete totals only at `complete: true`. Hidden records cannot consume a visible page limit or produce an empty incomplete page. A screen or packet subject is included only when the caller can read the original artifact under current permissions.
+Entries follow anchor publication order. Each publication contributes its new batches in context, sequence and delta order, then its epoch changes. With the same permissions and filters, concatenate adjacent intervals directly to recover the full sequence. `delta_count` counts the current page. `seen_delta_count` and `counts` are cumulative visible-only values and become complete totals only at `complete: true`. Hidden records cannot consume a visible page limit or produce an empty incomplete page. Screen and packet subjects require current access to the original artifact.
+
+Use `fpline anchor diff --from "$START" --to "$END" --kind filing.admitted` to
+follow issuer revisions. Each entry gives the extracted fact ID in `subject`
+and the issuer's `issuer_vintage`. Use the ID with Q-DATA-02 at the same end
+anchor to inspect the source. The feed uses the filing reader's current
+disclosure policy and verified archive scope. A missing or inaccessible
+scope yields no filing rows. Empty results describe what the caller can see.
+Companion archives and batch manifests never contribute entries or counts.
+Generic `log.show` omits the guarded filing batches. A change to the
+authorized filing set invalidates a pending continuation with refusal 305.
+
+A measured class K failure of GATE-DIFF-01 withholds diffs, including
+historical and question reads, with refusal 614 until a measured pass
+matches its stage, subject, scope and build profile.
 
 Each page is bounded to 100 rows, 512 KiB of encoded entries, a 64 KiB cumulative count dictionary, and a 900 KiB complete envelope. Oversized rows or summaries refuse with code 201 instead of truncating. Continuations bind the exact cuts and digests, world, principal, role set, policy epoch, filters and ordering. Page size may change. The daemon retains at most 256 non-consuming continuation positions; restart, eviction or a changed scope returns refusal 305 and requires a fresh query. Typed continuation actions carry the actual ops route and exact cursor binding.
 

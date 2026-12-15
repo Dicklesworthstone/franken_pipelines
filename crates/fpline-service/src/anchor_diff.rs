@@ -26,13 +26,18 @@ const EPOCH_FIELDS: [&str; 3] = ["registry_epoch", "schema_epoch", "policy_epoch
 #[derive(Clone, Debug)]
 enum Position {
     Log { context: u8, seq: u64, delta: usize },
-    Epoch { previous: u64, field: usize },
+    Epoch { field: usize },
 }
+
+const FIRST_DELTA: Position = Position::Log { context: 1, seq: 0, delta: 0 };
+type Admissions = BTreeMap<String, (u64, JsonValue)>;
 
 #[derive(Clone, Debug)]
 pub(super) struct Continuation {
     from_digest: Digest,
     to_digest: Digest,
+    filing_access: Option<Digest>,
+    previous: u64,
     position: Position,
     counts: BTreeMap<String, u64>,
     seen: u64,
@@ -98,7 +103,7 @@ impl<'a> Selection<'a> {
 
     fn fingerprint(&self, session: &VerifiedSession) -> Digest {
         let mut hash = Hasher::new();
-        hash.update(b"fpline.service.anchor.diff.context-sequence-delta-epochs/1\0");
+        hash.update(b"fpline.service.anchor.diff.publication-context-sequence-delta-epochs/2\0");
         // Token scope separately binds principal, policy epoch and target. The
         // exact role set prevents same-principal privilege downgrade reuse.
         for field in [
@@ -132,6 +137,14 @@ impl ServiceNode {
                 return self.diff_refusal(session, 201, "InvalidArgument", why, ExitCode::Usage);
             }
         };
+        // The current gate also applies to old endpoints and existing cursors.
+        if self.measured_k_failure("GATE-DIFF-01") {
+            return self.reply_refusal(
+                "anchor.diff", 614, "ReplayMismatch",
+                "GATE-DIFF-01 failed. A matching measured pass is required before serving diffs.",
+                ExitCode::Authorization, vec![],
+            );
+        }
         let fingerprint = selection.fingerprint(session);
         let codec = PageTokenCodec::new(self.lane_secret);
         let authenticated = match selection.cursor {
@@ -172,11 +185,17 @@ impl ServiceNode {
         if !ordered_cuts(&from, &to) {
             return self.stale_diff_cut(session);
         }
+        let (Some(start), Some(target)) = (anchor_number(&from.anchor_id), anchor_number(&to_id)) else {
+            return self.stale_diff_cut(session);
+        };
+        let (filing_access, admissions) = self.diff_filings(session, &from, &to, &selection);
         let mut state = if let Some(cursor) = &authenticated {
             let Some(page) = self.diff_pages.pages.get(cursor.sort_key()) else {
                 return self.invalid_diff_cursor(session);
             };
-            if page.from_digest != from.digest() || page.to_digest != to.digest() {
+            if page.from_digest != from.digest() || page.to_digest != to.digest()
+                || page.filing_access != filing_access
+            {
                 return self.invalid_diff_cursor(session);
             }
             page.clone()
@@ -184,7 +203,9 @@ impl ServiceNode {
             Continuation {
                 from_digest: from.digest(),
                 to_digest: to.digest(),
-                position: Position::Log { context: 1, seq: 0, delta: 0 },
+                filing_access,
+                previous: start,
+                position: FIRST_DELTA,
                 counts: BTreeMap::new(),
                 seen: 0,
             }
@@ -197,15 +218,32 @@ impl ServiceNode {
         let mut rows = Vec::new();
         let mut bytes = 2_usize;
         let mut batch_digests = BTreeMap::new();
+        // Iterate publication intervals, so polling a->b and b->c produces the
+        // same ordered stream as polling a->c, including epoch transitions.
+        let Some(mut lower) = self.anchor_at(&format!("anc_{:016}", state.previous)) else {
+            return self.stale_diff_cut(session);
+        };
+        let mut upper = self.next_diff_anchor(state.previous, target);
         // One authorized lookahead determines completion. Hidden-only suffixes
         // cannot manufacture empty incomplete pages or consume a visible limit.
         // Without a lane index this may scan hidden records; no scan-time SLO is
         // established by the row and encoded-response bounds.
         let complete = loop {
-            let Some((row, next)) = self.next_diff_row(
-                session, &from, &to, &selection, lane, &state.position, &mut batch_digests,
-            ) else {
+            let Some((number, next_cut)) = upper else {
+                // Do not report completion if the retained archive has a gap
+                // before the requested endpoint.
+                if state.previous < target { return self.stale_diff_cut(session); }
                 break true;
+            };
+            if !ordered_cuts(lower, next_cut) { return self.stale_diff_cut(session); }
+            let Some((row, next)) = self.next_diff_row(
+                session, lower, next_cut, &selection, lane, &state.position, &mut batch_digests, &admissions,
+            ) else {
+                state.previous = number;
+                state.position = FIRST_DELTA;
+                lower = next_cut;
+                upper = self.next_diff_anchor(number, target);
+                continue;
             };
             if rows.len() == selection.limit as usize {
                 break false;
@@ -327,6 +365,29 @@ impl ServiceNode {
         reply
     }
 
+    fn diff_filings(
+        &self,
+        session: &VerifiedSession,
+        from: &Anchor,
+        to: &Anchor,
+        selection: &Selection<'_>,
+    ) -> (Option<Digest>, Admissions) {
+        #[cfg(feature = "m0")]
+        {
+            let head = |cut: &Anchor| cut.contexts.get(&ContextId::CellFil).map_or(0, |h| h.seq);
+            if session.roles.contains(&ServiceRoleCap::OperatorRead)
+                && head(to) > head(from)
+                && selection.kind.is_none_or(|kind| kind == "filing.admitted")
+                && let Some((pin, rows)) = crate::filing_store::diff_admissions(self, session, to, head(from))
+            {
+                return (Some(pin), rows);
+            }
+        }
+        #[cfg(not(feature = "m0"))]
+        let _ = (session, from, to, selection);
+        (None, Admissions::new())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn next_diff_row(
         &self,
@@ -337,10 +398,12 @@ impl ServiceNode {
         lane: &str,
         position: &Position,
         batch_digests: &mut BTreeMap<(ContextId, u64), Digest>,
+        admissions: &Admissions,
     ) -> Option<(JsonValue, Position)> {
         if let Position::Log { context: start_context, seq, delta } = position {
-            for code in *start_context..=10 {
-                let context = ContextId::from_code(code)?;
+            for context in ContextId::ALL_KNOWN {
+                let code = context.code();
+                if code < *start_context { continue; }
                 let lower = from.contexts.get(&context).copied().unwrap_or(ContextHead::GENESIS).seq;
                 let upper = to.contexts.get(&context).copied().unwrap_or(ContextHead::GENESIS).seq;
                 if lower >= upper {
@@ -371,6 +434,18 @@ impl ServiceNode {
                         {
                             continue;
                         }
+                        // One admission per authorized fact. Archive companions
+                        // and batch manifests are storage details, never deltas.
+                        let vintage = if record.kind.starts_with("filing.admitted") {
+                            if context != ContextId::CellFil || record.kind != "filing.admitted" {
+                                continue;
+                            }
+                            let Some((seq, revision)) = admissions.get(&record.subject) else { continue };
+                            if *seq != batch.seq { continue; }
+                            Some(revision)
+                        } else {
+                            None
+                        };
                         // A lane match alone cannot disclose a recorded screen or
                         // packet. Apply the same current source and artifact
                         // permissions as a direct read before counting its ID.
@@ -398,56 +473,51 @@ impl ServiceNode {
                         hash.update(digest.as_bytes());
                         hash.update(&(ordinal as u64).to_le_bytes());
                         // A batch ID can itself contain the global sequence.
-                        let row = JsonValue::Object(BTreeMap::from([
+                        let mut row = BTreeMap::from([
                             ("record_type".into(), JsonValue::string("delta")),
                             ("record_ref".into(), JsonValue::string(hash.finalize().to_hex())),
                             ("context".into(), JsonValue::string(context.as_str())),
                             ("subject".into(), JsonValue::string(&record.subject)),
                             ("kind".into(), JsonValue::string(&record.kind)),
-                        ]));
+                        ]);
+                        if let Some(vintage) = vintage {
+                            row.insert("issuer_vintage".into(), vintage.clone());
+                        }
                         return Some((
-                            row,
+                            JsonValue::Object(row),
                             Position::Log { context: code, seq: batch.seq, delta: ordinal + 1 },
                         ));
                     }
                 }
             }
         }
-        let (mut previous, mut field) = match position {
-            Position::Log { .. } => (anchor_number(&from.anchor_id)?, 0),
-            Position::Epoch { previous, field } => (*previous, *field),
+        let field = match position {
+            Position::Log { .. } => 0,
+            Position::Epoch { field } => *field,
         };
-        let target = anchor_number(&to.anchor_id)?;
-        while previous < target {
-            let old = &self.anchors.get(&format!("anc_{previous:016}"))?.anchor;
-            let (number, new) = self.next_diff_anchor(previous, target)?;
-            let old_epochs = [old.registry_epoch, old.schema_epoch, old.policy_epoch];
-            let new_epochs = [new.registry_epoch, new.schema_epoch, new.policy_epoch];
-            for index in field..EPOCH_FIELDS.len() {
-                if old_epochs[index] == new_epochs[index]
-                    || !selection.matches(EPOCH_FIELDS[index], "epoch")
-                {
-                    continue;
-                }
-                let record_ref = keyed_hash(
-                    &self.lane_secret,
-                    format!("fpline.anchor.diff.epoch/1\0{}\0{}", new.digest(), EPOCH_FIELDS[index])
-                        .as_bytes(),
-                ).to_hex();
-                return Some((
-                    JsonValue::Object(BTreeMap::from([
-                        ("record_type".into(), JsonValue::string("epoch")),
-                        ("record_ref".into(), JsonValue::string(record_ref)),
-                        ("subject".into(), JsonValue::string(EPOCH_FIELDS[index])),
-                        ("kind".into(), JsonValue::string("epoch")),
-                        ("old_epoch".into(), JsonValue::unsigned(old_epochs[index])),
-                        ("new_epoch".into(), JsonValue::unsigned(new_epochs[index])),
-                    ])),
-                    Position::Epoch { previous, field: index + 1 },
-                ));
+        let old_epochs = [from.registry_epoch, from.schema_epoch, from.policy_epoch];
+        let new_epochs = [to.registry_epoch, to.schema_epoch, to.policy_epoch];
+        let transitions = EPOCH_FIELDS.into_iter().zip(old_epochs).zip(new_epochs);
+        for (index, ((name, old), new)) in transitions.enumerate().skip(field) {
+            if old == new || !selection.matches(name, "epoch") {
+                continue;
             }
-            previous = number;
-            field = 0;
+            let record_ref = keyed_hash(
+                &self.lane_secret,
+                format!("fpline.anchor.diff.epoch/1\0{}\0{name}", to.digest())
+                    .as_bytes(),
+            ).to_hex();
+            return Some((
+                JsonValue::Object(BTreeMap::from([
+                    ("record_type".into(), JsonValue::string("epoch")),
+                    ("record_ref".into(), JsonValue::string(record_ref)),
+                    ("subject".into(), JsonValue::string(name)),
+                    ("kind".into(), JsonValue::string("epoch")),
+                    ("old_epoch".into(), JsonValue::unsigned(old)),
+                    ("new_epoch".into(), JsonValue::unsigned(new)),
+                ])),
+                Position::Epoch { field: index + 1 },
+            ));
         }
         None
     }
@@ -460,10 +530,11 @@ impl ServiceNode {
             let low = first.max(if digits == 16 { 0 } else { 10_u64.pow(digits - 1) });
             let high = target.min(if digits == 20 { u64::MAX } else { 10_u64.pow(digits) - 1 });
             if low <= high {
-                if let Some((id, stored)) = self.anchors
-                    .range(format!("anc_{low:016}")..=format!("anc_{high:016}")).next()
-                {
-                    return Some((anchor_number(id)?, &stored.anchor));
+                for (id, _) in self.anchors.range(format!("anc_{low:016}")..=format!("anc_{high:016}")) {
+                    // A reviewed repair may retire an intermediate publication.
+                    if let Some(retained) = self.anchor_at(id) {
+                        return Some((anchor_number(id)?, retained));
+                    }
                 }
             }
         }
@@ -476,8 +547,7 @@ impl ServiceNode {
         // Keep the key set fixed too: first activity in an otherwise absent
         // context must only change an opaque value, never reveal its presence.
         let mut view_cut = anchor.clone();
-        for code in 1..=10 {
-            let context = ContextId::from_code(code).expect("known context");
+        for context in ContextId::ALL_KNOWN {
             view_cut.contexts.entry(context).or_insert(ContextHead::GENESIS);
         }
         let served = ServedAnchor::from_anchor(

@@ -4268,28 +4268,6 @@ impl ServiceNode {
         self.reply_ok_latest("survey.vintage.diff", data, format!("survey vintage diff: {n} difference(s)"))
     }
 
-    /// Current gate failures apply even when the requested data cut predates
-    /// them. Only a measured rerun for the same target can clear a failure.
-    #[cfg(feature = "m0")]
-    fn survey_vintage_gate_failed(&self) -> bool {
-        use fpline_registry::gate_eval::ClaimKind;
-        let mut failed = BTreeSet::new();
-        for record in self.replay_gate_records(None) {
-            if record.gate_id != "KA-DATA-04" || record.claim_kind != ClaimKind::K
-                || !record.log_valid || record.measured_denominators == 0
-            {
-                continue;
-            }
-            let target = (record.stage, record.subject, record.scope, record.build_profile);
-            match record.outcome_str.as_str() {
-                "FAIL" | "KILL-TRIGGERED" => { failed.insert(target); }
-                "PASS" => { failed.remove(&target); }
-                _ => {}
-            }
-        }
-        !failed.is_empty()
-    }
-
     /// The caller supplies the extraction. Bind its raw input to a retained
     /// CELL-SRC receipt without certifying the parser, token or publication.
     #[cfg(feature = "m0")]
@@ -4459,7 +4437,7 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) fn handle_survey_vintage_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.get", &e); }
-        if self.survey_vintage_gate_failed() {
+        if self.measured_k_failure("KA-DATA-04") {
             return self.reply_vintage_error("survey.vintage.get",
                 fpline_harvest::vintage::VintageError::KaData04Failed("KA-DATA-04 failed"));
         }

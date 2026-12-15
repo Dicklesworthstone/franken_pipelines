@@ -172,6 +172,26 @@ pub(crate) struct StopObligationState {
 }
 
 impl ServiceNode {
+    /// A current failure can withhold even a historical read. Only a measured
+    /// rerun for the same stage, subject, scope and build can clear it.
+    pub(crate) fn measured_k_failure(&self, gate_id: &str) -> bool {
+        let mut failed = BTreeSet::new();
+        for record in self.replay_gate_records(None) {
+            if record.gate_id != gate_id || record.claim_kind != ClaimKind::K
+                || !record.log_valid || record.measured_denominators == 0
+            {
+                continue;
+            }
+            let target = (record.stage, record.subject, record.scope, record.build_profile);
+            match record.outcome_str.as_str() {
+                "FAIL" | "KILL-TRIGGERED" => { failed.insert(target); }
+                "PASS" => { failed.remove(&target); }
+                _ => {}
+            }
+        }
+        !failed.is_empty()
+    }
+
     pub(crate) fn replay_gate_records(&self, max_seq: Option<u64>) -> Vec<CommittedGateRecord> {
         let mut out = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellGate) {

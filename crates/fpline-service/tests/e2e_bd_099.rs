@@ -53,6 +53,16 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
     let amended = filing("12.500", FilingVintage::Amended(1), 150, "v1", None);
     let mut rig = Rig::new(&[&original, &amended]);
     let (raw, proof) = rig.input(&original, 0);
+    let start = rig.node.dispatch(fpline_service::ServiceRequest {
+        credential: rig.credential.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "doctor.run".into(),
+        idempotency_key: None,
+        args: Default::default(),
+    });
+    assert_eq!(start.exit, fpline_envelope::ExitCode::Ok, "{}", start.human);
+    let before = start.envelope.anchor().unwrap();
     let first = rig.admit(
         &original,
         &raw,
@@ -125,6 +135,7 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
             text(reparsed.extracted.fact().digest())
         );
         subjects.push(object([
+            ("before", text(before)),
             ("decision", JsonValue::Number(at(decision).unix_seconds().to_string())),
             ("published", JsonValue::Number(at(published).unix_seconds().to_string())),
             ("admission", JsonValue::unsigned(commit.receipt.committed.seq)),
@@ -218,6 +229,13 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
         ("question.before_availability", 1),
         ("question.superseded", 1),
         ("restart.question", 2),
+        ("diff.full", 1),
+        ("diff.original", 1),
+        ("diff.amendment", 1),
+        ("diff.identity", 1),
+        ("diff.page", 2),
+        ("diff.bad_filter", 1),
+        ("diff.restart", 1),
         ("compare.sets", 1),
         ("wrong.cut", 1),
         ("wrong.sha", 1),

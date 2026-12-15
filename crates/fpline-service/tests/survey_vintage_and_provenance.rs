@@ -841,6 +841,47 @@ fn vintage_replay_is_stable_under_new_facts_and_respects_sequenced_coverage() {
 }
 
 #[test]
+fn measured_diff_failure_withholds_even_older_cuts_and_question_reads() {
+    let (mut node, op, reader) = setup();
+    let ci = node.sessions_mut().issue("ci-runner", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::CiGateRunner,
+    ]), CallerSurface::Service, "fplined", 503);
+    let anchor = dispatch(&mut node, &op, 501, "anchor.show", BTreeMap::new(), None)
+        .envelope.data()["anchor_id"].clone();
+    for (index, (scope, outcome, denominator, blocked)) in [
+        ("m0", "FAIL", 1, true), ("other", "PASS", 1, true),
+        ("m0", "NOT-RUN", 0, true), ("m0", "PASS", 1, false),
+    ].into_iter().enumerate() {
+        let key = format!("fpline1:sho.svint.1:gate:m0:GATE-DIFF-01:run{index}:g0");
+        let gate = dispatch(&mut node, &ci, 503, "gate.register", BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-DIFF-01")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("scope".into(), JsonValue::string(scope)),
+            ("outcome".into(), JsonValue::string(outcome)),
+            ("claim_kind".into(), JsonValue::string("K")),
+            ("reason".into(), JsonValue::string("ordered diff replay test")),
+            ("measured_denominators".into(), JsonValue::unsigned(denominator)),
+        ]), Some(&key));
+        assert_eq!(gate.exit, ExitCode::Ok, "{}", gate.human);
+        let args = BTreeMap::from([("from".into(), anchor.clone()), ("to".into(), anchor.clone())]);
+        let direct = dispatch(&mut node, &reader, 502, "anchor.diff", args.clone(), None);
+        if blocked {
+            let mut question = args;
+            question.insert("question_id".into(), JsonValue::string("Q-AGENT-03"));
+            let nested = dispatch(&mut node, &reader, 502, "question.run", question, None);
+            for reply in [direct, nested] {
+                assert_eq!(reply.exit, ExitCode::Authorization, "{}", reply.human);
+                assert_eq!(reply.envelope.refusal().unwrap().code(), 614);
+                assert!(!reply.envelope.data().contains_key("entries"));
+            }
+        } else {
+            assert_eq!(direct.exit, ExitCode::Ok, "{}", direct.human);
+            assert_eq!(direct.envelope.data()["delta_count"], JsonValue::unsigned(0));
+        }
+    }
+}
+
+#[test]
 fn current_ka_data_04_failure_blocks_old_cuts_until_corresponding_measured_pass() {
     let (mut node, op, reader) = setup();
     let ci = node.sessions_mut().issue("ci-runner", BTreeSet::from([

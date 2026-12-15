@@ -53,6 +53,33 @@ const FACT_KIND: &str = "filing.admitted.fact-archive";
 const ACT_KIND: &str = "filing.admitted.act-archive";
 const MAX_EVENTS: usize = 100_000;
 
+/// Recover the guarded archive once per diff page, never per suffix row.
+/// A revision is an admission even when it is no longer the latest version.
+/// Only the verified fact identity, exact commit and issuer revision escape.
+pub(crate) fn diff_admissions(
+    node: &crate::ServiceNode, session: &crate::session::VerifiedSession, anchor: &Anchor,
+    after: u64,
+) -> Option<(Digest, BTreeMap<String, (u64, JsonValue)>)> {
+    node.with_filing_read_context(session, "anchor.diff", |registry, reader, context, _, _| {
+        let Projected::Visible(state) = consumers::filing_state_for_query(
+            &node.ledger, &node.cas, &reader.scope, registry, context, anchor, None,
+        ).ok()? else { return None };
+        let mut pin = fpline_core::hash::Hasher::new();
+        pin.update(b"fpline.diff.filing-read/1\0");
+        pin.update(context.policy.digest().as_bytes());
+        let mut admissions = BTreeMap::new();
+        for (id, record) in state.facts {
+            if record.committed.seq <= after { continue; }
+            pin.update(record.committed.digest.as_bytes());
+            pin.update(record.fact.digest().as_bytes());
+            admissions.insert(id.as_str().to_owned(), (
+                record.committed.seq, crate::filing_wire::vintage(record.fact.key().vintage),
+            ));
+        }
+        Some((pin.finalize(), admissions))
+    }).ok().flatten()
+}
+
 /// The original successful capture, not a later 304 referring to reused bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RetainedFilingSource {

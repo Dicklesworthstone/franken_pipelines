@@ -1459,8 +1459,9 @@ impl ServiceNode {
     pub(crate) fn handle_log_show(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("log.show", &e); }
         let visible = |batch: &fpline_ledger::LedgerBatch| {
-            !batch.deltas.iter().any(|delta| matches!(delta.kind.as_str(),
-                "legal.admitted" | "legal.admitted.fact-archive"))
+            // Archive batch IDs and counts can disclose a guarded admission.
+            !batch.deltas.iter().any(|delta| delta.kind.starts_with("filing.admitted")
+                || matches!(delta.kind.as_str(), "legal.admitted" | "legal.admitted.fact-archive"))
         };
         let summary = |b: &fpline_ledger::LedgerBatch| JsonValue::Object(BTreeMap::from([
             ("context".into(), JsonValue::string(b.context.as_str())),
@@ -1569,9 +1570,7 @@ impl ServiceNode {
         let mut last_returned = start_seq.saturating_sub(1);
         let start = all_batches.partition_point(|batch| batch.seq < start_seq);
         for b in all_batches[start..].iter().take_while(|batch| batch.seq <= pinned_max) {
-            // A legal batch ID contains its private admission digest. Generic
-            // operator log access does not replace current source and legal
-            // compartment checks; these records use the typed legal reader.
+            // Legal and extracted filing histories use their typed readers.
             // Advance across hidden batches even when the visible page is full
             // so a hidden-only suffix cannot create an empty continuation.
             if !visible(b) {

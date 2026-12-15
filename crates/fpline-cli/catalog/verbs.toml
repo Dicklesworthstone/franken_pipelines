@@ -309,7 +309,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:anchor.diff:input:1"
 output_schema = "urn:fpline:anchor.diff:output:1"
-refusals = [201, 306]
+refusals = [201, 305, 306, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Diff context head sequences between two anchors", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000001", "--to", "anc_0000000000000002"] }, { description = "Diff consecutive anchors in JSON mode", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000002", "--to", "anc_0000000000000003"] }]
 mcp_cluster = "ops"

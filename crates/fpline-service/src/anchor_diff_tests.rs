@@ -257,14 +257,12 @@ fn recorded_epoch_deltas_are_filterable_and_compose_across_intermediate_cuts() {
     node.sessions.bump_policy_epoch();
     let to = publish_epochs(&mut node, 3, 2);
     let session = credential(&mut node, "reader", true);
-    let mut whole = all_rows(&mut node, &session, &from, &to, 2);
+    let whole = all_rows(&mut node, &session, &from, &to, 2);
     assert_eq!(whole.iter().filter(|row| row.get("record_type").and_then(JsonValue::as_str) == Some("epoch")).count(), 5);
     let mut composed = all_rows(&mut node, &session, &from, &middle, 1);
     composed.extend(all_rows(&mut node, &session, &middle, &to, 100));
-    // As with the ledger composition API, normalize combined intervals to a
-    // common ordering. Per-interval page order itself remains deterministic.
-    whole.sort_by_key(|row| json::encode(row).unwrap());
-    composed.sort_by_key(|row| json::encode(row).unwrap());
+    // The consumer concatenates pages. Sorting here would hide a misplaced
+    // epoch transition or a later batch emitted before the previous cut.
     assert_eq!(whole, composed);
     let mut query = args(&from, &to, 100);
     query.insert("subject".into(), JsonValue::string("registry_epoch"));
@@ -273,6 +271,58 @@ fn recorded_epoch_deltas_are_filterable_and_compose_across_intermediate_cuts() {
     assert_eq!(rows(&epochs)[0].get("old_epoch"), Some(&JsonValue::unsigned(1)));
     assert_eq!(rows(&epochs)[1].get("new_epoch"), Some(&JsonValue::unsigned(3)));
     assert_eq!(epochs.envelope.data()["counts"].get("epoch"), Some(&JsonValue::unsigned(2)));
+}
+
+#[test]
+fn mixed_publications_compose_in_exact_order_across_pages_and_restart() {
+    let path = scratch("ordered-suffix");
+    let mut node = open(&path);
+    let session = credential(&mut node, "reader", true);
+    let mut cuts = vec![node.latest_anchor_id.clone().unwrap()];
+    let mut subjects = Vec::new();
+    // A late context is followed by an early context. In one publication,
+    // append in reverse context order to exercise canonical ties as well.
+    for i in 0..12 {
+        let name = format!("change-{i:02}");
+        let context = if i % 2 == 0 { ContextId::CellMeas } else { ContextId::CellSrc };
+        append(&mut node, context, vec![delta(&name, "observed", "operator")]);
+        if i % 4 == 0 {
+            let earlier = format!("earlier-{i:02}");
+            append(&mut node, ContextId::CellSrc, vec![delta(&earlier, "observed", "operator")]);
+            subjects.push(earlier);
+        }
+        subjects.push(name);
+        append(&mut node, ContextId::CellEp, vec![delta("hidden", "episode", "gym")]);
+        cuts.push(node.publish_current_anchor().unwrap());
+    }
+    let before = node.ledger.all_heads();
+    let last = cuts.last().unwrap();
+    let expected = all_rows(&mut node, &session, &cuts[0], last, 100);
+    assert_eq!(expected.iter().map(|row| row.get("subject").unwrap().as_str().unwrap())
+        .collect::<Vec<_>>(), subjects);
+    for limit in [1, 7, 100] {
+        assert_eq!(all_rows(&mut node, &session, &cuts[0], last, limit), expected);
+    }
+    let mut seed = 0xb027_5eed_u32;
+    let mut pick = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as usize % cuts.len()
+    };
+    for _ in 0..24 {
+        let mut indices = [pick(), pick(), pick()];
+        indices.sort_unstable();
+        let [a, b, c] = indices.map(|i| cuts[i].as_str());
+        let mut joined = all_rows(&mut node, &session, a, b, 1);
+        joined.extend(all_rows(&mut node, &session, b, c, 7));
+        assert_eq!(joined, all_rows(&mut node, &session, a, c, 100), "{indices:?}");
+        assert!(all_rows(&mut node, &session, b, b, 1).is_empty());
+    }
+    assert_eq!(node.ledger.all_heads(), before);
+    let bytes = diff(&mut node, &session, args(&cuts[0], last, 100)).envelope.encode_line().unwrap();
+    drop(node);
+    let mut node = open(&path);
+    let session = credential(&mut node, "reader", true);
+    assert_eq!(diff(&mut node, &session, args(&cuts[0], last, 100)).envelope.encode_line().unwrap(), bytes);
 }
 
 #[test]
@@ -430,7 +480,7 @@ fn first_hidden_activity_in_optional_contexts_does_not_change_served_shape() {
         let from = node.latest_anchor_id.clone().unwrap();
         append(&mut node, ContextId::CellSrc, vec![delta("visible", "source", "public")]);
         if hidden {
-            for context in [ContextId::CellAud, ContextId::CellGate] {
+            for context in [ContextId::CellAud, ContextId::CellGate, ContextId::CellMeas, ContextId::CellEp] {
                 append(&mut node, context, vec![delta("private-canary", "private-kind", "sealed")]);
             }
         }
@@ -441,9 +491,10 @@ fn first_hidden_activity_in_optional_contexts_does_not_change_served_shape() {
         for cut in ["from_cut", "to_cut"] {
             let JsonValue::Object(heads) = reply.envelope.data()[cut].get("opaque_commitments").unwrap()
             else { panic!("expected opaque commitments"); };
-            assert_eq!(heads.len(), 10);
-            assert!(heads.contains_key("CELL-AUD"));
-            assert!(heads.contains_key("CELL-GATE"));
+            assert_eq!(heads.len(), ContextId::ALL_KNOWN.len());
+            for context in ContextId::ALL_KNOWN {
+                assert!(heads.contains_key(context.as_str()));
+            }
         }
         let mut visible = JsonValue::Object(reply.envelope.data().clone());
         remove_opaque(&mut visible);
