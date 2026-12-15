@@ -165,6 +165,31 @@ seal, or prove independent filing lineage. The BLS comparison remains
 unavailable and `known_answer_qualified` stays false. Only the optional
 comparison sets `saved_answer_checked` to true.
 
+## Inspect a BLS calendar year
+
+For an authorized, saved BLS API v1 JSON response, the existing M0 filing
+writer can ingest a selected series and calendar year. This command writes
+to the connected daemon. Use the reviewed response digest, an authenticated
+filing writer and a distinct idempotency key per selection.
+
+```sh
+fpline filing ingest --record-kind bls --raw-json-file "$BLS_RESPONSE" \
+    --expected-sha256 "$BLS_SHA256" --series-id "$SERIES" --year "$YEAR" \
+    --idempotency-key "$FILING_KEY"
+```
+
+The response gives the exact unrounded `raw_monthly_mean_exact` as a reduced
+fraction. The twelve observations retain their original tokens, locators and
+preliminary markers. The reader excludes M13, rejects missing or duplicate
+months and requires a positive decimal for each ordinary month before writing.
+An unmarked month carries no claim of finality.
+
+This diagnostic lets a reviewer compare calendar years from the same response
+without fetching the latest series. Ingesting bytes cannot establish a release
+vintage. A historical replay still needs the independent publication and
+availability evidence for that release. The notice's published annual figures
+retain their own precision and the workbook continues to use its own PPI cells.
+
 ## Freeze the original binding
 
 After acquisition and material authorization, retain an anchor containing all

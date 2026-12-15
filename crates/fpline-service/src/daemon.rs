@@ -3987,16 +3987,29 @@ impl ServiceNode {
                     return bad("InvalidBls", "bls requires raw_json, series_id, and integer year.");
                 };
                 let sha = match parse_opt_sha(raw_json.as_bytes()) { Ok(s) => s, Err(m) => return bad("InvalidBls", m) };
-                let obs = match fpline_filing::bls::decode_bls_months(raw_json.as_bytes(), sha, series_id, year) {
+                let decoded = match fpline_filing::bls::decode_bls_year(raw_json.as_bytes(), sha, series_id, year) {
                     Ok(o) => o,
                     Err(e) => return bad("InvalidBls", &format!("fpline-filing BLS decode failed: {e}")),
                 };
+                let obs = decoded.observations;
+                let mean = decoded.raw_monthly_mean;
+                let mean_exact = JsonValue::string(format!("{}/{}", mean.numerator(), mean.denominator()));
+                let parser_id = JsonValue::string(fpline_filing::bls::PARSER_ID);
                 let (cas_m, _) = match self.cas.put_bytes(raw_json.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
                 let sha_hex = hex_bytes(&sha);
                 let sref = format!("bls_{}", &cas_m.root.to_hex()[..16]);
                 let obs_arr: Vec<JsonValue> = obs.iter().map(|o| JsonValue::Object(BTreeMap::from([("period".into(), JsonValue::string(o.period.to_string())), ("raw_token".into(), JsonValue::string(&o.raw_token)), ("preliminary".into(), JsonValue::Bool(o.preliminary)), ("locator".into(), JsonValue::string(&o.locator))]))).collect();
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("bls")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("series_id".into(), JsonValue::string(series_id)), ("year".into(), JsonValue::Number(year.to_string())), ("observation_count".into(), JsonValue::unsigned(obs.len() as u64)), ("observations".into(), JsonValue::Array(obs_arr))]);
-                let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("series_id".into(), JsonValue::string(series_id)), ("year".into(), JsonValue::Number(year.to_string())), ("observation_count".into(), JsonValue::unsigned(obs.len() as u64))]);
+                let mut dm = BTreeMap::from([
+                    ("source_sha256".into(), JsonValue::string(&sha_hex)), ("series_id".into(), JsonValue::string(series_id)),
+                    ("year".into(), JsonValue::Number(year.to_string())), ("observation_count".into(), JsonValue::unsigned(obs.len() as u64)),
+                    ("parser_id".into(), parser_id), ("raw_monthly_mean_exact".into(), mean_exact),
+                ]);
+                let mut data = dm.clone();
+                data.extend([
+                    ("already_prepared".to_owned(), JsonValue::Bool(false)), ("record_kind".to_owned(), JsonValue::string("bls")),
+                    ("seq".to_owned(), JsonValue::unsigned(next_seq)), ("cas_root".to_owned(), JsonValue::string(cas_m.root.to_hex())),
+                    ("observations".to_owned(), JsonValue::Array(obs_arr)),
+                ]);
                 attach_idem(&mut dm, &sref, &data);
                 let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidBls", "cannot encode BLS metadata delta.", ExitCode::Usage, vec![]); };
                 let hum = format!("ingested bls {series_id} {year} ({} months)", obs.len());

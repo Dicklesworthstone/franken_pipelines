@@ -4,6 +4,7 @@
 
 use fpline_formats::json::{self, Value};
 use fpline_time::Month;
+use fpline_units::Rational;
 use fpline_xbrl::sha256::sha256_bytes;
 use std::fmt;
 
@@ -19,6 +20,8 @@ pub enum BlsError {
     DuplicateSeries,
     UnknownFootnote,
     IncompleteYear,
+    InvalidIndex,
+    MeanOverflow,
 }
 
 impl fmt::Display for BlsError {
@@ -32,6 +35,8 @@ impl fmt::Display for BlsError {
             Self::DuplicateSeries => f.write_str("requested BLS series occurs more than once"),
             Self::UnknownFootnote => f.write_str("BLS observation has an unsupported footnote"),
             Self::IncompleteYear => f.write_str("twelve distinct ordinary months are required"),
+            Self::InvalidIndex => f.write_str("BLS monthly index must be a positive exact decimal"),
+            Self::MeanOverflow => f.write_str("BLS monthly mean exceeds the exact arithmetic range"),
         }
     }
 }
@@ -43,6 +48,35 @@ pub struct BlsObservation {
     pub raw_token: String,
     pub preliminary: bool,
     pub locator: String,
+}
+
+/// One complete calendar year. The mean is a diagnostic, independent of any
+/// annual figure published by a notice. No rounding is applied here.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BlsYear {
+    pub observations: Vec<BlsObservation>,
+    pub raw_monthly_mean: Rational,
+}
+
+// Match the notice reader's coefficient and scale bounds before storing a
+// filing. A quoted publisher sentinel such as "N/A" is not an observation.
+fn index_value(raw: &str) -> Result<Rational, BlsError> {
+    if raw.len() > 80 { return Err(BlsError::InvalidIndex); }
+    let unsigned = raw.strip_prefix('+').unwrap_or(raw);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((_, "")) => return Err(BlsError::InvalidIndex),
+        Some(parts) => parts,
+        None => (unsigned, ""),
+    };
+    if whole.is_empty() || fraction.len() > 38
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return Err(BlsError::InvalidIndex);
+    }
+    let coefficient = [whole, fraction].concat().parse::<i128>().map_err(|_| BlsError::InvalidIndex)?;
+    if coefficient == 0 { return Err(BlsError::InvalidIndex); }
+    let scale = u8::try_from(fraction.len()).map_err(|_| BlsError::InvalidIndex)?;
+    Rational::from_decimal(coefficient, scale).map_err(|_| BlsError::InvalidIndex)
 }
 
 fn array(v: Option<&Value>) -> Result<&[Value], BlsError> {
@@ -78,6 +112,14 @@ fn preliminary(row: &Value) -> Result<bool, BlsError> {
 pub fn decode_bls_months(
     bytes: &[u8], sha256: [u8; 32], series_id: &str, year: i32,
 ) -> Result<Vec<BlsObservation>, BlsError> {
+    Ok(decode_bls_year(bytes, sha256, series_id, year)?.observations)
+}
+
+/// Validate every selected token before returning either the rows or their
+/// mean. Out-of-period observations and M13 never enter the calculation.
+pub fn decode_bls_year(
+    bytes: &[u8], sha256: [u8; 32], series_id: &str, year: i32,
+) -> Result<BlsYear, BlsError> {
     if bytes.len() > json::MAX_BYTES { return Err(BlsError::Limit); }
     if sha256_bytes(bytes) != sha256 { return Err(BlsError::DigestMismatch); }
     let root = json::parse(bytes).map_err(|_| BlsError::InvalidResponse)?;
@@ -124,5 +166,10 @@ pub fn decode_bls_months(
         .any(|(i, row)| usize::from(row.period.month()) != i + 1) {
         return Err(BlsError::IncompleteYear);
     }
-    Ok(observations)
+    let mut sum = Rational::ZERO;
+    for row in &observations {
+        sum = sum.checked_add(index_value(&row.raw_token)?).map_err(|_| BlsError::MeanOverflow)?;
+    }
+    let raw_monthly_mean = sum.checked_div(Rational::from_integer(12)).map_err(|_| BlsError::MeanOverflow)?;
+    Ok(BlsYear { observations, raw_monthly_mean })
 }

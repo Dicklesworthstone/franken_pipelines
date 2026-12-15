@@ -4314,12 +4314,23 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     assert!(matches!(rtf_env.get("data").and_then(|d| d.get("rows")), Some(JsonValue::Array(a)) if a.is_empty()), "raw RTF markup must not override record_plain_text: {rtf_env:?}");
     let bls_rows = (1u8..=12).map(|m| format!(r#"{{"year":"2025","period":"M{m:02}","value":"{m}.030","footnotes":[{{}}]}}"#)).collect::<Vec<_>>().join(",");
     let bls_json = format!(r#"{{"status":"REQUEST_SUCCEEDED","message":[],"Results":{{"series":[{{"seriesID":"WPUFD49207","data":[{bls_rows}]}}]}}}}"#);
+    // An invalid last observation must fail before committing the record or
+    // consuming the idempotency key needed for the corrected input.
+    let (bad_exit, bad_env) = call(&mut node, &cred, "filing.ingest", BTreeMap::from([
+        ("record_kind".into(), JsonValue::string("bls")),
+        ("raw_json".into(), JsonValue::string(bls_json.replace("12.030", "N/A"))),
+        ("series_id".into(), JsonValue::string("WPUFD49207")), ("year".into(), JsonValue::unsigned(2025)),
+    ]), Some("fpline1:sho.deplocal.1:fil:w13:bls:1:g0"));
+    assert_eq!(bad_exit, ExitCode::Usage, "{bad_env:?}");
+    assert!(bad_env.get("data").and_then(|data| data.get("observations")).is_none());
     let (bl_e, bl_env) = call(&mut node, &cred, "filing.ingest", BTreeMap::from([
         ("record_kind".into(), JsonValue::string("bls")), ("raw_json".into(), JsonValue::string(&bls_json)),
         ("series_id".into(), JsonValue::string("WPUFD49207")), ("year".into(), JsonValue::unsigned(2025)),
     ]), Some("fpline1:sho.deplocal.1:fil:w13:bls:1:g0"));
     assert_eq!(bl_e, ExitCode::Ok, "{bl_env:?}");
     assert_eq!(bl_env.get("data").unwrap().get("observation_count"), Some(&JsonValue::unsigned(12)));
+    assert_eq!(bl_env.get("data").unwrap().get("raw_monthly_mean_exact"), Some(&JsonValue::string("653/100")));
+    assert_eq!(bl_env.get("data").unwrap().get("parser_id"), Some(&JsonValue::string("bls.ppi.api-json@1")));
     assert_eq!(call(&mut node, &cred, "filing.ingest", BTreeMap::from([
         ("record_kind".into(), JsonValue::string("bls")), ("raw_json".into(), JsonValue::string(&bls_json)),
         ("series_id".into(), JsonValue::string("WPUFD49207")), ("year".into(), JsonValue::unsigned(2025)),
