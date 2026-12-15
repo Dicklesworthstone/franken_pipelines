@@ -209,6 +209,18 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   registry has no matching entry. `blocked` identifies a policy obstacle in
   at least one source. Even `requires_admission` leaves publication subject
   to a separate decision for the actual artifact, recipients and use.
+- **Filing provenance (BD-048)** An operator can run
+  `fpline question run Q-DATA-02 --fact-id "$FACT" --as-of "$ANCHOR"`.
+  Use the extracted fact ID (`ff_` and 64 lowercase hex digits). Omit
+  `--as-of` to pin the current anchor. The service verifies the source
+  token and locator, then checks that the issuer revision, admission,
+  source and retained objects agree with the vintage read. The answer
+  includes the extraction coordinates and hashes without the source
+  token or amount. Add `--cut-unix-secs SECONDS` to ask whether this
+  fact was the latest known at that decision time. A missing or hidden
+  chain (246), unavailable evidence (208) or unspecified vintage (221)
+  yields an expected refusal in the step trace. A superseded fact (207)
+  fails the command. None of these paths returns partial evidence.
 - **Company identity (BD-048)** An operator can compare two identifiers with
   `fpline question run Q-DATA-06 --company-id C000101 --opid 47 --history-id HISTORY --policy-id POLICY --cut-unix-secs SECONDS --disclosure-use-file USE.json`.
   Supply an admitted history and policy and a typed `internal-crosswalk`
@@ -551,7 +563,16 @@ the supported times of admission, raw registration and their causal
 predecessors. A `complete_coverage` event can list excluded `period_key`
 values in `missing_windows`. Those periods keep their prior validation
 time. The digest covers the eligible series and its amendment paths.
-Use the typed admission API below for a retained filing selection.
+
+For a retained filing, use
+`fpline survey vintage get --fact-id "$FACT" --anchor "$ANCHOR"`.
+This form returns `input_basis = retained_filing` and requires current
+access even at an older anchor. It rejects supplied series options.
+The default `exact_admission` identifies the issuer revision for that
+specific fact, including an original later amended. With
+`--cut-unix-secs SECONDS`, `operational_as_known_at` requires the
+requested fact to win selection at that time. The decision cannot fall
+after the anchor's earliest supported time.
 
 A measured class K failure of KA-DATA-04 blocks both read modes with 614,
 including older anchors. A subsequent measured pass must match the stage,

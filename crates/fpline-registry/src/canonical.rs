@@ -668,6 +668,12 @@ pub struct QuestionStep {
 }
 
 impl QuestionStep {
+    pub fn reads_verified_fact(&self) -> bool {
+        self.verb == "survey.vintage.get" && self.page_limit == 1 && self.args.len() == 2
+            && self.args.get("fact_id").is_some_and(|s| s == "$previous.fact_id")
+            && self.args.get("cut_unix_secs").is_some_and(|s| s == "{cut_unix_secs}")
+    }
+
     /// Only a source identity from the preceding typed catalogue result
     /// can become a terms lookup.
     pub fn reads_listed_terms(&self) -> bool {
@@ -716,6 +722,17 @@ pub struct CanonicalQuestions {
 const VALID_READERS: &[&str] = &[
     "AGENT", "CTRL", "SCHR", "INTEG", "RATES", "MEASR", "FIN", "EXEC", "ACQ", "REGR", "OWNER",
 ];
+
+fn valid_filing_trace(card: &QuestionCard) -> bool {
+    let [proof, vintage] = card.recipe.as_slice() else { return false };
+    card.expected_refusals == [246, 208, 221]
+        && card.slots.len() == 2
+        && card.slots.iter().any(|s| s.name == "fact_id" && s.kind == "fact_id" && s.required && s.default.is_none())
+        && card.slots.iter().any(|s| s.name == "cut_unix_secs" && s.kind == "unix_seconds" && !s.required && s.default.is_none())
+        && proof.verb == "survey.provenance.show" && proof.page_limit == 1 && proof.args.len() == 1
+        && proof.args.get("fact_id").is_some_and(|s| s == "{fact_id}")
+        && vintage.reads_verified_fact()
+}
 
 // Both follow-ups must use the same policy, time, rights and confidence
 // threshold as the comparison. A name-only match is a different operation.
@@ -863,6 +880,9 @@ impl CanonicalQuestions {
                 {
                     return Err(invalid("active recipe needs a shipped milestone, modes and steps"));
                 }
+                if card.id == "Q-DATA-02" && !valid_filing_trace(&card) {
+                    return Err(invalid("a filing trace must verify one fact before reading its retained vintage"));
+                }
                 if card.id == "Q-DATA-06" && !valid_company_comparison(&card) {
                     return Err(invalid("company comparison requires one bounded, policy-bound explanation for each side"));
                 }
@@ -875,14 +895,18 @@ impl CanonicalQuestions {
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
                         | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show"
-                        | "survey.source.list" | "survey.terms.show"
+                        | "survey.source.list" | "survey.terms.show" | "survey.vintage.get"
                         | "alignment.xwalk.get" | "alignment.xwalk.explain")
                         || (step.verb.starts_with("alignment.xwalk.") && card.id != "Q-DATA-06")
                         || step.class != row.class.as_str()
                     {
                         return Err(invalid("unavailable M0 recipe handler or incorrect verb class"));
                     }
-                    if step.verb == "survey.source.list" {
+                    if step.verb == "survey.vintage.get" {
+                        if card.id != "Q-DATA-02" || !step.reads_verified_fact() {
+                            return Err(invalid("vintage must follow the verified filing proof"));
+                        }
+                    } else if step.verb == "survey.source.list" {
                         if card.recipe[..index].iter().any(|s| s.verb == "survey.source.list") {
                             return Err(invalid("a question may return only one source catalogue answer"));
                         }

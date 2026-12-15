@@ -341,6 +341,126 @@ fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_gran
 }
 
 #[test]
+fn filing_question_pins_revision_provenance_and_current_permissions() {
+    use fpline_service::{CallerSurface, ServiceRoleCap};
+    let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
+    let mut rig = Rig::new(&[&original, &revised]);
+    let (raw, proof) = rig.input(&original, 0);
+    let first = rig.admit(&original, &raw, &proof, "question-original", 100, AvailabilityTime::at(at(20)), None);
+    let (raw2, proof2) = rig.input(&revised, 200);
+    let second = rig.admit(&revised, &raw2, &proof2, "question-amended", 300,
+        AvailabilityTime::at(at(250)), Some(original.extracted.fact().id().clone()));
+    configure(&mut rig);
+    rig.credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
+    let heads = rig.node.ledger().all_heads();
+    let request = |record: &Filing, cut: &str, time: Option<i64>| {
+        let mut args = get_args(record, cut, None);
+        args.insert("question_id".into(), JsonValue::string("Q-DATA-02"));
+        if let Some(t) = time {
+            args.insert("cut_unix_secs".into(), JsonValue::Number(at(t).unix_seconds().to_string()));
+        }
+        args
+    };
+    for (record, cut, stamp, kind, root) in [
+        (&original, &first.anchor, None, "originally_filed", raw.raw.cas_root),
+        (&original, &second.anchor, None, "originally_filed", raw.raw.cas_root),
+        (&original, &first.anchor, Some(100), "originally_filed", raw.raw.cas_root),
+        // The decider had the revision at 250 but it entered CELL-FIL at 300.
+        (&original, &second.anchor, Some(299), "originally_filed", raw.raw.cas_root),
+        (&revised, &second.anchor, Some(300), "amended", raw2.raw.cas_root),
+    ] {
+        let answer = call(&mut rig, "question.run", request(record, cut, stamp), None);
+        assert_ok(&answer);
+        assert_eq!(answer.envelope.anchor(), Some(cut.as_str()));
+        let data = answer.envelope.data();
+        assert_eq!(data["fact_id"].as_str(), Some(record.extracted.fact().id().as_str()));
+        assert_eq!(data["issuer_vintage"].get("kind").and_then(JsonValue::as_str), Some(kind));
+        assert_eq!(data["raw_cas_blake3"], JsonValue::string(root.to_hex()));
+        assert_eq!(data["source_trace_verified"], JsonValue::Bool(true));
+        let range = data["extraction"].get("coordinate").unwrap().get("byte_range").unwrap();
+        let offset = |key: &str| match range.get(key).unwrap() {
+            JsonValue::Number(number) => number.parse::<usize>().unwrap(),
+            other => panic!("expected byte offset, got {other:?}"),
+        };
+        let (start, end) = (offset("start"), offset("end"));
+        assert!(start < end && end <= record.xml.len());
+        assert!(answer.human.contains(&format!("Verified XBRL bytes [{start}, {end})")));
+        assert_eq!(data["read_label"].as_str(), Some(if stamp.is_some() { "operational_as_known_at" } else { "exact_admission" }));
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        assert_eq!(data["next_action"], JsonValue::Null);
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("missing evidence") };
+        assert_eq!(steps.len(), 2);
+        for (step, verb) in steps.iter().zip(["survey.provenance.show", "survey.vintage.get"]) {
+            assert_eq!(step.get("verb").and_then(JsonValue::as_str), Some(verb));
+            let envelope = step.get("envelope").unwrap();
+            assert_eq!(envelope.get("anchor").and_then(JsonValue::as_str), Some(cut.as_str()));
+            let fields = envelope.get("data").unwrap();
+            for key in ["fact_id", "fact_digest", "raw_sha256", "issuer_vintage", "cell_fil_seq", "cell_src_seq"] {
+                assert_eq!(fields.get(key), Some(&data[key]), "{key}");
+            }
+            assert!(fields.get("raw_token").is_none() && fields.get("value").is_none());
+        }
+    }
+    let refused = |reply: ServiceReply, code: &str, verb: &str| {
+        assert_ok(&reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["answered_by_expected_refusal"], JsonValue::Bool(true));
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        for key in ["fact_id", "issuer_vintage", "raw_sha256", "extraction", "fact_digest"] {
+            assert!(!data.contains_key(key), "{key}");
+        }
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("missing refusal") };
+        assert_eq!(steps.len(), 1, "no partial proof after refusal");
+        assert_eq!(steps[0].get("verb").and_then(JsonValue::as_str), Some(verb));
+        let envelope = steps[0].get("envelope").unwrap();
+        assert_eq!(envelope.get("anchor").unwrap(), &data["pinned_anchor"]);
+        assert_eq!(envelope.get("refusal").unwrap().get("code").unwrap().as_str(), Some(code));
+    };
+    refused(call(&mut rig, "question.run", request(&revised, &first.anchor, None), None),
+        "FPLINE-REF-246", "survey.provenance.show");
+    let mut mismatch = get_args(&original, &first.anchor, None);
+    mismatch.insert("expected_sha256".into(), JsonValue::string(raw2.raw.source_sha256.to_hex()));
+    let mismatch = call(&mut rig, "survey.provenance.show", mismatch, None);
+    assert_eq!(mismatch.envelope.refusal().unwrap().code(), 247);
+    assert_eq!(mismatch.envelope.anchor(), Some(first.anchor.as_str()));
+    for time in [210, 299, 310] {
+        refused(call(&mut rig, "question.run", request(&revised, &second.anchor, Some(time)), None),
+            "FPLINE-REF-208", "survey.vintage.get");
+    }
+    let stale = call(&mut rig, "question.run", request(&original, &second.anchor, Some(300)), None);
+    assert_eq!(stale.envelope.refusal().unwrap().code(), 207);
+    assert!(!stale.envelope.data().contains_key("extraction"));
+    for (key, bad) in [("fact_id", "ff_unknown"), ("cut_unix_secs", "+1"), ("bundle", "{}")] {
+        let mut invalid = request(&original, &first.anchor, None);
+        invalid.insert(key.into(), JsonValue::string(bad));
+        let reply = call(&mut rig, "question.run", invalid, None);
+        assert_eq!(reply.exit, ExitCode::Usage);
+        assert!(!reply.envelope.data().contains_key("steps"));
+    }
+    let mut mixed = Args::from([
+        ("fact_id".into(), JsonValue::string(original.extracted.fact().id().as_str())),
+        ("anchor".into(), JsonValue::string(&first.anchor)),
+    ]);
+    mixed.insert("bundle".into(), JsonValue::Object(Args::new()));
+    assert_eq!(call(&mut rig, "survey.vintage.get", mixed, None).exit, ExitCode::Usage);
+    let operator = rig.credential.clone();
+    rig.credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead].into_iter().collect(), CallerSurface::Service, "fplined", 501);
+    refused(call(&mut rig, "question.run", request(&original, &first.anchor, None), None),
+        "FPLINE-REF-246", "survey.provenance.show");
+    rig.credential = operator;
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig);
+    refused(call(&mut rig, "question.run", request(&original, &first.anchor, None), None),
+        "FPLINE-REF-246", "survey.provenance.show");
+    assert_eq!(heads, rig.node.ledger().all_heads());
+}
+
+#[test]
 fn provenance_census_checks_the_entire_authorized_history_at_each_anchor() {
     use fpline_service::{CallerSurface, ServiceRoleCap};
     let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);

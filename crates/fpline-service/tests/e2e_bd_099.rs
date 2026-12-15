@@ -90,9 +90,9 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
         .configure_filing_reads(reader.into_read_config())
         .unwrap();
     let mut subjects = Vec::new();
-    for (row, source, commit, vintage, published) in [
-        (&original, &raw, first, FilingVintage::OriginallyFiled, -20),
-        (&amended, &raw2, second, FilingVintage::Amended(1), 150),
+    for (row, source, commit, vintage, published, decision) in [
+        (&original, &raw, first, FilingVintage::OriginallyFiled, -20, 100),
+        (&amended, &raw2, second, FilingVintage::Amended(1), 150, 300),
     ] {
         let (manifest, bytes) = rig.node.cas().get_verified(source.raw.cas_root).unwrap();
         assert_eq!(manifest.raw_sha256_hex(), source.raw.source_sha256.to_hex());
@@ -125,6 +125,9 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
             text(reparsed.extracted.fact().digest())
         );
         subjects.push(object([
+            ("decision", JsonValue::Number(at(decision).unix_seconds().to_string())),
+            ("published", JsonValue::Number(at(published).unix_seconds().to_string())),
+            ("admission", JsonValue::unsigned(commit.receipt.committed.seq)),
             ("cut", text(commit.anchor)),
             ("fact", text(commit.receipt.fact.as_str())),
             ("sha", text(source.raw.source_sha256.to_hex())),
@@ -192,6 +195,10 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
     }
     ctx.expected_inputs
         .insert("fixtures".into(), hash_binary_file(&inventory).unwrap());
+    ctx.expected_inputs.insert(
+        "question_registry".into(),
+        hash_binary_file(&repo.join("registries/questions.toml")).unwrap(),
+    );
     let report = validate_log_bytes(&raw, &mut ctx);
     assert!(report.valid, "{:?}", report.failures);
     let mut cas = fpline_object::CasStore::open(files.join("evidence")).unwrap();
@@ -204,6 +211,13 @@ fn filing_history_cli_verifies_original_and_amendment_through_restart() {
         ("census.raw", 1),
         ("trace.fact", 2),
         ("reparse.object", 2),
+        ("vintage.retained", 2),
+        ("question.trace", 2),
+        ("question.exact", 1),
+        ("question.before_admission", 1),
+        ("question.before_availability", 1),
+        ("question.superseded", 1),
+        ("restart.question", 2),
         ("compare.sets", 1),
         ("wrong.cut", 1),
         ("wrong.sha", 1),

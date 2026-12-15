@@ -876,8 +876,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "source_feed" => str_arg(&slot.name,
                     "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),
                 "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
-                "unix_seconds" => number_arg(&slot.name, if slot.required {
-                    "Q-DATA-06 decision time in UTC Unix seconds, no later than the selected anchor."
+                "fact_id" => str_arg(&slot.name, "Q-DATA-02 or Q-REGR-01 filing fact ID (ff_ and 64 lowercase hex digits).", false),
+                "unix_seconds" => number_arg(&slot.name, if slot.name == "cut_unix_secs" {
+                    "Decision time in UTC Unix seconds, no later than the selected anchor. Required for Q-DATA-06. For Q-DATA-02 require the latest known fact at this time."
                 } else {
                     "Q-DATA-06 valid time in UTC Unix seconds. Defaults to the decision time."
                 }),
@@ -1024,14 +1025,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "survey.vintage.get",
         "survey_vintage_get",
-        "Run a labelled operational-as-known-at or historical-public-as-of query over a harvested series with full §47.7/F-B5-12/INV-DATA-11 refusal gates (BD-051).",
+        "Use --fact-id with --anchor for a retained filing. For a supplied series, --source-key, --respondent-id, --schedule, --concept-or-line, --period-key and --as-of are all required (§47.7, BD-051).",
         vec![
-            str_arg("source_key", "Source key identifier.", true),
-            str_arg("respondent_id", "Respondent identifier.", true),
-            str_arg("schedule", "Schedule or table identifier.", true),
-            str_arg("concept_or_line", "Concept or line code.", true),
-            str_arg("period_key", "Reporting period key.", true),
-            str_arg("as_of", "Decision or public-availability timestamp (Unix seconds or ISO-8601 UTC).", true),
+            str_arg("fact_id", "Retained ff_ filing fact. Requires --anchor and excludes supplied series inputs.", false),
+            number_arg("cut_unix_secs", "For --fact-id, also require the latest known fact at this decision time (UTC Unix seconds)."),
+            str_arg("source_key", "Source key identifier.", false),
+            str_arg("respondent_id", "Respondent identifier.", false),
+            str_arg("schedule", "Schedule or table identifier.", false),
+            str_arg("concept_or_line", "Concept or line code.", false),
+            str_arg("period_key", "Reporting period key.", false),
+            str_arg("as_of", "Series decision or public-availability timestamp (Unix seconds or ISO-8601 UTC).", false),
             choice_arg("read_mode", "Read mode label: operational (default) or historical.", &["operational", "historical"]),
             number_arg("cut_seq", "Operational admission sequence. May narrow the anchor cut. Widening it refuses 208."),
             str_arg("anchor", "Pin a CELL-SRC cut and verify the selected fact's raw source and receipt against retained bytes.", false),

@@ -55,6 +55,7 @@ pub fn parse_daemon_command_fast(
 /// Returns true for verbs that require installed `SurfaceCatalog` selector validation.
 pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
+        ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
         ["filing", "query", ..]
         | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
@@ -66,6 +67,10 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         }
         _ => false,
     }
+}
+
+fn retained_vintage_options(rest: &[&str]) -> bool {
+    rest.iter().any(|word| matches!(word.split('=').next(), Some("--fact-id" | "--cut-unix-secs")))
 }
 
 fn is_tariff_witness_mode(rest: &[&str]) -> bool {
@@ -189,6 +194,7 @@ fn parse_daemon_command_opt(
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
     let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
         | "question.list" | "question.show" | "question.run")
+        || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -2150,6 +2156,7 @@ fn catalog_read_arguments(
         "question.list" => &["fpline", "question", "list"],
         "question.show" => &["fpline", "question", "show"],
         "question.run" => &["fpline", "question", "run"],
+        "survey.vintage.get" => &["fpline", "survey", "vintage", "get"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
         "tariff.ceiling" => &["fpline", "tariff", "ceiling", "run"],
@@ -2174,6 +2181,7 @@ fn catalog_read_arguments(
             "--cid" => "--company-id",
             "--key" => "--idempotency-key",
             "--screen" if verb == "question.run" => "--screen-ref",
+            "--cut" if verb == "survey.vintage.get" => "--anchor",
             name => name,
         };
         if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage") && inline.is_none() {
@@ -2213,6 +2221,13 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
+    if verb == "survey.vintage.get" {
+        if !args.get("anchor").and_then(JsonValue::as_str).is_some_and(canonical_anchor_id)
+            || !args.get("fact_id").and_then(JsonValue::as_str).and_then(|id| id.strip_prefix("ff_")).is_some_and(oracle_digest)
+        {
+            return Err("retained vintage requires a canonical --fact-id and --anchor");
+        }
+    }
     if verb == "question.run" && args.contains_key("disclosure_use")
         && args.get("question_id").and_then(JsonValue::as_str) != Some("Q-DATA-06")
     {
@@ -2232,7 +2247,7 @@ fn catalog_read_arguments(
     for (name, value) in &args {
         match value {
             JsonValue::Number(token) if name == "decided_at_unix_secs"
-                || (verb == "question.run" && matches!(name.as_str(), "cut_unix_secs" | "valid_at_unix_secs")) => {
+                || (matches!(verb, "question.run" | "survey.vintage.get") && matches!(name.as_str(), "cut_unix_secs" | "valid_at_unix_secs")) => {
                 if token.parse::<i64>().ok().is_none_or(|at| at.to_string() != *token) {
                     return Err("decision cutoff must be a canonical signed Unix timestamp");
                 }
@@ -2515,6 +2530,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let result_anchor = match inv.verb {
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
+        "question.run" => requested("as_of").map(str::trim),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
     };
@@ -2540,6 +2556,22 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                     ("active", JsonValue::Null) => {}
                     ("tombstoned", next) if pinned_version.is_some() && oracle_version(next)? > version => {}
                     _ => return None,
+                }
+            }
+            "survey.vintage.get" if inv.args.contains_key("fact_id") => {
+                let id = requested("fact_id")?;
+                let cut = inv.args.get("cut_unix_secs");
+                let label = if cut.is_some() { "operational_as_known_at" } else { "exact_admission" };
+                if data.get("input_basis")?.as_str()? != "retained_filing"
+                    || data.get("read_label")?.as_str()? != label
+                    || data.get("fact_id")?.as_str()? != id
+                    || data.get("fact_digest")?.as_str()? != id.strip_prefix("ff_")?
+                    || data.get("cut_unix_secs")? != cut.unwrap_or(&JsonValue::Null)
+                    || !matches!(data.get("issuer_vintage"), Some(JsonValue::Object(_)))
+                    || ["raw_sha256", "raw_cas_blake3", "fact_cas_blake3", "admission_cas_blake3", "availability_witness_cas_blake3"]
+                        .iter().any(|k| !data.get(*k).and_then(JsonValue::as_str).is_some_and(oracle_digest))
+                {
+                    return None;
                 }
             }
             "survey.vintage.get" => {
@@ -2779,6 +2811,34 @@ mod tests {
         inv.args.insert("read_mode".into(), JsonValue::string("historical"));
         assert!(exchange(&inv, vintage(anchor, historical, JsonValue::Null)).is_some());
         assert!(exchange(&inv, vintage(anchor, op, JsonValue::unsigned(7))).is_none());
+
+        let fact = format!("ff_{pin}");
+        inv.args = BTreeMap::from([("anchor".into(), JsonValue::string(anchor)),
+            ("fact_id".into(), JsonValue::string(&fact))]);
+        let retained = |id: &str, name: &str, basis: &str, label: &str, cut: JsonValue| {
+            let mut fields = BTreeMap::from([
+                ("input_basis".into(), JsonValue::string(basis)),
+                ("read_label".into(), JsonValue::string(label)),
+                ("fact_id".into(), JsonValue::string(name)),
+                ("fact_digest".into(), JsonValue::string(&pin)),
+                ("issuer_vintage".into(), json::parse(br#"{"kind":"originally_filed","revision":null}"#).unwrap()),
+                ("cut_unix_secs".into(), cut),
+            ]);
+            for k in ["raw_sha256", "raw_cas_blake3", "fact_cas_blake3", "admission_cas_blake3", "availability_witness_cas_blake3"] {
+                fields.insert(k.into(), JsonValue::string(&pin));
+            }
+            wire(&Envelope::result("survey.vintage.get", Some(id.into()), Mode::Shadow, fields).unwrap(), 0)
+        };
+        let exact = "exact_admission";
+        let basis = "retained_filing";
+        assert!(exchange(&inv, retained(anchor, &fact, basis, exact, JsonValue::Null)).is_some());
+        assert!(exchange(&inv, retained(other, &fact, basis, exact, JsonValue::Null)).is_none());
+        assert!(exchange(&inv, retained(anchor, "ff_other", basis, exact, JsonValue::Null)).is_none());
+        assert!(exchange(&inv, retained(anchor, &fact, "supplied_bundle", exact, JsonValue::Null)).is_none());
+        inv.args.insert("cut_unix_secs".into(), JsonValue::unsigned(12));
+        assert!(exchange(&inv, retained(anchor, &fact, basis, op, JsonValue::unsigned(12))).is_some());
+        assert!(exchange(&inv, retained(anchor, &fact, basis, op, JsonValue::unsigned(13))).is_none());
+        assert!(exchange(&inv, retained(anchor, &fact, basis, exact, JsonValue::unsigned(12))).is_none());
     }
 
     #[test]
@@ -3309,6 +3369,38 @@ mod tests {
             vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--movement", "substituted", "--index-year", "2025"],
         ] {
             assert!(parse_daemon_command(&words).is_err());
+        }
+    }
+
+    #[test]
+    fn retained_vintage_and_bundle_inputs_are_disjoint() {
+        let cmd = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let fact = format!("ff_{}", "a".repeat(64));
+        let anchor = "anc_0000000000000002";
+        let args = ["survey", "vintage", "get", "--fact-id", fact.as_str(), "--anchor", anchor, "--cut-unix-secs=-1"];
+        let parsed = parse_daemon_command(&args).unwrap().unwrap();
+        assert_eq!(parsed.args["fact_id"].as_str(), Some(fact.as_str()));
+        assert_eq!(parsed.args["cut_unix_secs"], JsonValue::Number("-1".into()));
+        assert_eq!(parsed.args["anchor"].as_str(), Some(anchor));
+        for extra in [["--cut", anchor], ["--policy", "as_originally_filed"], ["--bundle", "{}"],
+                      ["--as-of", "0"], ["--source-key", "ferc.form2"], ["--fact-id", fact.as_str()]] {
+            assert!(parse_daemon_command(&[args.as_slice(), &extra].concat()).is_err(), "{extra:?}");
+        }
+        assert!(parse_daemon_command(&args[..5]).is_err());
+        assert!(parse_daemon_command(&["survey", "vintage", "get", "--fact-id", "x", "--anchor", anchor]).is_err());
+        let question = parse_daemon_command(&["question", "run", "Q-DATA-02", "--fact-id", &fact,
+            "--as-of", anchor, "--cut-unix-secs=-1"]).unwrap().unwrap();
+        assert_eq!(question.args["fact_id"], parsed.args["fact_id"]);
+        assert_eq!(question.args["cut_unix_secs"], parsed.args["cut_unix_secs"]);
+        let schema = cmd.input_schema("survey.vintage.get").unwrap();
+        assert!(matches!(schema.get("oneOf"), Some(JsonValue::Array(options)) if options.len() == 2));
+        let series = BTreeMap::from(["source_key","respondent_id","schedule","concept_or_line","period_key","as_of"]
+            .map(|key| (key.to_owned(), JsonValue::string("sample"))));
+        assert!(cmd.validate_input("survey.vintage.get", series.clone()).is_ok());
+        for name in series.keys() {
+            let mut missing = series.clone();
+            missing.remove(name);
+            assert!(cmd.validate_input("survey.vintage.get", missing).is_err(), "{name}");
         }
     }
 

@@ -306,6 +306,32 @@ status = "active"
 }
 
 #[test]
+fn retained_vintage_requires_exactly_the_preceding_verified_fact() {
+    let text = include_str!("../../../registries/questions.toml");
+    let card = CanonicalQuestions::embedded().get("Q-DATA-02").unwrap();
+    assert_eq!(card.recipe.len(), 2);
+    assert!(card.recipe.iter().all(|s| s.page_limit == 1 && s.class == "read"));
+    assert!(card.recipe[1].reads_verified_fact());
+    assert_eq!(card.expected_refusals, [246, 208, 221]);
+    let start = text.find("id = \"Q-DATA-02\"").unwrap();
+    for (from, to) in [
+        ("Q-DATA-02", "Q-DATA-99"),
+        ("kind = \"fact_id\"", "kind = \"string\""),
+        ("kind = \"unix_seconds\"", "kind = \"year\""),
+        ("survey.provenance.show", "filing.get"),
+        ("$previous.fact_id", "{fact_id}"),
+        ("$previous.fact_id", "$previous.raw_sha256"),
+        ("cut_unix_secs = \"{cut_unix_secs}\"", "cut_unix_secs = \"0\""),
+        ("page_limit = 1", "page_limit = 2"),
+        ("[246, 208, 221]", "[246, 208, 306]"),
+    ] {
+        let invalid = format!("{}{}", &text[..start], text[start..].replacen(from, to, 1));
+        assert_ne!(invalid, text);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue, "{from}");
+    }
+}
+
+#[test]
 fn company_comparison_requires_both_issuer_links_and_one_disclosure_scope() {
     let text = include_str!("../../../registries/questions.toml");
     let card = CanonicalQuestions::embedded().get("Q-DATA-06").unwrap();

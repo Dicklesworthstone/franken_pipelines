@@ -145,6 +145,16 @@ pub(crate) fn filing_value(value: &FilingValueView) -> JsonValue {
     JsonValue::Object(result)
 }
 
+pub(crate) fn publication_time(time: AvailabilityTime) -> JsonValue {
+    match time {
+        AvailabilityTime::Unknown => JsonValue::Null,
+        AvailabilityTime::Supported(time) => object([
+            ("earliest_unix_seconds", integer(time.earliest().unix_seconds())),
+            ("latest_unix_seconds", integer(time.latest().unix_seconds())),
+        ]),
+    }
+}
+
 pub(crate) fn filing_view(view: &StoredFilingView, policy_epoch: u64, policy_digest: Digest) -> BTreeMap<String, JsonValue> {
     let fact = &view.fact;
     let cell = &fact.key().cell;
@@ -176,13 +186,7 @@ pub(crate) fn filing_view(view: &StoredFilingView, policy_epoch: u64, policy_dig
         ("locator".into(), locator(&cell.locator)), ("issuer_vintage".into(), vintage(fact.key().vintage)),
         ("value".into(), filing_value(fact.value())), ("raw_token".into(), JsonValue::string(fact.raw_token())),
         ("source_sha256".into(), bytes(fact.source_sha256().as_bytes())),
-        ("publication_time".into(), match fact.publication_time() {
-            AvailabilityTime::Unknown => JsonValue::Null,
-            AvailabilityTime::Supported(time) => object([
-                ("earliest_unix_seconds", integer(time.earliest().unix_seconds())),
-                ("latest_unix_seconds", integer(time.latest().unix_seconds())),
-            ]),
-        }),
+        ("publication_time".into(), publication_time(fact.publication_time())),
         ("supersedes_extraction".into(), fact.supersedes_extraction().map_or(JsonValue::Null, |id| JsonValue::string(id.as_str()))),
         ("cell_fil_seq".into(), JsonValue::unsigned(view.committed.seq)),
         ("vintage".into(), JsonValue::unsigned(view.committed.seq)),

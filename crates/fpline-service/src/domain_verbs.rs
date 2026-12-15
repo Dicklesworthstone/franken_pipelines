@@ -3975,12 +3975,6 @@ impl ServiceNode {
             Ok(None) => None,
             Err(m) => return self.reply_refusal("survey.provenance.show", 201, "InvalidExpectedSha256", m, ExitCode::Usage, vec![]),
         };
-        let check_reparse = |actual_sha: &str| -> Option<ServiceReply> {
-            if let Some(ref exp) = expected_sha && exp != actual_sha {
-                return Some(self.reply_refusal("survey.provenance.show", 247, "ReparseMismatch", &format!("Verified raw SHA-256 {actual_sha} disagrees with expected {exp}."), ExitCode::DomainLaw, vec![]));
-            }
-            None
-        };
         let anchor_obj = if let Some(ref aid) = requested_anchor {
             let Some(a) = self.anchor_at(aid) else {
                 return self.reply_refusal("survey.provenance.show", 561, "UnknownAnchor", &format!("Requested anchor '{aid}' does not exist."), ExitCode::Conflict, vec![]);
@@ -3990,8 +3984,27 @@ impl ServiceNode {
             self.latest_anchor_id.as_deref().and_then(|aid| self.anchor_at(aid))
         };
         let served_anchor = anchor_obj.map(|a| a.anchor_id.clone());
-        let fil_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellFil)).map_or_else(|| self.ledger.head(ContextId::CellFil).seq, |h| h.seq);
-        let no_chain = || self.reply_refusal("survey.provenance.show", 246, "NoProvenanceChain", "No verified provenance chain available for requested fact at this cut.", ExitCode::DomainLaw, vec![]);
+        // A retained cut without CELL-FIL predates the first filing.
+        let fil_cap = anchor_obj.map_or_else(
+            || self.ledger.head(ContextId::CellFil).seq,
+            |a| a.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq),
+        );
+        // Every negative finding describes the cut actually inspected.
+        let refused_at_cut = |code, title: &str, message: &str| {
+            let reply = self.reply_refusal("survey.provenance.show", code, title, message, ExitCode::DomainLaw, vec![]);
+            match anchor_obj {
+                Some(anchor) => reply.at_screen_cut(&anchor.anchor_id),
+                None => reply,
+            }
+        };
+        let no_chain = || refused_at_cut(246, "NoProvenanceChain",
+            "No verified provenance chain available for requested fact at this cut.");
+        let check_reparse = |actual_sha: &str| {
+            expected_sha.as_ref().filter(|exp| *exp != actual_sha).map(|exp| {
+                refused_at_cut(247, "ReparseMismatch",
+                    &format!("Verified raw SHA-256 {actual_sha} disagrees with expected {exp}."))
+            })
+        };
 
         if !session.roles.contains(&ServiceRoleCap::OperatorRead) {
             return no_chain();
@@ -4005,9 +4018,8 @@ impl ServiceNode {
                     if self.cas.verify_object(view.fact_cas_root).is_err() { return no_chain(); }
                     if let Err(error) = crate::filing_store::trace_filing(&self.cas, &view) {
                         let (code, title) = error.refusal();
-                        return self.reply_refusal("survey.provenance.show", code, title,
-                            "Retained source bytes, physical locator or parser binding could not be reproduced.",
-                            ExitCode::DomainLaw, vec![]);
+                        return refused_at_cut(code, title,
+                            "Retained source bytes, physical locator or parser binding could not be reproduced.");
                     }
                     if let Some(r) = check_reparse(&view.fact.source_sha256().to_hex()) { return r; }
                     let data = BTreeMap::from([
@@ -4359,13 +4371,100 @@ impl ServiceNode {
         Ok(JsonValue::Object(binding))
     }
 
-    /// `fpline survey vintage get --as-of <t>` (`BD-051`, §47.7/§47.11): labelled operational vs. historical as-of query.
+    /// Select a specific retained filing or verify its eligibility at a decision.
+    #[cfg(feature = "m0")]
+    fn retained_filing_vintage(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use crate::filing_wire::{publication_time, vintage};
+        use fpline_envelope::wire_args::parse_int_arg;
+        let verb = "survey.vintage.get";
+        if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &error);
+        }
+        let usage = || self.reply_refusal(verb, 201, "InvalidRetainedVintage",
+            "Use a canonical filing fact ID, an anchor and optionally a decision time. Omit series inputs.",
+            ExitCode::Usage, vec![]);
+        if args.keys().any(|k| !matches!(k.as_str(), "fact_id" | "anchor" | "cut_unix_secs")) {
+            return usage();
+        }
+        let Some(id) = args.get("fact_id").and_then(JsonValue::as_str)
+            .filter(|id| crate::filing_access::is_extracted_fact_id(id)) else { return usage(); };
+        let Some(aid) = args.get("anchor").and_then(JsonValue::as_str)
+            .filter(|id| fpline_ledger::anchor::anchor_number(id).is_some()) else { return usage(); };
+        let decision = match args.get("cut_unix_secs") {
+            None => None,
+            Some(JsonValue::Number(_)) => match parse_int_arg::<i64>(args, "cut_unix_secs") {
+                Ok(seconds) => Some(Instant::from_unix_seconds(seconds)),
+                Err(_) => return usage(),
+            },
+            _ => return usage(),
+        };
+        let Some(anchor) = self.anchor_at(aid) else {
+            return self.reply_refusal(verb, 561, "UnknownAnchor", "The requested filing anchor is unavailable.", ExitCode::Conflict, vec![]);
+        };
+        let cut = match self.filing_read_cut(session, verb,
+            &BTreeMap::from([("as_of".into(), JsonValue::string(aid))]), false) {
+            Ok(cut) if cut.anchor_id == aid => cut,
+            Ok(_) => return self.reply_refusal(verb, 561, "StaleAnchor", "The served filing cut changed.", ExitCode::Conflict, vec![]),
+            Err(reply) => return *reply,
+        };
+        let at_cut = |reply| self.filing_reply_at_cut(reply, &cut);
+        if decision.is_some_and(|at| at > anchor.record_time.supported().earliest()) {
+            return at_cut(self.reply_refusal(verb, 208, "AvailabilityLookahead",
+                "Decision time is later than the supported filing cut.", ExitCode::DomainLaw, vec![]));
+        }
+        // This read rechecks current access even for a historical decision.
+        // Supplying a decision also requires the named fact to win LatestAsKnownAt.
+        let view = match self.read_extracted_filing_at(session, id, aid, None, decision, verb) {
+            Ok(fpline_claim::Projected::Visible(view)) => view,
+            // Operational recovery omits entire batches recorded too late.
+            // Distinguish that from a missing fact only when the caller can
+            // independently see the exact admission under current grants.
+            Ok(fpline_claim::Projected::NotFound) if decision.is_some_and(|at| {
+                matches!(self.read_extracted_filing_at(session, id, aid, None, None, verb),
+                    Ok(fpline_claim::Projected::Visible(exact))
+                        if !crate::filing_store::operationally_available(
+                            &self.ledger, exact.committed, at, &mut BTreeMap::new()))
+            }) => return at_cut(self.reply_refusal(verb, 208, "AvailabilityLookahead",
+                "The filing or a prerequisite was recorded after the decision.",
+                ExitCode::DomainLaw, vec![])),
+            Ok(_) => return at_cut(self.reply_refusal(verb, 246, "NoProvenanceChain",
+                "No verified filing version is available at this cut.", ExitCode::DomainLaw, vec![])),
+            Err(reply) => return at_cut(*reply),
+        };
+        let fact = &view.fact;
+        let label = if decision.is_some() { "operational_as_known_at" } else { "exact_admission" };
+        let issuer = vintage(fact.key().vintage);
+        let data = BTreeMap::from([
+            ("input_basis".into(), JsonValue::string("retained_filing")),
+            ("read_label".into(), JsonValue::string(label)),
+            ("cut_unix_secs".into(), args.get("cut_unix_secs").cloned().unwrap_or(JsonValue::Null)),
+            ("fact_id".into(), JsonValue::string(fact.id().as_str())),
+            ("fact_digest".into(), JsonValue::string(fact.digest().to_hex())),
+            ("filing_id".into(), JsonValue::string(fact.filing_id().as_str())),
+            ("issuer_vintage".into(), issuer),
+            ("publication_time".into(), publication_time(fact.publication_time())),
+            ("cell_fil_seq".into(), JsonValue::unsigned(view.committed.seq)),
+            ("cell_src_seq".into(), JsonValue::unsigned(view.capture.seq)),
+            ("raw_sha256".into(), JsonValue::string(fact.source_sha256().to_hex())),
+            ("raw_cas_blake3".into(), JsonValue::string(view.raw_cas_root.to_hex())),
+            ("fact_cas_blake3".into(), JsonValue::string(view.fact_cas_root.to_hex())),
+            ("admission_cas_blake3".into(), JsonValue::string(view.admission_cas_root.to_hex())),
+            ("availability_witness_cas_blake3".into(), JsonValue::string(view.witness_cas_root.to_hex())),
+        ]);
+        self.reply_ok(verb, Some(aid.to_owned()), data,
+            format!("{id} issuer vintage {:?} ({label}, CELL-FIL sequence {})", fact.key().vintage, view.committed.seq))
+    }
+
+    /// `fpline survey vintage get` (`BD-051`, §47.7/§47.11) accepts a retained ID or a supplied series.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_survey_vintage_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.get", &e); }
         if self.survey_vintage_gate_failed() {
             return self.reply_vintage_error("survey.vintage.get",
                 fpline_harvest::vintage::VintageError::KaData04Failed("KA-DATA-04 failed"));
+        }
+        if args.contains_key("fact_id") || args.contains_key("cut_unix_secs") {
+            return self.retained_filing_vintage(session, args);
         }
         let (default_cut_seq, served_anchor) = match optional_opt_str_arg(args, "anchor") {
             Ok(Some(aid)) => {

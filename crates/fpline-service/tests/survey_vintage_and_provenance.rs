@@ -514,6 +514,23 @@ fn survey_provenance_show_verifies_raw_and_filing_and_enforces_246_without_oracl
     assert_eq!(prov_fil.envelope.data()["verification_mode"].as_str(), Some("stored_row_only"));
     assert_eq!(prov_fil.envelope.data()["source_trace_verified"], JsonValue::Bool(false));
 
+    // An operator can see the new row now, but the earlier anchor cannot.
+    let historical = dispatch(
+        &mut node,
+        &op,
+        501,
+        "survey.provenance.show",
+        BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("fact-p700-1")),
+            ("as_of".into(), JsonValue::string(&initial_anchor)),
+        ]),
+        None,
+    );
+    assert_eq!(historical.exit, ExitCode::DomainLaw);
+    assert_eq!(historical.envelope.refusal().map(|r| r.code()), Some(246));
+    assert_eq!(historical.envelope.anchor(), Some(initial_anchor.as_str()));
+    assert!(!historical.envelope.data().contains_key("raw_sha256"));
+
     // Public reader probing private CELL-FIL fact gets identical 246 refusal as missing ID (zero existence oracle).
     let pub_probe_real = dispatch(
         &mut node,

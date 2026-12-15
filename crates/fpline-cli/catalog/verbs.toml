@@ -589,7 +589,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
-refusals = [201, 208, 210, 248, 301, 305, 306, 500, 542, 561]
+refusals = [201, 207, 208, 210, 221, 242, 246, 247, 248, 301, 305, 306, 500, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }, { description = "Identify the sources for section 48.6 and check what blocks publication", argv = ["fpline", "question", "run", "Q-DATA-01", "--feeds", "48.6"] }]
 mcp_cluster = "question"
@@ -777,7 +777,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.vintage.get:input:1"
 output_schema = "urn:fpline:survey.vintage.get:output:1"
-refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 306, 542, 561, 614]
+refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 301, 306, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Run an operational-as-known-at vintage query with explicit policy", argv = ["fpline", "survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "operational", "--policy", "latest_as_known_at"] }, { description = "Run a historical-public-as-of vintage query requiring resolved revision order", argv = ["fpline", "survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "historical", "--policy", "as_originally_filed", "--require-resolved"] }]
 mcp_cluster = "vintage"

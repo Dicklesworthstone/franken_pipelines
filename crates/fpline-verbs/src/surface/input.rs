@@ -105,7 +105,23 @@ pub struct InputContract {
     pub arguments: Vec<Argument>,
 }
 
+// A retained fact already identifies its cell. Keep the six required series
+// selectors for supplied bundles, and never mix either source of evidence.
+const VINTAGE_SERIES: &[&str] = &["source_key", "respondent_id", "schedule", "concept_or_line", "period_key", "as_of"];
+const VINTAGE_RETAINED: &[&str] = &["fact_id", "anchor"];
+
 impl InputContract {
+    fn vintage_branches(&self) -> Option<[(&'static [&'static str], Vec<&str>); 2]> {
+        if self.id != "urn:fpline:survey.vintage.get:input:1" || self.argument("fact_id").is_none() {
+            return None;
+        }
+        let names = self.arguments.iter().map(|arg| arg.name.as_str());
+        Some([
+            (VINTAGE_SERIES, names.clone().filter(|k| !matches!(*k, "fact_id" | "cut_unix_secs")).collect()),
+            (VINTAGE_RETAINED, names.filter(|k| matches!(*k, "fact_id" | "anchor" | "cut_unix_secs")).collect()),
+        ])
+    }
+
     pub(super) fn normalize(&mut self) -> Result<(), SurfaceError> {
         if !checked_text(&self.id) || self.arguments.len() > 64 {
             return Err(SurfaceError::InvalidBinding);
@@ -159,6 +175,15 @@ impl InputContract {
             ("required".into(), JsonValue::Array(self.arguments.iter().filter(|arg| arg.required)
                 .map(|arg| JsonValue::string(&arg.name)).collect())),
         ]);
+        if let Some(branches) = self.vintage_branches() {
+            let strings = |names: &[&str]| JsonValue::Array(names.iter().map(|s| JsonValue::string(*s)).collect());
+            schema.insert("oneOf".into(), JsonValue::Array(branches.into_iter().map(|(required, allowed)| {
+                JsonValue::Object(BTreeMap::from([
+                    ("required".into(), strings(required)),
+                    ("propertyNames".into(), JsonValue::Object(BTreeMap::from([("enum".into(), strings(&allowed))]))),
+                ]))
+            }).collect()));
+        }
         // JSON callers must supply the same positional prefix that argv can
         // express, even when every trailing position is optional.
         let positions: BTreeMap<_, _> = self.arguments.iter()
@@ -182,6 +207,15 @@ impl InputContract {
         json::encode_object(args).map_err(|_| SurfaceError::Limit)?;
         if args.keys().any(|name| self.argument(name).is_none()) {
             return Err(SurfaceError::UnknownArgument);
+        }
+        if let Some([series, retained]) = self.vintage_branches() {
+            let (required, allowed) = if args.contains_key("fact_id") { retained } else { series };
+            if args.keys().any(|key| !allowed.contains(&key.as_str())) {
+                return Err(SurfaceError::InvalidArgument);
+            }
+            if required.iter().any(|key| !args.contains_key(*key)) {
+                return Err(SurfaceError::MissingArgument);
+            }
         }
         for arg in &self.arguments {
             match args.get(&arg.name) {

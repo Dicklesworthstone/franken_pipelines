@@ -2,6 +2,7 @@
 //! NS-10 bare `fpline` orientation, and daemon-side `survey.source.harvest` (`BD-953`).
 
 mod company;
+mod provenance;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -844,6 +845,15 @@ impl ServiceNode {
             // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
             let mut step_args = BTreeMap::new();
             for (k, template) in &step.args {
+                if step.reads_verified_fact() && k == "fact_id" {
+                    let Some(id) = slot_values.get("fact_id")
+                        .and_then(|id| provenance::verified_id(&step_results, id)) else {
+                        return self.reply_refusal("question.run", 542, "InvalidFilingProof",
+                            "The source trace does not verify this filing fact.", ExitCode::Degraded, vec![]);
+                    };
+                    step_args.insert(k.clone(), id.clone());
+                    continue;
+                }
                 if k == "disclosure_use" {
                     let Some(value @ JsonValue::Object(_)) = args.get(k) else {
                         return self.reply_refusal("question.run", 201, "InvalidDisclosureUse",
@@ -896,7 +906,7 @@ impl ServiceNode {
                 }
             } else if let Some(ref anc) = pinned_anchor {
                 let key = match step.verb.as_str() {
-                    "anchor.show" => "anchor",
+                    "anchor.show" | "survey.vintage.get" => "anchor",
                     "anchor.diff" => "to",
                     _ => "as_of",
                 };
@@ -941,7 +951,7 @@ impl ServiceNode {
             let step_ok = step_reply.exit == ExitCode::Ok;
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
                 .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
-            if card.id == "Q-DATA-06" && !step_ok {
+            if !step_ok && matches!(card.id.as_str(), "Q-DATA-02" | "Q-DATA-06") {
                 // A later disclosure refusal must not leave an earlier match
                 // or source evidence embedded in a partial answer.
                 step_results.clear();
@@ -1072,6 +1082,25 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        if card.id == "Q-DATA-02" {
+            if answered_by_expected_refusal {
+                human.push_str("\nNo verified filing vintage was available at this cut.");
+            } else {
+                let Some((fields, summary)) = provenance::answer(&data, &slot_values) else {
+                    return self.reply_refusal("question.run", 542, "InconsistentFilingVintage",
+                        "The provenance and vintage reads disagree.", ExitCode::Degraded, vec![]);
+                };
+                data.extend(fields);
+                // Include the selected locator as well as both full step envelopes.
+                if json::encode_object(&data).map_or(true, |bytes| bytes.len() > 768 * 1024) {
+                    return self.reply_refusal("question.run", 542, "EvidenceTooLarge",
+                        "The combined evidence exceeds the question budget. Inspect the individual reads.",
+                        ExitCode::Degraded, vec![]);
+                }
+                human.push('\n');
+                human.push_str(&summary);
+            }
+        }
         if let Some(answer) = comparison {
             let Some(summary) = answer.finish(&mut data) else {
                 return self.reply_refusal("question.run", 542, "IncompleteComparison",

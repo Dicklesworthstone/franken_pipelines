@@ -12,6 +12,48 @@ ROOT = Path(__file__).resolve().parents[2]
 GATE = "GATE-DATA-02"
 
 
+def _verified_question(data, row, proof, version):
+    """Compare both steps with independent CLI reads and the retained-byte inventory."""
+    steps = data["steps"]
+    return (
+        data["question_id"] == "Q-DATA-02" and data["pinned_anchor"] == row["cut"]
+        and data["authority_unchanged"] is True and data["answered_by_expected_refusal"] is False
+        and data["next_action"] is None and data["steps_executed"] == len(steps) == 2
+        and [s["verb"] for s in steps] == ["survey.provenance.show", "survey.vintage.get"]
+        and all(s["class"] == "read" and s["ok"] is True and s["envelope"]["anchor"] == row["cut"] for s in steps)
+        and steps[0]["envelope"]["data"] == proof and steps[1]["envelope"]["data"] == version
+        and data["source_trace_verified"] is True and data["provenance_verified"] is True
+        and data["fact_id"] == row["fact"] and data["fact_digest"] == row["digest"]
+        and data["raw_sha256"] == row["sha"] and data["raw_cas_blake3"] == row["root"]
+        and data["cell_fil_seq"] == row["admission"] and data["extraction"] == proof["extraction"]
+        and data["read_label"] == version["read_label"] == "operational_as_known_at"
+        and data["cut_unix_secs"] == version["cut_unix_secs"] == row["decision"]
+        and data["publication_time"] == version["publication_time"] == {
+            "earliest_unix_seconds": row["published"], "latest_unix_seconds": row["published"]}
+        and all(data[k] == proof[k] == version[k] for k in (
+            "fact_id", "fact_digest", "filing_id", "issuer_vintage", "raw_sha256", "raw_cas_blake3",
+            "cell_fil_seq", "cell_src_seq", "admission_cas_blake3", "fact_cas_blake3", "availability_witness_cas_blake3"))
+        and all("raw_token" not in entry and "value" not in entry for entry in (data, proof, version))
+    )
+
+
+def _no_partial_trace(data, anchor, code):
+    steps = data["steps"]
+    return (
+        data["pinned_anchor"] == anchor and data["authority_unchanged"] is True
+        and data["answered_by_expected_refusal"] is (code in (246, 208))
+        and data["steps_executed"] == len(steps) == 1 and steps[0]["ok"] is False
+        and steps[0]["verb"] == ("survey.provenance.show" if code == 246 else "survey.vintage.get")
+        and steps[0]["envelope"]["anchor"] == anchor
+        and steps[0]["envelope"]["refusal"]["code"] == f"FPLINE-REF-{code}"
+        and not set(data).intersection({
+            "raw_token", "raw_sha256", "issuer_vintage", "fact_id", "extraction", "fact_digest",
+            "raw_cas_blake3", "value", "filing_id", "publication_time", "cell_fil_seq", "cell_src_seq",
+            "fact_cas_blake3", "admission_cas_blake3", "availability_witness_cas_blake3"})
+        and steps[0]["envelope"]["data"] == {"untrusted": []}
+    )
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl099-", dir="/tmp"))
     binaries = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True))
@@ -19,6 +61,7 @@ def main():
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in binaries.items()}
     pins.update(stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                 registry=tl.blake3_file(str(ROOT / "registries/gates.toml")))
+    pins["question_registry"] = tl.blake3_file(str(ROOT / "registries/questions.toml"))
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     inventory = os.environ.get("FPLINE_TEST_INVENTORY")
     pins["fixtures"] = tl.blake3_file(inventory or __file__)
@@ -29,8 +72,10 @@ def main():
     proc = anchor = None
 
     def emit(step, ok, execution=None, elapsed=0, refusal=None, evidence=None):
-        log.emit(step=step, gate=GATE, stage=None, inputs={**inputs, **(evidence or {})},
-                 expected={"t": "bool", "v": True, "src": "spec:BD-099" if refusal else "fixture:" + pins["fixtures"]},
+        question = step.startswith(("question.", "restart.question", "vintage."))
+        source = "spec:BD-048" if question else ("spec:BD-099" if refusal else "fixture:" + pins["fixtures"])
+        log.emit(step=step, gate=None if question else GATE, stage=None, inputs={**inputs, **(evidence or {})},
+                 expected={"t": "bool", "v": True, "src": source},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if refusal else "accepted", reason=None if ok else step + " failed",
                  refusal=refusal, fault=None, exec_rec=execution, elapsed_ms=elapsed)
@@ -68,6 +113,13 @@ def main():
     def hidden(data):
         return not set(data).intersection({"fact_ids", "facts", "trace_digest", "extraction"})
 
+    def question(row, cut, when=None):
+        words = ["question", "run", "Q-DATA-02", "--fact-id", row["fact"], "--as-of", cut]
+        if when is not None:
+            words.extend(["--cut-unix-secs", str(when)])
+        return words
+
+    answers = {}
     try:
         for epoch in range(2):
             paths = scratch / str(epoch)
@@ -83,11 +135,14 @@ def main():
             if epoch:
                 invoke("restart.trace", current + ["--expected-digest", full["trace_digest"]],
                        lambda d: d == full)
+                for row in rows:
+                    invoke("restart.question", question(row, row["cut"], row["decision"]),
+                           lambda d: d == answers[row["fact"]])
             else:
                 older = invoke("census.facts", ["gate", "run", GATE, "--cut", rows[0]["cut"]],
                                lambda d: census(d, rows[:1]))
                 full = invoke("census.raw", current, lambda d: census(d, rows))
-                for row in rows:
+                for index, row in enumerate(rows):
                     evidence = {"raw": "sha256:" + row["sha"], "cas": "blake3:" + row["root"],
                                 "parser_version": tl.blake3_bytes(row["version"].encode()),
                                 "fact": "blake3:" + row["digest"]}
@@ -105,6 +160,25 @@ def main():
                     invoke("reparse.object", ["filing", "get", row["fact"], "--as-of", row["cut"]],
                            lambda d: d["fact_digest"] == row["digest"] and d["extraction"] == proof["extraction"]
                            and d["source_sha256"] == row["sha"], evidence=evidence)
+                    issuer = [{"kind": "originally_filed", "revision": None}, {"kind": "amended", "revision": 1}][index]
+                    version = invoke("vintage.retained", [
+                        "survey", "vintage", "get", "--fact-id", row["fact"], "--anchor", row["cut"],
+                        "--cut-unix-secs", str(row["decision"])],
+                        lambda d: d["input_basis"] == "retained_filing" and d["issuer_vintage"] == issuer
+                        and d["fact_digest"] == row["digest"] and d["cell_fil_seq"] == row["admission"],
+                        evidence=evidence)
+                    answers[row["fact"]] = invoke("question.trace", question(row, row["cut"], row["decision"]),
+                        lambda d: _verified_question(d, row, proof, version), evidence=evidence)
+                first, amended = rows
+                invoke("question.exact", question(first, amended["cut"]),
+                       lambda d: d["read_label"] == "exact_admission" and d["cut_unix_secs"] is None
+                       and d["fact_id"] == first["fact"] and d["issuer_vintage"]["kind"] == "originally_filed")
+                invoke("question.before_admission", question(amended, first["cut"]),
+                       lambda d: _no_partial_trace(d, first["cut"], 246))
+                invoke("question.before_availability", question(amended, amended["cut"], first["decision"]),
+                       lambda d: _no_partial_trace(d, amended["cut"], 208))
+                invoke("question.superseded", question(first, amended["cut"], amended["decision"]),
+                       lambda d: _no_partial_trace(d, amended["cut"], 207), expected=(3, 207))
                 invoke("compare.sets", current + ["--expected-digest", full["trace_digest"]],
                        lambda d: d == full and census(d, rows))
                 invoke("wrong.cut", current + ["--expected-digest", older["trace_digest"]], hidden, expected=(3, 247))

@@ -78,6 +78,22 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-02"
+reader = "INTEG"
+audience = "Operator tracing a filing fact"
+question = "Where did filing fact {fact_id} come from, and which issuer vintage was recorded at this anchor?"
+slots = [{ name = "fact_id", kind = "fact_id", required = true }, { name = "cut_unix_secs", kind = "unix_seconds", required = false }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "survey.provenance.show", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }, { verb = "survey.vintage.get", class = "read", args = { fact_id = "$previous.fact_id", cut_unix_secs = "{cut_unix_secs}" }, page_limit = 1 }]
+answer_fields = ["fact_id", "fact_digest", "filing_id", "issuer_vintage", "cell_fil_seq", "cell_src_seq", "raw_sha256", "raw_cas_blake3", "extraction", "read_label", "publication_time"]
+expected_refusals = [246, 208, 221]
+access = "Requires operator access to the retained filing and its source. Use --as-of for the ledger anchor. Add --cut-unix-secs to require this fact to be the latest known at a decision time."
+owner = "§46.1, §47.7"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-DATA-06"
 reader = "INTEG"
 audience = "Operator reviewing a company match"
