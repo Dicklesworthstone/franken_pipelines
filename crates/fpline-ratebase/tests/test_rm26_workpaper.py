@@ -526,6 +526,100 @@ def synthetic_review(review):
     return files
 
 
+class BlsReview(unittest.TestCase):
+    @staticmethod
+    def response(year, last="13.000", wrapped=False):
+        rows = [dict(period=f"M{i:02}", year=str(year), value="1.000", footnotes=[{}]) for i in range(1, 12)]
+        rows.append(dict(period="M12", year=str(year), value=last, footnotes=[dict(code="P", text="Preliminary")]))
+        rows.append(dict(period="M13", year=str(year), value="N/A", footnotes=[]))
+        results = {"series": [dict(seriesID="ADJUSTED", data=[]), dict(seriesID="SYNTHETIC-PPI", data=rows[::-1])]}
+        return dict(status="REQUEST_SUCCEEDED", message=[], Results=[results] if wrapped else results)
+
+    def test_bls_selects_only_ordinary_months_of_the_workbook_series(self):
+        for wrapped in (True, False):
+            raw = reader.encode_report(self.response(2024, wrapped=wrapped))
+            self.assertEqual(replay.bls_year(raw, "SYNTHETIC-PPI", 2024), (2, [12]))
+            with self.assertRaisesRegex(ValueError, "missing ordinary"):
+                replay.bls_year(raw, "SYNTHETIC-PPI", 2019)
+        for field, wrong, error in [("value", "N/A", "invalid BLS index"), ("value", "0", "invalid BLS index"),
+                                    ("period", "M11", "duplicate"), ("period", "M00", "invalid BLS month"),
+                                    ("footnotes", [dict(code="X", text="other")], "unknown BLS footnote")]:
+            document = self.response(2024)
+            document["Results"]["series"][1]["data"][1][field] = wrong
+            with self.subTest(field=field, wrong=wrong), self.assertRaisesRegex(ValueError, error):
+                replay.bls_year(reader.encode_report(document), "SYNTHETIC-PPI", 2024)
+
+    def test_bls_rejects_duplicate_series_and_sum_outside_checked_range(self):
+        document = self.response(2024)
+        series = document["Results"]["series"]
+        series.append(deepcopy(series[1]))
+        with self.assertRaisesRegex(ValueError, "one matching"):
+            replay.bls_year(reader.encode_report(document), "SYNTHETIC-PPI", 2024)
+        raw = reader.encode_report(self.response(2024, str(2**127 - 1)))
+        with self.assertRaisesRegex(ValueError, "sum outside"):
+            replay.bls_year(raw, "SYNTHETIC-PPI", 2024)
+
+    def test_saved_bls_diagnostic_is_bound_to_both_releases_and_the_decision(self):
+        # Independent field-level inputs. They convey no release or service authority.
+        root = Path(tempfile.mkdtemp(prefix="rm26-bls-control-"))
+        report = dict(ppi_series=dict(value="SYNTHETIC-PPI"), ppi_base=dict(value="1"), ppi_end=dict(value="1.25"))
+        binding = dict(cut=dict(sequence=8, at=80), ppi_releases={})
+        for role in replay.ROLES:
+            binding[role] = dict(world="shp.fixture", sha256=sha(role.encode()))
+        comparison = dict(role="report_only", status="compared", affects_arithmetic=False,
+                          calendar="calendar_year", parser_id="bls.ppi.api-json@1")
+        paths = (root / "base", root / "end")
+        for path, role, year, last, cell, mean, delta, seq in (
+                (paths[0], "base", 2019, "1.0", "1/1", "1/1", "0/1", 5),
+                (paths[1], "end", 2024, "13.0", "5/4", "2/1", "-3/4", 6)):
+            raw = reader.encode_report(self.response(year, last))
+            path.write_bytes(raw)
+            commit = dict(context="CELL-SRC", seq=seq, digest=sha(str(seq).encode()))
+            binding["ppi_releases"][role] = dict(source=sha(raw), vintage="synthetic", publication=[1, 2],
+                available_to_decider=[20, 30], capture=dict(sha256=sha(raw), committed=commit, world="shp.fixture"))
+            comparison[role] = dict(year=year, sequence=seq, receipt_digest=commit["digest"],
+                sha256=sha(raw), release_pin="a"*64, vintage_sha256=sha(b"synthetic"), publication=[1, 2],
+                available_to_decider=[60, 60], month_count=12, preliminary_months=[12], cell_exact=cell,
+                raw_monthly_mean_exact=mean, cell_minus_mean_exact=delta, matches=role == "base")
+        def check(value, files=paths):
+            return replay.check_bls({"ppi_cell_vs_bls": value}, report, binding, files)
+        observed = check(comparison)
+        self.assertEqual(observed["end"]["cell_minus_mean_exact"], "-3/4")
+        self.assertIs(observed["affects_arithmetic"], False)
+        with self.assertRaisesRegex(ValueError, "both --bls"):
+            check(comparison, (None, None))
+        for key, value in [("year", 2019), ("matches", True), ("cell_minus_mean_exact", "3/4"),
+                           ("vintage_sha256", "b"*64), ("available_to_decider", [81, 81]),
+                           ("preliminary_months", []), ("receipt_digest", "c"*64)]:
+            other = deepcopy(comparison)
+            other["end"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(other)
+        with self.assertRaisesRegex(ValueError, "report only"):
+            check(dict(comparison, affects_arithmetic=True))
+        with self.assertRaisesRegex(ValueError, "partial"):
+            check(dict(comparison, status="unavailable"), (None, None))
+        paths[1].write_bytes(reader.encode_report(self.response(2024, "14.0")))
+        with self.assertRaisesRegex(ValueError, "end BLS SHA-256"):
+            check(comparison)
+
+        # One multi-year response is valid only under one release declaration.
+        both = self.response(2019, "1.0")
+        both["Results"]["series"][1]["data"].extend(self.response(2024)["Results"]["series"][1]["data"])
+        raw = reader.encode_report(both)
+        path = root / "both"
+        path.write_bytes(raw)
+        shared = binding["ppi_releases"]["base"]
+        shared["source"] = shared["capture"]["sha256"] = sha(raw)
+        binding["ppi_releases"]["end"] = deepcopy(shared)
+        for role in ("base", "end"):
+            comparison[role].update(sha256=sha(raw), sequence=5, receipt_digest=shared["capture"]["committed"]["digest"])
+        self.assertEqual(check(comparison, (path, path))["end"]["cell_minus_mean_exact"], "-3/4")
+        comparison["end"]["release_pin"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "one release declaration"):
+            check(comparison, (path, path))
+
+
 class IndependentReplay(unittest.TestCase):
     def test_base_weights_and_separate_roots_survive_scaling_and_permutation(self):
         # Retain 78 factors of 32 (weight 3) and 78 of 243 (weight 1).
@@ -593,6 +687,14 @@ class IndependentReplay(unittest.TestCase):
                 self.assertEqual(result["ppi_cell_vs_bls"], "unavailable")
                 self.refused(command[:-1] + ["b" * 64], "oracle SHA-256 mismatch")
                 self.refused(command + ["--anchor", "anc_unpaired"], "together")
+
+    def test_bls_paths_require_the_saved_answer_and_both_years(self):
+        command = self.command("final", synthetic_review("final"))
+        base, end = ["--bls-base", "base.json"], ["--bls-end", "end.json"]
+        saved = ["--answer", "result.json", "--binding", "captures.json", "--anchor", "anc_served"]
+        for flags in (base + end, saved + base, saved + end):
+            with self.subTest(flags=flags):
+                self.refused(command + flags, "supply --bls-base and --bls-end together")
 
     def test_changed_roles_and_excessive_tolerance_fail_even_after_repinning(self):
         files = synthetic_review("nopr")

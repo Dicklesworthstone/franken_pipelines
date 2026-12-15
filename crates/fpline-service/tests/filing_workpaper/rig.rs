@@ -70,8 +70,8 @@ pub(super) struct Rig {
 }
 
 impl Rig {
-    fn new(bytes: &[Vec<u8>]) -> Self {
-        let catalog = source_common::registry(&["fixture.rm26"], source_common::ROBOTS)
+    fn new(bytes: &[Vec<u8>], source_key: &str) -> Self {
+        let catalog = source_common::registry(&[source_key], source_common::ROBOTS)
             .replace("format = \"csv\"", "format = \"txt\"");
         let mut fixture = Fixture::from_text(catalog, source_common::ROBOTS);
         let objects: BTreeSet<_> = bytes.iter().map(|bytes| hash(bytes)).collect();
@@ -223,14 +223,28 @@ impl Setup {
     pub fn try_new(review: Workpaper, bytes: Vec<Vec<u8>>)
         -> Result<Self, fpline_service::harvest_store::CaptureError> {
         assert_eq!(bytes.len(), 5);
-        let mut rig = Rig::new(&bytes);
+        Self::prepare(review, bytes, "fixture.rm26")
+    }
+
+    pub fn with_releases(review: Workpaper, pair: [Vec<u8>; 2]) -> Self {
+        let mut bytes = panel::bytes(review, panel::Fault::None);
+        bytes.extend(pair);
+        // As in the five-source rig, the registry and all bytes are local
+        // synthetic inputs. Use the BLS catalog key for the paired reader.
+        Self::prepare(review, bytes, "bls.ppi_fg").unwrap()
+    }
+
+    fn prepare(review: Workpaper, bytes: Vec<Vec<u8>>, source_key: &str)
+        -> Result<Self, fpline_service::harvest_store::CaptureError> {
+        let decision = (bytes.len() as i64 + 1) * 10;
+        let mut rig = Rig::new(&bytes, source_key);
         let before_anchor = rig.latest_anchor();
         let receipts: Vec<_> = bytes.iter().enumerate()
             .map(|(index, bytes)| rig.capture(bytes, index as i64 * 10)).collect();
-        let materials = rig.material(&receipts, 60);
+        let materials = rig.material(&receipts, decision);
         let anchor = rig.latest_anchor();
         let cut = QueryCut::new(RuntimeId::parse(&anchor).unwrap(),
-            rig.node.ledger().head(ContextId::CellSrc).seq, at(60)).unwrap();
+            rig.node.ledger().head(ContextId::CellSrc).seq, at(decision)).unwrap();
         // This owner-side binding freezes original capture/admission metadata.
         // It reads independently authored expected operands and does not run
         // the Kahn candidate or derive a target from its answer.
@@ -240,7 +254,7 @@ impl Setup {
         let input = WorkpaperKnownAnswer::from_captured(rig.scope.clone(), review, cut.clone(),
             workpaper_pin, oracle_pin, &materials[0], &materials[1], &materials[2], &materials[3], &materials[4])
             ?;
-        rig.time(70);
+        rig.time(decision + 10);
         Ok(Self { rig, input, anchor, before_anchor, materials, cut, workpaper_pin, oracle_pin })
     }
 }

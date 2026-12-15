@@ -10,6 +10,21 @@ use crate::{ServiceNode, ServiceReply, VerifiedSession};
 // Reserve space for the envelope and refusal metadata around the complete cohort.
 const MAX_RESPONSE: usize = 768 * 1024;
 
+/// An optional comparison must never displace the complete original cohort.
+/// Restore its unavailable marker if only the five-source answer fits.
+fn fit_response(data: &mut BTreeMap<String, JsonValue>, comparison: Option<JsonValue>, limit: usize) -> bool {
+    let fits = |fields: &BTreeMap<String, JsonValue>| {
+        json::encode_object(fields).is_ok_and(|bytes| bytes.len() <= limit)
+    };
+    if let Some(comparison) = comparison {
+        let Some(marker) = data.get_mut("ppi_cell_vs_bls") else { return false; };
+        let original = std::mem::replace(marker, comparison);
+        if fits(data) { return true; }
+        data.insert("ppi_cell_vs_bls".into(), original);
+    }
+    fits(data)
+}
+
 impl ServiceNode {
     pub(crate) fn run_rm26_known_answer(
         &self,
@@ -57,12 +72,12 @@ impl ServiceNode {
                 .find(|input| input.scope == reader.scope && input.review == review)?;
             crate::workpaper_resolve::resolve(self, input, anchor, context)
         });
-        let result = match run {
+        let (mut result, comparison) = match run {
             Ok(Some(result)) => result,
             Ok(None) => return self.filing_reply_at_cut(unavailable(), &cut),
             Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
         };
-        if !json::encode_object(&result.data).is_ok_and(|bytes| bytes.len() <= MAX_RESPONSE) {
+        if !fit_response(&mut result.data, comparison, MAX_RESPONSE) {
             return self.filing_reply_at_cut(self.reply_refusal_for(
                 Some(session), Some("CELL-FIL"), verb, 270, "WorkpaperViewTooLarge",
                 "The complete workpaper comparison exceeds the response size bound.",
@@ -80,5 +95,28 @@ impl ServiceNode {
         self.reply_ok(verb, Some(cut.anchor_id), result.data,
             format!("RM26-6 {} extracted workpaper agrees with the fixed independent comparison; physical workbook verification and known-answer qualification remain separate.",
                 match review { Workpaper::Nopr => "NOPR", Workpaper::Final => "final" }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_ppi_cannot_crowd_out_or_truncate_a_complete_workpaper() {
+        let original = BTreeMap::from([
+            ("ppi_cell_vs_bls".to_owned(), JsonValue::string("unavailable")),
+            ("cohort".to_owned(), JsonValue::string("retained")),
+        ]);
+        let size = json::encode_object(&original).expect("original answer").len();
+        let extra = JsonValue::string("diagnostic beyond the boundary");
+        let mut data = original.clone();
+        assert!(fit_response(&mut data, Some(extra.clone()), size));
+        assert_eq!(data, original);
+        assert!(!fit_response(&mut data, Some(extra.clone()), size - 1));
+        assert_eq!(data, original);
+        assert!(fit_response(&mut data, Some(extra.clone()), MAX_RESPONSE));
+        assert_eq!(data.get("ppi_cell_vs_bls"), Some(&extra));
+        assert_eq!(data.get("cohort"), original.get("cohort"));
     }
 }

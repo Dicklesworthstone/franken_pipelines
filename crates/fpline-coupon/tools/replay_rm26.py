@@ -6,6 +6,7 @@ This tool neither creates an oracle nor grants permission to read or publish one
 import argparse
 from decimal import Decimal, localcontext
 from fractions import Fraction
+from hashlib import sha256
 from hmac import compare_digest
 import math
 from pathlib import Path
@@ -364,9 +365,112 @@ def summary(review, report, oracle, tolerance, pins, result, captured, anchor):
         }
 
 
+def bls_year(raw, series, year):
+    """Independently total the twelve original BLS tokens, retaining preliminary flags."""
+    document = json_object(raw)
+    require(document["status"] == "REQUEST_SUCCEEDED" and document["message"] == [], "BLS diagnostic")
+    results = document["Results"]
+    if isinstance(results, list):
+        require(len(results) == 1, "ambiguous BLS results")
+        results = results[0]
+    require(isinstance(results["series"], list)
+            and all(isinstance(row["seriesID"], str) for row in results["series"]), "invalid BLS series")
+    choices = [row for row in results["series"] if row["seriesID"] == series]
+    require(len(choices) == 1, "expected one matching workbook PPI series")
+    require(isinstance(choices[0]["data"], list), "invalid BLS observations")
+    months = {}
+    preliminary = []
+    for row in choices[0]["data"]:
+        require(re.fullmatch("[0-9]{4}", row["year"]), "invalid BLS year")
+        if row["year"] != str(year) or row["period"] == "M13":
+            continue
+        require(re.fullmatch(r"M(?:0[1-9]|1[012])", row["period"]), "invalid BLS month")
+        month = int(row["period"][1:])
+        require(month not in months, "duplicate BLS month")
+        token = row["value"]
+        require(isinstance(token, str) and len(token) <= 80 and re.fullmatch(r"\+?[0-9]+(?:\.[0-9]{1,38})?", token)
+                and 0 < int(token.replace(".", "")) < 2**127, "invalid BLS index")
+        months[month] = Fraction(token)
+        notes = row["footnotes"]
+        require(isinstance(notes, list), "invalid BLS footnotes")
+        for note in notes:
+            if note == {}:
+                continue
+            require(note["code"] == "P" and isinstance(note["text"], str) and note["text"], "unknown BLS footnote")
+            if month not in preliminary:
+                preliminary.append(month)
+    require(len(months) == 12, "BLS release missing ordinary months")
+    total = Fraction()
+    for month in range(1, 13):
+        total += months[month]
+        require(total.numerator < 2**127 and total.denominator < 2**128, "BLS sum outside service bounds")
+    return total / 12, sorted(preliminary)
+
+
+def check_bls(data, report, binding, paths):
+    comparison = data["ppi_cell_vs_bls"]
+    require(comparison["role"] == "report_only" and comparison["affects_arithmetic"] is False,
+            "PPI comparison must be report only")
+    if comparison["status"] == "unavailable":
+        require(set(comparison) == {"role", "status", "affects_arithmetic"} and not any(paths),
+                "unavailable BLS comparison has partial disclosure or unexpected inputs")
+        return "unavailable"
+    require(comparison["status"] == "compared" and comparison["calendar"] == "calendar_year"
+            and comparison["parser_id"] == "bls.ppi.api-json@1", "unsupported BLS comparison")
+    require(all(paths), "supply both --bls-base and --bls-end for this saved comparison")
+    cut = binding["cut"]
+    releases = binding["ppi_releases"]
+    require(set(releases) == {"base", "end"}, "expected exactly two BLS endpoints")
+    originals = {binding[role]["sha256"] for role in ROLES}
+    if releases["base"]["capture"]["committed"] == releases["end"]["capture"]["committed"]:
+        require(releases["base"] == releases["end"]
+                and comparison["base"]["release_pin"] == comparison["end"]["release_pin"]
+                and comparison["base"]["available_to_decider"] == comparison["end"]["available_to_decider"],
+                "a shared BLS capture must have one release declaration")
+    checked = {}
+    for role, year, path in zip(("base", "end"), (2019, 2024), paths):
+        release = releases[role]
+        handle, item = release["capture"], comparison[role]
+        commit = handle["committed"]
+        require(release["source"] not in originals and handle["world"] == binding["workbook"]["world"]
+                and commit["context"] == "CELL-SRC"
+                and type(commit["seq"]) is int and 0 < commit["seq"] <= cut["sequence"]
+                and type(item["sequence"]) is int and item["sequence"] == commit["seq"]
+                and matches(commit["digest"], item["receipt_digest"])
+                and matches(release["source"], handle["sha256"], item["sha256"]),
+                role + " BLS source or decision cut mismatch")
+        vintage = release["vintage"]
+        require(isinstance(vintage, str) and vintage.strip() and len(vintage.encode()) <= 256
+                and not re.search(r"[\x00-\x1f\x7f-\x9f]", vintage)
+                and matches(sha256(vintage.encode()).hexdigest(), item["vintage_sha256"]), "BLS vintage mismatch")
+        digest(item["release_pin"])
+        publication = release["publication"]
+        declared, effective = release["available_to_decider"], item["available_to_decider"]
+        for interval in (publication, item["publication"], declared, effective):
+            require(isinstance(interval, list) and len(interval) == 2 and all(type(t) is int for t in interval)
+                    and interval[0] <= interval[1] <= cut["at"], "BLS release unknown or after decision")
+        require(publication == item["publication"] and publication[1] <= effective[0]
+                and declared[0] <= effective[0] and max(declared[1], effective[0]) == effective[1],
+                "BLS availability mismatch")
+        raw = pinned_bytes(path, source.MAX_REPORT, release["source"], role + " BLS")
+        mean, preliminary = bls_year(raw, report["ppi_series"]["value"], year)
+        cell = decimal_operand(report["ppi_" + role]["value"])
+        require(type(item["year"]) is int and item["year"] == year
+                and type(item["month_count"]) is int and item["month_count"] == 12
+                and all(type(m) is int for m in item["preliminary_months"])
+                and item["preliminary_months"] == preliminary and exact(item["cell_exact"]) == cell
+                and exact(item["raw_monthly_mean_exact"]) == mean
+                and exact(item["cell_minus_mean_exact"]) == cell - mean
+                and item["matches"] is (cell == mean), role + " BLS mean or cell residual differs")
+        checked[role] = {key: item[key] for key in ("year", "sha256", "cell_exact", "raw_monthly_mean_exact",
+                                                    "cell_minus_mean_exact", "preliminary_months", "matches")}
+    return {"status": "compared", "affects_arithmetic": False, **checked}
+
+
 def review_inputs(args):
     report, admission, oracle, tolerance, pins = read_sources(args)
     result, operands, captured = calculate(report, oracle, exact(tolerance["absolute"]))
+    bls = "unavailable"
     if args.answer is not None:
         frame = json_object(read_bounded(args.answer, source.MAX_REPORT))
         binding = json_object(read_bounded(args.binding, source.MAX_MAP))
@@ -374,6 +478,7 @@ def review_inputs(args):
         check_evidence(data, binding, pins)
         check_rows(data, report, operands, set(result["retained"]))
         check_captures(data, report, admission, binding)
+        bls = check_bls(data, report, binding, (args.bls_base, args.bls_end))
         check_numeric(data, exact(oracle["expected_pp"]), Fraction(result["differential_pp"]),
                       tolerance, pins["tolerance"])
         cache = data["captured_replay"]["answer_comparison"]
@@ -383,6 +488,7 @@ def review_inputs(args):
     output["vintage"] = admission["vintage"]
     output["publication_time"] = admission["publication"]
     output["excluded_count"] = len(admission["exclusions"])
+    output["ppi_cell_vs_bls"] = bls
     return output
 
 
@@ -395,9 +501,13 @@ def main():
     parser.add_argument("--answer", type=Path, help="one saved fpline JSON result")
     parser.add_argument("--binding", type=Path, help="original WorkpaperKnownAnswer capture handles")
     parser.add_argument("--anchor", help="expected served read anchor")
+    parser.add_argument("--bls-base", type=Path, help="original 2019 BLS response for a saved comparison")
+    parser.add_argument("--bls-end", type=Path, help="original 2024 BLS response for a saved comparison")
     args = parser.parse_args()
     if sum(item is not None for item in (args.answer, args.binding, args.anchor)) not in (0, 3):
         parser.error("supply --answer, --binding and --anchor together")
+    if (args.bls_base or args.bls_end) and not (args.answer and args.bls_base and args.bls_end):
+        parser.error("supply --bls-base and --bls-end together with the saved answer")
     try:
         encoded = source.encode_report(review_inputs(args))
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RuntimeError,

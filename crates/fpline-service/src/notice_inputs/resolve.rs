@@ -156,6 +156,27 @@ fn raw(cas: &CasStore, input: &RetainedSourceInput, total: &mut usize) -> Result
     Ok(bytes)
 }
 
+/// Reuse the notice release clock and transitive evidence checks for an
+/// already guarded, material-verified workpaper diagnostic at its original cut.
+pub(crate) fn workpaper_release(ledger: &LedgerStore, cas: &CasStore, capture: &NoticeCapture,
+    verified: &VerifiedSourceInput, original: &Anchor, at: Instant)
+    -> Result<(SourcePin, Vec<u8>), NoticeInputError> {
+    let spec = &capture.spec;
+    let publication = supported(spec.publication, at)?;
+    if verified.source_key != "bls.ppi_fg" || verified.metadata.source_sha256 != spec.source
+        || publication.latest() > verified.metadata.retrieved_at
+        || verified.metadata.size > fpline_formats::json::MAX_BYTES as u64 {
+        return Err(invalid());
+    }
+    let causal = causal_time(ledger, &capture.input, verified, original, at,
+        &mut BTreeMap::new(), &mut BTreeSet::new())?;
+    let available = availability(supported(spec.available_to_decider, at)?, causal)?;
+    let release = pin(&capture.input, &spec.vintage, publication, available,
+        format!("captured-source:{}", spec.source.to_hex()))?;
+    let mut size = 0;
+    Ok((release, raw(cas, &capture.input, &mut size)?))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_notice_from_stores(
     ledger: &LedgerStore, cas: &CasStore, input: &NoticeInput, scope: &FilingDecisionScope,

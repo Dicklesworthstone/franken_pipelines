@@ -92,13 +92,13 @@ fn read_version(value: &JsonValue) -> Result<NoticeVersionSpec, FuelInputError> 
         prior_monthly: source(get(value, "prior_monthly")?)?, recent_monthly: source(get(value, "recent_monthly")?)?,
     })
 }
-fn capture(value: &NoticeCapture) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn capture(value: &NoticeCapture) -> Result<JsonValue, FuelInputError> {
     Ok(object([("source", text(value.spec.source.to_hex())), ("vintage", bounded_text(&value.spec.vintage)?),
         ("publication", availability(value.spec.publication)),
         ("available_to_decider", availability(value.spec.available_to_decider)),
         ("capture", encode_source_input(&value.input)?)]))
 }
-fn read_capture(value: &JsonValue) -> Result<NoticeCapture, FuelInputError> {
+pub(crate) fn read_capture(value: &JsonValue) -> Result<NoticeCapture, FuelInputError> {
     fields(value, &["source", "vintage", "publication", "available_to_decider", "capture"])?;
     Ok(NoticeCapture { spec: NoticeCaptureSpec {
         source: source(get(value, "source")?)?, vintage: field(value, "vintage")?.into(),

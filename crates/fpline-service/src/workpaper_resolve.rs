@@ -1,5 +1,7 @@
 //! Current-permission replay of owner-admitted workpaper sources at their fixed
 //! original CELL-SRC cut. Hidden, corrupt and unavailable inputs stay identical.
+mod ppi;
+
 use std::collections::BTreeMap;
 
 use fpline_claim::{DisclosureForm, DisclosureVenue, FilingAdmission, Label, Projected, Restriction, ViewContext};
@@ -29,7 +31,7 @@ fn available(node: &ServiceNode, reference: ContextRef, original: &Anchor, reque
 /// No diagnostic is returned until all five original/material grants have
 /// passed both forms. The same checks run after restart and for old read cuts.
 pub(crate) fn resolve(node: &ServiceNode, input: &WorkpaperKnownAnswer, anchor: &Anchor,
-    context: &ViewContext<'_>) -> Option<WorkpaperResolved> {
+    context: &ViewContext<'_>) -> Option<(WorkpaperResolved, Option<JsonValue>)> {
     if &input.scope.world != context.viewer.world() || context.usage.form != DisclosureForm::TypedValue
         || !matches!(context.usage.venue, DisclosureVenue::Internal(_)) { return None; }
     let sources: Vec<_> = input.sources.iter().collect();
@@ -96,5 +98,7 @@ pub(crate) fn resolve(node: &ServiceNode, input: &WorkpaperKnownAnswer, anchor: 
     let Projected::Visible(Ok(calculated)) = compare_workpaper(&workpaper, &oracle, &sender, &calculation_context).ok()?
         else { return None; };
     let Projected::Visible(Ok(view)) = calculated.project(&calculation_context).ok()? else { return None; };
-    crate::workpaper_wire::encode(input, &view, &verified)
+    let answer = crate::workpaper_wire::encode(input, &view, &verified)?;
+    let comparison = ppi::compare(node, input, original, context, &view.workpaper().spec().ppi);
+    Some((answer, comparison))
 }

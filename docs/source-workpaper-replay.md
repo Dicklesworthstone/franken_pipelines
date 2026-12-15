@@ -161,8 +161,8 @@ against the selected material. A mismatch fails even if the display agrees.
 
 Keep inputs and output in the authorized review environment. The checker
 does not authenticate a saved envelope, replay CAS history, issue an oracle
-seal, or prove independent filing lineage. The BLS comparison remains
-unavailable and `known_answer_qualified` stays false. Only the optional
+seal, or prove independent filing lineage. A workbook by itself leaves the
+BLS comparison unavailable and `known_answer_qualified` stays false. Only the optional
 comparison sets `saved_answer_checked` to true.
 
 ## Inspect a BLS calendar year
@@ -224,6 +224,36 @@ five named handles. It is suitable for restart without rebuilding an in-memory
 declaration. Changing any source selection, original cut or pin requires a
 policy epoch advance under the existing durable configuration fence.
 
+### Compare the workbook PPI cells to BLS releases
+
+The source owner can attach two governed `bls.ppi_fg` responses with
+`WorkpaperKnownAnswer::with_ppi_releases((base, base_spec), (end, end_spec))`
+before installing the declaration. Use 2019 for the base and 2024 for the end.
+Each argument pairs a captured response with the existing `NoticeCaptureSpec`
+for its publisher release. A single response covering both years can be used
+twice with the same release declaration.
+
+The optional `captures.ppi_releases` object contains `base` and `end`. Each
+uses the notice capture fields `source` (SHA-256), `vintage`, `publication`,
+`available_to_decider` and `capture` (the retained handle). Use supported
+time intervals in Unix seconds. Both acquisitions and their material
+permissions must exist at the original workpaper cut. Publication must be
+supported by retrieval time. Retrieval alone cannot supply a release date.
+The reader selects the exact series ID in the workbook and checks the
+current reader's permission to see the sources together.
+
+When a saved result contains a comparison, include the two original JSON
+responses in the [offline check](#recalculate-from-the-original-cells) along
+with the result, capture handles and read anchor.
+
+```sh
+    --bls-base "$BLS_2019" --bls-end "$BLS_2024"
+```
+
+The offline reader independently recomputes the signed differences from
+the pinned monthly observations. For one multi-year response, use the same
+file for both options. Omit both when the comparison is unavailable.
+
 ## Read the result
 
 `conforms` requires both the independent structural/numeric comparison and the
@@ -247,9 +277,13 @@ The response includes:
 - Original cut, fixed pins, calculation fingerprints, all five source hashes,
   retained evidence references and source-owned text in the `untrusted` channel.
 
-`ppi_cell_vs_bls` remains an explicit unavailable, report-only comparison;
-this route uses the captured workpaper's PPI cells. It does not silently replace
-them with a different BLS vintage.
+`ppi_cell_vs_bls` is report-only. When both releases are available, each
+endpoint reports the workbook cell, the unrounded twelve-month mean, the
+cell minus that mean, preliminary months and release evidence. If either
+release is absent, withheld, too late, incomplete or for another series,
+the comparison is `unavailable` and shows neither endpoint. The same applies
+if the comparison would crowd the full cohort out of the response. A difference
+does not change the Kahn result, conformance verdict or qualification.
 
 Before reading protected bytes, the resolver checks the complete source set
 under the owner's current typed-value and free-text permissions. It then checks

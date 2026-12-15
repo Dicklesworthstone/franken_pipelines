@@ -9,6 +9,7 @@ use fpline_envelope::JsonValue;
 use fpline_ratebase::{comparison::Workpaper as Review, oracle::KahnOracle};
 
 use crate::fuel_inputs::codec::atoms;
+use crate::notice_inputs::{NoticeCapture, NoticeCaptureSpec, codec};
 use crate::harvest_store::{
     CaptureError, CapturedBytes, RetainedSourceInput, decode_source_input,
     encode_source_input, retain_source_input,
@@ -25,6 +26,8 @@ pub struct WorkpaperKnownAnswer {
     pub(crate) oracle_pin: Digest,
     /// Original workbook, reviewed cell map, extracted report, tolerance, oracle.
     pub(crate) sources: [RetainedSourceInput; 5],
+    /// Separate, report-only releases for the two PPI years. Never operands.
+    pub(crate) ppi_releases: Option<Box<[NoticeCapture; 2]>>,
 }
 
 impl WorkpaperKnownAnswer {
@@ -50,7 +53,32 @@ impl WorkpaperKnownAnswer {
             || [workpaper_pin, oracle_pin].iter().any(|pin| pin.as_bytes() == &[0; 32]) {
             return Err(CaptureError::Invalid("RM26 requires five distinct captures and nonzero owner pins"));
         }
-        Ok(Self { scope, review, cut, workpaper_pin, oracle_pin, sources })
+        Ok(Self { scope, review, cut, workpaper_pin, oracle_pin, sources, ppi_releases: None })
+    }
+
+    /// Bind the 2019 and 2024 BLS releases to the existing decision. The
+    /// selected series is always read from the reviewed workbook itself.
+    pub fn with_ppi_releases(self, base: (&CapturedBytes, NoticeCaptureSpec),
+        end: (&CapturedBytes, NoticeCaptureSpec)) -> Result<Self, CaptureError> {
+        self.bind_ppi([
+            NoticeCapture { input: retain_source_input(base.0)?, spec: base.1 },
+            NoticeCapture { input: retain_source_input(end.0)?, spec: end.1 },
+        ])
+    }
+
+    fn bind_ppi(mut self, pair: [NoticeCapture; 2]) -> Result<Self, CaptureError> {
+        let [base, end] = &pair;
+        if self.ppi_releases.is_some() || pair.iter().any(|release| {
+            let spec = &release.spec;
+            spec.source != release.input.raw.source_sha256 || release.input.world != self.scope.world
+                || spec.vintage.trim().is_empty() || spec.vintage.len() > 256
+                || spec.vintage.chars().any(char::is_control)
+                || self.sources.iter().any(|source| source.raw.source_sha256 == spec.source)
+        }) || (base.input.committed == end.input.committed && base != end) {
+            return Err(CaptureError::Invalid("invalid workpaper PPI release identity or vintage"));
+        }
+        self.ppi_releases = Some(Box::new(pair));
+        Ok(self)
     }
 
     /// Prepare immutable source-binding metadata for owner review. This validates
@@ -90,19 +118,31 @@ impl WorkpaperKnownAnswer {
             .into_iter().zip(&self.sources) {
             fields.insert(name.into(), encode_source_input(source)?);
         }
+        if let Some([base, end]) = self.ppi_releases.as_deref() {
+            let encode = |capture| codec::capture(capture)
+                .map_err(|_| CaptureError::Invalid("invalid workpaper PPI capture"));
+            fields.insert("ppi_releases".into(), atoms::object([
+                ("base", encode(base)?), ("end", encode(end)?),
+            ]));
+        }
         Ok(JsonValue::Object(fields))
     }
 
     pub(crate) fn from_handles(scope: FilingDecisionScope, review: Review, value: &JsonValue)
         -> Result<Self, CaptureError> {
         let invalid = || CaptureError::Invalid("invalid RM26 capture handles");
-        atoms::fields(value, &["cut", "workpaper_pin", "oracle_pin", "workbook", "mapping", "report", "tolerance", "oracle"])
-            .map_err(|_| invalid())?;
+        let mut keys = vec!["cut", "workpaper_pin", "oracle_pin", "workbook", "mapping", "report", "tolerance", "oracle"];
+        if value.get("ppi_releases").is_some() { keys.push("ppi_releases"); }
+        atoms::fields(value, &keys).map_err(|_| invalid())?;
         let get = |name: &str| value.get(name).ok_or_else(invalid);
         let source = |name: &str| decode_source_input(get(name)?);
-        Self::new(scope, review, atoms::read_cut(get("cut")?).map_err(|_| invalid())?,
+        let input = Self::new(scope, review, atoms::read_cut(get("cut")?).map_err(|_| invalid())?,
             atoms::digest(get("workpaper_pin")?).map_err(|_| invalid())?,
             atoms::digest(get("oracle_pin")?).map_err(|_| invalid())?,
-            [source("workbook")?, source("mapping")?, source("report")?, source("tolerance")?, source("oracle")?])
+            [source("workbook")?, source("mapping")?, source("report")?, source("tolerance")?, source("oracle")?])?;
+        let Some(pair) = value.get("ppi_releases") else { return Ok(input); };
+        atoms::fields(pair, &["base", "end"]).map_err(|_| invalid())?;
+        let read = |role| codec::read_capture(pair.get(role).ok_or_else(invalid)?).map_err(|_| invalid());
+        input.bind_ppi([read("base")?, read("end")?])
     }
 }

@@ -6,7 +6,7 @@ mod resolve;
 mod terms;
 
 pub use codec::{decode_notice_input, encode_notice_input, MAX_NOTICE_DECLARATION_BYTES};
-pub(crate) use resolve::{guard_notice_input, resolve_notice_from_stores};
+pub(crate) use resolve::{guard_notice_input, resolve_notice_from_stores, workpaper_release};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{ClaimError, DisclosureForm, DisclosureVenue, FilingAdmission,

@@ -2,6 +2,116 @@
 use super::*;
 use panel::Fault;
 
+fn annual_bytes(year: i32, series: &str, december: &str) -> Vec<u8> {
+    let rows = (1..=13).rev().map(|month| {
+        let value = match month { 13 => "999", 12 => december, _ => "1.000" };
+        let notes = if month == 12 { r#"[{"code":"P","text":"Preliminary."}]"# } else { "[{}]" };
+        format!(r#"{{"year":"{year}","period":"M{month:02}","value":"{value}","footnotes":{notes}}}"#)
+    }).collect::<Vec<_>>().join(",");
+    format!(r#"{{"status":"REQUEST_SUCCEEDED","message":[],"Results":{{"series":[{{"seriesID":"{series}","data":[{rows}]}}]}}}}"#).into_bytes()
+}
+
+fn release(source: &CapturedBytes, vintage: &str, available: i64) -> fpline_service::notice_inputs::NoticeCaptureSpec {
+    fpline_service::notice_inputs::NoticeCaptureSpec {
+        source: sha(source.bytes()), vintage: vintage.into(),
+        publication: fpline_time::AvailabilityTime::at(at(30)),
+        available_to_decider: fpline_time::AvailabilityTime::at(at(available)),
+    }
+}
+
+#[test]
+fn independent_ppi_releases_survive_restart_without_changing_the_answer() {
+    for review in [Workpaper::Nopr, Workpaper::Final] {
+        let Setup { rig, input, anchor, materials, workpaper_pin, oracle_pin, .. } = Setup::with_releases(review, [
+            annual_bytes(2019, "SYNTHETIC-PPI", "1.000"), annual_bytes(2024, "SYNTHETIC-PPI", "13.000"),
+        ]);
+        let base = release(&materials[5], "base-v1", 50);
+        let end = release(&materials[6], "end-v1", 60);
+        assert!(input.clone().with_ppi_releases((&materials[5], end.clone()), (&materials[6], base.clone())).is_err());
+        let bound = input.with_ppi_releases((&materials[5], base), (&materials[6], end)).unwrap();
+        let mut rig = rig.deploy(review, Some(&bound));
+        let heads = rig.node.ledger().all_heads();
+        let roots = rig.node.cas().published_roots().clone();
+        let answer = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&answer);
+        let data = answer.envelope.data();
+        assert_eq!(data["workpaper_pin"], JsonValue::string(workpaper_pin.to_string()));
+        assert_eq!(data["oracle_pin"], JsonValue::string(oracle_pin.to_string()));
+        assert_eq!(data["conforms"], JsonValue::Bool(true));
+        assert_eq!(data["known_answer_qualified"], JsonValue::Bool(false));
+        assert_eq!(array(&data["source_evidence"]).len(), 5);
+        let comparison = &data["ppi_cell_vs_bls"];
+        assert_eq!(comparison.get("status").unwrap().as_str(), Some("compared"));
+        boolean(comparison, "affects_arithmetic", false);
+        let start = comparison.get("base").unwrap();
+        let end = comparison.get("end").unwrap();
+        boolean(start, "matches", true);
+        boolean(end, "matches", false);
+        assert_eq!(start.get("cell_minus_mean_exact"), Some(&JsonValue::string("0/1")));
+        assert_eq!(end.get("raw_monthly_mean_exact"), Some(&JsonValue::string("2/1")));
+        assert_eq!(array(end.get("preliminary_months").unwrap()), &[JsonValue::unsigned(12)]);
+        assert_eq!(end.get("sha256"), Some(&JsonValue::string(sha(materials[6].bytes()).to_hex())));
+        let ppi = parsed_ratio(data["ppi"].get("end").unwrap().get("exact").unwrap());
+        assert_eq!(parsed_ratio(end.get("cell_minus_mean_exact").unwrap()),
+            ppi.checked_sub(Rational::from_integer(2)).unwrap());
+        let retry = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&retry);
+        assert_eq!(retry.envelope.data(), data);
+        assert_eq!(rig.node.ledger().all_heads(), heads);
+        assert_eq!(rig.node.cas().published_roots(), &roots);
+        rig.time(100);
+        let mut rig = rig.deploy(review, Some(&bound));
+        let reopened = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&reopened);
+        assert_eq!(reopened.envelope.data(), data);
+
+        // Withholding only one auxiliary release hides both comparisons. The
+        // independently permitted workbook and its original arithmetic remain.
+        let removed = sha(materials[6].bytes());
+        let mut count = 0;
+        for grant in &mut rig.fixture.current_rights {
+            if grant.source.source.as_bytes() == removed.as_bytes() {
+                count += usize::from(grant.forms.remove(&DisclosureForm::TypedValue));
+            }
+        }
+        assert!(count > 0);
+        rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+        let mut rig = rig.deploy(review, Some(&bound));
+        let restricted = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&restricted);
+        let mut expected = data.clone();
+        expected.insert("ppi_cell_vs_bls".into(), object([
+            ("status", JsonValue::string("unavailable")), ("role", JsonValue::string("report_only")),
+            ("affects_arithmetic", JsonValue::Bool(false)),
+        ]));
+        assert_eq!(restricted.envelope.data(), &expected);
+    }
+}
+
+#[test]
+fn wrong_series_and_revisions_after_the_decision_cannot_fill_a_missing_comparison() {
+    let review = Workpaper::Final;
+    for (series, available) in [("SYNTHETIC-ADJUSTED", 60), ("SYNTHETIC-PPI", 81)] {
+        let Setup { rig, input, anchor, materials, .. } = Setup::with_releases(review, [
+            annual_bytes(2019, "SYNTHETIC-PPI", "1.000"), annual_bytes(2024, series, "1.200"),
+        ]);
+        let bound = input.with_ppi_releases(
+            (&materials[5], release(&materials[5], "base", 50)),
+            (&materials[6], release(&materials[6], "revised", available))).unwrap();
+        let mut rig = rig.deploy(review, Some(&bound));
+        rig.time(110);
+        let later = rig.latest_anchor();
+        for read in [&anchor, &later] {
+            let reply = rig.call("ratebase.known_answer", invocation(review, read));
+            ok(&reply);
+            let diagnostic = &reply.envelope.data()["ppi_cell_vs_bls"];
+            assert_eq!(diagnostic.get("status"), Some(&JsonValue::string("unavailable")));
+            assert!(diagnostic.get("base").is_none() && diagnostic.get("end").is_none());
+            assert_eq!(reply.envelope.data()["conforms"], JsonValue::Bool(true));
+        }
+    }
+}
+
 fn parsed_ratio(value: &JsonValue) -> Rational {
     let (numerator, denominator) = value.as_str().unwrap().split_once('/').unwrap();
     Rational::new(numerator.parse().unwrap(), denominator.parse().unwrap()).unwrap()
