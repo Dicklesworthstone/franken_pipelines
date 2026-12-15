@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import (
     ROWS, admission, close_coverage, detail_coverage, fit_trigger, probe, reason_coverage,
-    recovery_coverage, scale_trigger, transport_coverage,
+    recovery_coverage, replay_blocker, scale_trigger, transport_coverage,
 )
 from fa_process import Indeterminate, Refusal, encode, persist, unique, validate_reply
 import basis
@@ -440,6 +440,24 @@ class Controls(unittest.TestCase):
 
     def test_probe_unreachable_reports_not_run(self):
         self.assertEqual(probe({"fa": "a", "fad": None}, {"fa": "a", "fad": "b"}), "fa_unreachable")
+
+    def test_reference_replay_requires_both_pins_but_no_daemon(self):
+        pins = {"fa": "a"*64, "fa-verify": "b"*64, "fad": "c"*64}
+        observed = dict(pins, fad=None)
+        self.assertIsNone(replay_blocker(observed, pins))
+        self.assertEqual(probe(observed, pins), "fa_unreachable")
+        for name in ("fa", "fa-verify"):
+            self.assertEqual(replay_blocker({**observed, name: None}, pins), "fa_unreachable")
+            self.assertEqual(replay_blocker({**observed, name: "d"*64}, pins), "pin_mismatch")
+            for invalid in ("", None, "x"*64, "a"*63):
+                self.assertEqual(replay_blocker(observed, {**pins, name: invalid}), "missing_replay_pins")
+
+    def test_reference_replay_cannot_replace_a_signed_matrix_row(self):
+        states = {"reference.replay": {"verdict": "PASS"}}
+        self.assertEqual(admission(states), "NOT-RUN")
+        for row in ROWS:
+            partial = {k: {"verdict": "PASS"} for k in ROWS if k != row}
+            self.assertEqual(admission({**partial, **states}), "NOT-RUN")
 
     def test_pin_mismatch_reports_not_run(self):
         pins = {"fa": "a", "fad": "b"}

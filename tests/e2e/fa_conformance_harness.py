@@ -1,5 +1,6 @@
 """BD-196. Keep observed CLI checks separate from FA admission and trigger eligibility."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import os
@@ -53,6 +54,9 @@ TRANSPORT_EXPECTED = dict(receipts=1003, cents=125_000_000, native_rows=2, gross
                           raw_rows=86, matching_reports=11)
 CROSS_BOOK_EXPECTED = dict(books=7, reconciliations=6, rules=12, accounts=68,
                            journal_rows=24, stale_parents_refused=3)
+REPLAY_EXPECTED = dict(receipts=1003, readers=2, new_receipts=0, wrong_pins_refused=2,
+                       books=7, reconciliations=6, accounts=68, journal_rows=24,
+                       cash=-123, pretax=-246, illustrative_tax=-277, extra_depreciation=31)
 REVISION_EXPECTED = {
     "transfer": dict(edits=2, unchanged=1001, signed=0, cash=0, operating=0, pretax=0, taxable=0,
                      later_entries=0, gross_accounts=0, portable_rows=20, checkpoints=3),
@@ -345,6 +349,114 @@ def probe(observed, expected):
     if not observed or any(observed.get(k) is None for k in expected):
         return "fa_unreachable"
     return None
+
+
+def replay_blocker(observed, expected):
+    # The documented reference commands do not depend on fad, the Rust
+    # compiler or a scale sample. Never launch an unpinned executable.
+    names = ("fa", "fa-verify")
+    if not all(transport.DIGEST.fullmatch(expected.get(k) or "") for k in names):
+        return "missing_replay_pins"
+    return probe({k: observed.get(k) for k in names}, {k: expected[k] for k in names})
+
+
+def replay_clients(work, tools, pins):
+    """Exercise the public commands across a restart, including the files an operator keeps."""
+    base = work.resolve() / "reference"
+    base.mkdir(mode=0o700)
+    original = save(base / "march.json", transport_lines())
+    correction = save(base / "refund.json", revised_lines("refund"))
+    common = ["--scratch", base]
+    for key, option in (("fa", "--fa"), ("fa-verify", "--verifier")):
+        binary_path, _, digest = tools[key]
+        common.extend([option, binary_path.resolve(strict=True), option + "-blake3", digest])
+    # Give both clients the same digest implementation as the harness.
+    # The stdlib fallback is retained on workers without b3sum.
+    b3sum = shutil.which("b3sum")
+    path = os.defpath if b3sum is None else os.pathsep.join([str(Path(b3sum).absolute().parent), os.defpath])
+
+    def command(script, *args, refusal=None):
+        try:
+            proc = subprocess.run([sys.executable, "-B", SAT / script, *common, *args], cwd=base,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=240,
+                                  env={"HOME": str(base), "TMPDIR": str(base), "PATH": path,
+                                       "PYTHONNOUSERSITE": "1", "LANG": "C", "TZ": "UTC"})
+        except subprocess.TimeoutExpired as exc:
+            mode = "b3sum" if b3sum else "stdlib"
+            raise Refusal(f"{script} timed out after {exc.timeout}s using {mode} digests") from exc
+        if refusal:
+            require(proc.returncode == 1 and not proc.stdout
+                    and proc.stderr.strip() == f"FA recovery unresolved, do not resubmit: {refusal}".encode(),
+                    f"{script} failed to reject {refusal} at the intended step")
+            return refusal
+        require(proc.returncode == 0, f"{script} exit {proc.returncode}: {proc.stderr[-240:]!r}")
+        result = json.loads(proc.stdout, object_pairs_hook=unique)
+        if script == "monthly.py":
+            notice = f"Retain March BLAKE3 {result['month_blake3']} separately for recovery".encode()
+            require(notice in proc.stderr.splitlines(), "monthly command omitted operator pin")
+        return result
+
+    result = command("monthly.py", "--reference", "--recovery", "--basis",
+                     "--transport-ledger", original, "--transport-revision", correction,
+                     "--late-depreciation-cents", "123")
+    root, = base.glob("fa-month-*")
+    episode = root / "episode-00"
+    book = episode / "regulatory"
+    month = result["month_blake3"]
+    first = result["first"]
+    require(result["mode"] == "fa-only" and result["admission"] == "NOT-RUN"
+            and result["differential_episodes"] == 0 and result["independent_review"] is False
+            and encode(result) == (root / "result.json").read_bytes()
+            and encode(first) == (episode / "month.json").read_bytes()
+            and tl.blake3_hex(encode(first)) == month, "reference command or archived month diverged")
+    binding = first["transport"]
+    pending = book / (binding["entry"] + ".pending")
+    dispatch = binding["pending_blake3"]
+    require(tl.blake3_hex(pending.read_bytes()) == dispatch and binding["cents"] == 125_000_000,
+            "incorrect source or dispatch pin")
+    args = ["--pending", pending, "--revision-proof", episode / "revision-proof.json",
+            "--checkpoint-key", first["offline"]["public_key"]]
+
+    def snapshot():
+        return {path.name: (path.stat().st_ino, tl.blake3_file(str(path)))
+                for path in book.iterdir() if path.suffix in (".pending", ".receipt")}
+
+    def observe(d=dispatch, m_pin=month, refusal=None):
+        return command("recovery.py", *args, "--pending-blake3", d, "--month-blake3", m_pin,
+                       refusal=refusal)
+
+    saved = snapshot()
+    refused = [observe(month, dispatch, "wrong dispatch pin"),
+               observe(dispatch, dispatch, "wrong retained month pin")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        readers = [pool.submit(observe) for _ in range(2)]
+        responses = [f.result() for f in readers]
+    reply, other = responses
+    require(encode(reply) == encode(other) and snapshot() == saved
+            and reply["simulation"] is True and reply["independent_review"] is False
+            and all(r["receipt_created"] is False for r in responses)
+            and encode(reply["receipt"]) == pending.with_suffix(".receipt").read_bytes()
+            and reply["receipt"]["vid"] == binding["entry"], "duplicate dispatch or inconsistent recovery")
+    detail = reply["downstream"]
+    views = [view for when in ("before", "after") for view in detail[when].values()]
+    change = detail["change"]
+    require(detail["month_blake3"] == month and change == first["close"]["change"]
+            and change["loss_pretax"] == change["presentation_pretax"] == change["gaap_pretax"]
+            and detail["movements"]["tax"]["131"] ==
+            dict(before=87500000, basis_inputs=-11500004, regulatory_adjustment=-123,
+                 journal_adjustment=0, after=75999873), "earlier scenario cash leaked into refund")
+    measured = dict(receipts=binding["count"], readers=len(responses),
+                    new_receipts=sum(r["receipt_created"] for r in responses),
+                    wrong_pins_refused=len(refused), books=detail["books"], reconciliations=len(views),
+                    accounts=sum(v["accounts"] for v in views),
+                    journal_rows=sum(v["portable"]["rows"] for v in views),
+                    cash=change["cash_operating_surplus"], pretax=change["gaap_pretax"],
+                    illustrative_tax=change["tax_income"], extra_depreciation=change["additional_tax_depreciation"])
+    require(measured == REPLAY_EXPECTED, f"incorrect recovered CLI effects {measured}")
+    pins.update(reference_month="blake3:" + month, reference_dispatch="blake3:" + dispatch,
+                reference_reply=tl.blake3_bytes(encode(reply)))
+    save(base / "recovered.json", reply)
+    return measured
 
 
 def scale_trigger(post_ns):
@@ -853,6 +965,17 @@ def main():
     if not reason and "bin:compiler" not in pins:
         reason = "compiler_unreachable"
     emit("probe", "NOT-RUN" if reason else "PASS", reason)
+    replay_reason = replay_blocker(observed, expected)
+    if replay_reason:
+        emit("reference.replay", "NOT-RUN", replay_reason)
+    else:
+        try:
+            measured = replay_clients(work, tools, pins)
+            emit("reference.replay", "PASS", comparison=(REPLAY_EXPECTED, measured))
+        except ERRORS as exc:
+            emit("reference.replay", "FAIL", (str(exc) or type(exc).__name__)[:160])
+    # A replay failure must fail the invocation, but never suppress independent
+    # signed checks or stand in for any row of the admission matrix.
     failed = False
     comp = None
     if "bin:compiler" in pins:
@@ -1037,7 +1160,7 @@ def main():
     for i, row in enumerate(ROWS, 1):
         if row not in states:
             emit(row, "NOT-RUN", reason or missing.get(i, "prerequisite_failed"))
-    state = "FAIL" if failed else admission(states)
+    state = "FAIL" if failed or states["reference.replay"]["verdict"] == "FAIL" else admission(states)
     for name in (GATE, "GATE-FA-01"):
         emit(name, state, None if state == "PASS" else
              ("row_failure" if state == "FAIL" else reason or "incomplete_matrix"))
@@ -1050,7 +1173,8 @@ def main():
          log_digest=report["log_digest"], rows=states, admitted=state == "PASS",
          skipped=[k for k, v in states.items() if v["verdict"] == "NOT-RUN"]))
     print(json.dumps({k: str(v) for k, v in report.items()} | {"work": str(work)}))
-    return int(report["verdict"] == "FAIL")
+    required = os.environ.get("FPLINE_FA_REQUIRE_REPLAY") == "1"
+    return int(report["verdict"] == "FAIL" or (required and states["reference.replay"]["verdict"] != "PASS"))
 
 
 if __name__ == "__main__":

@@ -411,6 +411,22 @@ Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows s
 `FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
 authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
 
+To test the documented simulation and recovery commands independently, set `FPLINE_FA`,
+`FPLINE_FA_BLAKE3`, `FPLINE_FA_VERIFY` and `FPLINE_FA_VERIFY_BLAKE3` to the two executables
+and their previously recorded digests. Use a fresh log path.
+
+```bash
+FPLINE_TESTLOG_OUT="$BIG_SCRATCH/replay.ndjson" FPLINE_FA_REQUIRE_REPLAY=1 \
+    bash tests/e2e/fa_conformance_harness.sh
+```
+
+The `reference.replay` step runs whenever both pins match. It posts 1,003 synthetic receipts
+through `monthly.py`, corrects one and verifies two concurrent `recovery.py` observations,
+including both tax journals and both GAAP scenarios. It also checks that wrong dispatch and
+month digests are refused. The strict flag makes missing or mismatched pins fail this command.
+The main matrix can still report `NOT-RUN` when its other prerequisites are absent.
+The reference result contributes no signed admission rows.
+
 The harness checks evidence at two different stages. FA currently refuses a `Generated` grade at
 intake with `FA-REF-084`. This leaves the trunk promotion check (FA-ACC-05) at `NOT-RUN`. For
 a separate `AgentUpload` workpaper, the harness verifies that the feed fails with `FA-REF-192`
