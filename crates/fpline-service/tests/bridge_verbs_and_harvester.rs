@@ -2087,6 +2087,66 @@ fn bd066_reg_show_diff_and_list_verbs_enforce_vintages_and_pending_floor() {
 
 #[cfg(feature = "m0")]
 #[test]
+fn identity_question_rejects_bad_selectors_before_reads_and_never_elevates_a_reader() {
+    let mut node = open_node(&temp_dir("qst_identity"));
+    let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Agent, "fplined", 1000);
+    let operator = node.sessions_mut().issue("operator", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead,
+    ]), CallerSurface::Agent, "fplined", 1000);
+    let heads = node.ledger().all_heads();
+    let JsonValue::Object(request) = json::parse(br#"{
+        "question_id":"Q-DATA-06","company_id":"C000101","opid":"47",
+        "history_id":"f6-respondents","policy_id":"pol-w25","cut_unix_secs":1735689600,
+        "disclosure_use":{"venue":{"type":"internal","name":"internal-crosswalk"},"form":"typed_value","sources":[]}
+    }"#).unwrap() else { panic!("object expected") };
+    for field in request.keys() {
+        let mut missing = request.clone();
+        missing.remove(field);
+        let (exit, env) = call(&mut node, &operator, "question.run", missing, None);
+        assert_eq!(exit, ExitCode::Usage, "{field}");
+        assert!(env.get("data").unwrap().get("steps").is_none());
+    }
+    for (field, bad) in [
+        ("company_id", JsonValue::string("c000101")),
+        ("opid", JsonValue::string("047")),
+        ("opid", JsonValue::string("0")),
+        ("opid", JsonValue::string("100000")),
+        ("opid", JsonValue::unsigned(47)),
+        ("history_id", JsonValue::string(" history")),
+        ("cut_unix_secs", JsonValue::string("0123")),
+        ("valid_at_unix_secs", JsonValue::string("9223372036854775808")),
+        ("disclosure_use", JsonValue::string("{}")),
+        ("disclosure_use", json::parse(br#"{"form":"free_text"}"#).unwrap()),
+        ("disclosure_use", json::parse(br#"{"venue":{"type":"public","name":"internal-crosswalk"}}"#).unwrap()),
+        ("disclosure_use", json::parse(br#"{"sources":[{"source":"x"}]}"#).unwrap()),
+        ("link_id", JsonValue::string("override")),
+        ("join_floor", JsonValue::string("0.01")),
+    ] {
+        let mut invalid = request.clone();
+        invalid.insert(field.into(), bad);
+        let (exit, env) = call(&mut node, &operator, "question.run", invalid, None);
+        assert_eq!(exit, ExitCode::Usage, "{field}");
+        assert!(env.get("data").unwrap().get("steps").is_none());
+    }
+    // Without an admitted history only an operator can reach the domain refusal.
+    for (user, expected) in [(&reader, ExitCode::Authorization), (&operator, ExitCode::DomainLaw)] {
+        let (exit, env) = call(&mut node, user, "question.run", request.clone(), None);
+        assert_eq!(exit, expected, "{env:?}");
+        let data = env.get("data").unwrap();
+        assert!(data.get("same_company").is_none());
+        assert_eq!(data.get("authority_unchanged"), Some(&JsonValue::Bool(true)));
+        let Some(JsonValue::Array(steps)) = data.get("steps") else { panic!("missing failed read") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("verb").unwrap().as_str(), Some("alignment.xwalk.get"));
+        assert_eq!(steps[0].get("ok"), Some(&JsonValue::Bool(false)));
+        assert_eq!(steps[0].get("envelope").unwrap().get("refusal"), env.get("refusal"));
+    }
+    assert_eq!(node.ledger().all_heads(), heads);
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn terminal_question_discovery_exposes_selectors_and_declared_boundaries() {
     let mut node = open_node(&temp_dir("qst_terminal"));
     let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),

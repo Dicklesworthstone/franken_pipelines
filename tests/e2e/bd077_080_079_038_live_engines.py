@@ -174,6 +174,50 @@ def _company_answer(rc: int, envelope: dict[str, Any], anchor: str) -> dict[str,
     }
 
 
+def _identity_question_matches(env: dict[str, Any], direct: dict[str, Any],
+                               explained: dict[str, Any], *, numeric: bool) -> bool:
+    """Check each winning link against the two direct history reads."""
+    pair = direct.get("data") or {}
+    anchor = direct.get("anchor")
+    data = env.get("data") or {}
+    trace = data.get("steps") or []
+    if not (
+        env.get("event") == "result" and anchor and env.get("anchor") == anchor == data.get("pinned_anchor")
+        and data.get("question_id") == "Q-DATA-06" and data.get("authority_unchanged") is True
+        and data.get("next_action") is None and data.get("answered_by_expected_refusal") is False
+        and data.get("company_id") == "C000101" and data.get("opid") == "47"
+        and data.get("same_company") is pair.get("same_company") is True
+        and data.get("join_floor") == pair.get("join_floor") == 0.98 and data.get("steps_executed") == 3
+        and all(data.get(k) == pair[k] for k in ("comparison_digest", "cut", "history_id", "valid_at_unix_secs"))
+        and [s.get("verb") for s in trace] == ["alignment.xwalk.get", "alignment.xwalk.explain", "alignment.xwalk.explain"]
+        and all(s.get("ok") is True and (s.get("envelope") or {}).get("anchor") == anchor for s in trace)
+        and trace[0]["envelope"].get("data") == pair
+    ):
+        return False
+    for step, side, key in zip(trace[1:], ("left", "right"), ("cid_join", "opid_join")):
+        detail = step["envelope"].get("data") or {}
+        joined = pair[side]["decision_join"]
+        decision = detail.get("decision_join") or {}
+        selected = [c for c in detail.get("candidates", []) if c.get("link_id") in joined["link_ids"]]
+        evidence = {e["evidence_id"] for e in detail.get("evidence", [])}
+        if not (
+            data.get(key) == joined and detail.get("cut") == pair["cut"]
+            and detail.get("cut_anchor_id") == anchor
+            and detail.get("history_id") == pair["history_id"]
+            and detail.get("valid_at_unix_secs") == pair["valid_at_unix_secs"]
+            and all(detail.get(k) == pair[side][k] for k in ("scheme", "identifier"))
+            and all(decision.get(k) == joined[k] for k in ("entity_kind", "entity_id", "link_ids", "confidence"))
+            and len(selected) == 1 and selected[0].get("evidence_ids")
+            and set(selected[0]["evidence_ids"]) <= evidence
+            and (not numeric or detail.get("untrusted") == [])
+        ):
+            return False
+    # The direct explanation did not request a decision join.
+    opid = trace[-1]["envelope"]["data"]
+    return ({k: v for k, v in opid.items() if k != "decision_join"} == explained
+            and (not numeric or "https://example.org" not in str(env)))
+
+
 def _identity_sources(path: Path, terms: str, valid: dict[str, int], available: int):
     """Exercise the offline reader on synthetic inputs. Keep issuer authority separate."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -266,9 +310,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     fpline_dig = tl.blake3_file(fpline_bin) if fpline_bin else None
     lock_dig = tl.blake3_file(str(repo_root / "franken-stack.lock"))
     reg_dig = tl.blake3_file(str(repo_root / "registries" / "gates.toml"))
+    questions_dig = tl.blake3_file(str(repo_root / "registries" / "questions.toml"))
     script_path = repo_root / "tests" / "e2e" / "bd077_080_079_038_live_engines"
     py_dig = tl.blake3_file(os.path.abspath(__file__))
-    git_label, commit_dig = tl.commit_digest(str(repo_root), [lock_dig, reg_dig, fplined_dig, py_dig])
+    git_label, commit_dig = tl.commit_digest(str(repo_root), [lock_dig, reg_dig, questions_dig, fplined_dig, py_dig])
 
     start_inputs: dict[str, str] = {
         "bin:fplined": fplined_dig,
@@ -280,6 +325,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         "workbook_reader": tl.blake3_file(str(repo_root / "crates/fpline-ratebase/tools/read_rm26_workpaper.py")),
         "mutation_library": FAULT_LIB_DIGEST,
         "registry": reg_dig,
+        "question_registry": questions_dig,
         "stack_lock": lock_dig,
     }
     if fpline_dig is not None:
@@ -302,6 +348,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         why: str | None = None,
         exec_rec: dict[str, Any] | None = None,
         refusal: dict[str, str] | None = None,
+        spec: str = "BD-077",
     ) -> None:
         reason = None if cond else (why or f"{step_id} failed")[:500]
         if not cond:
@@ -309,7 +356,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         writer.emit(
             step=step_id,
             inputs={},
-            expected={"t": "bool", "v": True, "src": "spec:BD-077"},
+            expected={"t": "bool", "v": True, "src": f"spec:{spec}"},
             observed={"t": "bool", "v": cond},
             cmp_op="eq",
             verdict="PASS" if cond else "FAIL",
@@ -1021,6 +1068,65 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 refusal=None, fault=None, exec_rec=exec_r, elapsed_ms=ms,
             )
 
+            def ask_identity(cid: str, opid: str = "47", policy: str = "pol-w25", *,
+                             at: int = cut_unix, use: dict[str, Any] | None = None):
+                anchor = lcmp_env["anchor"]
+                path = use_pair_f if use is None else wfile("crosswalk-limited", use)
+                return cli.invoke(
+                    cred_path, ["question", "run", "Q-DATA-06", "--company-id", cid, "--opid", opid,
+                                "--history-id", history_id, "--policy-id", policy,
+                                "--cut-unix-secs", str(at), "--valid-at-unix-secs", str(p24_e - 1),
+                                "--as-of", anchor, "--disclosure-use-file", str(path)],
+                    "question.run", dict(question_id="Q-DATA-06", company_id=cid, opid=opid,
+                                         history_id=history_id, policy_id=policy, cut_unix_secs=at,
+                                         valid_at_unix_secs=p24_e - 1, as_of=anchor,
+                                         disclosure_use=use_pair if use is None else use), None)
+
+            for numeric, policy, original in [(True, "pol-w25-numeric", trace), (False, "pol-w25", review_trace)]:
+                rc, answer, _, rec, elapsed = ask_identity("C000101", policy=policy)
+                ok = (rc == 0 and pair_ok and _identity_question_matches(answer, pairing, original, numeric=numeric)
+                      and (not numeric or opid_record["url"] not in str(answer)))
+                emit_step(f"w25.question_identity_{'numeric' if numeric else 'review'}", elapsed, ok,
+                          "accepted", exec_rec=rec, spec="BD-048")
+
+            rc, other, _, rec, elapsed = ask_identity("C000102")
+            other_data = other.get("data") or {}
+            emit_step("w25.question_identity_different", elapsed, (
+                rc == 0 and other_data.get("same_company") is False
+                and (other_data.get("cid_join") or {}).get("entity_id") == company_id(4)
+                and (other_data.get("opid_join") or {}).get("entity_id") == company_id(1)
+                and other_data.get("authority_unchanged") is True and other_data.get("steps_executed") == 3
+            ), "accepted", exec_rec=rec, spec="BD-048")
+
+            rc, conflict, _, rec, elapsed = ask_identity("C000103")
+            conflict_data = conflict.get("data") or {}
+            attempted = conflict_data.get("steps") or []
+            emit_step("w25.question_identity_conflict", elapsed, (
+                rc == 0 and conflict_data.get("answered_by_expected_refusal") is True
+                and "same_company" not in conflict_data and conflict_data.get("authority_unchanged") is True
+                and len(attempted) == 1 and attempted[0].get("expected_refusal_answer") is True
+                and km._refusal_pair(attempted[0]["envelope"])[0] == "FPLINE-REF-248"
+            ), "accepted", exec_rec=rec, spec="BD-048")
+
+            # Withhold the operator sources while retaining the FERC grant.
+            # Hidden and absent matches must be indistinguishable to the reader.
+            limited = dict(use_pair, sources=[s for s in use_pair["sources"] if s["source"] == lin_fil_sha])
+            assert len(limited["sources"]) == 1 < len(use_pair["sources"])
+            for case, kwargs, code in [
+                ("absent", dict(opid="48"), 201),
+                ("restricted", dict(use=limited), 201),
+                ("future", dict(at=4_000_000_000), 208),
+            ]:
+                rc, refused, _, rec, elapsed = ask_identity("C000101", **kwargs)
+                missing = refused.get("data") or {}
+                emit_step(f"w25.question_identity_{case}", elapsed, (
+                    rc != 0 and km._refusal_pair(refused)[0] == f"FPLINE-REF-{code}"
+                    and missing.get("answered_by_expected_refusal") is False
+                    and missing.get("steps_executed") == 1 and missing.get("authority_unchanged") is True
+                    and not any(k in missing for k in ("same_company", "cid_join", "opid_join", "comparison_digest"))
+                    and not any(pin in str(refused) for pin in (company_id(1), opid_link, opid_raw, opid_record["url"]))
+                ), "refused", refusal=_refusal_obj(refused), exec_rec=rec, spec="BD-048")
+
             ex, linked, _, exec_r, ms = review_lineage("lin-w25", pin=compared, history=history_id)
             linked_data = linked.get("data") or {}
             identity = linked_data.get("identity") or {}
@@ -1710,8 +1816,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             if proc is not None:
                 km._stop_daemon(proc)
 
-    rcpt = writer.finish_and_write(str(out_log))
-    raw_log = out_log.read_bytes()
+    # Validate the staged log, then publish its run-specific crash pack before
+    # the log. The old shell wrapper moved only the log and lost the pack.
+    with tempfile.NamedTemporaryFile(dir=out_log.parent, prefix=".bd077_live.", delete=False) as tmp:
+        staged = Path(tmp.name)
+    rcpt = writer.finish_and_write(str(staged))
+    raw_log = staged.read_bytes()
     expected_bins = {"fplined": fplined_dig}
     if fpline_dig is not None:
         expected_bins["fpline"] = fpline_dig
@@ -1719,8 +1829,19 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         raw_log,
         expected_bead="BD-077",
         expected_bin_digests=expected_bins,
-        log_path=str(out_log),
+        log_path=str(staged),
     )
+    if out_log.is_symlink() or (out_log.exists() and not out_log.is_file()):
+        raise ValueError(f"unsafe log destination: {out_log}")
+    if writer.records[-1]["crash_pack"] is not None:
+        pack = tl.crash_pack_path(staged, rcpt["run_id"])
+        final = tl.crash_pack_path(out_log, rcpt["run_id"])
+        if pack.is_symlink() or not pack.is_file() or final.is_symlink() or final.exists():
+            raise ValueError(f"unsafe crash pack path: {final}")
+        pack.rename(final)
+    staged.replace(out_log)
+    if out_log.is_symlink() or not out_log.is_file():
+        raise ValueError(f"published log is not a regular file: {out_log}")
     return {
         "bead": "BD-077",
         "covers": ["BD-077", "BD-076", "BD-072", "BD-073", "BD-288", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],

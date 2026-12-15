@@ -668,11 +668,22 @@ pub struct QuestionStep {
 }
 
 impl QuestionStep {
-    /// The sole supported result binding. Only a source identity from the
-    /// preceding typed catalogue result can become a terms lookup.
+    /// Only a source identity from the preceding typed catalogue result
+    /// can become a terms lookup.
     pub fn reads_listed_terms(&self) -> bool {
         self.verb == "survey.terms.show" && self.args.len() == 1
             && self.args.get("source_key").is_some_and(|s| s == "$previous.sources[].source_key")
+    }
+
+    /// The comparison is a named read. Never take an arbitrary candidate or
+    /// an identifier supplied by the caller as the link to explain.
+    pub fn comparison_side(&self) -> Option<&'static str> {
+        if self.verb != "alignment.xwalk.explain" { return None; }
+        match self.args.get("link_id")?.as_str() {
+            "$comparison.left.decision_join.link_ids[]" => Some("left"),
+            "$comparison.right.decision_join.link_ids[]" => Some("right"),
+            _ => None,
+        }
     }
 }
 
@@ -705,6 +716,38 @@ pub struct CanonicalQuestions {
 const VALID_READERS: &[&str] = &[
     "AGENT", "CTRL", "SCHR", "INTEG", "RATES", "MEASR", "FIN", "EXEC", "ACQ", "REGR", "OWNER",
 ];
+
+// Both follow-ups must use the same policy, time, rights and confidence
+// threshold as the comparison. A name-only match is a different operation.
+fn valid_company_comparison(card: &QuestionCard) -> bool {
+    let [get, cid, opid] = card.recipe.as_slice() else { return false };
+    let slots = [
+        ("company_id", "company_id", true),
+        ("opid", "phmsa_opid", true),
+        ("history_id", "witness_subject", true),
+        ("policy_id", "witness_subject", true),
+        ("cut_unix_secs", "unix_seconds", true),
+        ("valid_at_unix_secs", "unix_seconds", false),
+        ("disclosure_use", "disclosure_use", true),
+    ];
+    let binding = |step: &QuestionStep, key: &str, value: &str| {
+        step.args.get(key).is_some_and(|v| v == value)
+    };
+    card.slots.len() == slots.len()
+        && card.expected_refusals == [248, 210]
+        && slots.iter().all(|&(name, kind, required)| card.slots.iter().any(|s|
+            s.name == name && s.kind == kind && s.required == required && s.default.is_none()))
+        && get.verb == "alignment.xwalk.get" && get.page_limit == 1 && get.args.len() == 9
+        && binding(get, "scheme", "ferc_cid") && binding(get, "identifier", "{company_id}")
+        && binding(get, "compare_to", "phmsa_opid:{opid}")
+        && cid.comparison_side() == Some("left") && opid.comparison_side() == Some("right")
+        && [cid, opid].iter().all(|s| s.args.len() == 7 && s.page_limit <= 8)
+        && card.recipe.iter().all(|s| {
+            binding(s, "join_floor", "0.98")
+                && ["history_id", "policy_id", "cut_unix_secs", "valid_at_unix_secs", "disclosure_use"]
+                    .iter().all(|key| binding(s, key, &format!("{{{key}}}")))
+        })
+}
 
 impl CanonicalQuestions {
     /// Question execution and its returned actions must use the same class,
@@ -820,6 +863,9 @@ impl CanonicalQuestions {
                 {
                     return Err(invalid("active recipe needs a shipped milestone, modes and steps"));
                 }
+                if card.id == "Q-DATA-06" && !valid_company_comparison(&card) {
+                    return Err(invalid("company comparison requires one bounded, policy-bound explanation for each side"));
+                }
                 for (index, step) in card.recipe.iter().enumerate() {
                     let row = Self::registered_verb(&step.verb)?;
                     // Only the reviewed M0 question handlers are routable here.
@@ -829,7 +875,9 @@ impl CanonicalQuestions {
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
                         | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show"
-                        | "survey.source.list" | "survey.terms.show")
+                        | "survey.source.list" | "survey.terms.show"
+                        | "alignment.xwalk.get" | "alignment.xwalk.explain")
+                        || (step.verb.starts_with("alignment.xwalk.") && card.id != "Q-DATA-06")
                         || step.class != row.class.as_str()
                     {
                         return Err(invalid("unavailable M0 recipe handler or incorrect verb class"));
@@ -852,7 +900,8 @@ impl CanonicalQuestions {
                         {
                             return Err(invalid("terms must read source keys from the immediately preceding bounded list"));
                         }
-                    } else if step.args.values().any(|v| v.contains("$previous")) {
+                    } else if step.args.values().any(|v| v.contains("$previous")
+                        || (v.contains("$comparison") && step.comparison_side().is_none())) {
                         return Err(invalid("unsupported result binding"));
                     }
                     // A GSL reader may encounter an SL write boundary. It must

@@ -1,6 +1,8 @@
 //! Reader-question registry executor (`BD-048`, `BD-096`), durable obligations (`BD-028`),
 //! NS-10 bare `fpline` orientation, and daemon-side `survey.source.harvest` (`BD-953`).
 
+mod company;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -72,6 +74,9 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
             || fpline_ledger::anchor::anchor_number(value).is_some(),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
+        "phmsa_opid" => value.parse::<fpline_core::Opid>().is_ok_and(|id| id.get() <= 99_999),
+        "witness_subject" => value.len() <= 256 && value.trim() == value,
+        "unix_seconds" => value.parse::<i64>().is_ok_and(|n| n.to_string() == value),
         "year" => value.len() == 4 && value.parse::<u16>().is_ok_and(|n|
             (1900..=9999).contains(&n) && (name != "index_year" || n < 9999)),
         "movement" => value.len() <= 4096 && value == value.trim(),
@@ -747,13 +752,26 @@ impl ServiceNode {
         // Only omission selects a default. Validate even slots used after a write boundary.
         let mut slot_values: BTreeMap<String, String> = BTreeMap::new();
         for slot in &card.slots {
+            if slot.kind == "disclosure_use" {
+                #[cfg(not(feature = "m0"))]
+                return self.reply_refusal("question.run", 201, "StepUnavailable",
+                    "This service was built without the M0 crosswalk handlers.", ExitCode::DomainLaw, vec![]);
+                #[cfg(feature = "m0")]
+                {
+                    if !args.get(&slot.name).is_some_and(company::valid_disclosure) {
+                        return self.reply_refusal("question.run", 201, "InvalidDisclosureUse",
+                            "Supply a typed disclosure use for internal-crosswalk.", ExitCode::Usage, vec![]);
+                    }
+                    continue;
+                }
+            }
             let value = match args.get(&slot.name) {
                 None if slot.default.is_none() && !slot.required => continue,
                 None if slot.default.is_none() => return self.reply_refusal("question.run", 201, "MissingQuestionSlot",
                     &format!("Question {} requires {} ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![]),
                 None => slot.default.as_deref(),
                 Some(JsonValue::String(s)) => Some(s.as_str()),
-                Some(JsonValue::Number(n)) if slot.kind == "year" => Some(n.as_str()),
+                Some(JsonValue::Number(n)) if matches!(slot.kind.as_str(), "year" | "unix_seconds") => Some(n.as_str()),
                 Some(_) => None,
             };
             let Some(value) = value.filter(|s| valid_question_slot(&slot.name, &slot.kind, s)) else {
@@ -792,9 +810,25 @@ impl ServiceNode {
         let mut failed_step = None;
 
         let mut survey: Option<SourceQuestion> = None;
+        let mut comparison: Option<company::Comparison> = None;
+        let mut identity_bytes = 0usize;
         let mut steps: std::collections::VecDeque<_> = card.recipe.iter().enumerate()
             .map(|(idx, step)| (idx, step, None::<usize>)).collect();
-        while let Some((idx, step, source_index)) = steps.pop_front() {
+        while let Some((idx, step, result_index)) = steps.pop_front() {
+            let source_index = result_index.filter(|_| step.reads_listed_terms());
+            let side = step.comparison_side();
+            if let Some(side) = side && result_index.is_none() {
+                let Some(links) = comparison.as_ref().and_then(|c| c.links(side))
+                    .filter(|ids| !ids.is_empty() && ids.len() <= step.page_limit as usize)
+                else {
+                    return self.reply_refusal("question.run", 542, "IncompleteComparison",
+                        "The issuer decision lacks links or exceeds the explanation limit.", ExitCode::Degraded, vec![]);
+                };
+                for index in (0..links.len()).rev() {
+                    steps.push_front((idx, step, Some(index)));
+                }
+                continue;
+            }
             if step.reads_listed_terms() && source_index.is_none() {
                 let Some(list) = &survey else {
                     return self.reply_refusal("question.run", 542, "MissingSourceList",
@@ -810,6 +844,22 @@ impl ServiceNode {
             // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
             let mut step_args = BTreeMap::new();
             for (k, template) in &step.args {
+                if k == "disclosure_use" {
+                    let Some(value @ JsonValue::Object(_)) = args.get(k) else {
+                        return self.reply_refusal("question.run", 201, "InvalidDisclosureUse",
+                            "A disclosure object is required.", ExitCode::Usage, vec![]);
+                    };
+                    step_args.insert(k.clone(), value.clone());
+                    continue;
+                }
+                if k == "link_id" && let (Some(side), Some(index)) = (side, result_index) {
+                    let Some(link) = comparison.as_ref().and_then(|c| c.links(side)).and_then(|ids| ids.get(index)) else {
+                        return self.reply_refusal("question.run", 542, "MissingDecisionLink",
+                            "The issuer decision has no such link.", ExitCode::Degraded, vec![]);
+                    };
+                    step_args.insert(k.clone(), JsonValue::string(link));
+                    continue;
+                }
                 if let Some(index) = source_index {
                     let Some(key) = survey.as_ref().and_then(|s| s.cards.get(index)).and_then(|c| c.get("source_key")) else {
                         return self.reply_refusal("question.run", 542, "MissingSourceKey",
@@ -824,6 +874,8 @@ impl ServiceNode {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
                 } else if template == "false" {
                     step_args.insert(k.clone(), JsonValue::Bool(false));
+                } else if matches!(k.as_str(), "cut_unix_secs" | "valid_at_unix_secs") {
+                    step_args.insert(k.clone(), JsonValue::Number(val));
                 } else if matches!(k.as_str(), "limit" | "report_year" | "report_year_min" | "report_year_max" | "year" | "index_year")
                     && let Ok(n) = val.parse::<u64>()
                 {
@@ -889,12 +941,32 @@ impl ServiceNode {
             let step_ok = step_reply.exit == ExitCode::Ok;
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
                 .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
+            if card.id == "Q-DATA-06" && !step_ok {
+                // A later disclosure refusal must not leave an earlier match
+                // or source evidence embedded in a partial answer.
+                step_results.clear();
+                comparison = None;
+            }
             // Refusals such as a tariff breach or a census mismatch can carry
             // measured evidence. They must obey the same cut as a success.
             if (step_ok || expected_refusal_answer) && step_reply.envelope.anchor() != pinned_anchor.as_deref() {
                 return self.reply_refusal_for(Some(session), None, "question.run",
                     561, "StaleAnchor", "A recipe step was served at a different anchor. Retry at a common cut.",
                     ExitCode::Conflict, vec![]);
+            }
+            if step_ok && step.verb == "alignment.xwalk.get" {
+                comparison = pinned_anchor.as_deref().and_then(|anchor|
+                    company::Comparison::read(step_reply.envelope.data(), &slot_values, anchor));
+                if comparison.is_none() {
+                    return self.reply_refusal("question.run", 542, "InvalidCompanyComparison",
+                        "The result does not bind both identifiers at the requested cut.", ExitCode::Degraded, vec![]);
+                }
+            }
+            if step_ok && let (Some(side), Some(index)) = (side, result_index)
+                && comparison.as_mut().and_then(|c| c.accept(side, index, step_reply.envelope.data())).is_none()
+            {
+                return self.reply_refusal("question.run", 561, "StaleAnchor",
+                    "The explanation does not match the comparison link and cut.", ExitCode::Conflict, vec![]);
             }
             if step_ok && step.verb == "survey.source.list" {
                 survey = step_args.get("feeds").and_then(JsonValue::as_str)
@@ -938,6 +1010,16 @@ impl ServiceNode {
                 return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
                     "Cannot encode the answer step.", ExitCode::Degraded, vec![]);
             };
+            if card.id == "Q-DATA-06" && step_ok {
+                // Bound the complete trace, not just each individual read.
+                let size = json::encode(&step_env_json).map_or(json::MAX_BYTES, |bytes| bytes.len());
+                identity_bytes = identity_bytes.saturating_add(size);
+                if identity_bytes > 768 * 1024 {
+                    return self.reply_refusal("question.run", 542, "ComparisonTooLarge",
+                        "The combined evidence exceeds the question budget. Inspect the individual links.",
+                        ExitCode::Degraded, vec![]);
+                }
+            }
             if expected_refusal_answer {
                 answered_by_expected_refusal = true;
                 actions.extend_from_slice(step_reply.envelope.next_actions());
@@ -990,6 +1072,16 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        if let Some(answer) = comparison {
+            let Some(summary) = answer.finish(&mut data) else {
+                return self.reply_refusal("question.run", 542, "IncompleteComparison",
+                    "The decision is missing a link explanation.", ExitCode::Degraded, vec![]);
+            };
+            human.push('\n');
+            human.push_str(&summary);
+        } else if card.id == "Q-DATA-06" && answered_by_expected_refusal {
+            human.push_str("\nThe identity evidence is conflicting or below the required confidence.");
+        }
         if let Some(answer) = survey {
             let Some(summary) = answer.finish(&mut data) else {
                 return self.reply_refusal("question.run", 542, "IncompleteSourceTerms",

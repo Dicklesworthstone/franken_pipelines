@@ -2182,12 +2182,13 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
-        if verb == "ratebase.known_answer" && matches!(name, "--disclosure-use" | "--disclosure-use-file")
+        let accepts_use = matches!(verb, "ratebase.known_answer" | "question.run");
+        if accepts_use && matches!(name, "--disclosure-use" | "--disclosure-use-file")
             && !seen.insert("--disclosure-use")
         {
             return Err("duplicate disclosure use");
         }
-        if verb == "ratebase.known_answer" && name == "--disclosure-use-file" {
+        if accepts_use && name == "--disclosure-use-file" {
             let bytes = read_bounded_regular_file(Path::new(value), json::MAX_BYTES)
                 .map_err(|_| "cannot safely read regular bounded disclosure use file")?;
             let raw = String::from_utf8(bytes).map_err(|_| "expected UTF-8 disclosure use JSON")?;
@@ -2212,6 +2213,11 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
+    if verb == "question.run" && args.contains_key("disclosure_use")
+        && args.get("question_id").and_then(JsonValue::as_str) != Some("Q-DATA-06")
+    {
+        return Err("question disclosure options require Q-DATA-06");
+    }
     if verb == "ratebase.known_answer" {
         let lineage = args.get("ka_id").and_then(JsonValue::as_str) == Some("KA-RB-01R");
         if !lineage && ["workpaper_id", "comparison_digest", "disclosure_use", "history_id"].iter().any(|k| args.contains_key(*k)) {
@@ -2225,7 +2231,8 @@ fn catalog_read_arguments(
     }
     for (name, value) in &args {
         match value {
-            JsonValue::Number(token) if name == "decided_at_unix_secs" => {
+            JsonValue::Number(token) if name == "decided_at_unix_secs"
+                || (verb == "question.run" && matches!(name.as_str(), "cut_unix_secs" | "valid_at_unix_secs")) => {
                 if token.parse::<i64>().ok().is_none_or(|at| at.to_string() != *token) {
                     return Err("decision cutoff must be a canonical signed Unix timestamp");
                 }
@@ -3303,6 +3310,34 @@ mod tests {
         ] {
             assert!(parse_daemon_command(&words).is_err());
         }
+    }
+
+    #[test]
+    fn identity_question_preserves_issuer_spelling_times_and_disclosure_object() {
+        let use_json = r#"{"venue":{"type":"internal","name":"internal-crosswalk"},"form":"typed_value","sources":[]}"#;
+        let dir = std::env::temp_dir().join(format!("fpline-identity-use-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("use.json");
+        std::fs::write(&file, use_json).unwrap();
+        let path = file.to_str().unwrap();
+        let base = ["question", "run", "Q-DATA-06", "--cid", "C000101", "--opid", "47",
+            "--history-id", "f6-respondents", "--policy-id", "pol-w25", "--cut-unix-secs", "1735689600",
+            "--valid-at-unix-secs=-1", "--as-of", "anc_0000000000000002"];
+        let read = |extra: &[&str]| parse_daemon_command(&[base.as_slice(), extra].concat());
+        let inline = read(&["--disclosure-use", use_json]).unwrap().unwrap();
+        let from_file = read(&["--disclosure-use-file", path]).unwrap().unwrap();
+        assert_eq!(inline.args, from_file.args);
+        assert_eq!(inline.args["company_id"].as_str(), Some("C000101"));
+        assert_eq!(inline.args["opid"].as_str(), Some("47"));
+        assert_eq!(inline.args["cut_unix_secs"], JsonValue::unsigned(1735689600));
+        assert_eq!(inline.args["valid_at_unix_secs"], JsonValue::Number("-1".into()));
+        assert_eq!(inline.args["disclosure_use"], json::parse(use_json.as_bytes()).unwrap());
+        assert!(read(&["--disclosure-use", use_json, "--disclosure-use-file", path]).is_err());
+        assert!(read(&["--disclosure-use-file", path, "--disclosure-use", use_json]).is_err());
+        assert!(read(&["--disclosure-use", "[]"]).is_err());
+        assert!(read(&["--link-id", "other"]).is_err());
+        assert!(parse_daemon_command(&["question", "run", "Q-AGENT-06", "--disclosure-use", use_json]).is_err());
     }
 
     #[test]

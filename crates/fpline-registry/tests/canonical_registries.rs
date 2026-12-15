@@ -306,6 +306,39 @@ status = "active"
 }
 
 #[test]
+fn company_comparison_requires_both_issuer_links_and_one_disclosure_scope() {
+    let text = include_str!("../../../registries/questions.toml");
+    let card = CanonicalQuestions::embedded().get("Q-DATA-06").unwrap();
+    assert_eq!(card.recipe.len(), 3);
+    assert_eq!(card.recipe[0].verb, "alignment.xwalk.get");
+    assert_eq!(card.recipe[1].comparison_side(), Some("left"));
+    assert_eq!(card.recipe[2].comparison_side(), Some("right"));
+    assert!(card.recipe.iter().all(|s| s.class == "read"));
+    assert_eq!(card.expected_refusals, [248, 210]);
+    let start = text.find("id = \"Q-DATA-06\"").unwrap();
+    let rest = &text[start..];
+    for (from, to) in [
+        ("Q-DATA-06", "Q-DATA-99"),
+        ("expected_refusals = [248, 210]", "expected_refusals = [201, 210]"),
+        ("kind = \"phmsa_opid\"", "kind = \"string\""),
+        ("kind = \"disclosure_use\", required = true", "kind = \"disclosure_use\", required = false"),
+        ("phmsa_opid:{opid}", "ferc_cid:{company_id}"),
+        ("$comparison.left.decision_join.link_ids[]", "{opid}"),
+        ("$comparison.right", "$comparison.left"),
+        ("policy_id = \"{policy_id}\"", "policy_id = \"other-policy\""),
+        ("cut_unix_secs = \"{cut_unix_secs}\"", "cut_unix_secs = \"{valid_at_unix_secs}\""),
+        ("disclosure_use = \"{disclosure_use}\"", "disclosure_use = \"{}\""),
+        ("join_floor = \"0.98\"", "join_floor = \"0.75\""),
+        ("page_limit = 8", "page_limit = 9"),
+        ("alignment.xwalk.explain", "alignment.xwalk.get"),
+    ] {
+        let invalid = format!("{}{}", &text[..start], rest.replacen(from, to, 1));
+        assert_ne!(invalid, text);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue, "{from}");
+    }
+}
+
+#[test]
 fn decision_questions_name_their_actual_readers_steps_and_release_boundaries() {
     let qs = CanonicalQuestions::embedded();
     for (id, audience, stage, slot, verbs) in [

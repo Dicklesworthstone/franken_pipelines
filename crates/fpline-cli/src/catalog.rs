@@ -875,6 +875,15 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "year" => number_arg(&slot.name, &help),
                 "source_feed" => str_arg(&slot.name,
                     "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),
+                "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
+                "unix_seconds" => number_arg(&slot.name, if slot.required {
+                    "Q-DATA-06 decision time in UTC Unix seconds, no later than the selected anchor."
+                } else {
+                    "Q-DATA-06 valid time in UTC Unix seconds. Defaults to the decision time."
+                }),
+                "witness_subject" => str_arg(&slot.name, "Q-DATA-06 admitted history or disclosure policy subject.", false),
+                "disclosure_use" => object_arg(&slot.name,
+                    "Q-DATA-06 internal-crosswalk typed disclosure use. Also accepts --disclosure-use-file."),
                 _ => str_arg(&slot.name, &help, false),
             });
         }

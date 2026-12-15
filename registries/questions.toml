@@ -78,6 +78,22 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-06"
+reader = "INTEG"
+audience = "Operator reviewing a company match"
+question = "Do PHMSA OPID {opid} and FERC CID {company_id} identify the same company, and which links support that decision?"
+slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "opid", kind = "phmsa_opid", required = true }, { name = "history_id", kind = "witness_subject", required = true }, { name = "policy_id", kind = "witness_subject", required = true }, { name = "cut_unix_secs", kind = "unix_seconds", required = true }, { name = "valid_at_unix_secs", kind = "unix_seconds", required = false }, { name = "disclosure_use", kind = "disclosure_use", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "alignment.xwalk.get", class = "read", args = { scheme = "ferc_cid", identifier = "{company_id}", compare_to = "phmsa_opid:{opid}", history_id = "{history_id}", policy_id = "{policy_id}", cut_unix_secs = "{cut_unix_secs}", valid_at_unix_secs = "{valid_at_unix_secs}", disclosure_use = "{disclosure_use}", join_floor = "0.98" }, page_limit = 1 }, { verb = "alignment.xwalk.explain", class = "read", args = { link_id = "$comparison.left.decision_join.link_ids[]", history_id = "{history_id}", policy_id = "{policy_id}", cut_unix_secs = "{cut_unix_secs}", valid_at_unix_secs = "{valid_at_unix_secs}", disclosure_use = "{disclosure_use}", join_floor = "0.98" }, page_limit = 8 }, { verb = "alignment.xwalk.explain", class = "read", args = { link_id = "$comparison.right.decision_join.link_ids[]", history_id = "{history_id}", policy_id = "{policy_id}", cut_unix_secs = "{cut_unix_secs}", valid_at_unix_secs = "{valid_at_unix_secs}", disclosure_use = "{disclosure_use}", join_floor = "0.98" }, page_limit = 8 }]
+answer_fields = ["same_company", "company_id", "opid", "cid_join", "opid_join", "join_floor", "history_id", "cut", "valid_at_unix_secs", "comparison_digest"]
+expected_refusals = [248, 210]
+access = "Requires operator read access, admitted crosswalk history and a typed internal-crosswalk disclosure use. Valid time defaults to the decision time."
+owner = "§46.1, §48.2"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-OWNER-01"
 reader = "OWNER"
 question = "Which of my decisions block {milestone}, and by when?"

@@ -209,6 +209,18 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   registry has no matching entry. `blocked` identifies a policy obstacle in
   at least one source. Even `requires_admission` leaves publication subject
   to a separate decision for the actual artifact, recipients and use.
+- **Company identity (BD-048)** An operator can compare two identifiers with
+  `fpline question run Q-DATA-06 --company-id C000101 --opid 47 --history-id HISTORY --policy-id POLICY --cut-unix-secs SECONDS --disclosure-use-file USE.json`.
+  Supply an admitted history and policy and a typed `internal-crosswalk`
+  disclosure use. The example identifiers are synthetic. Use `--as-of` to
+  pin a ledger anchor and `--valid-at-unix-secs` to look up an earlier or
+  later effective date. Valid time defaults to the decision time.
+  The answer includes both joins, their confidence and the explanation for
+  every selected link at the same cut. Only a completed pair can return
+  `same_company`. Conflicting links (248) and confidence below 0.98 (210)
+  give an explicit refusal answer. Missing or restricted evidence stops
+  the run. The question accepts up to eight links per issuer and 768 KiB
+  of combined step envelopes.
 - **Ratebase questions (BD-096)** run the strict tariff check before the
   PCT calculation. A breach or missed decrease preserves the original
   refusal evidence. An undecidable screen or missing RateBasis join stops

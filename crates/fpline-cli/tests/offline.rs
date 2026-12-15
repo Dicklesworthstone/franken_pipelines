@@ -98,7 +98,8 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert_eq!(gate_schema.verb(), "faceplate.schema");
     let (q_help, _) = call(&["question", "run", "--help"], 0);
     assert_eq!(q_help.verb(), "faceplate.help");
-    for option in ["--year", "--company-id", "--report-year", "--as-of", "--milestone", "--feeds", "Q-DATA-01"] {
+    for option in ["--year", "--company-id", "--report-year", "--as-of", "--milestone", "--feeds", "Q-DATA-01",
+        "--opid", "--history-id", "--policy-id", "--cut-unix-secs", "--valid-at-unix-secs", "--disclosure-use-file", "Q-DATA-06"] {
         assert!(q_help.data()["help"].as_str().unwrap().contains(option), "{option}");
     }
     let (ob_schema, _) = call(&["obligation", "register", "--schema"], 0);
