@@ -201,6 +201,14 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   An active card leaves this list only when `gate.check` selects passing
   GATE-QST-01 evidence for its ID with the current questions registry digest
   among its inputs. A suite-wide result alone cannot establish card coverage.
+- **Source questions (BD-048)** `fpline question run Q-DATA-01 --feeds 48.6`
+  lists the registered inputs to §48.6 and reads each source's terms at the
+  latest anchor. A named feed such as `ferc.552` also works. Matching is exact.
+  The run refuses an older cut, more than 64 matches, or a mismatch between
+  the catalogue and the returned terms. `no_matching_sources` means the
+  registry has no matching entry. `blocked` identifies a policy obstacle in
+  at least one source. Even `requires_admission` leaves publication subject
+  to a separate decision for the actual artifact, recipients and use.
 - **Ratebase questions (BD-096)** run the strict tariff check before the
   PCT calculation. A breach or missed decrease preserves the original
   refusal evidence. An undecidable screen or missing RateBasis join stops

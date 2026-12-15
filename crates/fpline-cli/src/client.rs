@@ -3338,6 +3338,14 @@ mod tests {
             }
         }
         let coverage = parse_daemon_command(&["question", "list", "--milestone=M1", "--coverage"]).unwrap().unwrap();
+        for feed in ["48.6", "crosswalk.identity", "ferc.552"] {
+            let words = ["question", "run", "Q-DATA-01", "--feeds", feed];
+            let parsed = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            assert_eq!(parsed.args, catalog.parse_cli(&argv).unwrap().into_arguments());
+            assert_eq!(parsed.args["feeds"], JsonValue::string(feed));
+        }
+        assert!(parse_daemon_command(&["question", "run", "Q-DATA-01", "--feeds", "15", "--feeds=16"]).is_err());
         assert_eq!(coverage.args["coverage"], JsonValue::Bool(true));
         assert_eq!(coverage.args["milestone"], JsonValue::string("M1"));
         for bad in [

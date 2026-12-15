@@ -667,6 +667,15 @@ pub struct QuestionStep {
     pub page_limit: u32,
 }
 
+impl QuestionStep {
+    /// The sole supported result binding. Only a source identity from the
+    /// preceding typed catalogue result can become a terms lookup.
+    pub fn reads_listed_terms(&self) -> bool {
+        self.verb == "survey.terms.show" && self.args.len() == 1
+            && self.args.get("source_key").is_some_and(|s| s == "$previous.sources[].source_key")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuestionCard {
     pub id: String,
@@ -766,7 +775,10 @@ impl CanonicalQuestions {
                     return Err(cerr("questions", &id, "recipe", ErrorKind::InvalidValue, "recipe step page_limit must be 1..=10000"));
                 }
                 let mut args = BTreeMap::new();
-                if let Some(Value::Table(am)) = step.get("args") {
+                if let Some(bindings) = step.get("args") {
+                    let Value::Table(am) = bindings else {
+                        return Err(cerr("questions", &id, "recipe.args", ErrorKind::WrongType, "recipe args must be a table"));
+                    };
                     for (ak, av) in am {
                         let Value::Str(s) = av else {
                             return Err(cerr("questions", &id, "recipe.args", ErrorKind::WrongType, "recipe arg bindings must be strings"));
@@ -808,7 +820,7 @@ impl CanonicalQuestions {
                 {
                     return Err(invalid("active recipe needs a shipped milestone, modes and steps"));
                 }
-                for step in &card.recipe {
+                for (index, step) in card.recipe.iter().enumerate() {
                     let row = Self::registered_verb(&step.verb)?;
                     // Only the reviewed M0 question handlers are routable here.
                     // A catalog entry alone does not authorize a new dispatcher.
@@ -816,10 +828,32 @@ impl CanonicalQuestions {
                         | "gate.list" | "gate.show" | "gate.check" | "open.list" | "obligation.list"
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
-                        | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show")
+                        | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show"
+                        | "survey.source.list" | "survey.terms.show")
                         || step.class != row.class.as_str()
                     {
                         return Err(invalid("unavailable M0 recipe handler or incorrect verb class"));
+                    }
+                    if step.verb == "survey.source.list" {
+                        if card.recipe[..index].iter().any(|s| s.verb == "survey.source.list") {
+                            return Err(invalid("a question may return only one source catalogue answer"));
+                        }
+                        let feed = step.args.get("feeds").and_then(|v| v.strip_prefix('{'))
+                            .and_then(|v| v.strip_suffix('}'));
+                        if step.args.len() != 1 || !card.slots.iter().any(|s| {
+                            Some(s.name.as_str()) == feed && s.kind == "source_feed" && s.required && s.default.is_none()
+                        }) || step.page_limit > 64 || !card.recipe.get(index + 1).is_some_and(QuestionStep::reads_listed_terms) {
+                            return Err(invalid("source list needs a required feed, at most 64 results and bound terms"));
+                        }
+                    } else if step.verb == "survey.terms.show" {
+                        let previous = index.checked_sub(1).and_then(|i| card.recipe.get(i));
+                        if !step.reads_listed_terms() || !previous.is_some_and(|p|
+                            p.verb == "survey.source.list" && p.page_limit == step.page_limit)
+                        {
+                            return Err(invalid("terms must read source keys from the immediately preceding bounded list"));
+                        }
+                    } else if step.args.values().any(|v| v.contains("$previous")) {
+                        return Err(invalid("unsupported result binding"));
                     }
                     // A GSL reader may encounter an SL write boundary. It must
                     // never receive an executable write action in Gym.

@@ -483,6 +483,8 @@ pub fn question_card_full(c: &QuestionCard) -> JsonValue {
             JsonValue::Object(BTreeMap::from([
                 ("verb".into(), JsonValue::string(&st.verb)),
                 ("class".into(), JsonValue::string(&st.class)),
+                ("args".into(), JsonValue::Object(st.args.iter()
+                    .map(|(k, v)| (k.clone(), JsonValue::string(v))).collect())),
                 ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit))),
             ]))
         })

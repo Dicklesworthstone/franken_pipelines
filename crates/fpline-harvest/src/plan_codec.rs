@@ -568,6 +568,21 @@ pub fn encode_survey_source_show_json(cat: &crate::SourceCatalog, key: &str) -> 
     Ok(Some((c.access.as_str().to_owned(), terms.valid, bytes)))
 }
 
+// A catalogue can identify a blocker. Only admission of the actual derived
+// artifact can decide publication across all inputs, scopes and conditions.
+fn publication_status(terms: &fpline_registry::AccessTerms) -> &'static str {
+    use fpline_registry::{AccessOperation, LicenceClass};
+    if terms.licence_class == LicenceClass::L4 {
+        "restricted"
+    } else if !terms.valid {
+        "terms_unresolved"
+    } else if !terms.grants.iter().any(|g| g.operation == AccessOperation::Redistribute) {
+        "no_redistribution_grant"
+    } else {
+        "requires_admission"
+    }
+}
+
 pub fn encode_survey_terms_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, usize, Vec<u8>)>, String> {
     let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else { return Ok(None); };
     let bytes = json::encode_sorted(&JsonValue::Object(vec![
@@ -584,6 +599,7 @@ pub fn encode_survey_terms_show_json(cat: &crate::SourceCatalog, key: &str) -> R
         ("robots_sha256".into(), JsonValue::string(&t.robots.sha256)),
         ("robots_disallow".into(), JsonValue::Array(t.robots.disallow.iter().map(JsonValue::string).collect())),
         ("grants_count".into(), JsonValue::unsigned(t.grants.len() as u64)),
+        ("publication".into(), JsonValue::string(publication_status(t))),
         ("permission_refs".into(), JsonValue::Array(t.permission_refs.iter().map(JsonValue::string).collect())),
         ("owner_ruling_refs".into(), JsonValue::Array(t.owner_ruling_refs.iter().map(JsonValue::string).collect())),
         ("valid".into(), JsonValue::Bool(t.valid)),
@@ -618,6 +634,23 @@ pub fn encode_link_check_plan_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalogue_never_authorizes_publication_on_its_own() {
+        let fixture = include_str!("../../../fixtures/golden/registry/source_schema/input.toml");
+        let registry = fpline_registry::Registry::load("sources", fixture).unwrap();
+        let fpline_registry::Rows::SourceSchema { access_terms, .. } = registry.rows() else {
+            panic!("source schema expected");
+        };
+        let mut policy = access_terms[0].clone();
+        assert_eq!(publication_status(&policy), "no_redistribution_grant");
+        policy.grants[0].operation = fpline_registry::AccessOperation::Redistribute;
+        assert_eq!(publication_status(&policy), "requires_admission");
+        policy.valid = false;
+        assert_eq!(publication_status(&policy), "terms_unresolved");
+        policy.licence_class = fpline_registry::LicenceClass::L4;
+        assert_eq!(publication_status(&policy), "restricted");
+    }
 
     #[test]
     fn parses_plan_and_infers_host_from_endpoint() {

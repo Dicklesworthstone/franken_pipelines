@@ -216,6 +216,35 @@ fn canonical_questions_validates_embedded_and_rejects_admin_and_unbounded_cards(
     assert!(qs.get("Q-DEC-01").is_some());
     assert!(qs.get("Q-DEC-05").is_some());
 
+    let data = qs.get("Q-DATA-01").expect("source discovery recipe");
+    assert_eq!(data.recipe.len(), 2);
+    assert_eq!(data.slots[0].kind, "source_feed");
+    assert_eq!(data.recipe[0].verb, "survey.source.list");
+    assert_eq!(data.recipe[0].args["feeds"], "{feeds}");
+    assert!(data.recipe[1].reads_listed_terms());
+    assert!(data.recipe.iter().all(|s| s.page_limit == 64 && s.class == "read"));
+    let binding = "$previous.sources[].source_key";
+    let malformed = text.replace("args = { feeds = \"{feeds}\" }", "args = \"feeds\"");
+    assert_eq!(CanonicalQuestions::load(&malformed).unwrap_err().kind, ErrorKind::WrongType);
+    let pair = text.lines().find(|line| line.starts_with("recipe = [") && line.contains(binding)).unwrap();
+    let pair_steps = pair.strip_prefix("recipe = [").unwrap().strip_suffix(']').unwrap();
+    for invalid in [
+        text.replace(pair, &format!("recipe = [{pair_steps}, {pair_steps}]")),
+        text.replace(binding, "$previous.sources[].publisher"),
+        text.replace(binding, "{feeds}"),
+        text.replace("kind = \"source_feed\"", "kind = \"string\""),
+        text.replace("kind = \"source_feed\", required = true", "kind = \"source_feed\", required = false"),
+        text.replace("feeds = \"{feeds}\"", "feeds = \"48.6\""),
+        text.replace("survey.source.list", "doctor.run"),
+        text.replace("survey.terms.show", "open.list"),
+        text.replace("source_key = \"$previous.sources[].source_key\" }, page_limit = 64",
+                     "source_key = \"$previous.sources[].source_key\" }, page_limit = 1"),
+        text.replace("page_limit = 64", "page_limit = 65"),
+    ] {
+        assert_ne!(text, invalid);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue);
+    }
+
     let admin_card = r#"
 schema = 1
 registry = "questions"

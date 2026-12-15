@@ -63,6 +63,21 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-01"
+reader = "AGENT"
+audience = "Public data reader"
+question = "Which registered sources feed {feeds}, and what blocks publication of derived results?"
+slots = [{ name = "feeds", kind = "source_feed", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "survey.source.list", class = "read", args = { feeds = "{feeds}" }, page_limit = 64 }, { verb = "survey.terms.show", class = "read", args = { source_key = "$previous.sources[].source_key" }, page_limit = 64 }]
+answer_fields = ["feeds", "catalog_epoch", "catalog_digest", "source_count", "publication", "sources"]
+expected_refusals = []
+owner = "§46, §47.5"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-OWNER-01"
 reader = "OWNER"
 question = "Which of my decisions block {milestone}, and by when?"

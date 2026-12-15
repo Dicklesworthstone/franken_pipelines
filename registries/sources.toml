@@ -11,7 +11,10 @@
 
 registry = "source_schema"
 schema_version = 1
-epoch = 2
+epoch = 3
+
+# Numeric feed IDs select exact plan sections from the §46 source tables.
+# A named feed selects the same data across sections or source families.
 
 # ============================================================================
 # §46.3 FERC sources
@@ -26,7 +29,7 @@ granularity = "filing"
 latency = { expected_seconds = 86400, tolerance_seconds = 7200 }
 format = "rss_xbrl"
 access = "public_keyless"
-feeds = ["ferc.form2", "ferc.form6", "ka.rb.04"]
+feeds = ["ferc.form2", "ferc.form6", "ka.rb.04", "14", "18", "19", "20", "25", "47.7", "48.5", "50"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-ecollection"
@@ -59,7 +62,7 @@ granularity = "document"
 latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
 format = "json_pdf_xlsx"
 access = "public_keyless"
-feeds = ["ka.rb.01", "ka.rb.02", "ka.rb.gas"]
+feeds = ["ka.rb.01", "ka.rb.02", "ka.rb.gas", "19", "27", "28", "48.5", "50.7"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-elibrary"
@@ -92,7 +95,7 @@ granularity = "tariff_record_version"
 latency = { expected_seconds = 604800, tolerance_seconds = 86400 }
 format = "etariff_xml"
 access = "public_keyless"
-feeds = ["tariff.m0", "ka.data.01", "ka.sub.09"]
+feeds = ["tariff.m0", "ka.data.01", "ka.sub.09", "16", "17", "19"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-28"
 access_terms = "TERMS-ferc-etariff"
@@ -125,7 +128,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.page700", "ferc.549b", "ferc.552"]
+feeds = ["ferc.page700", "ferc.549b", "ferc.552", "16", "19", "48"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data-api"
@@ -160,7 +163,7 @@ granularity = "company_year"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.552"]
+feeds = ["ferc.552", "15"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-0"
@@ -193,7 +196,7 @@ granularity = "company_year"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.552"]
+feeds = ["ferc.552", "15"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-1"
@@ -226,7 +229,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["crosswalk.cid"]
+feeds = ["crosswalk.cid", "48.2"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-26"
@@ -259,7 +262,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.nepa"]
+feeds = ["ferc.nepa", "27"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-27"
@@ -292,7 +295,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.549d"]
+feeds = ["ferc.549d", "15", "16"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-28"
@@ -325,7 +328,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.549d"]
+feeds = ["ferc.549d", "15", "16"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-29"
@@ -358,7 +361,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.549b"]
+feeds = ["ferc.549b", "16", "49.7"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-34"
@@ -490,7 +493,7 @@ granularity = "filing_row"
 latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
-feeds = ["ferc.page700"]
+feeds = ["ferc.page700", "18", "19"]
 tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data_api-45"
@@ -556,7 +559,7 @@ granularity = "respondent_table"
 latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
 format = "sqlite_zip"
 access = "public_keyless"
-feeds = ["ferc.form2", "ferc.form6", "vfp.dbf"]
+feeds = ["ferc.form2", "ferc.form6", "vfp.dbf", "14", "18", "19", "20", "25", "47.7", "48.5", "50"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-pudl"
@@ -725,7 +728,7 @@ granularity = "contract_quarter"
 latency = { expected_seconds = 7776000, tolerance_seconds = 604800 }
 format = "tsv"
 access = "public_keyless"
-feeds = ["ferc.549b", "capacity.right"]
+feeds = ["ferc.549b", "capacity.right", "16", "49.7"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ebb-ioc"
@@ -828,7 +831,7 @@ granularity = "keypoint_day_or_month"
 latency = { expected_seconds = 4838400, tolerance_seconds = 1209600 }
 format = "csv"
 access = "public_keyless"
-feeds = ["ka.rb.03", "cer.energy.basis", "forecast.m0"]
+feeds = ["ka.rb.03", "cer.energy.basis", "forecast.m0", "36", "50", "50.4"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-cer-throughput"
@@ -861,7 +864,7 @@ granularity = "instrument_condition"
 latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
 format = "csv"
 access = "public_keyless"
-feeds = ["cer.conditions", "diligence.m1"]
+feeds = ["cer.conditions", "diligence.m1", "27.5", "27.9", "28"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-28"
 access_terms = "TERMS-cer-conditions"
@@ -894,7 +897,7 @@ granularity = "series"
 latency = { expected_seconds = 86400, tolerance_seconds = 43200 }
 format = "zip_json"
 access = "public_keyless"
-feeds = ["eia.176", "forecast.m0"]
+feeds = ["eia.176", "forecast.m0", "15", "36"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-eia-bulk"
@@ -927,7 +930,7 @@ granularity = "series"
 latency = { expected_seconds = 86400, tolerance_seconds = 43200 }
 format = "json"
 access = "keyed"
-feeds = ["eia.api"]
+feeds = ["eia.api", "15", "36"]
 tag = "api_key_required"
 last_verified = "2026-11-27"
 access_terms = "TERMS-eia-api-v2"
@@ -960,7 +963,7 @@ granularity = "opid_state_year"
 latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
 format = "zip_csv_xlsx"
 access = "public_keyless"
-feeds = ["crosswalk.opid", "gate.net.xwalk.01", "integrity.m1"]
+feeds = ["crosswalk.opid", "gate.net.xwalk.01", "integrity.m1", "21", "22", "48.2", "48.6", "49.3", "49.6"]
 tag = "m0_catalog_manual_host_403"
 last_verified = "2026-11-27"
 access_terms = "TERMS-phmsa-files"
@@ -996,7 +999,7 @@ granularity = "operator"
 latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
 format = "xlsx"
 access = "public_keyless"
-feeds = ["crosswalk.opid", "gate.net.xwalk.01", "crosswalk.identity"]
+feeds = ["crosswalk.opid", "gate.net.xwalk.01", "crosswalk.identity", "48.2"]
 tag = "m0_catalog_manual_host_403"
 last_verified = "2026-11-27"
 access_terms = "TERMS-phmsa-files-opid_list"
@@ -1029,7 +1032,7 @@ granularity = "county_operator"
 latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
 format = "xlsx"
 access = "public_keyless"
-feeds = ["crosswalk.county", "gate.net.xwalk.01", "crosswalk.identity"]
+feeds = ["crosswalk.county", "gate.net.xwalk.01", "crosswalk.identity", "48.6"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-phmsa-files-npms_county_mileage"
@@ -1062,7 +1065,7 @@ granularity = "company_state_year"
 latency = { expected_seconds = 31536000, tolerance_seconds = 2678400 }
 format = "xlsx_csv"
 access = "public_keyless"
-feeds = ["crosswalk.eia176", "gate.net.xwalk.01", "eia.176", "crosswalk.identity"]
+feeds = ["crosswalk.eia176", "gate.net.xwalk.01", "eia.176", "crosswalk.identity", "15", "20", "48"]
 tag = "m0_catalog_pending_live_terms_capture"
 last_verified = "2026-11-27"
 access_terms = "TERMS-eia-files-ngqs_176"
@@ -1095,7 +1098,7 @@ granularity = "filer"
 latency = { expected_seconds = 86400, tolerance_seconds = 7200 }
 format = "json"
 access = "public_keyless"
-feeds = ["crosswalk.cik", "corporate.m1"]
+feeds = ["crosswalk.cik", "corporate.m1", "27", "48.2"]
 tag = "owner_contact_required"
 last_verified = "2026-11-27"
 access_terms = "TERMS-sec-edgar"

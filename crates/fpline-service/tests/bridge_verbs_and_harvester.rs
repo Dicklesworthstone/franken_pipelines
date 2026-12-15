@@ -2087,6 +2087,100 @@ fn bd066_reg_show_diff_and_list_verbs_enforce_vintages_and_pending_floor() {
 
 #[cfg(feature = "m0")]
 #[test]
+fn terminal_question_discovery_exposes_selectors_and_declared_boundaries() {
+    let mut node = open_node(&temp_dir("qst_terminal"));
+    let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Agent, "fplined", 1000);
+    let heads = node.ledger().all_heads();
+    let mut human = |verb: &str, key: &str, value: &str| {
+        let reply = node.dispatch(ServiceRequest {
+            credential: reader.clone(), peer_uid: 1000, audience: "fplined".into(),
+            verb: verb.into(), args: BTreeMap::from([(key.into(), JsonValue::string(value))]),
+            idempotency_key: None,
+        });
+        assert_eq!(reply.exit, ExitCode::Ok);
+        reply.human
+    };
+    let list = human("question.list", "match", "q-data-01");
+    assert!(list.contains("Q-DATA-01  M0 active") && !list.contains("Q-AGENT-01"));
+    let shown = human("question.show", "question_id", "Q-DATA-01");
+    assert!(shown.contains("--feeds  source_feed (required)"));
+    assert!(shown.contains("survey.source.list [read] feeds={feeds}"));
+    assert!(shown.contains("survey.terms.show [read] source_key=$previous.sources[].source_key"));
+    let rates = human("question.show", "question_id", "Q-RATES-01");
+    assert!(rates.contains("--oracle") && rates.contains("(default final)"));
+    let declared = human("question.show", "question_id", "Q-DEC-01");
+    assert!(declared.contains("M2 declared") && !declared.contains("--family"));
+    assert!(declared.contains("visible event and decision inputs"));
+    assert_eq!(node.ledger().all_heads(), heads);
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn data_question_joins_the_matching_policy_for_every_source_without_writes() {
+    let mut node = open_node(&temp_dir("qst_source_terms"));
+    let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Agent, "fplined", 1000);
+    let args = BTreeMap::from([("question_id".to_string(), JsonValue::string("Q-DATA-01"))]);
+    let heads = node.ledger().all_heads();
+    let (exit, shown) = call(&mut node, &reader, "question.show", args.clone(), None);
+    assert_eq!(exit, ExitCode::Ok);
+    let card = shown.get("data").unwrap().get("card").unwrap();
+    let Some(JsonValue::Array(recipe)) = card.get("recipe") else { panic!("missing recipe") };
+    assert_eq!(recipe[0].get("args").unwrap().get("feeds").unwrap().as_str(), Some("{feeds}"));
+    assert_eq!(recipe[1].get("args").unwrap().get("source_key").unwrap().as_str(),
+        Some("$previous.sources[].source_key"));
+    for (feed, keys) in [
+        ("48.6", &["phmsa.files", "phmsa.files.npms_county_mileage"][..]),
+        ("crosswalk.identity", &["eia.files.ngqs_176", "phmsa.files.npms_county_mileage", "phmsa.files.opid_list"][..]),
+        ("ferc.552", &["ferc.data_api", "ferc.data_api.0", "ferc.data_api.1"][..]),
+        ("48.60", &[][..]),
+    ] {
+        let mut selectors = args.clone();
+        selectors.insert("feeds".into(), JsonValue::string(feed));
+        let (exit, run) = call(&mut node, &reader, "question.run", selectors.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{run:?}");
+        let data = run.get("data").unwrap();
+        assert_eq!(data.get("authority_unchanged"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data.get("pinned_anchor"), run.get("anchor"));
+        assert_eq!(data.get("questions_registry_digest"), shown.get("data").unwrap().get("questions_registry_digest"));
+        assert_eq!(data.get("next_action"), Some(&JsonValue::Null));
+        assert_eq!(data.get("feeds").unwrap().as_str(), Some(feed));
+        assert_eq!(data.get("publication").unwrap().as_str(), Some(if keys.is_empty() { "no_matching_sources" } else { "blocked" }));
+        let Some(JsonValue::Array(steps)) = data.get("steps") else { panic!("missing trace") };
+        let Some(JsonValue::Array(sources)) = data.get("sources") else { panic!("missing summaries") };
+        assert_eq!(steps.len(), 1 + keys.len());
+        assert_eq!(sources.len(), keys.len());
+        assert_eq!(steps[0].get("verb").unwrap().as_str(), Some("survey.source.list"));
+        assert_eq!(data.get("source_count"), Some(&JsonValue::unsigned(keys.len() as u64)));
+        for ((summary, step), key) in sources.iter().zip(&steps[1..]).zip(keys) {
+            assert_eq!(step.get("verb").unwrap().as_str(), Some("survey.terms.show"));
+            let envelope = step.get("envelope").unwrap();
+            assert_eq!(envelope.get("anchor"), run.get("anchor"));
+            let terms = envelope.get("data").unwrap();
+            assert_eq!(summary.get("source_key").unwrap().as_str(), Some(*key));
+            assert_eq!(summary.get("publication").unwrap().as_str(), Some("terms_unresolved"));
+            assert_eq!(terms.get("catalog_digest"), data.get("catalog_digest"));
+            for field in ["source_key", "terms_id", "terms_digest", "licence_class", "attribution", "publication"] {
+                assert_eq!(summary.get(field), terms.get(field), "{field}");
+            }
+        }
+        assert_eq!(call(&mut node, &reader, "question.run", selectors, None).1.get("data"), Some(data));
+    }
+    for bad in [None, Some(JsonValue::unsigned(15)), Some(JsonValue::string(" 15")),
+                Some(JsonValue::string("48..6")), Some(JsonValue::string("{feeds}")),
+                Some(JsonValue::string("x".repeat(257)))] {
+        let mut selectors = args.clone();
+        if let Some(feed) = bad { selectors.insert("feeds".into(), feed); }
+        let (exit, err) = call(&mut node, &reader, "question.run", selectors, None);
+        assert_eq!(exit, ExitCode::Usage, "{err:?}");
+        assert!(err.get("data").unwrap().get("steps").is_none());
+    }
+    assert_eq!(node.ledger().all_heads(), heads);
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
     let dir = temp_dir("survey-sources");
     let mut node = open_node(&dir);

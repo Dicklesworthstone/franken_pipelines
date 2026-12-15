@@ -407,6 +407,34 @@ fn dataset_terms_and_dry_runs_are_bound_to_their_own_card() {
 }
 
 #[test]
+fn exact_plan_sections_preserve_named_feeds_and_distinct_policy_scopes() {
+    use fpline_harvest::plan_codec::{SurveySourceFilter, encode_filtered_source_list_json};
+    use fpline_formats::json::{self, Value};
+    let cat = SourceCatalog::embedded().unwrap();
+    assert_eq!(cat.pin().epoch, 3);
+    for (feed, keys) in [
+        ("48.6", &["phmsa.files", "phmsa.files.npms_county_mileage"][..]),
+        ("48", &["eia.files.ngqs_176", "ferc.data_api"][..]),
+        ("49.7", &["ebb.ioc", "ferc.data_api.34"][..]),
+        ("ferc.552", &["ferc.data_api", "ferc.data_api.0", "ferc.data_api.1"][..]),
+        ("48.60", &[][..]),
+    ] {
+        let (count, bytes) = encode_filtered_source_list_json(&cat, SurveySourceFilter {
+            feeds: Some(feed), ..Default::default()
+        }).unwrap();
+        let result = json::parse(&bytes).unwrap();
+        let Some(Value::Array(rows)) = result.get("sources") else { panic!("missing sources") };
+        assert_eq!(count as usize, keys.len());
+        assert_eq!(rows.iter().map(|r| r.get("source_key").unwrap().as_str().unwrap()).collect::<Vec<_>>(), keys);
+        for key in keys {
+            let terms = json::parse(&fpline_harvest::plan_codec::encode_survey_terms_show_json(&cat, key)
+                .unwrap().unwrap().3).unwrap();
+            assert_eq!(terms.get("publication").unwrap().as_str(), Some("terms_unresolved"));
+        }
+    }
+}
+
+#[test]
 fn catalogue_filters_are_conjunctive_and_show_resolves_the_same_terms() {
     use fpline_formats::json::{self, Value};
     use fpline_harvest::plan_codec::{

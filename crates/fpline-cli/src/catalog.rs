@@ -873,6 +873,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             let help = format!("{} selector. See question show for each card's defaults.", slot.kind);
             question_args.push(match slot.kind.as_str() {
                 "year" => number_arg(&slot.name, &help),
+                "source_feed" => str_arg(&slot.name,
+                    "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),
                 _ => str_arg(&slot.name, &help, false),
             });
         }

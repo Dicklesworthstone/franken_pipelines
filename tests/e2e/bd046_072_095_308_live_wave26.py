@@ -134,6 +134,44 @@ def _refusal_obj(env: dict[str, Any]) -> dict[str, str] | None:
     return None
 
 
+def _data_question_matches(result: dict[str, Any], anchor: str, pin: str,
+                           cards: dict[str, Any], questions: str) -> bool:
+    """Cross-check both terms replies against the independent unfiltered catalogue."""
+    answer = result.get("data") or {}
+    summaries = answer.get("sources") or []
+    trace = answer.get("steps") or []
+    keys = ["phmsa.files", "phmsa.files.npms_county_mileage"]
+    if not (
+        anchor and result.get("anchor") == anchor == answer.get("pinned_anchor")
+        and pin and answer.get("catalog_digest") == pin and answer.get("catalog_epoch") == 3
+        and questions and answer.get("questions_registry_digest") == questions
+        and answer.get("question_id") == "Q-DATA-01" and answer.get("feeds") == "48.6"
+        and answer.get("publication") == "blocked" and answer.get("source_count") == 2
+        and answer.get("authority_unchanged") is True and answer.get("next_action") is None
+        and [s.get("source_key") for s in summaries] == keys
+        and [t.get("verb") for t in trace] == ["survey.source.list", "survey.terms.show", "survey.terms.show"]
+        and all(t.get("ok") is True and (t.get("envelope") or {}).get("anchor") == anchor for t in trace)
+    ):
+        return False
+    listing = trace[0]["envelope"].get("data") or {}
+    if listing.get("catalog_digest") != pin or listing.get("sources") != [cards.get(k) for k in keys]:
+        return False
+    for key, summary, step in zip(keys, summaries, trace[1:]):
+        policy = step["envelope"].get("data") or {}
+        card = cards.get(key) or {}
+        if not (
+            policy.get("catalog_digest") == pin and policy.get("catalog_epoch") == 3
+            and policy.get("valid") is False and policy.get("grants_count") == 0
+            and policy.get("publication") == "terms_unresolved" and policy.get("attribution")
+            and card.get("terms_digest") and card.get("terms_digest") == policy.get("terms_digest")
+            and card.get("access_terms") and card.get("access_terms") == policy.get("terms_id")
+            and all(policy.get(k) == v for k, v in summary.items())
+            and {"terms_id", "terms_digest", "publication", "attribution", "licence_class"} <= summary.keys()
+        ):
+            return False
+    return True
+
+
 def _short_tmp_parent() -> str | None:
     cur = os.environ.get("TMPDIR", "/tmp")
     return "/tmp" if len(cur) > 70 else None
@@ -237,8 +275,11 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     fpline_dig = tl.blake3_file(fpline_bin) if fpline_bin else None
     lock_dig = tl.blake3_file(str(repo_root / "franken-stack.lock"))
     reg_dig = tl.blake3_file(str(repo_root / "registries" / "gates.toml"))
+    source_dig = tl.blake3_file(str(repo_root / "registries" / "sources.toml"))
+    question_dig = tl.blake3_file(str(repo_root / "registries" / "questions.toml"))
     py_dig = tl.blake3_file(os.path.abspath(__file__))
-    git_label, commit_dig = tl.commit_digest(str(repo_root), [lock_dig, reg_dig, fplined_dig, py_dig])
+    git_label, commit_dig = tl.commit_digest(
+        str(repo_root), [lock_dig, reg_dig, source_dig, question_dig, fplined_dig, py_dig])
 
     start_inputs: dict[str, str] = {
         "bin:fplined": fplined_dig,
@@ -246,6 +287,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         "fixtures": py_dig,
         "mutation_library": FAULT_LIB_DIGEST,
         "registry": reg_dig,
+        "source_catalog": source_dig,
+        "question_registry": question_dig,
         "stack_lock": lock_dig,
     }
     if fpline_dig is not None:
@@ -401,7 +444,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             pin = (sl_env.get("data") or {}).get("catalog_digest")
             scope_ok = (
                 ex_scope == 0 and scope_env.get("anchor") == anc1 and anc1 is not None
-                and scope.get("catalog_epoch") == 2 and scope.get("catalog_digest") == pin
+                and scope.get("catalog_epoch") == 3 and scope.get("catalog_digest") == pin
                 and isinstance(pin, str) and len(pin) == 64 and scope.get("count") == 2
                 and [(c.get("source_key"), c.get("access_method")) for c in cards]
                 == [("phmsa.files.npms_county_mileage", "public_download"), (opid, "manual_import")]
@@ -419,7 +462,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 detail = read_env.get("data") or {}
                 same_source = (
                     ex_read == 0 and read_env.get("anchor") == anc1 and detail.get("catalog_digest") == pin
-                    and detail.get("catalog_epoch") == 2 and detail.get("source_key") == opid
+                    and detail.get("catalog_epoch") == 3 and detail.get("source_key") == opid
                     and detail.get("access_method") == "manual_import" and bool(card.get("terms_digest"))
                     and detail.get("terms_digest") == card.get("terms_digest")
                 )
@@ -461,6 +504,23 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     terms_pins.add(digest)
                 emit_step(f"w26.ferc_dataset_{dataset}_link_plan", ms, plan_ok, "accepted", spec="BD-049",
                           why=f"dataset={dataset} exit={ex_plan} entries={entries}", exec_rec=exec_r)
+
+            # BD-048. Compare the answer with the independent unfiltered
+            # catalogue read. A section may have more than one terms record.
+            data_words = ["question", "run", "Q-DATA-01", "--feeds", "48.6"]
+            data_args = {"question_id": "Q-DATA-01", "feeds": "48.6"}
+            show_rc, shown, _, show_rec, elapsed = cli.invoke(
+                cred_path, ["question", "show", "Q-DATA-01"], "question.show", {"question_id": "Q-DATA-01"}, None)
+            question_pin = (shown.get("data") or {}).get("questions_registry_digest")
+            emit_step("w26.data_question_definition", elapsed,
+                      show_rc == 0 and shown.get("anchor") == anc1 and isinstance(question_pin, str)
+                      and len(question_pin) == 64, "accepted", spec="BD-048", exec_rec=show_rec)
+            rc, result, _, exec_r, ms = cli.invoke(cred_path, data_words, "question.run", data_args, None)
+            answer = result.get("data") or {}
+            summaries = answer.get("sources") or []
+            joined = rc == 0 and _data_question_matches(result, anc1, pin, all_cards, question_pin)
+            emit_step("w26.data_question_catalogue_join", ms, joined, "accepted", spec="BD-048",
+                      why=f"exit={rc} pin={pin} publication={answer.get('publication')} sources={summaries}", exec_rec=exec_r)
 
             # ==================================================================
             # 2. BD-048: Q-RATES-07 numeric next_action.args.year
@@ -840,6 +900,17 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     for idx, src in enumerate(dict.fromkeys(all_sources))
                 ],
             })
+
+            # A real append has moved the head since the successful read.
+            # Do not let the installed catalogue stand in for historical terms.
+            rc, old, _, exec_r, ms = cli.invoke(
+                cred_path, data_words + ["--as-of", str(anc1)], "question.run", {**data_args, "as_of": anc1}, None)
+            code, title = km._refusal_pair(old)
+            stale = (rc == 6 and code == "FPLINE-REF-561" and title == "StaleAnchor"
+                     and "steps" not in (old.get("data") or {}) and "publication" not in (old.get("data") or {}))
+            emit_step("w26.data_question_historical_terms", ms, stale, "refused", spec="BD-048",
+                      why=f"cut={anc1} exit={rc} code={code} title={title}", exec_rec=exec_r,
+                      refusal={"code": code, "title": title} if code and title else None)
 
             def make_use(venue: str, srcs: list[str]) -> tuple[dict[str, Any], Path]:
                 obj = {"venue": {"type": "internal", "name": venue}, "form": "typed_value", "sources": _rights_list(srcs, terms_dig)}

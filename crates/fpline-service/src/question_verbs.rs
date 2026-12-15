@@ -75,12 +75,110 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
         "year" => value.len() == 4 && value.parse::<u16>().is_ok_and(|n|
             (1900..=9999).contains(&n) && (name != "index_year" || n < 9999)),
         "movement" => value.len() <= 4096 && value == value.trim(),
+        "source_feed" => value.len() <= 256 && value.split('.').all(|part| {
+            !part.is_empty() && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }),
         "forecast_id" => digest_id("fc_", 16),
         "screen_id" => digest_id("rsc_", 16),
         "fact_id" => digest_id("ff_", 64),
         "milestone" => matches!(value.as_bytes(), [b'M', b'0'..=b'6']),
         "gate_id" | "string" => true,
         _ => false,
+    }
+}
+
+/// Retain only typed catalogue fields for the dependent reads. A response
+/// from a different catalogue or terms revision cannot complete this answer.
+struct SourceQuestion {
+    feed: String,
+    epoch: JsonValue,
+    digest: String,
+    cards: Vec<JsonValue>,
+    answers: Vec<JsonValue>,
+}
+
+impl SourceQuestion {
+    fn listed(data: &BTreeMap<String, JsonValue>, feed: &str, limit: u32) -> Option<Self> {
+        let JsonValue::Array(rows) = data.get("sources")? else { return None };
+        let epoch @ JsonValue::Number(_) = data.get("catalog_epoch")? else { return None };
+        let digest = data.get("catalog_digest")?.as_str()?;
+        if rows.len() > limit as usize || data.get("count") != Some(&JsonValue::unsigned(rows.len() as u64))
+            || digest.is_empty()
+        {
+            return None;
+        }
+        let mut previous = "";
+        for row in rows {
+            let key = row.get("source_key")?.as_str()?;
+            let JsonValue::Array(feeds) = row.get("feeds")? else { return None };
+            if key <= previous || !feeds.iter().any(|v| v.as_str() == Some(feed))
+                || row.get("terms_digest")?.as_str()?.is_empty()
+                || row.get("access_terms")?.as_str()?.is_empty()
+            {
+                return None;
+            }
+            previous = key;
+        }
+        Some(Self { feed: feed.into(), epoch: epoch.clone(), digest: digest.into(),
+            cards: rows.clone(), answers: Vec::with_capacity(rows.len()) })
+    }
+
+    fn add_terms(&mut self, index: usize, terms: &BTreeMap<String, JsonValue>) -> Option<()> {
+        let row = self.cards.get(index)?;
+        if index != self.answers.len()
+            || terms.get("catalog_epoch")? != &self.epoch
+            || terms.get("catalog_digest")?.as_str()? != self.digest
+            || terms.get("source_key")? != row.get("source_key")?
+            || terms.get("terms_id")? != row.get("access_terms")?
+            || terms.get("terms_digest")? != row.get("terms_digest")?
+            || terms.get("valid")? != row.get("terms_valid")?
+            || terms.get("licence_class")? != row.get("licence_class")?
+        {
+            return None;
+        }
+        let mut summary = BTreeMap::new();
+        for field in ["source_key", "terms_id", "terms_digest", "licence_class", "attribution",
+                      "artifact_scope", "publication", "owner_ruling_refs"] {
+            summary.insert(field.to_owned(), terms.get(field)?.clone());
+        }
+        self.answers.push(JsonValue::Object(summary));
+        Some(())
+    }
+
+    fn finish(self, data: &mut BTreeMap<String, JsonValue>) -> Option<String> {
+        if self.answers.len() != self.cards.len() { return None; }
+        let mut lines = Vec::with_capacity(self.answers.len());
+        let mut blocked = false;
+        for answer in &self.answers {
+            let key = answer.get("source_key")?.as_str()?;
+            let licence = answer.get("licence_class")?.as_str()?;
+            let status = answer.get("publication")?.as_str()?;
+            let reason = match status {
+                "restricted" => "restricted source",
+                "terms_unresolved" => "terms unresolved",
+                "no_redistribution_grant" => "no redistribution grant",
+                "requires_admission" => "artifact review required",
+                _ => return None,
+            };
+            blocked |= status != "requires_admission";
+            lines.push(format!("  {key} ({licence})  {reason}"));
+        }
+        let (status, summary) = if lines.is_empty() {
+            ("no_matching_sources", format!("No registered sources match {}. Publication rights are unknown.", self.feed))
+        } else if blocked {
+            ("blocked", format!("Publication blocked for feed {}.", self.feed))
+        } else {
+            ("requires_admission", format!("Feed {} requires a publication decision for the derived artifact.", self.feed))
+        };
+        data.insert("feeds".into(), JsonValue::string(self.feed));
+        data.insert("catalog_epoch".into(), self.epoch);
+        data.insert("catalog_digest".into(), JsonValue::string(self.digest));
+        data.insert("source_count".into(), JsonValue::unsigned(self.answers.len() as u64));
+        data.insert("publication".into(), JsonValue::string(status));
+        data.insert("sources".into(), JsonValue::Array(self.answers));
+        lines.insert(0, summary);
+        Some(lines.join("\n"))
     }
 }
 
@@ -564,7 +662,15 @@ impl ServiceNode {
         data.insert("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex()));
         data.insert("questions".into(), JsonValue::Array(rows));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("question.list", anchor, data, format!("questions: {} cards", cards.len()))
+        let mut human = format!("questions: {} cards", cards.len());
+        if coverage {
+            human.push_str(" awaiting coverage through ");
+            human.push_str(milestone.as_deref().unwrap_or("M0"));
+        }
+        for card in cards {
+            human.push_str(&format!("\n{}  {} {}  {}", card.id, card.milestone, card.status, card.question));
+        }
+        self.reply_ok("question.list", anchor, data, human)
     }
 
     /// `fpline question show <Q-id>` (`BD-048`).
@@ -575,8 +681,33 @@ impl ServiceNode {
         let Some(card) = qs.get(qid) else { return self.reply_refusal("question.show", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]); };
         let mut data = BTreeMap::new();
         data.insert("card".into(), question_card_full(card));
+        data.insert("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex()));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("question.show", anchor, data, format!("question {}: {}", card.id, card.question))
+        let mut human = format!("question {}: {}\n{} {}  Modes {}  {}",
+            card.id, card.question, card.milestone, card.status, card.modes.join("/"), card.audience);
+        if let Some(access) = &card.access {
+            human.push_str(&format!("\n{access}"));
+        }
+        for slot in &card.slots {
+            let flag = if card.status == "active" {
+                format!("--{}", slot.name.replace('_', "-"))
+            } else {
+                slot.name.clone()
+            };
+            let requirement = match &slot.default {
+                Some(value) => format!("default {value}"),
+                None if slot.required => "required".to_owned(),
+                None => "optional".to_owned(),
+            };
+            human.push_str(&format!("\n  {flag}  {} ({requirement})", slot.kind));
+        }
+        for (index, step) in card.recipe.iter().enumerate() {
+            human.push_str(&format!("\n  {}. {} [{}]", index + 1, step.verb, step.class));
+            for (arg, value) in &step.args {
+                human.push_str(&format!(" {arg}={value}"));
+            }
+        }
+        self.reply_ok("question.show", anchor, data, human)
     }
 
     /// `fpline question run <Q-id>` (`BD-048`, `BD-096`, `GATE-QST-01`):
@@ -660,10 +791,33 @@ impl ServiceNode {
         let mut answered_by_expected_refusal = false;
         let mut failed_step = None;
 
-        for (idx, step) in card.recipe.iter().enumerate() {
+        let mut survey: Option<SourceQuestion> = None;
+        let mut steps: std::collections::VecDeque<_> = card.recipe.iter().enumerate()
+            .map(|(idx, step)| (idx, step, None::<usize>)).collect();
+        while let Some((idx, step, source_index)) = steps.pop_front() {
+            if step.reads_listed_terms() && source_index.is_none() {
+                let Some(list) = &survey else {
+                    return self.reply_refusal("question.run", 542, "MissingSourceList",
+                        "Cannot resolve the preceding source list.", ExitCode::Degraded, vec![]);
+                };
+                // Preserve list order and use the same role, anchor, refusal
+                // handling and trace path for each concrete read.
+                for index in (0..list.cards.len()).rev() {
+                    steps.push_front((idx, step, Some(index)));
+                }
+                continue;
+            }
             // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
             let mut step_args = BTreeMap::new();
             for (k, template) in &step.args {
+                if let Some(index) = source_index {
+                    let Some(key) = survey.as_ref().and_then(|s| s.cards.get(index)).and_then(|c| c.get("source_key")) else {
+                        return self.reply_refusal("question.run", 542, "MissingSourceKey",
+                            "The listed source has no identity.", ExitCode::Degraded, vec![]);
+                    };
+                    step_args.insert(k.clone(), key.clone());
+                    continue;
+                }
                 let expanded = match expand_slot_template(template, &slot_values) { Ok(v) => v, Err(e) => return self.reply_refusal("question.run", 500, "MalformedQuestionTemplate", e, ExitCode::FoundationIo, vec![]) };
                 let Some(val) = expanded.filter(|s| !s.is_empty()) else { continue };
                 if template == "true" {
@@ -681,7 +835,14 @@ impl ServiceNode {
             if matches!(step.verb.as_str(), "log.show" | "anchor.diff" | "filing.query") {
                 step_args.entry("limit".into()).or_insert_with(|| JsonValue::unsigned(step.page_limit.into()));
             }
-            if let Some(ref anc) = pinned_anchor {
+            // Embedded catalogue handlers serve the current cut only. Never
+            // label current policy with an older anchor supplied by a caller.
+            if matches!(step.verb.as_str(), "survey.source.list" | "survey.terms.show") {
+                if pinned_anchor != self.latest_anchor_id {
+                    return self.reply_refusal("question.run", 561, "StaleAnchor",
+                        "The installed source catalogue is available only at the latest anchor.", ExitCode::Conflict, vec![]);
+                }
+            } else if let Some(ref anc) = pinned_anchor {
                 let key = match step.verb.as_str() {
                     "anchor.show" => "anchor",
                     "anchor.diff" => "to",
@@ -735,6 +896,20 @@ impl ServiceNode {
                     561, "StaleAnchor", "A recipe step was served at a different anchor. Retry at a common cut.",
                     ExitCode::Conflict, vec![]);
             }
+            if step_ok && step.verb == "survey.source.list" {
+                survey = step_args.get("feeds").and_then(JsonValue::as_str)
+                    .and_then(|feed| SourceQuestion::listed(step_reply.envelope.data(), feed, step.page_limit));
+                if survey.is_none() {
+                    return self.reply_refusal("question.run", 542, "IncompleteSourceList",
+                        "The catalogue result is inconsistent or exceeds the recipe limit.", ExitCode::Degraded, vec![]);
+                }
+            }
+            if step_ok && let Some(index) = source_index
+                && survey.as_mut().and_then(|s| s.add_terms(index, step_reply.envelope.data())).is_none()
+            {
+                return self.reply_refusal("question.run", 561, "StaleAnchor",
+                    "A source or its terms changed during the question. Retry at a common cut.", ExitCode::Conflict, vec![]);
+            }
             if step_ok && step.verb == "ratebase.screen" && step_args.get("recipe").and_then(JsonValue::as_str) == Some("pct") {
                 let evidence = step_reply.envelope.data();
                 // Do not attach another filing's bytes or a different movement
@@ -785,7 +960,8 @@ impl ServiceNode {
         }
 
         let authority_unchanged = heads_before == self.ledger.all_heads();
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
+            ("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex())),
             ("untrusted".into(), JsonValue::Array(vec![])),
             ("question_id".into(), JsonValue::string(&card.id)), ("reader".into(), JsonValue::string(&card.reader)),
             ("question".into(), JsonValue::string(&card.question)), ("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string)),
@@ -813,7 +989,16 @@ impl ServiceNode {
             };
             return ServiceReply { envelope, ..failed };
         }
-        let reply = self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id));
+        let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        if let Some(answer) = survey {
+            let Some(summary) = answer.finish(&mut data) else {
+                return self.reply_refusal("question.run", 542, "IncompleteSourceTerms",
+                    "Every listed source must have a matching terms read.", ExitCode::Degraded, vec![]);
+            };
+            human.push('\n');
+            human.push_str(&summary);
+        }
+        let reply = self.reply_ok("question.run", pinned_anchor, data, human);
         self.attach_question_actions(reply, actions)
     }
 
@@ -1308,6 +1493,72 @@ mod w25_question_parity_tests {
     use fpline_core::{DeploymentId, Opid};
     use std::collections::BTreeSet;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[cfg(feature = "m0")]
+    #[test]
+    fn question_requires_complete_ordered_results_and_exact_catalogue_bindings() {
+        use fpline_harvest::plan_codec::{SurveySourceFilter, encode_filtered_source_list_json,
+            encode_survey_terms_show_json};
+        let catalog = fpline_harvest::SourceCatalog::embedded().unwrap();
+        let (_, bytes) = encode_filtered_source_list_json(&catalog, SurveySourceFilter {
+            feeds: Some("ferc.552"), ..Default::default()
+        }).unwrap();
+        let JsonValue::Object(list) = json::parse(&bytes).unwrap() else { panic!("missing list") };
+        let listed = || SourceQuestion::listed(&list, "ferc.552", 3).unwrap();
+        assert!(SourceQuestion::listed(&list, "ferc.552", 2).is_none());
+        assert!(SourceQuestion::listed(&list, "ferc.549b", 3).is_none());
+        let mut altered = list.clone();
+        altered.insert("count".into(), JsonValue::unsigned(4));
+        assert!(SourceQuestion::listed(&altered, "ferc.552", 4).is_none());
+        let JsonValue::Array(mut rows) = list["sources"].clone() else { panic!("missing cards") };
+        for duplicate in [false, true] {
+            if duplicate { rows[1] = rows[0].clone(); } else { rows.swap(1, 2); }
+            altered.insert("sources".into(), JsonValue::Array(rows.clone()));
+            altered.insert("count".into(), JsonValue::unsigned(3));
+            assert!(SourceQuestion::listed(&altered, "ferc.552", 3).is_none());
+        }
+        let read = |key| {
+            let (_, _, _, bytes) = encode_survey_terms_show_json(&catalog, key).unwrap().unwrap();
+            let JsonValue::Object(row) = json::parse(&bytes).unwrap() else { panic!("missing terms") };
+            row
+        };
+        let parent = read("ferc.data_api");
+        let mut complete = listed();
+        for (i, key) in ["ferc.data_api", "ferc.data_api.0", "ferc.data_api.1"].into_iter().enumerate() {
+            complete.add_terms(i, &read(key)).unwrap();
+        }
+        let mut data = BTreeMap::new();
+        let text = complete.finish(&mut data).unwrap();
+        assert_eq!(data["publication"].as_str(), Some("blocked"));
+        assert_eq!(text.lines().next(), Some("Publication blocked for feed ferc.552."));
+        assert_eq!(text.matches("terms unresolved").count(), 3);
+        for key in ["ferc.data_api", "ferc.data_api.0", "ferc.data_api.1"] {
+            assert!(text.contains(&format!("  {key} (")));
+        }
+        let (_, bytes) = encode_filtered_source_list_json(&catalog, SurveySourceFilter {
+            feeds: Some("48.60"), ..Default::default()
+        }).unwrap();
+        let JsonValue::Object(none) = json::parse(&bytes).unwrap() else { panic!("missing empty list") };
+        let empty = SourceQuestion::listed(&none, "48.60", 3).unwrap();
+        let text = empty.finish(&mut data).unwrap();
+        assert_eq!(data["publication"].as_str(), Some("no_matching_sources"));
+        assert_eq!(text, "No registered sources match 48.60. Publication rights are unknown.");
+        let mut partial = listed();
+        assert!(partial.add_terms(1, &read("ferc.data_api.0")).is_none());
+        assert!(partial.add_terms(0, &read("ferc.data_api.1")).is_none());
+        partial.add_terms(0, &parent).unwrap();
+        assert!(partial.finish(&mut BTreeMap::new()).is_none());
+        for field in ["catalog_epoch", "catalog_digest", "source_key", "terms_id", "terms_digest",
+                      "valid", "licence_class", "publication", "attribution"] {
+            let mut bad = parent.clone();
+            bad.remove(field);
+            assert!(listed().add_terms(0, &bad).is_none(), "{field}");
+            if !matches!(field, "publication" | "attribution") {
+                bad.insert(field.into(), JsonValue::string("changed"));
+                assert!(listed().add_terms(0, &bad).is_none(), "{field}");
+            }
+        }
+    }
 
     #[test]
     fn dispatch_read_or_compute_step_routes_w25_parity_verbs_without_mutating_authority() {
