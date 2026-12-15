@@ -323,7 +323,9 @@ def portable(book, report, verifier, *, check_tamper=False, name="march"):
     require(checkpoint["book"] == book.id and checkpoint["through_seq"] >= report["known_at"],
             "checkpoint does not cover this book and prefix")
     directory = book.directory
-    bundle, receipt = directory / f"{name}.fab", directory / "production.receipt"
+    # The extended regulatory stock can coexist with the original March certificate.
+    prefix = "" if name in ("march", "income") else name + "."
+    bundle, receipt = directory / f"{name}.fab", directory / (prefix + "production.receipt")
     export = book.one("bundle", "produce", "--certificate", directory / f"{name}.cert",
                       "--out", bundle, "--receipt-out", receipt, event="bundle_produced")
     require(export["scope"] == "report" and export["checkpoint_public_key"] == key
@@ -338,18 +340,25 @@ def portable(book, report, verifier, *, check_tamper=False, name="march"):
         require(data["v"] == 1 and data["tool"] == "fa-verify" and data["command"] == "report",
                 "bad verifier envelope")
         return result.returncode, data
-    code, valid = verify(bundle, "verified.json")
+    code, valid = verify(bundle, prefix + "verified.json")
     require(code == 0 and valid["verdict"] == "verified" and valid["checks"]
             and all(c["result"] == "pass" for c in valid["checks"])
             and any(c["check"] == "production_receipt" for c in valid["checks"]),
             "offline verification failed")
+    if "trial" in report:
+        proof, = [c["detail"] for c in valid["checks"] if c["check"] == "report_bundle"]
+        require(proof["bundle_digest"] == export["digest"] and proof["certificate_digest"] == report["oid"]
+                and proof["known_at"] == report["known_at"] and proof["report_mode"] == "stock"
+                and proof["rows"] == len(report["trial"]) and proof["output_digest"] == report["output_digest"],
+                "portable trial balance belongs to a different report")
     if check_tamper:
         changed = bytearray(bundle.read_bytes())
         changed[len(changed) // 2] ^= 1
-        wrong = persist(directory / "one-byte-change.fab", changed)
-        code, failed = verify(wrong, "tampered.json")
+        wrong = persist(directory / (prefix + "one-byte-change.fab"), changed)
+        code, failed = verify(wrong, prefix + "tampered.json")
         require(code == 8 and failed["verdict"] == "failed", "expected exit 8 for altered bundle")
     return dict(verifier=verifier.pin, digest=export["digest"], checkpoint=checkpoint["oid"],
+                public_key=key, bundle=bundle.name, receipt=receipt.name,
                 checks=len(valid["checks"]), tamper_checked=check_tamper)
 
 def signed(amount):
@@ -360,8 +369,11 @@ def tax_adjustment(book, accounts, report):
     # For this scenario, regulated GAAP equals FERC. The separate sensitivity
     # below never enters this native parent. Assume 25% extra depreciation.
     layer = prepare(book.binary, book.directory.parent / "tax", accounts)
-    layer.one("recon", "anchor", "--parent-book", book.path, "--grant", "schema_change",
-              event="adjustment_layer_anchored")
+    parent = ("--parent-book", book.path, "--parent-certificate", book.directory / "march.cert")
+    anchor = layer.one("recon", "anchor", *parent, "--grant", "schema_change",
+                       event="adjustment_layer_anchored")
+    require(anchor["parent_book_id"] == book.id and anchor["parent_known_at"] == report["known_at"]
+            and anchor["layered_book_id"] == layer.id, "tax anchor differs from March certificate")
     extra = round(Fraction(report["trial"]["403"][0], 4))
     require(extra > 0, "additional tax depreciation rounds to zero")
     reason = "M1-TEMP-DEPRECIATION"
@@ -373,26 +385,38 @@ def tax_adjustment(book, accounts, report):
         reason="TaxBasis", native_reason=reason, parent_certificate=report["oid"],
         assumption="additional quarter of book depreciation", extra_cents=extra))
     doc, _ = upload(layer, source, "application/json")
-    layer.one("recon", "post", "--reason-code", reason, "--intent", file, "--evidence", doc["oid"])
-    recon = layer.one("recon", "book-to-book", "--period", PERIOD, "--parent-book", book.path,
+    posted = layer.one("recon", "post", "--reason-code", reason, "--rule-oid", doc["oid"],
+                       "--intent", file, "--evidence", doc["oid"], event="posted")
+    require(posted["vid"] == entry(layer.id, intent["idempotency_key"]), "wrong tax entry")
+    recon = layer.one("recon", "book-to-book", "--period", PERIOD, *parent,
                       event="book_to_book_reconciled")
+    require(recon["parent_book_id"] == book.id and recon["parent_known_at"] == report["known_at"]
+            and recon["layered_book_id"] == layer.id and recon["period"] == PERIOD
+            and recon["layered_known_at"] == posted["recorded_at"]
+            and recon["effective_through"] == DATE, "different tax reconciliation scope")
     expected = {k: dr - cr for k, (dr, cr) in report["trial"].items()}
     changes = {"403": extra, "108": -extra}
     result = {}
     for r in recon["rows"]:
         code = r["code"]
-        require(code not in result and signed(r["parent_net"]) == expected.get(code, 0)
+        require(code not in result and r["unit"] == "USD" and signed(r["parent_net"]) == expected.get(code, 0)
                 and signed(r["adjustments_net"]) == changes.get(code, 0)
                 and signed(r["layered_net"]) == expected.get(code, 0) + changes.get(code, 0),
                 f"unexplained book-to-book difference on {code}")
         if code in changes:
             explanation, = r["explanations"]
-            require(explanation["reason_code"] == reason and explanation["permanent"] is False,
+            require(explanation["reason_code"] == reason and explanation["permanent"] is False
+                    and explanation["rule_version_oid"] == doc["oid"] and explanation["entry"] == posted["vid"]
+                    and signed(explanation["net_delta"]) == changes[code],
                     "reason lost on tax reconciliation")
+        else:
+            require(not r["explanations"], "unexpected tax adjustment")
         result[code] = signed(r["layered_net"])
-    require(expected.keys() <= result.keys(), "incomplete tax reconciliation")
-    return dict(bridge_digest=recon["bridge_digest"], reason="TaxBasis", native_reason=reason,
-                adjustment_cents=extra, net_cents=result)
+    require(expected.keys() == result.keys(), "incomplete tax reconciliation")
+    save(layer.directory / "reconciliation.json", recon)
+    return layer, dict(bridge_digest=recon["bridge_digest"], reason="TaxBasis", native_reason=reason,
+                       rule=doc["oid"], entry=posted["vid"], parent_certificate=report["oid"],
+                       adjustment_cents=extra, net_cents=result)
 
 
 def analysis(report, tax):
@@ -416,7 +440,8 @@ def analysis(report, tax):
                               cash_operating_margin_bps=round(Fraction((revenue-operating)*10000, revenue))))
 
 
-def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None):
+def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
+               basis_inputs=None):
     gas = chart("201", compiler)
     oil = chart("352", compiler)
     summaries = []
@@ -429,10 +454,13 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         requests, balances = scenario(book.directory, book.id, compiler, i, paths)
         entries = [post(book, r) for r in requests]
         report = certified(book, balances)
-        tax = tax_adjustment(book, gas, report)
+        tax_layer, tax = tax_adjustment(book, gas, report)
         offline = portable(book, report, verifier, check_tamper=check_tamper) if verifier else None
         output = dict(sample=i, book=book.id, entries=entries, certificate=report, tax=tax,
                       analysis=analysis(report, tax), offline=offline)
+        if i == 0 and basis_inputs is not None:
+            from basis import compare
+            output["basis"] = compare(book, gas, output, basis_inputs, verifier, tax_layer)
         save(directory / "month.json", output)
         summaries.append(output)
     return dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
@@ -456,12 +484,24 @@ def main():
     parser.add_argument("--verifier", type=Path)
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--basis", nargs="?", const=True, type=Path, metavar="INPUTS.json",
+                        help="compare GAAP adjustments on the first month, optionally with scenario cents")
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
     args = parser.parse_args()
     require(not args.outbox or (args.compiler and args.samples == 1),
             "retained simulation requires a compiler and exactly one episode")
     require(1 <= args.samples <= 50 and args.scratch and args.scratch.is_dir(),
             "provide a scratch directory and 1..50 samples")
+    inputs = None
+    if args.basis:
+        from basis import DEFAULTS, check_inputs
+        if args.basis is True:
+            inputs = DEFAULTS
+        else:
+            with args.basis.open("rb") as stream:
+                raw = stream.read(4097)
+            require(len(raw) <= 4096, "oversize basis inputs")
+            inputs = check_inputs(json.loads(raw, object_pairs_hook=unique))
     root = Path(tempfile.mkdtemp(prefix="fa-month-", dir=args.scratch.resolve()))
     print(f"Isolated simulation at {root}", file=sys.stderr, flush=True)
     fa = Executable(root, args.fa, "fa", args.fa_blake3, tl.blake3_file)
@@ -469,7 +509,7 @@ def main():
                 if args.compiler else None)
     verifier = (Executable(root, args.verifier, "fa-verify", args.verifier_blake3, tl.blake3_file)
                 if args.verifier else None)
-    result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox)
+    result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox, basis_inputs=inputs)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 

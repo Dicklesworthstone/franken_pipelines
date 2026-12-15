@@ -6,12 +6,68 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
-from fa_conformance_harness import ROWS, admission, fit_trigger, probe, scale_trigger
-from fa_process import Refusal, persist
+from fa_conformance_harness import ROWS, admission, fit_trigger, probe, reason_coverage, scale_trigger
+from fa_process import Refusal, encode, persist, unique
+import basis
+import json
 import page700
 
 
 class Controls(unittest.TestCase):
+    def test_basis_inputs_are_complete_positive_integer_cents(self):
+        inputs = {"lease": 8, "deferral": 1, "removal": 2, "premium": 3}
+        self.assertEqual(basis.check_inputs(inputs), inputs)
+        for cents in (True, 0, -1, 1.5, 10**12 + 1, "12"):
+            with self.subTest(cents=cents), self.assertRaises(Refusal):
+                basis.check_inputs(dict(inputs, deferral=cents))
+        for wrong in (None, {}, dict(inputs, tax=1), {"deferral": 1}):
+            with self.subTest(wrong=wrong), self.assertRaises(Refusal):
+                basis.check_inputs(wrong)
+        with self.assertRaises(Refusal):
+            json.loads('{"premium":1,"premium":2}', object_pairs_hook=unique)
+
+    def test_basis_scenarios_distinguish_identical_amounts(self):
+        inputs = dict.fromkeys(basis.DEFAULTS, 1)
+        net = {"419.1": -1, "107": 3, "432": -2, "108": -1, "182.3": 1, "114": 1}
+        deltas = basis.changes(dict(net=net), inputs)
+        self.assertEqual(deltas, {
+            "ASC980-NotApplied": {"182.3": -1, "407.3": 1},
+            "AFUDC-EquityVsCapInt": {"107": -1, "419.1": 1},
+            "CostOfRemovalReclass": {"108": 1, "254": -1},
+            "AcqAdjVsPushdown": {"114": -1, "SIM-GW": 1},
+            "LeaseClassification": {"SIM-LEASE": -1, "SIM-ROU": 1},
+        })
+        self.assertEqual(sum(basis.income(deltas[k]) for k in basis.LOSS), -2)
+        self.assertTrue(all(basis.income(deltas[k]) == 0 for k in basis.PRESENTATION))
+        for key in ("108", "182.3", "107", "114", "419.1"):
+            with self.subTest(key=key), self.assertRaises(Refusal):
+                basis.changes(dict(net={**net, key: 0}), inputs)
+
+    def test_domain_reason_requires_the_exact_retained_workpaper(self):
+        paper = dict(reason="LeaseClassification", native="STAT-RECLASS")
+        item = dict(rule="a"*64, commitment="b"*64, paper=paper)
+        read = dict(oid=item["rule"], doc_commit=item["commitment"], kind="Workpaper",
+                    grade="AgentUpload", view="full", bytes_hex=encode(paper).hex())
+        self.assertEqual(basis.read_rule(read, item), "LeaseClassification")
+        for changed in (dict(oid="c"*64), dict(doc_commit="c"*64), dict(view="metadata"),
+                        dict(bytes_hex=encode(dict(paper, reason="AcqAdjVsPushdown")).hex())):
+            with self.subTest(changed=changed), self.assertRaises(Refusal):
+                basis.read_rule({**read, **changed}, item)
+        with self.assertRaises(Refusal):
+            basis.read_rule(dict(read, bytes_hex=encode({"reason": "TaxBasis"}).hex()),
+                            dict(item, paper={"reason": "TaxBasis"}))
+
+    def test_portable_source_is_distinct_and_preserves_the_entire_bridge(self):
+        native = dict(parent_source_digest="a"*64, bridge_digest="b"*64, bytes="0102")
+        portable = dict(native, parent_source_digest="c"*64)
+        self.assertEqual(basis.compare_sources(native, portable), "c"*64)
+        for bad in (native, dict(portable, bytes="0103"), dict(portable, parent_source_digest="0"*64),
+                    dict(portable, bridge_digest="f"*64)):
+            with self.subTest(bad=bad), self.assertRaises(Refusal):
+                basis.compare_sources(native, bad)
+        with self.assertRaises(Refusal):
+            reason_coverage(dict(mode="fa-only", differential_episodes=0))
+
     def test_page_700_residual_and_signed_components(self):
         annual = page700.source(2025)
         summary = page700.reconcile(annual)

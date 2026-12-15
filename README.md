@@ -399,6 +399,45 @@ Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows s
 `FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
 authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
 
+### Explain the difference between regulatory and GAAP income
+
+Add `--basis` to the [monthly gas simulation](satellites/fpline-fa-conformance/monthly.py) to run
+two separate what-if scenarios on the first episode. Both use the same extended regulatory trial
+balance. Each FA adjustment layer contains only its own changes.
+
+```bash
+python3 -B satellites/fpline-fa-conformance/monthly.py --reference --basis \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3"
+```
+
+The default March example starts with $1,473,333.33 in pretax income. It adds two synthetic cash
+outlays for a recoverable cost and an acquisition premium, both initially recorded as assets.
+
+| Scenario | Adjustments in this example | Pretax income |
+|---|---|---:|
+| Loss of regulatory treatment | Expense $75,000.01 of deferred cost and remove $320,000 of equity financing income from construction. Hold the debt component fixed. | $1,078,333.32 |
+| Presentation changes | Move $5,000.07 of removal provision to a liability and $40,000.03 of acquisition premium to goodwill. Recognize a $220,000.09 lease asset and matching liability. | $1,473,333.33 |
+
+To change the assumptions, pass `--basis inputs.json` with exactly these four positive integer amounts
+in USD cents. The removal provision cannot exceed the month's accumulated depreciation credit.
+
+```json
+{"deferral":7500001,"premium":4000003,"removal":500007,"lease":22000009}
+```
+
+Open `episode-00/basis.json` to trace each difference. FA stores the native category `STAT-RECLASS`.
+The [comparison](satellites/fpline-fa-conformance/basis.py) uses the rule identifier returned by
+`recon book-to-book` to read the exact workpaper and recover one of the five pipeline reasons
+in plan §25.3. It checks the signed cents on each account and reconstructs the canonical bridge bytes.
+With the verifier supplied, it also authenticates four trial balances and reproduces both bridges
+using the portable parent bundle. Native and portable source digests identify distinct evidence.
+The earlier tax comparison stays bound to its original certificate.
+
+These are synthetic sensitivities with simulated reviewers. The layer accounts and assumptions apply
+only to this example. The source workpapers cite [Part 201 accounts](https://www.law.cornell.edu/cfr/text/18/part-201).
+Only the pinned compiler path is eligible for central PL-15 verification.
+
 ### Trace a Page 700 workpaper through statement issuance
 
 The [liquids example](satellites/fpline-fa-conformance/page700.py) uses the repository's **synthetic**

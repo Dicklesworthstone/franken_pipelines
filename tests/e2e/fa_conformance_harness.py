@@ -1,5 +1,6 @@
 """BD-196. Keep observed CLI checks separate from FA admission and trigger eligibility."""
 from pathlib import Path
+from copy import deepcopy
 import json
 import os
 import re
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SAT = ROOT / "satellites/fpline-fa-conformance"
 sys.path.insert(0, str(SAT))
 import monthly as m
+import basis
 import page700
 from fa_process import ChartRefused, Executable, Refusal, encode, require, save, unique
 
@@ -49,6 +51,65 @@ def admission(states):
     if all(states.get(r, {}).get("verdict") == "PASS" for r in ROWS):
         return "PASS"
     return "NOT-RUN"
+
+
+def reason_coverage(result):
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
+            "signed March episode required")
+    report = result["first"]["basis"]
+    require(report["tax_history"]["parent_change_refused"] == "FA-REF-194"
+            and report["native_reason"] == basis.NATIVE and report["parent"]["offline"],
+            "missing parent verification or tax isolation")
+    seen = set()
+    for name, expected in (("loss", basis.LOSS), ("presentation", basis.PRESENTATION)):
+        layer = report[name]
+        reasons = [row["reason"] for row in layer["rules"].values()]
+        require(layer["offline"] and layer["portable_source_digest"]
+                and sorted(reasons) == sorted(expected) and seen.isdisjoint(reasons),
+                "incomplete or misplaced GAAP reason")
+        seen.update(reasons)
+    require(seen == set(m.REASONS) and len(seen) == report["pipeline_reasons"] == 5,
+            "GAAP reason coverage differs from section 25.3")
+    return len(seen)
+
+
+def reject_basis_changes(directory, report):
+    """Mutate actual FA responses. Never accept a test that rejects even the original."""
+    loss = report["loss"]
+    original = json.loads((directory / "loss/reconciliation.json").read_bytes(), object_pairs_hook=unique)
+    entries = [dict(rule=oid, entry=row["entry"], changes=row["deltas"])
+               for oid, row in loss["rules"].items()]
+
+    def check(candidate):
+        return basis.check_bridge(candidate, report["parent"], loss["book"], loss["known_at"], entries)
+
+    require(check(original) == loss["net"], "saved bridge did not replay")
+    for fault in ("missing", "duplicate", "swap", "cent", "other_layer", "stale", "bytes"):
+        altered = deepcopy(original)
+        by_code = {row["code"]: row for row in altered["rows"]}
+        row = by_code["107"]
+        if fault == "missing":
+            row["explanations"].clear()
+        elif fault == "duplicate":
+            row["explanations"] *= 2
+        elif fault == "swap":
+            # Both adjustments have STAT-RECLASS. Swapping their documents
+            # leaves every dollar amount and native classification unchanged.
+            exp = row["explanations"][0]
+            exp["rule_version_oid"] = by_code["182.3"]["explanations"][0]["rule_version_oid"]
+        elif fault == "cent":
+            row["layered_net"] = m.usd(m.cents(row["layered_net"]) + 1)
+        elif fault == "other_layer":
+            altered["layered_book_id"] = report["presentation"]["book"]
+        elif fault == "stale":
+            altered["parent_known_at"] -= 1
+        else:
+            altered["bytes"] = "00" + altered["bytes"][2:]
+        try:
+            check(altered)
+        except Refusal:
+            continue
+        raise Refusal(f"accepted altered GAAP bridge ({fault})")
 
 
 def scale_run(book, daemon, emit):
@@ -188,6 +249,7 @@ def main():
     pins = {"registry": tl.blake3_file(str(ROOT / "registries/gates.toml")),
             "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
             "fixtures": tl.blake3_file(str(SAT / "monthly.py")),
+            "basis": tl.blake3_file(str(SAT / "basis.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -208,10 +270,14 @@ def main():
     states = {}
     last = time.monotonic_ns()
 
-    def emit(step, state, reason=None, measurement=None):
+    def emit(step, state, reason=None, measurement=None, *, reason_count=None):
         nonlocal last
         t = time.monotonic_ns()
         value = {"t": "bool", "v": state == "PASS"}
+        target = {"t": "bool", "v": True, "src": "spec:BD-196"}
+        if reason_count is not None:
+            target = {"t": "int", "v": "5", "src": "spec:BD-196"}
+            value = tl.capture_typed_value(reason_count)
         if state == "NOT-RUN":
             value = {"t": "not_run", "reason": reason}
         if measurement:
@@ -220,7 +286,7 @@ def main():
                                       "p99_ns": {"t": "int", "v": str(p99)}}}
         log.emit(step=step.lower().replace("-", "_"),
                  gate=step if step in ROWS or step.startswith(("KILL-", "GATE-")) else GATE,
-                 inputs=pins, expected=None if measurement else {"t": "bool", "v": True, "src": "spec:BD-196"},
+                 inputs=pins, expected=None if measurement else target,
                  observed=value, cmp_op="none" if measurement else "eq", verdict=state, decision="none", reason=reason,
                  refusal=None, fault=None, exec_rec=None, elapsed_ms=(t-last)/1e6)
         last = t
@@ -282,6 +348,17 @@ def main():
             emit("KILL-FA-FIT", "PASS")
             m.prepare(fa, work / "chart352", m.chart("352", comp), period=False)
             done(14)
+            # Keep the two sensitivity layers outside the 50 unchanged,
+            # four-entry differential episodes and their scale denominators.
+            phase = "basis"
+            basis_root = work / "basis"
+            basis_root.mkdir(mode=0o700)
+            comparison = m.run_months(basis_root, fa, comp, 1, binaries["fa-verify"],
+                                      basis_inputs=basis.DEFAULTS)
+            pins["basis_result"] = tl.blake3_bytes(encode(comparison))
+            save(basis_root / "result.json", comparison)
+            reject_basis_changes(basis_root / "episode-00", comparison["first"]["basis"])
+            emit(ROWS[14], "PASS", reason_count=reason_coverage(comparison))
             phase = "page700"
             reports = [page700.run_year(work, fa, comp, binaries["fa-verify"], year, late_cost=1)
                        for year in range(2021, 2026)]
@@ -307,12 +384,13 @@ def main():
                 phase = "scale"
                 scale_run(m.prepare(fa, work / "scale", m.chart("201", comp)), binaries["fad"], emit)
         except ERRORS as exc:
-            emit("failure." + phase, "FAIL", (str(exc) or type(exc).__name__)[:120])
+            emit(ROWS[14] if phase == "basis" else "failure." + phase,
+                 "FAIL", (str(exc) or type(exc).__name__)[:120])
             failed = True
     missing = {1: "full_exit_dictionary_required", 4: "row_and_byte_limits_required",
                5: "generated_trunk_control_required", 6: "approved_adjustment_required",
                9: "release_100000_required", 10: "physical_units_deferred_F1",
-               12: "lab_runtime_1000_seeds_required", 15: "pipeline_reason_codes_required",
+               12: "lab_runtime_1000_seeds_required",
                18: "release_1000_10000_100000_required",
                19: "concurrent_and_late_commit_proof_required"}
     for i, row in enumerate(ROWS, 1):
