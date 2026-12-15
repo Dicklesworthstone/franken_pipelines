@@ -495,6 +495,63 @@ For T3 it reports 45,000,000 cents within a total of 125,000,000 cents. The proo
 row, book ID and sibling counts and subtotals. A one-row subtree reveals its amount. This proves
 inclusion against that document. The simulation supplies no independent evidence of payment.
 
+### Reconcile corrected gas-day receipts after close
+
+Use `--transport-revision` with the **complete corrected month**. An omitted receipt counts as a
+removal. A new ID counts as an addition. Keep an ID when correcting the amount, gas day, contract or
+point. Reordering alone is rejected. For example, save this correction to T2 as `corrected.json`.
+
+```json
+[
+  {"id":"T1","gas_day":"2026-03-01","contract":"K1","point":"P1","cents":40000000},
+  {"id":"T2","gas_day":"2026-03-01","contract":"K2","point":"P4","cents":39999877},
+  {"id":"T3","gas_day":"2026-03-02","contract":"K1","point":"P1","cents":45000000}
+]
+```
+
+```bash
+python3 -B "$sat/monthly.py" --reference --transport-ledger march.json \
+    --transport-revision corrected.json --basis --recovery --late-depreciation-cents 123 \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3"
+```
+
+The simulation closes March, retains the original revenue entry and attaches a reviewed FA
+workpaper as `Support`. If the total stays the same, the supplement is the only change from the
+revision. A decrease debits 489.2 and credits 131 for the difference. An increase reverses those
+legs. Each monetary adjustment needs its own approved proposal. The reference run uses synthetic
+reviewers. The signed compiler also binds both receipt roots to the approved correction in its
+shadow register. Neither path grants production posting authority.
+
+In `episode-00/close.json`, inspect `revision.edits`, `revision.allocation_deltas` and `change`.
+Here T2 moves from P2 to P4 and falls by $1.23. Together with the optional $1.23 depreciation
+catch-up, this lowers cash operating surplus by $1.23, GAAP pretax income by $2.46 and taxable
+income by $2.77. Omit `--late-depreciation-cents` to isolate the receipt change.
+
+Set `EPISODE` to the run's `episode-00` directory. With the retained book and the sender's original
+revenue dispatch pin, one command checks the entire change against FA. It reads the original feed,
+evidence history and supplemental workpaper without resubmitting anything or relying on `close.json`.
+
+```bash
+python3 -B "$sat/recovery.py" --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" --revision-proof "$EPISODE/revision-proof.json"
+```
+
+For a separate offline review, get both document IDs independently from FA for the **same original
+revenue entry** in `episode-00/regulatory/book`. Use `data.document_oid` from
+`fa subledger verify-feed ENTRY --book BOOK --json` and the supporting document's
+`data.supplements[0].documents[0].document_oid` from `fa explain evidence ENTRY --book BOOK --json`.
+
+```bash
+python3 -B "$sat/revision.py" --proof "$EPISODE/revision-proof.json" \
+    --original-oid "$ORIGINAL_OID" --revised-oid "$REVISED_OID"
+```
+
+The verifier rebuilds both FA document IDs, checks the total and reconciles the difference by
+contract, point and gas day. The proof reveals all edited records and counts and subtotals of
+unchanged ranges. A range of one reveals that receipt's amount. The proof verifies the comparison
+against the two supplied documents. Use the FA book to check attachment and approval history.
+
 ### Explain the difference between regulatory and GAAP income
 
 Add `--basis` to the [monthly gas simulation](satellites/fpline-fa-conformance/monthly.py) to run

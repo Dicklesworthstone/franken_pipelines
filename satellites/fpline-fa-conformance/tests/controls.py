@@ -17,6 +17,7 @@ import closing
 import monthly
 import json
 import page700
+import revision
 import transport
 
 
@@ -77,6 +78,79 @@ class TransportProofs(unittest.TestCase):
                 transport.canonical(invalid)
         with self.assertRaisesRegex(Refusal, "signed month"):
             transport_coverage(None, dict(mode="fa-only", differential_episodes=0), None, None)
+
+
+class ReceiptRevisions(unittest.TestCase):
+    book = TransportProofs.book
+    rows = TransportProofs.rows
+
+    def oid(self, lines):
+        return transport.native(self.book, transport.fold(lines)[0])[2]
+
+    def test_shared_ranges_and_shifted_receipts(self):
+        old = [dict(self.rows[0], id=f"R{i:02d}", cents=i+1) for i in range(19)]
+        new = old[:16] + [dict(old[16], id="R16B", cents=42)] + old[17:]
+        change = revision.difference(self.book, old[::-1], new)
+        self.assertEqual(change["steps"][0]["same"][0], 16)
+        report = revision.verify(change, self.oid(old), self.oid(new))
+        self.assertEqual(report["unchanged"], 18)
+        self.assertEqual(report["delta_cents"], 25)
+        self.assertEqual([(e["id"], e["kind"]) for e in report["edits"]],
+                         [("R16", "removed"), ("R16B", "added")])
+        # The same suffix is no longer aligned in both trees after a single insertion.
+        for i in range(len(old) + 1):
+            inserted = "A" if i == 0 else old[i-1]["id"] + "A"
+            new = old[:i] + [dict(old[0], id=inserted, cents=37)] + old[i:]
+            for a, b, delta in ((old, new, 37), (new, old, -37)):
+                proof = revision.difference(self.book, a, b)
+                observed = revision.verify(proof, self.oid(a), self.oid(b))
+                self.assertEqual((observed["unchanged"], observed["delta_cents"]), (len(old), delta))
+
+    def test_allocation_without_cash_and_tampering(self):
+        revised = deepcopy(self.rows)
+        revised[0].update(point="P4", gas_day="2026-03-31", cents=39_999_999)
+        revised[1]["cents"] += 1
+        proof = revision.difference(self.book, self.rows, revised)
+        first, last = TransportProofs.oid, self.oid(revised)
+        report = revision.verify(proof, first, last)
+        self.assertEqual(report["delta_cents"], 0)
+        self.assertEqual(report["allocation_deltas"], {
+            "contract": {"K1": -1, "K2": 1},
+            "point": {"P1": -40_000_000, "P2": 1, "P4": 39_999_999},
+            "gas_day": {"2026-03-01": -39_999_999, "2026-03-31": 39_999_999},
+        })
+        a, b, shared = proof["steps"]
+        for steps in ([a, b], [b, shared], [a, a, b, shared], [b, a, shared], [shared, a, b],
+                      [dict(a, after=b["after"]), b, shared], [dict(a, after=a["before"]), b, shared],
+                      [dict(a, after=dict(a["after"], cents=True)), b, shared],
+                      [a, b, dict(same=[1, 45_000_001, shared["same"][2]])],
+                      [a, b, dict(same=[1, 45_000_000, "f"*64])],
+                      [a, b, dict(same=[True, 45_000_000, shared["same"][2]])],
+                      [a, b, dict(same=[3, 45_000_000, shared["same"][2]])],
+                      [a, b, dict(same=[4, 45_000_000, shared["same"][2]])]):
+            with self.subTest(steps=steps), self.assertRaises(Refusal):
+                revision.verify(dict(proof, steps=steps), first, last)
+        for x, y in ((last, first), (first, first), (first, "0"*64)):
+            with self.assertRaises(Refusal):
+                revision.verify(proof, x, y)
+        with self.assertRaises(Refusal):
+            revision.verify(dict(proof, book="ab"*16), first, last)
+        for other in (self.rows[::-1], self.rows*2, []):
+            with self.assertRaises(Refusal):
+                revision.difference(self.book, self.rows, other)
+
+    def test_reject_before_creating_a_book(self):
+        for original, new in ((None, self.rows), (self.rows, self.rows[::-1]), (self.rows, self.rows*2)):
+            with self.assertRaisesRegex(Refusal, "a transport revision needs|duplicate receipt id"):
+                monthly.run_months(None, None, None, 1, ledger=original, revised_ledger=new)
+
+    def test_correct_only_the_cash_difference(self):
+        for delta, debit, credit in ((1, "131", "489.2"), (-123, "489.2", "131")):
+            self.assertEqual(closing.revenue_legs(delta),
+                             [monthly.leg("debit", debit, abs(delta)), monthly.leg("credit", credit, abs(delta))])
+        for delta in (0, False, True, 1.5, 4096 * 10**12, -4096 * 10**12):
+            with self.assertRaises(Refusal):
+                closing.revenue_legs(delta)
 
 
 class Controls(unittest.TestCase):

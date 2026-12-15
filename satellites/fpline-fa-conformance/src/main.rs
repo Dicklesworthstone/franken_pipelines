@@ -274,6 +274,18 @@ fn signing_input(mut input: impl Read) -> Result<String> {
 fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
+        [op, before, after] if op == "transport-revision" => {
+            let old = transport::Summary::read(before)?;
+            let new = transport::Summary::read(after)?;
+            if old.root == new.root {
+                return Err("no transportation revision".into());
+            }
+            Ok(obj([("original",old.commitment()?),("revised",new.commitment()?)]))
+        }
+        [op, before, after, approval, proposal, paper] if op == "transport-adjustment" => {
+            adjustment::revenue(&chart, &transport::Summary::read(before)?,
+                &transport::Summary::read(after)?, [approval,proposal,paper], &signing_input(input)?)
+        }
         [op, key, cents, approval, proposal, paper] if op == "adjustment" => adjustment::compile(
             &chart,
             key,
@@ -344,6 +356,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
         _ => Err(concat!(
             "expected chart 201|352, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
             "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
+            "transport-revision BEFORE AFTER, transport-adjustment BEFORE AFTER APPROVAL PROPOSAL WORKPAPER, ",
             "month-transport BOOK_ID SOURCE, compile-transport BOOK_ID BOOK PRINCIPAL SOURCE OUTBOX..., ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )

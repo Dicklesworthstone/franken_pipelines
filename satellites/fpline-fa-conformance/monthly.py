@@ -556,12 +556,17 @@ def analysis(report, tax, *, other_cash_uses=0):
 
 def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
                basis_inputs=None, recovery=False, daemon=None, late_depreciation=None, receipts=None,
-               ledger=None):
+               ledger=None, revised_ledger=None):
     require(ledger is None or (samples == 1 and not paths and receipts is None),
             "supply one transportation source for one fresh month")
     require(receipts is None or (samples == 1 and not paths), "use one month or retained inputs")
-    if late_depreciation is not None:
+    if revised_ledger is not None:
+        require(ledger is not None and transport.canonical(ledger) != transport.canonical(revised_ledger),
+                "a transport revision needs original receipts and a real change")
+    closing_requested = late_depreciation is not None or revised_ledger is not None
+    if closing_requested:
         from closing import check_cents, close_month
+    if late_depreciation is not None:
         check_cents(late_depreciation)
     gas = chart("201", compiler)
     oil = chart("352", compiler)
@@ -575,6 +580,12 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         requests, balances = scenario(book.directory, book.id, compiler, i, paths, receipts, ledger)
         # Size and prepare every feed before any document upload or posting.
         staged = [stage_feed(book, r) for r in requests]
+        prepared = revenue = None
+        if revised_ledger is not None:
+            import revision
+            (revenue, native), = [(r, d["native"]) for r, d in zip(requests, staged, strict=True)
+                                  if "transport" in r]
+            prepared = revision.prepare(book, ledger, revised_ledger, revenue, native, compiler)
         schedules = {}
         if recovery and i == 0:
             from recovery import schedule
@@ -600,10 +611,11 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         if i == 0 and basis_inputs is not None:
             from basis import compare
             output["basis"] = compare(book, gas, output, basis_inputs, verifier, tax_layer)
-        if i == 0 and late_depreciation is not None:
+        if i == 0 and closing_requested:
             depreciation, = [r for r in requests if ":fa.dep:" in r["detail"]["batch_key"]]
             output["close"] = close_month(book, gas, output, basis_inputs, verifier, tax_layer,
-                                          late_depreciation, depreciation, compiler)
+                                          late_depreciation, depreciation, compiler,
+                                          prepared=prepared, revenue_feed=revenue)
         save(directory / "month.json", output)
         summaries.append(output)
     return dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
@@ -628,6 +640,8 @@ def main():
                         help="replace the March transportation example with a JSON list of positive cents")
     parser.add_argument("--transport-ledger", type=Path, metavar="FILE",
                         help="fold identified March gas-day receipts into two traceable FA money legs")
+    parser.add_argument("--transport-revision", type=Path, metavar="FILE",
+                        help="supply a corrected full receipt set for a post-close March comparison")
     parser.add_argument("--verifier", type=Path)
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--samples", type=int, default=1)
@@ -648,6 +662,11 @@ def main():
         require(not args.outbox and not args.receipts_cents and args.samples == 1,
                 "supply one transportation source for one fresh month")
         ledger = transport.canonical(transport.load(args.transport_ledger))
+    revised = None
+    if args.transport_revision:
+        revised = transport.canonical(transport.load(args.transport_revision))
+        require(ledger is not None and ledger != revised,
+                "a transport revision needs original receipts and a real change")
     receipts = None
     if args.receipts_cents:
         require(not args.outbox and args.samples == 1, "supply receipts only for one fresh simulation")
@@ -675,7 +694,8 @@ def main():
                 if args.verifier else None)
     result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox,
                         basis_inputs=inputs, recovery=args.recovery,
-                        late_depreciation=args.late_depreciation_cents, receipts=receipts, ledger=ledger)
+                        late_depreciation=args.late_depreciation_cents, receipts=receipts, ledger=ledger,
+                        revised_ledger=revised)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 

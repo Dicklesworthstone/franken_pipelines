@@ -21,6 +21,7 @@ import basis
 import closing
 import page700
 import recovery
+import revision as revisions
 import transport
 from fa_process import (
     ChartRefused, Executable, FeedSlot, Refusal, encode, persist, require, save, unique, verify_signed_input,
@@ -48,6 +49,11 @@ INTAKE_EXPECTED = dict(generated_intake="FA-REF-084", unreviewed_feed="FA-REF-19
 TRANSPORT_EXPECTED = dict(receipts=1003, cents=125_000_000, native_rows=2, gross_legs=2,
                           native_bytes=316, recovered=1, opened=1, substitutions_refused=4,
                           raw_rows=86, matching_reports=11)
+REVISION_EXPECTED = {
+    "transfer": dict(edits=2, unchanged=1001, signed=0, cash=0, operating=0, pretax=0, taxable=0),
+    "refund": dict(edits=1, unchanged=1002, signed=1, cash=-123, operating=-246, pretax=-246, taxable=-277),
+    "increase": dict(edits=2, unchanged=1002, signed=1, cash=456, operating=456, pretax=456, taxable=456),
+}
 
 
 def transport_lines():
@@ -129,6 +135,115 @@ def transport_coverage(directory, result, fa, baseline):
                     recovered=int(not created), opened=int(opened == proof), substitutions_refused=refused,
                     raw_rows=raw["detail_rows"], matching_reports=matches)
     require(measured == TRANSPORT_EXPECTED, "incomplete transportation check")
+    return measured
+
+
+def revised_lines(case):
+    rows = transport_lines()
+    if case == "transfer":
+        # Shift a cent between different contracts and reassign the receiving point.
+        rows[0]["cents"] -= 1
+        rows[-1].update(cents=rows[-1]["cents"] + 1, point="PL-222")
+    elif case == "refund":
+        rows[0]["cents"] -= 123
+    else:
+        require(case == "increase", "unknown revision")
+        rows[0].update(id="RCPT-1003", cents=rows[0]["cents"] + 456)
+    return rows
+
+
+def revision_coverage(root, result, fa, case):
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1
+            and result["entries"] == 4, "revision requires a signed month")
+    first = result["first"]
+    latest = first["close"]
+    report = latest["revision"]
+    directory = root / "episode-00/regulatory"
+    vid = first["transport"]["entry"]
+    pending = (directory / (vid + ".pending")).read_bytes()
+    intent = json.loads(pending, object_pairs_hook=unique)
+    require(tl.blake3_hex(pending) == first["transport"]["pending_blake3"] and "signed_input" in intent
+            and report["entry"] == vid and report["original"]["root"] == intent["transport"]["root"],
+            "revision detached from original signed receipts")
+    slot = FeedSlot(fa, directory, intent)
+    require(slot.recover("operator") == (report["original_receipt"], False), "changed original posting")
+    kind, feed = slot.read("subledger", "verify-feed", vid)
+    event, evidence = slot.read("explain", "evidence", vid)
+    require(kind == "external_subledger_reconciled" and feed["reconciled"] is True
+            and event == "evidence_explained" and evidence["entry"] == vid
+            and evidence["supplements"] == [report["supplement"]]
+            and evidence["closure"]["original_digest"] == report["original_closure"]
+            and evidence["closure"]["digest"] == report["revised_closure"] != report["original_closure"],
+            "missing or duplicated revision evidence")
+    support, = evidence["supplements"][0]["documents"]
+    proof = transport.load(directory.parent / "revision-proof.json", revisions.LIMIT)
+    checked = revisions.reconcile(slot, report["original_receipt"], proof)
+    require(support["role"] == "Support" and checked["original_oid"] == feed["document_oid"]
+            and checked["revised_oid"] == support["document_oid"]
+            and all(report[k] == v for k, v in checked.items())
+            and checked["original"] == transport.fold(transport_lines())[0]
+            and checked["revised"] == transport.fold(revised_lines(case))[0],
+            "two-document proof differs from submitted receipts")
+    altered = deepcopy(proof)
+    del altered["steps"][next(i for i, step in enumerate(proof["steps"]) if "before" in step)]
+    try:
+        revisions.reconcile(slot, report["original_receipt"], altered)
+    except Refusal:
+        pass
+    else:
+        raise Refusal("recovered a revision with a missing edit")
+    delta = checked["delta_cents"]
+    posting = report["posting"]
+    count = 0
+    last = report["supplement"]["recorded_at"]
+    if case == "transfer":
+        require(delta == 0 and posting is latest["posting"] is None
+                and checked["allocation_deltas"]["contract"] == {"K-003": -1, "K-000": 1}
+                and latest["certificate"]["trial"] == first["basis"]["parent"]["report"]["trial"]
+                and not (directory / "transport-adjustment").exists(), "allocation created a journal change")
+    else:
+        require(posting["state"] == "Closed" and posting["controller"] == closing.CONTROLLER
+                and posting["original"] == vid and posting["key"] != transport.KEY
+                and posting["receipt"]["vid"] == m.entry(first["book"], posting["key"])
+                and posting["receipt"]["recorded_at"] == posting["approval"]["recorded_at"] + 1 > last
+                and posting["refusals"] == {k: CLOSE_EXPECTED[k] for k in ("original", "unapproved", "changed_amount")},
+                "missing native closed-period controls")
+        if case == "refund":
+            require(latest["posting"]["receipt"]["recorded_at"] < last
+                    and latest["posting"]["receipt"]["vid"] != posting["receipt"]["vid"]
+                    and latest["posting"]["shadow"]["basis_state"] == "ShadowUncertified",
+                    "overlapping depreciation and revenue adjustments")
+        last = posting["receipt"]["recorded_at"]
+        path = directory / "transport-adjustment"
+        packet = json.loads((path / "adjustment-packet.json").read_bytes(), object_pairs_hook=unique)
+        paper = tl.blake3_hex((path / "catch-up-source.json").read_bytes())
+        args = posting["key"], delta, posting["approval"], paper, checked
+        doc = closing.check_shadow(packet, *args)
+        require((path / "adjustment.outbox").read_bytes() == encode(doc)
+                and doc["body_digest"] == posting["shadow"]["source"]
+                and packet["fold_digest"] == posting["shadow"]["fold_digest"], "revision outbox changed")
+        count = len(packet["outbox"])
+        for field, bad in (("evidence_refs", doc["body"]["evidence_refs"][::-1]),
+                           ("entry_class", {"kind": "Original"}), ("principal_scope", "other")):
+            altered = deepcopy(packet)
+            altered["outbox"][0]["body"][field] = bad
+            try:
+                closing.check_shadow(altered, *args)
+            except Refusal:
+                continue
+            raise Refusal("accepted substituted revision authority or receipts")
+    change = latest["change"]
+    require(latest["certificate"]["known_at"] == last and delta == change["cash_operating_surplus"]
+            and change["gaap_pretax"] == change["loss_pretax"] == change["presentation_pretax"]
+            and latest["replayed"] == [first["certificate"]["oid"], first["basis"]["parent"]["certificate"],
+                                      latest["certificate"]["oid"]]
+            and latest["offline"] and latest["tax"]["offline"]
+            and all(latest["basis"][k]["offline"] for k in ("loss", "presentation")),
+            "incomplete revised statement replay")
+    measured = dict(edits=len(checked["edits"]), unchanged=checked["unchanged"], signed=count,
+                    cash=change["cash_operating_surplus"], operating=change["regulatory_operating_income"],
+                    pretax=change["gaap_pretax"], taxable=change["tax_income"])
+    require(measured == REVISION_EXPECTED[case], f"unexpected {case} result")
     return measured
 
 
@@ -580,6 +695,7 @@ def main():
             "basis": tl.blake3_file(str(SAT / "basis.py")),
             "closing": tl.blake3_file(str(SAT / "closing.py")),
             "transport": tl.blake3_file(str(SAT / "transport.py")),
+            "revision": tl.blake3_file(str(SAT / "revision.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -786,6 +902,19 @@ def main():
             measured = transport_coverage(directory, sourced_month, fa, closed)
             pins["receipt_proof"] = tl.blake3_file(str(directory / "transport-proof.json"))
             emit("transport.receipt", "PASS", comparison=(TRANSPORT_EXPECTED, measured))
+            for variant, expected_revision in REVISION_EXPECTED.items():
+                phase = "transport.revision." + variant
+                revision_root = work / phase
+                revision_root.mkdir(mode=0o700)
+                revised = m.run_months(revision_root, fa, comp, 1, binaries["fa-verify"],
+                                       basis_inputs=basis.DEFAULTS, recovery=True, ledger=transport_lines(),
+                                       revised_ledger=revised_lines(variant),
+                                       late_depreciation=123 if variant == "refund" else None)
+                save(revision_root / "result.json", revised)
+                pins["revision_" + variant] = tl.blake3_bytes(encode(revised))
+                pins["proof_" + variant] = tl.blake3_file(str(revision_root / "episode-00/revision-proof.json"))
+                measured = revision_coverage(revision_root, revised, fa, variant)
+                emit(phase, "PASS", comparison=(expected_revision, measured))
             phase = "monthly"
             result = m.run_months(work, fa, comp, 50, binaries["fa-verify"], check_tamper=True)
             require(result["differential_episodes"] == 50 and result["entries"] == 200,

@@ -111,6 +111,8 @@ def main():
     parser.add_argument("--pending-blake3", required=True, help="original dispatch pin from the sender")
     parser.add_argument("--receipt-id", help="open one transportation line after native reconciliation")
     parser.add_argument("--proof-out", type=Path, help="new file for the portable receipt proof")
+    parser.add_argument("--revision-proof", type=Path,
+                        help="verify receipt changes against the original source and attached FA workpaper")
     parser.add_argument("--fa", required=True, type=Path)
     parser.add_argument("--fa-blake3", required=True)
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
@@ -129,10 +131,15 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix="fa-observe-", dir=args.scratch.resolve()))
     binary = Executable(scratch, args.fa, "fa", args.fa_blake3, m.tl.blake3_file)
     slot = FeedSlot(binary, pending.parent, expected)
-    if args.receipt_id is not None:
+    if args.receipt_id is not None or args.revision_proof is not None:
         require("transport" in expected, "this feed has no transport source")
     receipt, recorded = slot.recover("operator")
     result = dict(receipt=receipt, receipt_created=recorded)
+    if args.revision_proof is not None:
+        import revision
+        import transport
+        proof = transport.load(args.revision_proof, revision.LIMIT)
+        result.update(simulation=True, revision=revision.reconcile(slot, receipt, proof))
     if args.receipt_id is not None:
         import transport
         proof = transport.open_receipt(slot, args.receipt_id)
@@ -144,5 +151,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError) as exc:
         sys.exit(f"FA recovery unresolved, do not resubmit: {exc}")

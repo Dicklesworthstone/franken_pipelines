@@ -7,7 +7,7 @@ use fpline_formats::testlog::{MAX_RECORD_BYTES, encode_sorted_json, parse_source
 use std::{collections::BTreeMap, fs::File, io::Read};
 
 const DOMAIN: &str = "fpline.transport.v1";
-const KEY: &str = "fpline1:sim.w7kq2ma.00000000:fa.rev:RC:ENT-RC1.A:PM2026-03:g0";
+pub(super) const KEY: &str = "fpline1:sim.w7kq2ma.00000000:fa.rev:RC:ENT-RC1.A:PM2026-03:g0";
 const MARKER: &str = "fpline.synthetic.transport.v1/";
 
 fn digest(tag: &str, fields: impl IntoIterator<Item = V>) -> Result<String> {
@@ -126,6 +126,16 @@ impl Summary {
 
     pub fn marker(&self) -> String {
         format!("{MARKER}{}", self.count)
+    }
+
+    pub fn commitment(&self) -> Result<V> {
+        Ok(super::obj([
+            ("count", V::unsigned(self.count)),
+            ("cents", V::unsigned(self.cents)),
+            ("root", V::string(&self.root)),
+            ("debit", V::string(self.leg("131", "debit")?)),
+            ("credit", V::string(self.leg("489.2", "credit")?)),
+        ]))
     }
 
     fn leg(&self, account: &str, side: &str) -> Result<String> {
