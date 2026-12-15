@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -48,8 +49,7 @@ CREATE TABLE annual_cost_of_service_based_analysis_schedule_700_instant (
 
 
 def build_db(path: str, dur_rows: list[tuple], inst_rows: list[tuple]) -> str:
-    if os.path.exists(path):
-        os.remove(path)
+    Path(path).touch(exist_ok=False)
     conn = sqlite3.connect(path)
     try:
         conn.execute(DURATION_DDL)
@@ -72,7 +72,8 @@ def build_db(path: str, dur_rows: list[tuple], inst_rows: list[tuple]) -> str:
 
 
 def invoke_probe(
-    db_path: str, release_tag: str = "v2026.11.0", expected_sha: str | None = None
+    db_path: str, release_tag: str = "v2026.11.0", expected_sha: str | None = None,
+    *, omit_label: bool = False, out: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cmd = [
         sys.executable,
@@ -82,21 +83,19 @@ def invoke_probe(
         db_path,
         "--release-tag",
         release_tag,
-        "--evidence-class",
-        "synthetic_unit_fixture",
     ]
+    if not omit_label:
+        cmd.extend(["--evidence-class", "synthetic_unit_fixture"])
+    if out is not None:
+        cmd.extend(["--out", out])
     if expected_sha is not None:
         cmd.extend(["--expected-sqlite-sha256", expected_sha])
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
 
 
 class Bd075CosStagingProbeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="fpline-bd075-test-")
-        self.tmp = self._tmp.name
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
+        self.tmp = tempfile.mkdtemp(prefix="fpline-bd075-test-")
 
     def _standard_rows(self):
         dur = [
@@ -147,6 +146,7 @@ class Bd075CosStagingProbeTests(unittest.TestCase):
         p1 = invoke_probe(db_path, "v2026.11.0", sha)
         p2 = invoke_probe(db_path, "v2026.11.0", sha)
         self.assertEqual(p1.returncode, 0, p1.stderr)
+        self.assertEqual(p2.returncode, 0, p2.stderr)
         self.assertEqual(p1.stdout, p2.stdout, "probe rerun must be bit-identical")
 
         out = json.loads(p1.stdout)
@@ -247,6 +247,69 @@ class Bd075CosStagingProbeTests(unittest.TestCase):
         self.assertEqual(reasons["C000104"], "invalid_period_dates")
         self.assertEqual(reasons["C000105"], "duplicate_duration_join")
 
+    def test_subcent_residual_survives_cancellation_at_the_dollar_boundary(self):
+        # A small amount in line 8 must survive subtracting the reported total.
+        rows, inst = [], []
+        for cid, fraction in (("C000201", "1.000000000000000000001"),
+                              ("C000202", "-1.000000000000000000001"), ("C000203", "1.00")):
+            key = (cid, "schedule_700", "2026-04-18T12:00:00Z")
+            rows.append((*key, "2025-01-01", "2025-12-31", "250000000", "0", "0", "0",
+                         "0", fraction, "250000000"))
+            inst.append((*key, "2025-12-31", "400000000"))
+        path = os.path.join(self.tmp, "rounding.sqlite")
+        sha = build_db(path, rows, inst)
+        result = invoke_probe(path, expected_sha=sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        year = json.loads(result.stdout)["years"]["2025"]
+        self.assertEqual(year["within_1_usd_count"], 1)
+        self.assertEqual([r["residual_usd"] for r in year["selected_keys"]],
+                         ["1.000000000000000000001", "-1.000000000000000000001", "1"])
+
+    def test_live_label_needs_a_pin_and_existing_archive_cannot_be_overwritten(self):
+        path = os.path.join(self.tmp, "retained.sqlite")
+        sha = build_db(path, *self._standard_rows())
+        for options, message in ((dict(omit_label=True), "requires --expected-sqlite-sha256"),
+                                 (dict(out=path), "File exists")):
+            result = invoke_probe(path, **options)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(result.stdout)
+            self.assertEqual(hashlib.sha256(Path(path).read_bytes()).hexdigest(), sha)
+
+    def test_missing_line_cannot_be_silently_filled_from_a_different_column(self):
+        path = os.path.join(self.tmp, "no_line_8.sqlite")
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(DURATION_DDL.replace("income_tax_allowance", "other_allowance"))
+            conn.execute(INSTANT_DDL)
+        finally:
+            conn.close()
+        result = invoke_probe(path)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("missing required Page 700 column for L8", result.stderr)
+        self.assertFalse(result.stdout)
+
+    def test_a_live_write_transaction_is_outside_the_main_file_digest(self):
+        path = os.path.join(self.tmp, "in_progress.sqlite")
+        build_db(path, *self._standard_rows())
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("UPDATE annual_cost_of_service_based_analysis_schedule_700_duration "
+                         "SET total_cost_of_service = '500000'")
+            result = invoke_probe(path)
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("standalone SQLite archive", result.stderr)
+            self.assertFalse(result.stdout)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--require-all"]:
+        tests = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        expected = tests.countTestCases()
+        outcome = unittest.TextTestRunner(verbosity=2).run(tests)
+        if expected < 8 or outcome.testsRun != expected or outcome.skipped or not outcome.wasSuccessful():
+            sys.exit("BD-075 requires every staging probe control")
+    else:
+        unittest.main()

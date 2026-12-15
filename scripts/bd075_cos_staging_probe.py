@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
 import json
 import os
@@ -137,6 +137,22 @@ def parse_exact_decimal(raw: Any) -> Decimal | None:
     return dec
 
 
+def page700_residual(amounts: dict[str, Decimal]) -> str:
+    # Decimal construction is exact, but the default precision can round a
+    # residual across the one-dollar boundary before the last subtraction.
+    terms = [amounts[k] for k in ("L1", "L2", "L3", "L4", "L7c", "L8")]
+    terms.append(amounts["L9"].copy_negate())
+    nonzero = [v for v in terms if v]
+    if not nonzero:
+        return "0"
+    with localcontext() as ctx:
+        # Cover every decimal position plus one carry for seven signed terms.
+        ctx.prec = max(28, 2 + max(v.adjusted() for v in nonzero)
+                       - min(v.as_tuple().exponent for v in nonzero))
+        residual = sum(nonzero, Decimal(0))
+        return format(residual.normalize(), "f") if residual else "0"
+
+
 def resolve_column_map(
     dur_cols: set[str], inst_cols: set[str]
 ) -> dict[str, tuple[str, str]]:
@@ -169,6 +185,8 @@ def run_probe(
     validate_release_tag(release_tag)
     if evidence_class not in ("live_pinned_pudl", "synthetic_unit_fixture"):
         raise ValueError(f"invalid evidence_class: {evidence_class!r}")
+    if evidence_class == "live_pinned_pudl" and not expected_sqlite_sha256:
+        raise ValueError("live staging requires --expected-sqlite-sha256")
     if not os.path.isfile(sqlite_path):
         raise FileNotFoundError(f"SQLite staging database not found: {sqlite_path}")
 
@@ -187,7 +205,11 @@ def run_probe(
     script_sha = sha256_file(os.path.abspath(__file__))
 
     uri_path = url_quote(os.path.abspath(sqlite_path), safe="/:")
-    conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+    # Only the archived main database is pinned. Never mix in a local WAL.
+    for suffix in ("-wal", "-journal"):
+        if os.path.isfile(sqlite_path + suffix) and os.path.getsize(sqlite_path + suffix):
+            raise ValueError("expected a standalone SQLite archive without a journal")
+    conn = sqlite3.connect(f"file:{uri_path}?mode=ro&immutable=1", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.cursor()
@@ -365,23 +387,15 @@ def run_probe(
                 )
                 continue
 
-            residual = (
-                amounts["L1"]
-                + amounts["L2"]
-                + amounts["L3"]
-                + amounts["L4"]
-                + amounts["L7c"]
-                + amounts["L8"]
-                - amounts["L9"]
-            )
-            within_1 = abs(residual) <= Decimal("1")
+            residual = page700_residual(amounts)
+            within_1 = Decimal(residual).copy_abs() <= Decimal("1")
             candidates.setdefault((report_year, entity_id), []).append(
                 {
                     "entity_id": entity_id,
                     "filing_name": filing_name,
                     "locator": locator,
                     "publication_time": pub_time,
-                    "residual_usd": format(residual.normalize(), "f"),
+                    "residual_usd": residual,
                     "within_1_usd": within_1,
                 }
             )
@@ -489,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--expected-sqlite-sha256",
         default=None,
-        help="Optional expected 64-hex SHA-256 of the SQLite file (mismatch exits 3)",
+        help="Expected 64-hex SHA-256 of the SQLite file (required for live staging)",
     )
     parser.add_argument(
         "--evidence-class",
@@ -507,15 +521,19 @@ def main(argv: list[str] | None = None) -> int:
             expected_sqlite_sha256=args.expected_sqlite_sha256,
             evidence_class=args.evidence_class,
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         sys.stderr.write(f"bd075_cos_staging_probe refused: {exc}\n")
         return 3
 
     encoded = json.dumps(result, sort_keys=True, indent=2) + "\n"
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-        with open(args.out, "w", encoding="utf-8") as fh:
-            fh.write(encoded)
+        try:
+            with open(args.out, "x", encoding="utf-8") as fh:
+                fh.write(encoded)
+        except OSError as exc:
+            sys.stderr.write(f"bd075_cos_staging_probe refused: {exc}\n")
+            return 3
     sys.stdout.write(encoded)
     return 0
 
