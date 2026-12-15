@@ -18,15 +18,32 @@ SAT = ROOT / "satellites/fpline-fa-conformance"
 sys.path.insert(0, str(SAT))
 import monthly as m
 import basis
+import closing
 import page700
 import recovery
 from fa_process import (
-    ChartRefused, Executable, FeedSlot, Refusal, encode, require, save, unique, verify_signed_input,
+    ChartRefused, Executable, FeedSlot, Refusal, encode, persist, require, save, unique, verify_signed_input,
 )
 
 GATE = "INT-FA-PL-001"
 ROWS = [f"FA-ACC-{i:02}" for i in range(1, 14)] + [f"FA-ACC-PL-{i}" for i in range(14, 20)]
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+CLOSE_EXPECTED = dict(original="FA-REF-010", unapproved="FA-REF-012", changed_amount="FA-REF-016",
+                      regulatory_operating_income=-123, gaap_pretax=-123, additional_tax_depreciation=31,
+                      tax_income=-154, cash_operating_surplus=0, loss_pretax=-123, presentation_pretax=-123,
+                      replayed=3, signed_adjustments=1)
+# FA external detail v1. A March feed has a 61-byte key, a six-byte feed
+# name, and one legal-entity dimension per source line.
+DETAIL_HEADER = len(b"fa:external-subledger-detail:v1") + 16 + 4 + 6 + 4 + 61 + 4 + 4
+DETAIL_ROW = 32 + 16 + 1 + 4 + 16 + 4 + 4 + 16
+DETAIL_EXPECTED = dict(sources=64, summary_legs=2, mismatches_caught=3,
+                       bytes_64=DETAIL_HEADER + 64 * DETAIL_ROW,
+                       bytes_86=DETAIL_HEADER + 86 * DETAIL_ROW,
+                       bytes_88=DETAIL_HEADER + 88 * DETAIL_ROW,
+                       bytes_128=DETAIL_HEADER + 128 * DETAIL_ROW,
+                       max_bytes=8192, oversize="FA-REF-192", single_leg="FA-REF-192", exit_129=2)
+INTAKE_EXPECTED = dict(generated_intake="FA-REF-084", unreviewed_feed="FA-REF-192",
+                       grade="AgentUpload", reviewed_sources=1)
 
 
 def probe(observed, expected):
@@ -54,6 +71,47 @@ def admission(states):
     if all(states.get(r, {}).get("verdict") == "PASS" for r in ROWS):
         return "PASS"
     return "NOT-RUN"
+
+
+def close_coverage(directory, result):
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
+            "closed episode must have a signed outbox")
+    first = result["first"]
+    latest = first["close"]
+    posting = latest["posting"]
+    receipt = posting["receipt"]
+    approval = posting["approval"]
+    require(posting["state"] == "Closed" and posting["controller"] == closing.CONTROLLER
+            and posting["original"] in first["entries"] and receipt["vid"] not in first["entries"]
+            and receipt["vid"] == m.entry(first["book"], posting["key"])
+            and receipt["recorded_at"] == latest["certificate"]["known_at"] == approval["recorded_at"] + 1
+            and latest["replayed"] == [first["certificate"]["oid"], first["basis"]["parent"]["certificate"],
+                                      latest["certificate"]["oid"]]
+            and len(set(latest["replayed"])) == 3 and latest["tax_history"]["parent_change_refused"] == "FA-REF-194"
+            and latest["tax"]["parent_certificate"] == latest["certificate"]["oid"]
+            and latest["tax"]["offline"] and latest["tax"]["portable_source_digest"]
+            and latest["offline"] and latest["basis"]["parent"]["certificate"] == latest["certificate"]["oid"]
+            and all(latest["basis"][k]["offline"] for k in ("loss", "presentation")),
+            "incomplete closed-period reconciliation")
+    draft = json.loads((directory / "adjustment-packet.json").read_bytes(), object_pairs_hook=unique)
+    proof = tl.blake3_hex((directory / "catch-up-source.json").read_bytes())
+    doc = closing.check_shadow(draft, posting["key"], 123, approval, proof)
+    require((directory / "adjustment.outbox").read_bytes() == encode(doc)
+            and doc["body_digest"] == posting["shadow"]["source"]
+            and draft["fold_digest"] == posting["shadow"]["fold_digest"], "changed adjusting outbox")
+    for field, replacement in (("entry_class", {"kind": "Original"}), ("principal_scope", "other"),
+                               ("entry_class", {"kind": "Adjusting", "approvals": []})):
+        changed = deepcopy(draft)
+        changed["outbox"][0]["body"][field] = replacement
+        try:
+            closing.check_shadow(changed, posting["key"], 123, approval, proof)
+        except Refusal:
+            continue
+        raise Refusal("accepted substituted close authority")
+    observed = dict(posting["refusals"], **latest["change"], replayed=len(latest["replayed"]),
+                    signed_adjustments=len(draft["outbox"]))
+    require(observed == CLOSE_EXPECTED, "wrong close controls or income deltas")
+    return observed
 
 
 def recovery_coverage(root, result, fa, daemon):
@@ -88,6 +146,91 @@ def recovery_coverage(root, result, fa, daemon):
                         ("plan_digest", "certificate_digest", "entry_digest", "recorded_at")),
                 "recovery changed after daemon shutdown")
     return cases
+
+
+def detail_coverage(book, directory, result):
+    """Reconcile signed repeated receipts, then isolate the two native bounds."""
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
+            "detail requires a signed outbox")
+    first = result["first"]
+    rev, = [f for f in first["feeds"] if ":fa.rev:" in f["batch_key"]]
+    path = directory / rev["entry"]
+    def read(ext):
+        return json.loads(path.with_suffix(ext).read_bytes(), object_pairs_hook=unique)
+    intent, detail = read(".pending"), read(".json")
+    feed = read(".reconciled.json")["feed"]
+    rows = detail["rows"]
+    legs = feed["summary_legs"]
+    require(len(first["feeds"]) == 4 and rev["entry"] == first["recovery"][0]["entry"]
+            and "signed_input" in intent and rev["document_oid"] == feed["document_oid"]
+            and rev["batch_key"] == detail["batch_key"] == feed["batch_key"]
+            and rev["detail_rows"] == intent["detail_rows"] == feed["detail_rows"]
+            == len(rows) == len({r["source_digest"] for r in rows}) == 64
+            and rev["summary_legs"] == len(legs)
+            and rev["encoded_bytes"] == path.with_suffix(".bin").stat().st_size
+            and m.gross_legs(rows) == m.assumptions(0)["rev"], "recovered detail differs from input")
+    m.check_summary(intent["legs"], legs)
+    caught = 0
+    for change in (dict(amount=m.usd(m.cents(legs[0]["amount"]) + 1)),
+                   dict(side=legs[1]["side"]), dict(dimension_set=[])):
+        try:
+            m.check_summary(intent["legs"], [dict(legs[0], **change), *legs[1:]])
+        except Refusal as exc:
+            require(str(exc).startswith("FPLINE-REF-513:"), "unexpected summary refusal")
+            caught += 1
+        else:
+            raise Refusal("accepted non-folding detail")
+
+    # Use an independent scratch book. No upload or posting in these probes.
+    expanded = rows + [dict(rows[i % 2], source_digest=tl.blake3_hex(encode(["limit", i])))
+                       for i in range(64, 129)]
+    require(len({r["source_digest"] for r in expanded}) == 129, "duplicate boundary source")
+    def probe_detail(n, expected_exit):
+        sample = expanded[:n] if n != 2 else [expanded[0], expanded[2]]
+        file = save(book.directory / f"limit-{n}.json", dict(detail, rows=sample))
+        out = file.with_suffix(".bin")
+        args = ["subledger", "detail", "--input", file, "--out", out]
+        if n == 129:
+            # The CLI rejects the row count before binding the book envelope.
+            reply = book.binary.run([*args, "--book", book.path, "--json"], book.directory)
+            persist(file.with_suffix(".ndjson"), reply.stdout)
+            envelope = json.loads(reply.stdout, object_pairs_hook=unique)
+            d = envelope["data"]
+            require(envelope["v"] == 1 and envelope["authority"]["principal"] == "operator"
+                    and envelope["book"] is None and envelope["event"] == "error"
+                    and reply.returncode == d["exit"] == expected_exit and d["class"] == "usage"
+                    and d["refusal_id"] is None
+                    and d["message"] == "external detail requires 1 through 128 source rows",
+                    "row limit did not fail at parsing")
+        elif expected_exit:
+            d = book.one(*args, event="error", expected_exit=expected_exit)
+            require(d["exit"] == expected_exit and d["refusal_id"] == d["refusal"]["code"] == "FA-REF-192",
+                    "unexpected native detail refusal")
+        else:
+            d = book.one(*args, event="external_subledger_detail")
+            require(d["detail_rows"] == n and d["summary_legs"] == 2
+                    and d["encoded_bytes"] == out.stat().st_size <= d["max_encoded_bytes"]
+                    and bytes.fromhex(d["bytes"]) == out.read_bytes(), "incomplete boundary detail")
+        require(out.exists() == (expected_exit == 0), "incorrect workpaper publication")
+        return d
+
+    valid = probe_detail(86, 0)
+    too_large = [probe_detail(n, 3)["refusal"] for n in (88, 128)]
+    for refused in too_large:
+        where = refused["where"]
+        require(where["encoded_bytes"] > where["max_encoded_bytes"] == valid["max_encoded_bytes"],
+                "unexpected posting bound")
+    too_many = probe_detail(129, 2)
+    single = probe_detail(2, 3)
+    require("between 2 and 32 gross posting legs" in single["message"], "wrong non-folding refusal")
+    observed = dict(sources=len(rows), summary_legs=len(legs), mismatches_caught=caught,
+                    bytes_64=rev["encoded_bytes"], bytes_86=valid["encoded_bytes"],
+                    bytes_88=too_large[0]["where"]["encoded_bytes"],
+                    bytes_128=too_large[1]["where"]["encoded_bytes"],
+                    max_bytes=valid["max_encoded_bytes"], oversize=too_large[1]["code"],
+                    single_leg=single["refusal_id"], exit_129=too_many["exit"])
+    require(observed == DETAIL_EXPECTED, "unexpected FA detail limits or encoding")
+    return observed
 
 
 def reason_coverage(result):
@@ -191,7 +334,7 @@ def binary(name):
     return path, digest, os.environ.get(var + "_BLAKE3")
 
 
-def retain_batch(book, i):
+def batch_detail(book, i):
     rows = [m.leg("debit", "403", i), m.leg("credit", "108", i)]
     for n, row in enumerate(rows):
         row["source_digest"] = tl.blake3_hex(encode([i, n, row]))
@@ -201,9 +344,56 @@ def retain_batch(book, i):
     retained = book.directory / f"{i}.bin"
     detail = book.one("subledger", "detail", "--input", file, "--out", retained,
                       event="external_subledger_detail")
+    require(detail["batch_key"] == key and bytes.fromhex(detail["bytes"]) == retained.read_bytes(),
+            "unexpected batch workpaper")
+    return retained, detail
+
+
+def evidence_coverage(book):
+    """A refused grade at intake cannot prove a refusal at promotion."""
+    mime = "application/vnd.franken.subledger-detail.v1"
+    generated, first = batch_detail(book, 400)
+    denied, = book.call("document", "add", generated, "--kind", "Workpaper", "--grade", "Generated",
+                        "--mime", mime, expected_exit=3)
+    error = denied["data"]
+    require(denied["coordinate"]["branch"] == "trunk" and error["exit"] == 3
+            and error["refusal_id"] == error["refusal"]["code"] == "FA-REF-084"
+            and "Generated" in error["message"], "unexpected Generated intake result")
+
+    # A different source and key. Never retry the rejected upload under another grade.
+    file, detail = batch_detail(book, 500)
+    doc = m.retain_workpaper(book, file, mime)
+    require(first["document_oid"] != detail["document_oid"] == doc["oid"]
+            and doc["doc_commit"] == detail["doc_commit"] and doc["already_recorded"] is False
+            and doc["recorded_at"] == denied["coordinate"]["known_at"] + 1,
+            "wrong upload or side effect from refused intake")
+    args = ("subledger", "feed", "--document", "D:" + doc["oid"], "--date", m.DATE,
+            "--key", detail["batch_key"], "--dry-run")
+    rejected, = book.call(*args, expected_exit=3)
+    unreviewed = rejected["data"]
+    require(rejected["coordinate"]["branch"] == "trunk"
+            and rejected["coordinate"]["known_at"] == doc["recorded_at"] and unreviewed["exit"] == 3
+            and unreviewed["refusal_id"] == unreviewed["refusal"]["code"] == "FA-REF-192"
+            and "no independent Reviewed attestation" in unreviewed["message"],
+            "unreviewed workpaper did not fail at review")
+    review = m.review_workpaper(book, doc)
+    plan = book.one(*args, event="plan")
+    require(review["already_recorded"] is False and review["recorded_at"] == doc["recorded_at"] + 1
+            and plan["snapshot_seq"] == review["recorded_at"]
+            and plan["idempotency_key"] == detail["batch_key"].encode().hex()
+            and plan["evidence"] == [dict(doc_commit=doc["doc_commit"], document_oid=doc["oid"], role=1)],
+            "review did not unlock the exact workpaper")
+    observed = dict(generated_intake=error["refusal_id"], unreviewed_feed=unreviewed["refusal_id"],
+                    grade=doc["grade"], reviewed_sources=len(plan["evidence"]))
+    require(observed == INTAKE_EXPECTED, "wrong provenance control")
+    return observed
+
+
+def retain_batch(book, i):
+    retained, detail = batch_detail(book, i)
     doc, _ = m.upload(book, retained, "application/vnd.franken.subledger-detail.v1")
     require(doc["oid"] == detail["document_oid"], "different source")
-    return dict(document="D:" + doc["oid"], date=m.DATE, key=key)
+    return dict(document="D:" + doc["oid"], date=m.DATE, key=detail["batch_key"])
 
 
 def exercise_batch(book, done):
@@ -302,6 +492,7 @@ def main():
             "fixtures": tl.blake3_file(str(SAT / "monthly.py")),
             "recovery": tl.blake3_file(str(SAT / "recovery.py")),
             "basis": tl.blake3_file(str(SAT / "basis.py")),
+            "closing": tl.blake3_file(str(SAT / "closing.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
             "ferc_concepts": tl.blake3_file(str(page700.MAP)),
@@ -322,7 +513,7 @@ def main():
     states = {}
     last = time.monotonic_ns()
 
-    def emit(step, state, reason=None, measurement=None, *, reason_count=None, case=None):
+    def emit(step, state, reason=None, measurement=None, *, reason_count=None, case=None, comparison=None):
         nonlocal last
         t = time.monotonic_ns()
         value = {"t": "bool", "v": state == "PASS"}
@@ -330,6 +521,10 @@ def main():
         if reason_count is not None:
             target = {"t": "int", "v": "5", "src": "spec:BD-196"}
             value = tl.capture_typed_value(reason_count)
+        if comparison is not None:
+            expected_map, actual_map = comparison
+            target = dict(tl.capture_typed_value(expected_map), src="spec:BD-196")
+            value = tl.capture_typed_value(actual_map)
         if state == "NOT-RUN":
             value = {"t": "not_run", "reason": reason}
         if measurement:
@@ -378,6 +573,18 @@ def main():
                 directory.mkdir(mode=0o700)
                 requests, _ = m.scenario(directory, book_id, comp, sample)
                 retained_input_checks(directory, requests)
+            # Check signed, repeated source lines even on a compiler-only worker.
+            directory = work / "preflight-detail"
+            directory.mkdir(mode=0o700)
+            requests, totals = m.scenario(directory, book_id, comp, 0, receipts=[3_906_250] * 32)
+            retained_input_checks(directory, requests)
+            revenue, = [r for r in requests if ":fa.rev:" in r["detail"]["batch_key"]]
+            rows = revenue["detail"]["rows"]
+            require(len({r["source_digest"] for r in rows}) == len(rows) == 64
+                    and m.gross_legs(rows) == m.assumptions(0)["rev"]
+                    and totals == m.accumulate([r for flow in m.assumptions(0).values() for r in flow]),
+                    "repeated receipts changed the signed March trial balance")
+            pins["detailed_outbox"] = tl.blake3_file(str(directory / "packet.json"))
             emit("outbox.preflight", "PASS")
             phase = "recovery.preflight"
             runs = [recovery.schedule(comp, seed) for seed in (42, 43)]
@@ -422,13 +629,22 @@ def main():
             dest = work / "recovery"
             dest.mkdir(mode=0o700)
             recovered = m.run_months(dest, fa, comp, 1, binaries["fa-verify"],
-                                     recovery=True, daemon=binaries["fad"])
+                                     recovery=True, daemon=binaries["fad"], receipts=[3_906_250] * 32)
             save(dest / "result.json", recovered)
             pins["recovery_outbox"] = tl.blake3_file(str(dest / "episode-00/regulatory/packet.json"))
             pins["recovery_result"] = tl.blake3_bytes(encode(recovered))
             for case in recovery_coverage(dest, recovered, fa, binaries["fad"]):
                 emit("recovery." + case["seed"], "PASS", case=case)
             done(19)
+            phase = "detail"
+            detail = detail_coverage(book, dest / "episode-00/regulatory", recovered)
+            pins["detail_limits"] = tl.blake3_bytes(encode(detail))
+            emit(ROWS[3], "PASS", comparison=(DETAIL_EXPECTED, detail))
+            phase = "evidence"
+            intake = evidence_coverage(book)
+            pins["intake"] = tl.blake3_bytes(encode(intake))
+            emit("evidence.intake", "PASS", comparison=(INTAKE_EXPECTED, intake))
+            emit(ROWS[4], "NOT-RUN", "generated_grade_refused_at_intake_FA_REF_084")
             # Keep the two sensitivity layers outside the 50 unchanged,
             # four-entry differential episodes and their scale denominators.
             phase = "basis"
@@ -451,6 +667,16 @@ def main():
             exercise_daemon(book, binaries["fad"], done)
             closed_original(book)
             emit("period.closed_original", "PASS")
+            phase = "closing"
+            close_root = work / "closing"
+            close_root.mkdir(mode=0o700)
+            closed = m.run_months(close_root, fa, comp, 1, binaries["fa-verify"],
+                                  basis_inputs=basis.DEFAULTS, late_depreciation=123)
+            save(close_root / "result.json", closed)
+            directory = close_root / "episode-00/regulatory"
+            pins["closing_result"] = tl.blake3_bytes(encode(closed))
+            pins["adjusting_outbox"] = tl.blake3_file(str(directory / "adjustment.outbox"))
+            emit(ROWS[5], "PASS", comparison=(CLOSE_EXPECTED, close_coverage(directory, closed)))
             phase = "monthly"
             result = m.run_months(work, fa, comp, 50, binaries["fa-verify"], check_tamper=True)
             require(result["differential_episodes"] == 50 and result["entries"] == 200,
@@ -465,11 +691,12 @@ def main():
                 phase = "scale"
                 scale_run(m.prepare(fa, work / "scale", m.chart("201", comp)), binaries["fad"], emit)
         except ERRORS as exc:
-            emit({"basis": ROWS[14], "recovery": ROWS[18]}.get(phase, "failure." + phase),
+            emit({"basis": ROWS[14], "recovery": ROWS[18], "closing": ROWS[5],
+                  "detail": ROWS[3]}.get(phase, "failure." + phase),
                  "FAIL", (str(exc) or type(exc).__name__)[:120])
             failed = True
-    missing = {1: "full_exit_dictionary_required", 4: "row_and_byte_limits_required",
-               5: "generated_trunk_control_required", 6: "approved_adjustment_required",
+    missing = {1: "full_exit_dictionary_required",
+               5: "generated_trunk_control_required",
                9: "release_100000_required", 10: "physical_units_deferred_F1",
                12: "lab_runtime_1000_seeds_required",
                18: "release_1000_10000_100000_required"}

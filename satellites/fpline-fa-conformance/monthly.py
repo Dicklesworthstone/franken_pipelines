@@ -120,6 +120,14 @@ def accumulate(rows):
     return balances
 
 
+def receipt_rows(values):
+    require(type(values) is list and 1 <= len(values) <= 64
+            and all(type(n) is int and 0 < n <= 10**12 for n in values),
+            "provide 1..64 positive transportation receipts of at most 1000000000000 cents each")
+    return [leg(side, account, amount) for amount in values
+            for side, account in (("debit", "131"), ("credit", "489.2"))]
+
+
 def from_signed_month(directory, book_id, compiler, paths):
     """Accept a retained *simulation* with different amounts. Require all four flows."""
     require(len(paths) == 4 and compiler is not None, "four signed files and compiler required")
@@ -144,26 +152,34 @@ def from_signed_month(directory, book_id, compiler, paths):
         slot = match[1]
         slots.add(slot)
         rows = body["entry"]["lines"]
+        if slot == "rev":
+            shapes[slot] = receipt_rows([cents(row["amount"]) for row in rows[::2]])
         require(len(rows) == len(shapes[slot]), "unexpected leg count")
         inputs[key] = []
         for row, shape in zip(rows, shapes[slot]):
             actual = {k: row[k] for k in shape}
             require(actual == dict(shape, amount=row["amount"]) and cents(row["amount"]) > 0,
                     "unknown account, unit, entity, side or dimension")
+            require(slot != "rev" or actual == shape, "transportation receipt pair does not balance")
             inputs[key].append(actual)
     require(slots == shapes.keys(), "missing signed flow")
     return packet, inputs, secret
 
 
-def scenario(directory, book_id, compiler, i, paths=None):
+def scenario(directory, book_id, compiler, i, paths=None, receipts=None):
     packet = secret = None
+    flows = assumptions(i)
+    if receipts is not None:
+        require(not paths, "retained outboxes already specify all receipts")
+        flows["rev"] = receipt_rows(receipts)
     inputs = {f"fpline1:sim.w7kq2ma.{i:08x}:fa.{name}:RC:{ENTITY}.A:PM2026-03:g0": rows
-              for name, rows in assumptions(i).items()}
+              for name, rows in flows.items()}
     if paths:
         packet, inputs, secret = from_signed_month(directory, book_id, compiler, paths)
     elif compiler:
         secret = secrets.token_hex(32).encode()
-        packet = compiler_call(compiler, "month", book_id, str(i), secret=secret)
+        amounts = [",".join(map(str, receipts))] if receipts is not None else []
+        packet = compiler_call(compiler, "month", book_id, str(i), *amounts, secret=secret)
     return preflight(directory, book_id, compiler, inputs, packet, secret, DATE)
 
 
@@ -238,31 +254,81 @@ def native_legs(book, rows):
     return legs
 
 
-def upload(book, file, mime):
+def retain_workpaper(book, file, mime):
     doc = book.one("document", "add", file, "--kind", "Workpaper", "--grade", "AgentUpload",
                    "--mime", mime, event="document")
-    require(doc["grade"] == "AgentUpload" and doc["kind"] == "Workpaper", "unexpected grade")
+    require(doc["grade"] == "AgentUpload" and doc["kind"] == "Workpaper"
+            and doc["self_sourced"] is True and doc["size"] == file.stat().st_size,
+            "unexpected grade, provenance or length")
+    return doc
+
+
+def review_workpaper(book, doc):
     # A second embedded simulation identity, never independent review.
     review = book.one("attest", "review", doc["oid"], "--as", REVIEWER,
                       principal=REVIEWER, event="attestation_recorded")
     require(review["subject"] == doc["oid"] and review["claim"] == "Reviewed", "review mismatch")
-    return doc, review["attestation_vid"]
+    return review
 
 
-def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None):
+def upload(book, file, mime):
+    doc = retain_workpaper(book, file, mime)
+    return doc, review_workpaper(book, doc)["attestation_vid"]
+
+
+def gross_legs(rows):
+    """FA folds by account, unit, dimensions and side. Never net opposite sides."""
+    groups = {}
+    for row in rows:
+        n = cents(row["amount"])
+        require(n > 0 and row["entity"] == ENTITY and row["side"] in ("debit", "credit"),
+                "unexpected external detail")
+        key = (row["account"], row["side"], row["entity"], tuple(sorted(row["dimensions"].items())))
+        groups[key] = groups.get(key, 0) + n
+    require(2 <= len(groups) <= 32, "external summary requires 2..32 gross legs")
+    return [dict(account=k[0], side=k[1], entity=k[2], dimensions=dict(k[3]), amount=usd(v))
+            for k, v in groups.items()]
+
+
+def check_summary(expected, observed):
+    require(Counter(map(encode, observed)) == Counter(map(encode, expected)),
+            "FPLINE-REF-513: source detail does not fold to the gross posting legs")
+
+
+def stage_feed(book, request, *, date=DATE):
     detail = request["detail"]
     key = detail["batch_key"]
     require(detail["effective_date"] == date, "outbox date differs from booked date")
     vid = request["entry"]
     require(len(key.encode()) <= 64 and entry(book.id, key) == vid, "invalid entry identity")
     path = book.directory / vid
+    rows = detail["rows"]
+    require(2 <= len(rows) <= 128 and len({r["source_digest"] for r in rows}) == len(rows),
+            "out-of-range or duplicate source rows")
+    legs = native_legs(book, gross_legs(rows))
     file = save(path.with_suffix(".json"), detail)
     workpaper = path.with_suffix(".bin")
     d = book.one("subledger", "detail", "--input", file, "--out", workpaper,
                  event="external_subledger_detail")
-    require(d["batch_key"] == key and d["detail_rows"] == len(detail["rows"])
-            and d["encoded_bytes"] <= 8192
+    require(d["batch_key"] == key and d["detail_rows"] == len(rows) and d["summary_legs"] == len(legs)
+            and d["feed"] == detail["feed"] == "fpline" and d["effective_date"] == date
+            and d["encoded_bytes"] == workpaper.stat().st_size <= d["max_encoded_bytes"] == 8192
             and bytes.fromhex(d["bytes"]) == workpaper.read_bytes(), "changed workpaper")
+    return dict(legs=legs, native=d, detail_sha256=hashlib.sha256(encode(detail)).hexdigest())
+
+
+def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None, staged=None):
+    staged = staged if staged is not None else stage_feed(book, request, date=date)
+    detail = request["detail"]
+    vid, key = request["entry"], detail["batch_key"]
+    path = book.directory / vid
+    workpaper = path.with_suffix(".bin")
+    legs, d = staged["legs"], staged["native"]
+    require(d["batch_key"] == key and d["effective_date"] == date and entry(book.id, key) == vid
+            and staged["detail_sha256"] == hashlib.sha256(encode(detail)).hexdigest()
+            and path.with_suffix(".json").read_bytes() == encode(detail)
+            and workpaper.read_bytes() == bytes.fromhex(d["bytes"]), "staged feed changed")
+    check_summary(native_legs(book, gross_legs(detail["rows"])), legs)
     doc, review = upload(book, workpaper, "application/vnd.franken.subledger-detail.v1")
     require(doc["oid"] == d["document_oid"] and doc["doc_commit"] == d["doc_commit"],
             "evidence substitution")
@@ -274,16 +340,15 @@ def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None)
             and plan["idempotency_key"] == key.encode().hex()
             and plan["effective_date"] == date and plan["period"] == period
             and plan["evidence"] == evidence, "wrong plan scope or evidence")
-    legs = native_legs(book, detail["rows"])
-    want = Counter(map(encode, legs))
     observed = [dict(account=r["account_vid"], side=r["side"], amount=r["amount"],
                      dimension_set=r["dimensions"]) for r in plan["legs"]]
-    require(Counter(map(encode, observed)) == want, "plan omits or changes a register")
+    check_summary(legs, observed)
     raw = path.read_bytes()
     require(raw and raw == bytes.fromhex(plan["bytes"]), "retained plan differs from dry run")
     expectation = dict(
         book=book.id, pin=book.binary.pin, entry=vid, principal="operator", key=key,
         external_feed=True, directory=str(book.directory.resolve()), date=date, legs=legs,
+        detail_rows=d["detail_rows"], detail_sha256=staged["detail_sha256"],
         reviewer=principal(REVIEWER)[::-1].hex(), snapshot_seq=plan["snapshot_seq"],
         plan_sha256=hashlib.sha256(raw).hexdigest(),
         source=request["source"], dispatch=request["dispatch"], period=period,
@@ -458,7 +523,8 @@ def analysis(report, tax, *, other_cash_uses=0):
 
 
 def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
-               basis_inputs=None, recovery=False, daemon=None, late_depreciation=None):
+               basis_inputs=None, recovery=False, daemon=None, late_depreciation=None, receipts=None):
+    require(receipts is None or (samples == 1 and not paths), "use one month or retained inputs")
     if late_depreciation is not None:
         from closing import check_cents, close_month
         check_cents(late_depreciation)
@@ -471,19 +537,24 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         book = prepare(fa, directory / "regulatory", gas)
         if i == 0:
             prepare(fa, root / "oil", oil, period=False)
-        requests, balances = scenario(book.directory, book.id, compiler, i, paths)
+        requests, balances = scenario(book.directory, book.id, compiler, i, paths, receipts)
+        # Size and prepare every feed before any document upload or posting.
+        staged = [stage_feed(book, r) for r in requests]
         schedules = {}
         if recovery and i == 0:
             from recovery import schedule
             schedules = {j: schedule(compiler, 42+j) for j in range(2)}
         with daemon.writer(book) if daemon else nullcontext():
-            entries = [post(book, r, schedule=schedules.get(j), daemon=daemon)
+            entries = [post(book, r, schedule=schedules.get(j), daemon=daemon, staged=staged[j])
                        for j, r in enumerate(requests)]
         report = certified(book, balances)
         tax_layer, tax = tax_adjustment(book, gas, report)
         offline = portable(book, report, verifier, check_tamper=check_tamper) if verifier else None
         output = dict(sample=i, book=book.id, entries=entries, certificate=report, tax=tax,
                       analysis=analysis(report, tax), offline=offline)
+        output["feeds"] = [dict(entry=vid, **{k: row["native"][k] for k in
+                                ("batch_key", "detail_rows", "summary_legs", "encoded_bytes", "document_oid")})
+                           for vid, row in zip(entries, staged, strict=True)]
         if schedules:
             output["recovery"] = list(schedules.values())
         if i == 0 and basis_inputs is not None:
@@ -513,6 +584,8 @@ def main():
     parser.add_argument("--compiler-blake3")
     parser.add_argument("--outbox", type=Path, nargs=4,
                         help="four retained March simulation files, signature secret via stdin")
+    parser.add_argument("--receipts-cents", type=Path, metavar="FILE",
+                        help="replace the March transportation example with a JSON list of positive cents")
     parser.add_argument("--verifier", type=Path)
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--samples", type=int, default=1)
@@ -528,6 +601,14 @@ def main():
             "retained simulation requires a compiler and exactly one episode")
     require(1 <= args.samples <= 50 and args.scratch and args.scratch.is_dir(),
             "provide a scratch directory and 1..50 samples")
+    receipts = None
+    if args.receipts_cents:
+        require(not args.outbox and args.samples == 1, "supply receipts only for one fresh simulation")
+        with args.receipts_cents.open("rb") as stream:
+            raw = stream.read(4097)
+        require(len(raw) <= 4096, "oversize receipts file")
+        receipts = json.loads(raw)
+        receipt_rows(receipts)
     inputs = None
     if args.basis:
         from basis import DEFAULTS, check_inputs
@@ -547,7 +628,7 @@ def main():
                 if args.verifier else None)
     result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox,
                         basis_inputs=inputs, recovery=args.recovery,
-                        late_depreciation=args.late_depreciation_cents)
+                        late_depreciation=args.late_depreciation_cents, receipts=receipts)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 

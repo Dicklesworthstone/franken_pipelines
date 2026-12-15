@@ -7,15 +7,73 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import (
-    ROWS, admission, fit_trigger, probe, reason_coverage, recovery_coverage, scale_trigger,
+    ROWS, admission, close_coverage, detail_coverage, fit_trigger, probe, reason_coverage,
+    recovery_coverage, scale_trigger,
 )
 from fa_process import Refusal, encode, persist, unique, validate_reply
 import basis
+import closing
+import monthly
 import json
 import page700
 
 
 class Controls(unittest.TestCase):
+    def test_receipts_reject_ambiguous_amounts_and_unbounded_inputs(self):
+        for invalid in (None, "1", [], [True], [None], [1.0], ["1"], [0], [-1], [10**12+1], [1]*65):
+            with self.subTest(value=invalid), self.assertRaises(Refusal):
+                monthly.receipt_rows(invalid)
+        self.assertEqual(len(monthly.receipt_rows([10**12]*64)), 128)
+        with self.assertRaisesRegex(Refusal, "signed outbox"):
+            detail_coverage(None, None, dict(mode="fa-only", differential_episodes=0))
+
+    def test_repeat_receipts_fold_without_netting_sides_or_losing_dimensions(self):
+        rows = monthly.receipt_rows([100, 100, 301])
+        self.assertEqual(monthly.gross_legs(rows), monthly.receipt_rows([501]))
+        rows.extend([monthly.leg("credit", "131", 10), monthly.leg("debit", "131", 10, True)])
+        gross = monthly.gross_legs(rows)
+        self.assertEqual(gross, monthly.receipt_rows([501]) + rows[-2:])
+        monthly.check_summary(gross, reversed(gross))
+        for changed in (gross[:-1], gross + gross[:1], monthly.receipt_rows([500]) + rows[-2:],
+                        [dict(gross[0], side="credit"), *gross[1:]],
+                        [*gross[:-1], dict(gross[-1], dimensions={})]):
+            with self.subTest(changed=changed), self.assertRaisesRegex(Refusal, "FPLINE-REF-513"):
+                monthly.check_summary(gross, changed)
+        for invalid in (dict(amount="1.00 EUR"), dict(entity="other"), dict(side="dr")):
+            with self.subTest(invalid=invalid), self.assertRaises(Refusal):
+                monthly.gross_legs([dict(rows[0], **invalid), *rows[1:]])
+        with self.assertRaises(Refusal):
+            monthly.gross_legs(rows[:6:2])
+        with self.assertRaises(Refusal):
+            monthly.gross_legs([monthly.leg("debit", str(i), 1) for i in range(33)])
+
+    def test_close_amounts_and_tax_rounding(self):
+        for invalid in (True, None, 0, -1, 1.25, "1", 10**12 + 1):
+            with self.subTest(value=invalid), self.assertRaises(Refusal):
+                closing.legs(invalid)
+        self.assertEqual(monthly.accumulate(closing.legs(123)), {"403": [123, 0], "108": [0, 123]})
+        self.assertEqual([closing.quarter(n) for n in range(8)], [0, 0, 0, 1, 1, 1, 2, 2])
+        with self.assertRaisesRegex(Refusal, "signed outbox"):
+            close_coverage(None, dict(mode="fa-only", differential_episodes=0))
+
+    def test_close_recomputes_whole_provision_and_preserves_cash(self):
+        def view(income, extra):
+            return dict(regulatory=dict(operating_income=income), gaap=dict(pretax_income=income),
+                        tax=dict(extra_depreciation=extra, illustrative_income=income-extra),
+                        investor=dict(cash_operating_surplus=200))
+
+        # 5 cents + 1 cent gives 6/4 rounded to 2. Rounding the change
+        # separately would incorrectly leave the tax provision at 1.
+        prior = view(100, 1)
+        current = view(99, 2)
+        self.assertEqual(closing.measure(prior, current, 5, 1), dict(
+            regulatory_operating_income=-1, gaap_pretax=-1, tax_income=-2,
+            additional_tax_depreciation=1, cash_operating_surplus=0))
+        for bad in (view(99, 1), view(98, 2), dict(current, investor=dict(cash_operating_surplus=199)),
+                    dict(current, tax=dict(extra_depreciation=2, illustrative_income=98))):
+            with self.subTest(bad=bad), self.assertRaises(Refusal):
+                closing.measure(prior, bad, 5, 1)
+
     def test_acknowledgement_binds_scope_plan_and_publication(self):
         intent = dict(book="a"*32, entry="b"*32, principal="operator", period="FY2026-P03",
                       snapshot_seq=10, plan_digest="c"*64, certificate_digest="d"*64)

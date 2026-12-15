@@ -384,6 +384,18 @@ the same four simulated slots, pass `--outbox REV OM DEP AF` with four signed fi
 signing secret on stdin. The compiler alone also accepts `compile BOOK_ID BOOK PRINCIPAL OUTBOX...`
 for offline inspection of original entries. It emits requests on stdout without posting.
 
+To trace individual transportation receipts, add `--receipts-cents receipts.json` to a single
+fresh simulation. A JSON array of `[40000000,40000000,45000000]` reproduces the default revenue.
+Each amount creates a distinct debit to 131 and credit to 489.2, including both identical receipts.
+FA retains all six source rows and posts two gross legs. Check `first.feeds` in `result.json` for
+the source count, gross leg count, encoded size and document identifier for each entry.
+
+The input accepts 1–64 positive integer amounts of up to 10¹² cents each. FA enforces both 128
+source rows and 8,192 encoded bytes. With the March key and legal entity, 43 receipts fit in
+8,128 bytes and 44 need 8,314. The driver prepares all four workpapers before uploading any.
+If a workpaper exceeds either limit, the run stops without posting or silently splitting it.
+The same detail is available to `--recovery`, `--basis` and `--late-depreciation-cents`.
+
 Read `result.json` and each `episode-*/month.json` in the printed directory. The regulated scenario
 assumes identical FERC and GAAP balances, shows a separate equity AFUDC reversal sensitivity, and uses
 FA's native book-to-book reconciliation for illustrative extra tax depreciation of 25% of the book charge.
@@ -398,6 +410,11 @@ release binary. Keep it unset for ordinary comparisons and debug builds.
 Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows separately and
 `FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
 authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
+
+The harness checks evidence at two different stages. FA currently refuses a `Generated` grade at
+intake with `FA-REF-084`. This leaves the trunk promotion check (FA-ACC-05) at `NOT-RUN`. For
+a separate `AgentUpload` workpaper, the harness verifies that the feed fails with `FA-REF-192`
+before review and plans successfully after the simulation reviewer attests to the exact document.
 
 ### Recover a posting after a timeout
 
@@ -464,6 +481,31 @@ The earlier tax comparison stays bound to its original certificate.
 These are synthetic sensitivities with simulated reviewers. The layer accounts and assumptions apply
 only to this example. The source workpapers cite [Part 201 accounts](https://www.law.cornell.edu/cfr/text/18/part-201).
 Only the pinned compiler path is eligible for central PL-15 verification.
+
+### Correct a closed March without losing the original reports
+
+Add `--late-depreciation-cents` to the monthly simulation. The first episode closes March and
+records a catch-up against the original depreciation feed. FA rejects an ordinary posting and
+an unapproved adjustment. A second embedded simulation identity approves the sealed proposal.
+The runner changes the amount by one cent and checks that the approval cannot transfer before
+it posts the unchanged proposal once. March stays closed.
+
+```bash
+python3 -B satellites/fpline-fa-conformance/monthly.py --reference \
+    --recovery --basis --late-depreciation-cents 123 \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3"
+```
+
+Read `episode-00/close.json`. In this example the $1.23 increase lowers regulatory operating income
+and both GAAP scenarios by $1.23. The illustration applies the same 25% extra depreciation assumption
+to the new total, rounded once to cents. Extra depreciation increases by $0.31 and illustrative tax
+income falls by $1.54. Cash operating surplus stays unchanged.
+
+The original and revised certificates replay separately. Each revised layer uses a fresh book anchored
+to the corrected certificate. Supply the Rust compiler in place of `--reference` to check the signed
+Adjusting outbox against the closed-period shadow executor before the FA commit. The synthetic
+approval carries no independent review or production authority.
 
 ### Trace a Page 700 workpaper through statement issuance
 

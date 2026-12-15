@@ -70,7 +70,7 @@ fn operation(amount: i128, debit: &str, credit: &str, name: &str) -> PostEntry {
 
 // Exercise the real AFUDC and group depreciation code. Each scenario is
 // a separate synthetic March book with a distinct amount and world.
-fn month(sample: u32, secret: &str) -> Result<Vec<OutboxDocument>> {
+fn month(sample: u32, secret: &str, receipts: Option<&str>) -> Result<Vec<OutboxDocument>> {
     let x = i128::from(sample);
     let plant = 1_000_000_000 + x * 100_000;
     let dep = compute_monthly_depreciation(plant, plant, Rational::new(3, 100)?)?;
@@ -89,16 +89,24 @@ fn month(sample: u32, secret: &str) -> Result<Vec<OutboxDocument>> {
         months_since_milestone: 1,
         cessation_window_months: 6,
     })?;
+    let receipt = |amount| operation(amount, "131", "489.2", "Transportation receipts");
+    let mut revenue = receipt(125_000_000 + x * 123);
+    if let Some(list) = receipts {
+        let mut lines = Vec::new();
+        for field in list.split(',') {
+            let amount: i128 = field.parse()?;
+            if lines.len() >= 128
+                || !(1..=1_000_000_000_000).contains(&amount)
+                || field != amount.to_string()
+            {
+                return Err("expected 1..64 positive transportation receipts in cents".into());
+            }
+            lines.extend(receipt(amount).lines);
+        }
+        revenue.lines = lines;
+    }
     let entries = [
-        (
-            "rev",
-            operation(
-                125_000_000 + x * 123,
-                "131",
-                "489.2",
-                "Transportation receipts",
-            ),
-        ),
+        ("rev", revenue),
         (
             "om",
             operation(
@@ -120,7 +128,11 @@ fn month(sample: u32, secret: &str) -> Result<Vec<OutboxDocument>> {
     ];
     let mut log = OutboxLog::new(secret)?;
     for (slot, entry) in entries {
-        let source = format!("fpline.synthetic.march.v1/{sample}/{slot}");
+        let mut source = format!("fpline.synthetic.march.v1/{sample}/{slot}");
+        if let ("rev", Some(list)) = (slot, receipts) {
+            source.push('/');
+            source.push_str(&hash(list.as_bytes()).to_hex());
+        }
         let workpaper_digest = format!("blake3:{}", hash(source.as_bytes()).to_hex());
         let key = OutboxKey::parse(&format!(
             "fpline1:sim.w7kq2ma.{sample:08x}:fa.{slot}:RC:{ENTITY}.A:PM2026-03:g0"
@@ -253,10 +265,11 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             "352" => chart_json(&ChartOfAccounts::from_toml(PART352)?),
             _ => Err("unknown chart".into()),
         },
-        [op, book_id, sample] if op == "month" => {
+        [op, book_id, sample, rest @ ..] if op == "month" && rest.len() <= 1 => {
             let dest = destination(book_id, "RC", "operator")?;
             let secret = signing_input(input)?;
-            packet(&month(sample.parse()?, &secret)?, &secret, &dest, &chart)
+            let docs = month(sample.parse()?, &secret, rest.first().map(String::as_str))?;
+            packet(&docs, &secret, &dest, &chart)
         }
         [op, id, book, operator, files @ ..]
             if matches!(op.as_str(), "compile" | "compile-oil") && !files.is_empty() =>
@@ -283,7 +296,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             packet(log.documents(), &secret, &dest, &chart)
         }
         _ => Err(concat!(
-            "expected chart 201|352, month BOOK_ID SAMPLE, page700 BOOK_ID YEAR, recovery SEED, ",
+            "expected chart 201|352, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
             "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
@@ -332,6 +345,44 @@ mod tests {
             };
             assert_eq!(rows.len(), 4);
         }
+    }
+
+    #[test]
+    fn repeated_receipts_keep_distinct_signed_lines() -> Result<()> {
+        let compile = |list: &str| {
+            run(
+                &["month".into(), "01".repeat(16), "0".into(), list.into()],
+                &b"test-only\n"[..],
+            )
+        };
+        let packet = compile("123,123,456")?;
+        let Some(V::Array(rows)) = packet.get("register") else {
+            return Err("no signed register".into());
+        };
+        let values = rows
+            .iter()
+            .filter(|v| {
+                v.get("account").and_then(V::as_str) == Some("131")
+                    && v.get("side").and_then(V::as_str) == Some("debit")
+            })
+            .map(|v| v.get("minor").and_then(V::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(values, [Some("123"), Some("123"), Some("456")]);
+        let Some(V::Array(trial)) = packet.get("shadow") else {
+            return Err("no trial balance".into());
+        };
+        assert!(
+            trial
+                .iter()
+                .any(|v| v.get("code").and_then(V::as_str) == Some("489.2")
+                    && v.get("credits").and_then(V::as_str) == Some("702"))
+        );
+        assert!(compile(&["1"; 64].join(",")).is_ok());
+        assert!(compile(&["1"; 65].join(",")).is_err());
+        for wrong in ["", "1,", "0", "1.2", "-10", "01", "1000000000001"] {
+            assert!(compile(wrong).is_err());
+        }
+        Ok(())
     }
 
     #[test]

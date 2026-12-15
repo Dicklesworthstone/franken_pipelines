@@ -137,6 +137,10 @@ class FeedSlot:
         require(hashlib.sha256(plan).hexdigest() == self.expected["plan_sha256"], "changed plan")
         if "signed_input" in self.expected:
             verify_signed_input(self.directory, self.expected)
+        if "detail_sha256" in self.expected:
+            detail = self.base.with_suffix(".json").read_bytes()
+            require(hashlib.sha256(detail).hexdigest() == self.expected["detail_sha256"],
+                    "original feed detail changed")
         return plan
 
     @contextmanager
@@ -219,7 +223,8 @@ class FeedSlot:
                     and feed["entry"] == x["entry"] and feed["recorded_at"] == receipt["recorded_at"]
                     and feed["batch_key"] == x["key"] and feed["effective_date"] == x["date"]
                     and feed["feed"] == "fpline" and feed["review"] == x["review"]
-                    and feed["reviewer"] == x["reviewer"] and feed["detail_rows"] == len(x["legs"])
+                    and feed["reviewer"] == x["reviewer"]
+                    and feed["detail_rows"] == x.get("detail_rows", len(x["legs"]))
                     and all(feed[k] == evidence[k] for k in ("document_oid", "doc_commit"))
                     and sorted(map(encode, feed["summary_legs"])) == sorted(map(encode, x["legs"])),
                     "durable source, reviewer or register mismatch")
