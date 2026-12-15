@@ -329,6 +329,7 @@ def certified(book, expected, *, period=PERIOD, name="march"):
         balances[code] = [cents(row["debits"]), cents(row["credits"])]
     require(expected == balances, "native debit/credit totals differ from input")
     return dict(oid=cert["data"]["oid"], output_digest=cert["data"]["output_digest"],
+                replay_sha256=hashlib.sha256(original).hexdigest(),
                 known_at=replay["known_at"], trial=balances)
 
 
@@ -380,11 +381,12 @@ def signed(amount):
     return -cents(amount[1:]) if amount.startswith("-") else cents(amount)
 
 
-def tax_adjustment(book, accounts, report):
+def tax_adjustment(book, accounts, report, *, adjusted=False):
     # For this scenario, regulated GAAP equals FERC. The separate sensitivity
     # below never enters this native parent. Assume 25% extra depreciation.
-    layer = prepare(book.binary, book.directory.parent / "tax", accounts)
-    parent = ("--parent-book", book.path, "--parent-certificate", book.directory / "march.cert")
+    layer = prepare(book.binary, book.directory.parent / ("adjusted-tax" if adjusted else "tax"), accounts)
+    certificate = "adjusted.cert" if adjusted else "march.cert"
+    parent = ("--parent-book", book.path, "--parent-certificate", book.directory / certificate)
     anchor = layer.one("recon", "anchor", *parent, "--grant", "schema_change",
                        event="adjustment_layer_anchored")
     require(anchor["parent_book_id"] == book.id and anchor["parent_known_at"] == report["known_at"]
@@ -434,11 +436,11 @@ def tax_adjustment(book, accounts, report):
                        adjustment_cents=extra, net_cents=result)
 
 
-def analysis(report, tax):
+def analysis(report, tax, *, other_cash_uses=0):
     net = {k: dr - cr for k, (dr, cr) in report["trial"].items()}
     revenue, operating, depreciation = -net["489.2"], net["853"], net["403"]
     debt, equity = -net["432"], -net["419.1"]
-    require(net["107"] == debt + equity and net["131"] == revenue - operating
+    require(net["107"] == debt + equity and net["131"] == revenue - operating - other_cash_uses
             and net["108"] == -depreciation, "regulatory bridge did not tie")
     income = revenue - operating - depreciation + debt + equity
     tax_income = -sum(tax["net_cents"][k] for k in ("489.2", "853", "403", "432", "419.1"))
@@ -456,7 +458,10 @@ def analysis(report, tax):
 
 
 def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
-               basis_inputs=None, recovery=False, daemon=None):
+               basis_inputs=None, recovery=False, daemon=None, late_depreciation=None):
+    if late_depreciation is not None:
+        from closing import check_cents, close_month
+        check_cents(late_depreciation)
     gas = chart("201", compiler)
     oil = chart("352", compiler)
     summaries = []
@@ -484,6 +489,10 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         if i == 0 and basis_inputs is not None:
             from basis import compare
             output["basis"] = compare(book, gas, output, basis_inputs, verifier, tax_layer)
+        if i == 0 and late_depreciation is not None:
+            depreciation, = [r for r in requests if ":fa.dep:" in r["detail"]["batch_key"]]
+            output["close"] = close_month(book, gas, output, basis_inputs, verifier, tax_layer,
+                                          late_depreciation, depreciation, compiler)
         save(directory / "month.json", output)
         summaries.append(output)
     return dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
@@ -509,6 +518,8 @@ def main():
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--recovery", action="store_true",
                         help="exercise a lost acknowledgement and late commit on the first two feeds")
+    parser.add_argument("--late-depreciation-cents", type=int, metavar="CENTS",
+                        help="close the first March, simulate an approved catch-up and compare both versions")
     parser.add_argument("--basis", nargs="?", const=True, type=Path, metavar="INPUTS.json",
                         help="compare GAAP adjustments on the first month, optionally with scenario cents")
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
@@ -535,7 +546,8 @@ def main():
     verifier = (Executable(root, args.verifier, "fa-verify", args.verifier_blake3, tl.blake3_file)
                 if args.verifier else None)
     result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox,
-                        basis_inputs=inputs, recovery=args.recovery)
+                        basis_inputs=inputs, recovery=args.recovery,
+                        late_depreciation=args.late_depreciation_cents)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 

@@ -370,7 +370,7 @@ class SandboxBook:
                 f"wanted {event}, received {record['event']}")
         return record["data"]
 
-    def commit_once(self, path, expectation, *, external_feed):
+    def commit_once(self, path, expectation, *, external_feed, closed_adjustment=False):
         slot = expectation["entry"]
         require(re.fullmatch(r"[0-9a-f]{32}", slot), "bad destination vertex")
         require(expectation["book"] == self.id and expectation["pin"] == self.binary.pin
@@ -378,9 +378,17 @@ class SandboxBook:
         # External feeds need the stricter FeedSlot evidence checks. An
         # ordinary post uses only the posting authority bound into its plan.
         require(external_feed is False, "use FeedSlot for external feeds")
+        flags = ()
+        if closed_adjustment:
+            require(expectation["class"] == "Adjusting" and expectation["approval"]
+                    and expectation["approved_digest"] == expectation["proposal_digest"]
+                    and expectation["key"].startswith("fpline1:sim.")
+                    and hashlib.sha256(path.read_bytes()).hexdigest() == expectation["plan_sha256"],
+                    "unapproved or altered simulation adjustment")
+            flags = ("--grant", "post_closed", "--yes")
         save(self.directory / (slot + ".pending"), dict(expectation, external_feed=external_feed))
         try:
-            result = self.one("commit", "--plan", path, event="plan_committed")
+            result = self.one("commit", "--plan", path, *flags, event="plan_committed")
             require(result["vid"] == slot and result["already_recorded"] is False
                     and result["period"] == expectation["period"]
                     and all(result[k] == expectation[k] for k in ("plan_digest", "certificate_digest")),

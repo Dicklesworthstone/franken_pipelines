@@ -168,7 +168,7 @@ def extend_parent(book, report, inputs, verifier):
                  for r in prior["rows"]} == report["trial"], "original trial balance changed")
     offline = m.portable(book, new, verifier, name="extended") if verifier else None
     return dict(book=book.id, certificate=new["oid"], known_at=new["known_at"], source=source,
-                offline=offline,
+                offline=offline, report=new,
                 net={k: dr - cr for k, (dr, cr) in totals.items()})
 
 
@@ -216,9 +216,11 @@ def compare_sources(native, portable):
     return b
 
 
-def run_layer(book, gas, parent, label, rules, treatments, verifier):
-    layer = m.prepare(book.binary, book.directory.parent / label, gas + EXTRA)
-    anchor = ("--parent-book", book.path, "--parent-certificate", book.directory / "extended.cert")
+def run_layer(book, gas, parent, label, rules, treatments, verifier, *, adjusted=False):
+    directory = "adjusted-" + label if adjusted else label
+    layer = m.prepare(book.binary, book.directory.parent / directory, gas + EXTRA)
+    certificate = "adjusted.cert" if adjusted else "extended.cert"
+    anchor = ("--parent-book", book.path, "--parent-certificate", book.directory / certificate)
     anchored = layer.one("recon", "anchor", *anchor, "--grant", "schema_change",
                          event="adjustment_layer_anchored")
     require(anchored["parent_book_id"] == book.id and anchored["layered_book_id"] == layer.id
@@ -292,14 +294,15 @@ def run_layer(book, gas, parent, label, rules, treatments, verifier):
                 pretax_income=income(net), prior_bridge_digest=earlier["bridge_digest"])
 
 
-def check_tax_history(book, layer, output, parent):
+def check_tax_history(book, layer, output, parent, *, adjusted=False):
     # A new parent stock cannot be used with the original tax anchor. Pinning
     # the original certificate must still recover the complete old bridge.
     args = ("recon", "book-to-book", "--period", m.PERIOD, "--parent-book", book.path)
     # FA refuses this read before it emits a book coordinate. Bind that
     # refusal to the exact parent and prior anchor in its diagnostic.
     raw = layer.binary.run([*args, "--book", layer.path, "--json"], layer.directory)
-    persist(layer.directory / "stale-parent.ndjson", raw.stdout)
+    name = "adjusted-stale-parent.ndjson" if adjusted else "stale-parent.ndjson"
+    persist(layer.directory / name, raw.stdout)
     event = json.loads(raw.stdout, object_pairs_hook=unique)
     refused = event["data"]
     anchor = output["certificate"]["known_at"]
@@ -326,11 +329,19 @@ def compare(book, gas, output, inputs, verifier, tax_layer):
             "removal component exceeds original depreciation provision")
     parent = extend_parent(book, report, inputs, verifier)
     tax_history = check_tax_history(book, tax_layer, output, parent)
+    result = sensitivities(book, gas, parent, inputs, verifier, output["analysis"])
+    result.update(original_certificate=report["oid"], tax_history=tax_history)
+    save(book.directory.parent / "basis.json", result)
+    return result
+
+
+def sensitivities(book, gas, parent, inputs, verifier, original, *, adjusted=False):
+    """Run the same five treatments against an explicit version of the regulatory stock."""
     treatments = changes(parent, inputs)
     require(tuple(treatments) == m.REASONS == LOSS + PRESENTATION, "unexpected reason set")
-    loss = run_layer(book, gas, parent, "loss", LOSS, treatments, verifier)
-    presentation = run_layer(book, gas, parent, "presentation", PRESENTATION, treatments, verifier)
-    original = output["analysis"]
+    loss = run_layer(book, gas, parent, "loss", LOSS, treatments, verifier, adjusted=adjusted)
+    presentation = run_layer(book, gas, parent, "presentation", PRESENTATION, treatments, verifier,
+                             adjusted=adjusted)
     require(loss["parent_source_digest"] == presentation["parent_source_digest"]
             and loss["portable_source_digest"] == presentation["portable_source_digest"]
             and loss["book"] != presentation["book"] and loss["net"]["182.3"] == 0
@@ -341,9 +352,7 @@ def compare(book, gas, output, inputs, verifier, tax_layer):
             and presentation["net"]["SIM-ROU"] == -presentation["net"]["SIM-LEASE"] == inputs["lease"]
             and presentation["net"]["254"] == -inputs["removal"],
             "FPLINE-REF-514 scenario does not reconcile to March")
-    result = dict(synthetic=True, units="USD cents", original_certificate=report["oid"],
-                  parent=parent, native_reason=NATIVE, pipeline_reasons=len(treatments), tax_history=tax_history,
-                  loss=loss, presentation=presentation, regulatory_pretax=income(parent["net"]),
-                  loss_income_change=loss["pretax_income"] - income(parent["net"]))
-    save(book.directory.parent / "basis.json", result)
-    return result
+    return dict(synthetic=True, units="USD cents", parent=parent, native_reason=NATIVE,
+                pipeline_reasons=len(treatments), loss=loss, presentation=presentation,
+                regulatory_pretax=income(parent["net"]),
+                loss_income_change=loss["pretax_income"] - income(parent["net"]))

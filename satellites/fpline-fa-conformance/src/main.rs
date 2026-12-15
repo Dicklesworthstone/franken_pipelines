@@ -1,5 +1,6 @@
 //! BD-196 lab compiler. Always writes to stdout, never to a real operator book.
 #![forbid(unsafe_code)]
+mod adjustment;
 mod page700;
 mod recovery;
 use fpline_core::hash::hash;
@@ -165,6 +166,10 @@ fn packet(
             ("dispatch", V::string(digest)),
         ]));
     }
+    fold_packet(docs, fold, rows)
+}
+
+fn fold_packet(docs: &[OutboxDocument], fold: ShadowFold, rows: Vec<V>) -> Result<V> {
     let balances = fold
         .trial_balance
         .iter()
@@ -229,6 +234,15 @@ fn signing_input(mut input: impl Read) -> Result<String> {
 fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
+        [op, key, cents, approval, proposal, paper] if op == "adjustment" => adjustment::compile(
+            &chart,
+            key,
+            cents.parse()?,
+            approval,
+            proposal,
+            paper,
+            &signing_input(input)?,
+        ),
         [op, seed] if op == "recovery" => recovery::schedule(seed.parse()?),
         [op, book_id, year] if op == "page700" => {
             let dest = destination(book_id, "RC", "operator")?;
@@ -270,6 +284,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
         }
         _ => Err(concat!(
             "expected chart 201|352, month BOOK_ID SAMPLE, page700 BOOK_ID YEAR, recovery SEED, ",
+            "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
         .into()),
