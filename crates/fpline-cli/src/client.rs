@@ -262,7 +262,25 @@ fn parse_daemon_command_opt(
     };
 
     let mut i = 0;
+    let xwalk = matches!(verb, "alignment.xwalk.get" | "alignment.xwalk.explain");
+    if xwalk && let Some(first) = rest.first().filter(|word| !word.starts_with("--")) {
+        if verb == "alignment.xwalk.get" {
+            let (scheme, value) = first.split_once(':')
+                .filter(|(scheme, value)| !scheme.is_empty() && !value.is_empty())
+                .ok_or("expected a scheme:value identifier")?;
+            args.insert("scheme".into(), JsonValue::string(scheme));
+            args.insert("identifier".into(), JsonValue::string(value));
+        } else {
+            args.insert("link_id".into(), JsonValue::string(*first));
+        }
+        i = 1;
+    }
     while i < rest.len() {
+        if xwalk && let Some(flag) = rest[i].strip_prefix("--")
+            && args.contains_key(&flag.replace('-', "_"))
+        {
+            return Err("duplicate crosswalk selector");
+        }
         if verb == "survey.vintage.get" && let Some(flag) = rest[i].strip_prefix("--") {
             let name = flag.split_once('=').map_or(flag, |(name, _)| name);
             let name = if name == "cut" { "anchor" } else { name };
@@ -890,6 +908,13 @@ fn parse_daemon_command_opt(
             }
             "--name" if i + 1 < rest.len() => {
                 args.insert("name".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--compare-to" if verb == "alignment.xwalk.get" && i + 1 < rest.len() => {
+                if !rest[i + 1].split_once(':').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()) {
+                    return Err("--compare-to expects scheme:value");
+                }
+                args.insert("compare_to".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
             "--scheme" if i + 1 < rest.len() => {
@@ -1924,6 +1949,15 @@ fn parse_daemon_command_opt(
         && public_snapshot_path.as_deref().is_some_and(|p| !p.trim().is_empty())
         && socket_path.is_none()
         && credential_file.is_none();
+    if xwalk && args.contains_key("compare_to")
+        && (!args.contains_key("history_id") || !args.contains_key("scheme") || !args.contains_key("identifier")
+            || args.contains_key("name") || args.contains_key("link_id"))
+    {
+        return Err("--compare-to requires two identifiers in one admitted history");
+    }
+    if xwalk && args.contains_key("link_id") && !args.contains_key("history_id") {
+        return Err("--link-id requires --history-id");
+    }
     if peer_uid.is_none() && !offline_public_snapshot {
         match std::env::var("FPLINE_PEER_UID") {
             Ok(s) => peer_uid = Some(parse_uid(&s, "invalid FPLINE_PEER_UID")?),
@@ -2170,7 +2204,7 @@ fn catalog_read_arguments(
     let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
     if verb == "ratebase.known_answer" {
         let lineage = args.get("ka_id").and_then(JsonValue::as_str) == Some("KA-RB-01R");
-        if !lineage && ["workpaper_id", "comparison_digest", "disclosure_use"].iter().any(|k| args.contains_key(*k)) {
+        if !lineage && ["workpaper_id", "comparison_digest", "disclosure_use", "history_id"].iter().any(|k| args.contains_key(*k)) {
             return Err("lineage comparison options require KA-RB-01R");
         }
         if let Some(pin) = args.get("comparison_digest")
@@ -2752,16 +2786,37 @@ mod tests {
     }
 
     #[test]
+    fn crosswalk_comparison_requires_one_history_and_two_unambiguous_identifiers() {
+        let get = ["alignment", "xwalk", "get", "ferc_cid:C001060", "--compare-to", "phmsa_opid:47"];
+        let mut words = get.to_vec();
+        assert!(parse_daemon_command(&words).is_err());
+        words.extend(["--history-id", "admitted", "--policy-id", "viewer", "--cut-unix-secs", "1790000000"]);
+        let request = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(request.args["scheme"].as_str(), Some("ferc_cid"));
+        assert_eq!(request.args["identifier"].as_str(), Some("C001060"));
+        assert_eq!(request.args["compare_to"].as_str(), Some("phmsa_opid:47"));
+        for flag in ["--identifier", "--link-id", "--name", "--compare-to", "--history-id"] {
+            let mut duplicate = words.clone();
+            duplicate.extend([flag, "ferc_cid:C000101"]);
+            assert!(parse_daemon_command(&duplicate).is_err());
+        }
+        let explain = ["alignment", "xwalk", "explain", "link-a", "--history-id", "admitted"];
+        let call = parse_daemon_command(&explain).unwrap().unwrap();
+        assert_eq!(call.args["link_id"].as_str(), Some("link-a"));
+    }
+
+    #[test]
     fn lineage_comparison_keeps_its_subjects_disclosure_and_pinned_detail_cut() {
         let pin = "d".repeat(64);
         let args = ["ratebase", "known-answer", "run", "KA-RB-01R",
-            "--mapping-id", "filings", "--workpaper-id=book", "--policy-id", "policy",
+            "--mapping-id", "filings", "--workpaper-id=book", "--policy-id", "policy", "--history-id", "respondents",
             "--cut-unix-secs", "1785542400", "--cid", "C000101", "--as-of", "anc_123",
             "--comparison-digest", &pin, "--disclosure-use", r#"{"form":"typed_value"}"#];
         let request = parse_daemon_command(&args).unwrap().unwrap();
         assert_eq!(request.verb, "ratebase.known_answer");
         assert_eq!(request.args["company_id"].as_str(), Some("C000101"));
         assert_eq!(request.args["workpaper_id"].as_str(), Some("book"));
+        assert_eq!(request.args["history_id"].as_str(), Some("respondents"));
         assert_eq!(request.args["mapping_id"].as_str(), Some("filings"));
         assert_eq!(request.args["comparison_digest"].as_str(), Some(pin.as_str()));
         assert_eq!(request.args["disclosure_use"].get("form").and_then(JsonValue::as_str), Some("typed_value"));

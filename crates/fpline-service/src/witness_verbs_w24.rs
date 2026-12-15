@@ -1,5 +1,7 @@
 //! Wave-24 live adapters: `BD-084`/`BD-057` (`cross_schedule_fuel`), `BD-078`/`BD-410`
 //! (`multiplier_notice`), `BD-072` (`CrosswalkHistory` get/join/explain), and `BD-076` (`Workpaper`).
+mod identity;
+
 use crate::daemon::{ServiceNode, ServiceReply, optional_opt_str_arg, optional_str_arg};
 use crate::session::VerifiedSession;
 use crate::witness_verbs::parse_int_arg;
@@ -241,14 +243,49 @@ impl ServiceNode {
     }
     fn run_crosswalk_history_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str, explain_mode: bool) -> Result<ServiceReply, ServiceReply> {
         let hid = optional_opt_str_arg(args, "history_id").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidHistoryId", m))?.ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingHistoryId", "Missing --history-id."))?;
-        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-FIL", verb, args)?;
+        let (_, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-FIL", verb, args)?;
         let valid_at = Instant::from_unix_seconds(if args.get("valid_at_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { cut.at().unix_seconds() } else { parse_int_arg::<i64>(args, "valid_at_unix_secs").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidValidAt", m))? });
         let store = self.replay_witness_store(s, verb, Some(fil_seq))?;
         let spec = store.crosswalk_history(&hid).map_err(|e| self.w_err(s, "CELL-FIL", verb, e, false))?;
         let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-FIL", verb, args, "internal-crosswalk", false, &cut)?;
+        let viewer = self.review_viewer(&store, s, verb, "CELL-FIL", &cut, viewer.purpose().as_str(), &usage, "internal-crosswalk")?;
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let (history, link_map) = self.admitted_crosswalk(s, verb, &store, spec, &cut, &vctx)?;
+        let query = identity::Lookup { history: &history, spec, cut: &cut, valid_at, context: &vctx };
+        if args.contains_key("compare_to") {
+            if explain_mode || args.contains_key("name") || args.contains_key("link_id") {
+                return Err(self.w_usage(s, "CELL-FIL", verb, "InvalidComparison", "Compare two identifiers without a name or link override."));
+            }
+            return self.compare_companies(s, args, &hid, &query);
+        }
+        self.single_crosswalk(s, verb, args, explain_mode, &hid, &query, &link_map)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn review_viewer(&self, store: &wc::AdmittedWitnessStore, s: &VerifiedSession,
+        verb: &str, cell: &str, cut: &QueryCut, purpose: &str, usage: &fpline_claim::DisclosureUse, venue: &str,
+    ) -> Result<fpline_claim::ViewerContext, ServiceReply> {
+        if usage.form != fpline_claim::DisclosureForm::TypedValue
+            || !matches!(&usage.venue, fpline_claim::DisclosureVenue::Internal(id) if id.as_str() == venue)
+        {
+            return Err(self.w_usage(s, cell, verb, "InvalidDisclosureUse", format!("Review requires a typed disclosure for {venue}.")));
+        }
+        // A historical decision must not move the reader's rights back in time.
+        let now = self.observe_record_time().map_err(|_| self.w_code(s, cell, verb,
+            Some(542), "ClockUnavailable", "Current disclosure time is unavailable."))?.observed_at();
+        if cut.at() > now || self.anchor_at(cut.anchor().as_str()).is_none_or(|anchor| cut.at() > anchor.record_time.supported().earliest()) {
+            return Err(self.w_code(s, cell, verb, Some(208), "AvailabilityLookahead",
+                "The decision time exceeds the served anchor or current disclosure time."));
+        }
+        store.build_viewer(&s.principal_id, purpose, now).map_err(|e| self.w_err(s, cell, verb, e, false))
+    }
+
+    fn admitted_crosswalk(&self, s: &VerifiedSession, verb: &str, store: &wc::AdmittedWitnessStore,
+        spec: &wc::ParsedCrosswalkHistorySpec, cut: &QueryCut, vctx: &ViewContext<'_>,
+    ) -> Result<(xwh::CrosswalkHistory, BTreeMap<String, Digest>), ServiceReply> {
         let xe = |e: xwi::CrosswalkError| self.w_code(s, "CELL-FIL", verb, e.refusal_code(), "CrosswalkRefused", e);
         let fhist = spec.evidence.iter().any(|e| matches!(e.kind, wc::ParsedXwalkEvidenceKind::Filing { .. })).then(|| store.build_filing_history(spec.scope.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-FIL", verb, e, false))).transpose()?;
+        let origins = fhist.as_ref().map(|_| identity::filing_origins(spec)).unwrap_or_default();
         let (mut ev_map, mut evidence) = (BTreeMap::new(), Vec::with_capacity(spec.evidence.len()));
         for ev in &spec.evidence {
             let built = match &ev.kind {
@@ -267,7 +304,13 @@ impl ServiceNode {
                 wc::ParsedXwalkEvidenceKind::Filing { binding, entity_kind, entity_id, source_url, retrieved_at } => {
                     let fh = fhist.as_ref().ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingFilingHistory", "missing filing history"))?;
                     let vp = spec.vintage_policy.as_ref().ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingVintagePolicy", "filing evidence requires vintage_policy"))?;
-                    let p = wc::AdmittedWitnessStore::project_filing_binding(fh, binding.cell.clone(), binding.extraction.clone(), vp.clone(), cut.clone(), binding.read_mode, binding.require_fact.clone(), &vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?;
+                    let receipt_cut = match origins.get(ev.ref_id.as_str()) {
+                        Some((seq, Some(at))) => QueryCut::new(cut.anchor().clone(), cut.sequence().min(*seq), cut.at().min(*at))
+                            .map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?,
+                        Some((_, None)) => return Err(xe(xwi::CrosswalkError::VintageUnspecified)),
+                        None => cut.clone(),
+                    };
+                    let p = wc::AdmittedWitnessStore::project_filing_binding(fh, binding.cell.clone(), binding.extraction.clone(), vp.clone(), receipt_cut, binding.read_mode, binding.require_fact.clone(), vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?;
                     let sel = self.unwrap_proj(s, "CELL-FIL", verb, p, |e| Some(wc::WitnessError::Filing(e.clone()).refusal_code()))?;
                     xwi::Evidence::from_filing(sel, parse_xw_ent(entity_kind, entity_id).map_err(&xe)?, source_url.clone(), *retrieved_at).map_err(&xe)?
                 }
@@ -317,6 +360,16 @@ impl ServiceNode {
             xwh::LinkEvent::from_admitted(xwh::LinkEventSpec { world: spec.scope.world.clone(), kind, valid: ev.valid, evidence: rev_set(&ev.evidence_refs)?, admission: ev.admission.clone() }).map_err(&xe)
         }).collect::<Result<Vec<_>, _>>()?;
         let history = xwh::CrosswalkHistory::from_admitted(spec.scope.clone(), companies, points, respondents, evidence, links, events).map_err(&xe)?;
+        Ok((history, link_map))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn single_crosswalk(&self, s: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>,
+        explain_mode: bool, hid: &str, query: &identity::Lookup<'_, '_>, link_map: &BTreeMap<String, Digest>,
+    ) -> Result<ServiceReply, ServiceReply> {
+        let (history, spec, cut, valid_at, vctx) = (query.history, query.spec, query.cut.clone(), query.valid_at, query.context);
+        let aid = cut.anchor().as_str().to_owned();
+        let xe = |e: xwi::CrosswalkError| self.w_code(s, "CELL-FIL", verb, e.refusal_code(), "CrosswalkRefused", e);
         let parse_lid = |raw: &str| link_map.get(raw).copied().map(Ok).unwrap_or_else(|| Digest::parse_hex(raw.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", verb, "InvalidLinkId", "invalid link_id")));
         let read_p = if explain_mode {
             let lid = parse_lid(&optional_opt_str_arg(args, "link_id").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidLinkId", m))?.ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingLinkId", "explain --history-id requires --link-id."))?)?;
@@ -329,23 +382,14 @@ impl ServiceNode {
         };
         let read = self.unwrap_proj(s, "CELL-FIL", verb, read_p, xwi::CrosswalkError::refusal_code)?;
         let view = self.unwrap_proj(s, "CELL-FIL", verb, read.project(&vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
-        let join_j = match args.get("join_floor") {
-            None | Some(JsonValue::Null) => None,
-            Some(JsonValue::String(jf_s) | JsonValue::Number(jf_s)) => {
-                let floor: f64 = jf_s.trim().parse().map_err(|_| self.w_usage(s, "CELL-FIL", verb, "InvalidJoinFloor", "join_floor must be finite in [0, 1]."))?;
-                let dj = self.unwrap_proj(s, "CELL-FIL", verb, read.join(floor, &vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
-                let (ek, eid) = ent_pair(dj.entity());
-                Some(JsonValue::Object(BTreeMap::from([("entity_kind".into(), JsonValue::string(ek)), ("entity_id".into(), JsonValue::string(eid)), ("confidence".into(), JsonValue::string(format!("{:.6}", dj.confidence().get()))), ("link_ids".into(), JsonValue::Array(dj.links().iter().map(|d| JsonValue::string(d.to_hex())).collect())), ("fingerprint".into(), JsonValue::string(dj.fingerprint().to_hex()))])))
-            }
-            Some(_) => return Err(self.w_usage(s, "CELL-FIL", verb, "InvalidJoinFloor", "join_floor must be string or number.")),
-        };
-        let cands_j: Vec<_> = view.candidates().iter().map(|c| {
-            let (ek, eid) = ent_pair(c.entity());
-            JsonValue::Object(BTreeMap::from([("link_id".into(), JsonValue::string(c.id().to_hex())), ("entity_kind".into(), JsonValue::string(ek)), ("entity_id".into(), JsonValue::string(eid)), ("state".into(), JsonValue::string(lstate_str(c.state()))), ("proposed_state".into(), JsonValue::string(lstate_str(c.proposed_state()))), ("confidence".into(), JsonValue::string(format!("{:.6}", c.confidence().get()))), ("evidence_count".into(), JsonValue::unsigned(c.evidence().len() as u64))]))
-        }).collect();
+        let join_j = if let Some(floor) = identity::floor(args).map_err(|e| self.w_usage(s, "CELL-FIL", verb, "InvalidJoinFloor", e))? {
+            let dj = self.unwrap_proj(s, "CELL-FIL", verb, read.join(floor, vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
+            Some(identity::join_json(&dj))
+        } else { None };
+        let cands_j: Vec<_> = view.candidates().iter().map(|c| identity::candidate_json(c, explain_mode)).collect();
         let mut data = BTreeMap::from([
             ("engine".into(), JsonValue::string(if explain_mode { "fpline-crosswalk::history::CrosswalkHistory::explain" } else { "fpline-crosswalk::history::CrosswalkHistory::get" })),
-            ("history_id".into(), JsonValue::string(&hid)), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("scheme".into(), JsonValue::string(view.identifier().scheme().as_str())),
+            ("history_id".into(), JsonValue::string(hid)), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("scheme".into(), JsonValue::string(view.identifier().scheme().as_str())),
             ("identifier".into(), JsonValue::string(view.identifier().value())), ("valid_at_unix_secs".into(), JsonValue::Number(view.valid_at().unix_seconds().to_string())),
             ("candidate_count".into(), JsonValue::unsigned(cands_j.len() as u64)), ("company_count".into(), JsonValue::unsigned(view.companies().len() as u64)),
             ("key_point_count".into(), JsonValue::unsigned(view.key_points().len() as u64)), ("respondent_count".into(), JsonValue::unsigned(view.respondents().len() as u64)),
@@ -353,6 +397,8 @@ impl ServiceNode {
             ("view_fingerprint".into(), JsonValue::string(view.fingerprint().to_hex())), ("candidates".into(), JsonValue::Array(cands_j)),
         ]);
         if let Some(jj) = join_j { data.insert("decision_join".into(), jj); }
+        if explain_mode { identity::explain(&mut data, &view, query); }
+        self.bound_identity_reply(s, verb, &data)?;
         Ok(self.reply_ok(verb, Some(aid), data, format!("crosswalk history {hid} {}: {} candidate(s)", view.identifier().value(), view.candidates().len())))
     }
 
