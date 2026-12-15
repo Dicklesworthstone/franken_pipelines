@@ -197,11 +197,8 @@ def cell_data(node, strings):
     return result
 
 
-def read_cells(blob, requested):
-    wanted = {}
-    for sheet, a1 in requested:
-        wanted.setdefault(sheet, set()).add(a1)
-    result = {}
+def read_worksheets(blob, names):
+    """Resolve only the named worksheets, preserving the workbook's string table."""
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         members = archive.infolist()
         require(len(members) <= 4096 and len({p.filename for p in members}) == len(members),
@@ -224,23 +221,32 @@ def read_cells(blob, requested):
             require(name not in sheets, "duplicate sheet name")
             sheets[name] = entry.attrib["{" + REL + "}id"]
         selected_parts = set()
-        for sheet, addresses in wanted.items():
+        for sheet in names:
             require(sheet in sheets and sheets[sheet] in parts, "missing mapped worksheet " + sheet)
             kind, path = parts[sheets[sheet]]
             require(kind == "worksheet" and path not in selected_parts, "ambiguous worksheet part")
             selected_parts.add(path)
-            table = part_xml(archive, path, SHEET + "worksheet")
-            for row in table.findall(SHEET + "sheetData/" + SHEET + "row"):
-                for cell in row.findall(SHEET + "c"):
-                    a1 = cell.get("r")
-                    if a1 in addresses:
-                        key = (sheet, a1)
-                        require(key not in result, "duplicate worksheet cell")
-                        if "r" in row.attrib:
-                            require(row.attrib["r"] == re.search(r"[0-9]+$", a1)[0],
-                                    "cell address disagrees with row")
-                        result[key] = cell_data(cell, strings)
-            require(all((sheet, a1) in result for a1 in addresses), "missing required worksheet cell")
+            yield sheet, part_xml(archive, path, SHEET + "worksheet"), strings
+
+
+def read_cells(blob, requested):
+    wanted = {}
+    for sheet, a1 in requested:
+        wanted.setdefault(sheet, set()).add(a1)
+    result = {}
+    for sheet, table, strings in read_worksheets(blob, wanted):
+        addresses = wanted[sheet]
+        for row in table.findall(SHEET + "sheetData/" + SHEET + "row"):
+            for cell in row.findall(SHEET + "c"):
+                a1 = cell.get("r")
+                if a1 in addresses:
+                    key = (sheet, a1)
+                    require(key not in result, "duplicate worksheet cell")
+                    if "r" in row.attrib:
+                        require(row.attrib["r"] == re.search(r"[0-9]+$", a1)[0],
+                                "cell address disagrees with row")
+                    result[key] = cell_data(cell, strings)
+        require(all((sheet, a1) in result for a1 in addresses), "missing required worksheet cell")
     return result
 
 
