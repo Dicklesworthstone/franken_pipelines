@@ -53,6 +53,43 @@ eligible row's `growth` cell and percentile formulas referencing the complete
 eligible growth range. Missing or mismatched percentile populations remain
 explicit comparison failures even when the final displayed number matches.
 
+### Check a saved extraction against the workbook
+
+Start with the admitted local XLSX, its acquisition receipt and the independently
+reviewed map. The receipt contains `accession`, `docket`, `availability`, `file_name`,
+`byte_size` and `sha256`. Obtain the lowercase SHA-256 pins from the original
+review. A replacement report must retain its own identity.
+
+```sh
+python3 -I -B crates/fpline-ratebase/tools/read_rm26_workpaper.py \
+    "$WORKBOOK" "$RECEIPT" "$CELL_MAP" --map-sha256 "$MAP_SHA256" \
+    --verify-report "$SAVED_REPORT" --report-sha256 "$REPORT_SHA256"
+```
+
+This reads the original package again and compares each saved locator, raw
+token, formula and cached value. Row ordering may differ. Reusing one endpoint
+cell for two operands fails review even if their amounts agree. Every declared
+CID must occur exactly once as eligible or excluded. This mode requires
+workbook cells for both the excluded CID and the reason. An exclusion supported
+only by an external note cannot pass this physical check.
+
+To also compare the exact attachment, add `--file-list "$LISTING"` and
+`--file-list-sha256 "$LISTING_SHA256"`. The receipt must include `file_id`.
+The saved listing must bind the same accession and docket to a unique public
+entry with the expected name, byte count and file ID. The BD-232 example
+listings are synthetic and cannot supply that evidence.
+
+Success prints a short JSON comparison with the checked hashes, cohort counts
+and `known_answer_qualified: false`. A null `file_list_sha256` means the listing
+was not checked. Failure exits 2 with the reason on stderr and no partial
+result on stdout. All inputs stay unchanged. Omit both report options for
+the original extraction command, which writes the full report to stdout.
+
+This check uses the same byte reader as extraction. Independent review,
+source authorization and the candidate calculation remain separate.
+
+### Bind the tolerance and oracle
+
 The tolerance document has exactly these fields:
 
 ```json

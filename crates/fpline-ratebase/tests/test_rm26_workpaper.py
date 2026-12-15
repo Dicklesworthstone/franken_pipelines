@@ -1,4 +1,5 @@
 """Real ZIP/SpreadsheetML packages generated locally; no official capture or oracle."""
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -127,6 +128,150 @@ def extract(blob, receipt, mapping):
     return reader.extract(blob, receipt, raw, sha(raw))
 
 
+def review_fixture(accession):
+    def add_exclusion(parts):
+        key = "xl/worksheets/inputs.xml"
+        table = ET.fromstring(parts[key])
+        row = ET.SubElement(table.find(reader.SHEET + "sheetData"), reader.SHEET + "row", r="210")
+        for col, text in (("A", "C999999"), ("B", "No base-year filing")):
+            cell = ET.SubElement(row, reader.SHEET + "c", r=col + "210", t="str")
+            ET.SubElement(cell, reader.SHEET + "v").text = text
+        parts[key] = ET.tostring(table)
+
+    blob, receipt, mapping = make_fixture(accession, add_exclusion)
+    receipt["file_id"] = "selected-" + accession
+    mapping["answer_unit"] = "fraction"
+    mapping["admission"] = {
+        "vintage": "synthetic", "publication": [1, 2],
+        "barrel_mile_basis": {"id": "test", "liquid": "gsv60f", "reference": "test"},
+        "declared_cids": ["C999999"] + [f"C{i+1:06d}" for i in range(len(mapping["eligible"]))],
+        "exclusions": [{"cid": {"sheet": "Inputs", "cell": "A210", "value": "C999999"},
+                        "reason": {"sheet": "Inputs", "cell": "B210", "value": "No base-year filing"}}],
+    }
+    return blob, receipt, mapping
+
+
+def physical(blob, receipt, mapping):
+    raw = json.dumps(mapping).encode()
+    return reader.extract(blob, receipt, raw, sha(raw), review=True)
+
+
+class PhysicalReview(unittest.TestCase):
+    def test_both_workbooks_match_exact_saved_bytes_and_allow_row_permutation(self):
+        for accession, (_, _, address, eligible, retained) in reader.PROFILES.items():
+            with self.subTest(accession=accession):
+                inputs = review_fixture(accession)
+                report = extract(*inputs)
+                fresh = physical(*inputs)
+                self.assertEqual(report, fresh)
+                self.assertEqual((fresh["answer"]["sheet"], fresh["answer"]["cell"]), address)
+                report["eligible"].reverse()
+                report["retained"].reverse()
+                data = reader.encode_report(report)
+                match = reader.verify_report(fresh, data)
+                self.assertEqual((match["eligible_count"], match["retained_count"]), (eligible, retained))
+                self.assertEqual(match["report_sha256"], sha(data))
+                self.assertIs(match["report_matches_workbook"], True)
+                self.assertIs(match["known_answer_qualified"], False)
+
+    def test_same_numbers_do_not_excuse_wrong_locator_token_or_formula(self):
+        fresh = physical(*review_fixture("20260424-4000"))
+        for path, value in [
+            (("answer", "value"), "-0.0123400"),
+            (("answer", "formula"), "0-1"),
+            (("quantile_lower", "formula"), "PERCENTILE(L2:L195,0.1)"),
+            (("eligible", 0, "growth", "formula"), "D1*C1/(E1*B2)-1"),
+            (("eligible", 0, "base_barrel_miles", "cell"), "C2"),
+            (("eligible", 0, "base_barrel_miles", "value"), "5001"),
+            (("eligible", 0, "cid", "shared_index"), "1"),
+            (("retained", 0, "value"), "C000022"),
+            (("mapping_sha256",), "a" * 64),
+            (("byte_size",), float(fresh["byte_size"])),
+        ]:
+            report = deepcopy(fresh)
+            target = report
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                reader.verify_report(fresh, reader.encode_report(report))
+
+    def test_check_declared_and_excluded_against_cells_even_when_map_is_repinned(self):
+        blob, receipt, mapping = review_fixture("20251120-3018")
+        for key, change, reason in [
+            ("cid", {"value": "C000001"}, "exclusion token"),
+            ("reason", {"value": "Different disposition"}, "exclusion token"),
+            ("reason", {"cell": "Z210"}, "missing required worksheet cell"),
+            ("reason", {"value": ""}, "empty or excessive"),
+        ]:
+            changed = deepcopy(mapping)
+            changed["admission"]["exclusions"][0][key].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
+                physical(blob, receipt, changed)
+        for cid in ("C000001", "C999998"):
+            changed = deepcopy(mapping)
+            changed["admission"]["declared_cids"][0] = cid
+            with self.assertRaisesRegex(ValueError, "declared CID"):
+                physical(blob, receipt, changed)
+        changed = deepcopy(mapping)
+        changed["eligible"][0]["base_barrel_miles"] = changed["eligible"][1]["base_barrel_miles"]
+        with self.assertRaisesRegex(ValueError, "reused eligible endpoint"):
+            physical(blob, receipt, changed)
+        for key in ("admission", "answer_unit", "ppi_series"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "physical review"):
+                physical(blob, receipt, {k: v for k, v in mapping.items() if k != key})
+
+    def test_attached_file_requires_exact_accession_docket_public_id_name_and_size(self):
+        for accession in reader.PROFILES:
+            _, receipt, _ = review_fixture(accession)
+            row = dict(fileId=receipt["file_id"], fileName=receipt["file_name"],
+                       fileSizeBytes=receipt["byte_size"], availability="P")
+            listing = dict(files=[row], accession=accession, docket=receipt["docket"])
+            reader.check_listing(json.dumps(listing), receipt)
+            for wrong in [dict(listing, accession="other"), dict(listing, docket="other"),
+                          dict(listing, files=[row, row]), dict(listing, files=[]),
+                          dict(listing, _fixture_notice="synthetic")]:
+                with self.assertRaises(ValueError):
+                    reader.check_listing(json.dumps(wrong), receipt)
+            for key, other in [("fileId", "other"), ("availability", "CEII"),
+                               ("fileName", "replacement.xlsx"), ("fileSizeBytes", row["fileSizeBytes"] - 1)]:
+                with self.subTest(accession=accession, field=key), self.assertRaises(ValueError):
+                    reader.check_listing(json.dumps(dict(listing, files=[{**row, key: other}])), receipt)
+
+    def test_read_only_cli_refuses_wrong_pin_and_repinned_changed_report(self):
+        blob, receipt, mapping = review_fixture("20251120-3018")
+        root = Path(tempfile.mkdtemp(prefix="rm26-check-"))
+        listing = dict(accession=receipt["accession"], docket=receipt["docket"],
+                       files=[dict(fileId=receipt["file_id"], fileName=receipt["file_name"],
+                                   fileSizeBytes=receipt["byte_size"], availability="P")])
+        report = extract(blob, receipt, mapping)
+        data = reader.encode_report(report)
+        (root / "book.xlsx").write_bytes(blob)
+        (root / "receipt").write_bytes(json.dumps(receipt).encode())
+        (root / "map").write_bytes(json.dumps(mapping).encode())
+        (root / "list").write_bytes(json.dumps(listing).encode())
+        (root / "report").write_bytes(data)
+        base = [sys.executable, "-I", "-B", reader.__file__, root/"book.xlsx", root/"receipt", root/"map",
+                "--map-sha256", sha((root/"map").read_bytes()), "--verify-report", root/"report"]
+        pins = ["--file-list", root/"list", "--file-list-sha256", sha((root/"list").read_bytes())]
+        command = [*base, *pins, "--report-sha256", sha(data)]
+        result = subprocess.run(command, shell=False, capture_output=True, check=True, timeout=30)
+        self.assertEqual(reader.json_object(result.stdout)["file_list_sha256"], pins[-1])
+        self.assertEqual((root / "report").read_bytes(), data)
+        report["eligible"][1]["base_cost"]["value"] = "1199.99"
+        other = reader.encode_report(report)
+        (root / "report").write_bytes(other)
+        for args, diagnostic in [
+                ([], "together"), (["--report-sha256", sha(data)], "report SHA-256"),
+                (["--report-sha256", sha(other)], "C000002 base_cost differs at Inputs!B2"),
+                (pins[:-1] + ["b"*64, "--report-sha256", sha(other)], "file list SHA-256")]:
+            failure = subprocess.run([*base, *args], shell=False, capture_output=True, timeout=30)
+            self.assertEqual((failure.returncode, failure.stdout), (2, b""))
+            self.assertIn(diagnostic.encode(), failure.stderr)
+        self.assertEqual((root / "report").read_bytes(), other)
+        self.assertEqual((root / "book.xlsx").read_bytes(), blob)
+
+
 def series_fixture(storage, tokens):
     """Put source text in a real mapped shared, inline or formula-cache cell."""
     def change(parts):
@@ -230,7 +375,7 @@ class WorkbookExtraction(unittest.TestCase):
                 (local / name).write_bytes(data)
             result = subprocess.run([sys.executable, reader.__file__, local / "file.xlsx",
                                      local / "receipt.json", local / "map.json",
-                                     "--map-sha256", sha(raw_map)], capture_output=True)
+                                     "--map-sha256", sha(raw_map)], capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(result.stdout, b"")
             self.assertIn(b"unpaired UTF-16 surrogate", result.stderr)
@@ -268,10 +413,10 @@ class WorkbookExtraction(unittest.TestCase):
                 (local / path).write_bytes(data)
             args = [sys.executable, reader.__file__, local/"file.xlsx", local/"receipt.json",
                     local/"map.json", "--map-sha256", sha((local/"map.json").read_bytes())]
-            success = subprocess.run(args, capture_output=True, check=True)
+            success = subprocess.run(args, capture_output=True, check=True, timeout=30)
             self.assertEqual(json.loads(success.stdout)["source_sha256"], sha(blob))
             (local/"receipt.json").write_text(json.dumps({**receipt, "availability": "CEII"}))
-            failure = subprocess.run(args, capture_output=True)
+            failure = subprocess.run(args, capture_output=True, timeout=30)
             self.assertEqual(failure.returncode, 2)
             self.assertEqual(failure.stdout, b"")
 

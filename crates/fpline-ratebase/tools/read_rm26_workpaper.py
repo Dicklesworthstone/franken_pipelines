@@ -1,4 +1,4 @@
-"""Read the reviewed RM26-6 cell map from one already-admitted local XLSX.
+"""Extract or verify a reviewed RM26-6 cell map against one admitted local XLSX.
 
 Offline capture-side tooling. The supplied receipt and mapping SHA-256 must
 come from independent custody. This extracts evidence; it grants no source
@@ -46,7 +46,13 @@ def unique_fields(pairs):
 
 
 def json_object(data):
-    value = json.loads(data, object_pairs_hook=unique_fields)
+    def reject_constant(_):
+        raise ValueError("invalid JSON number")
+
+    try:
+        value = json.loads(data, object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"invalid JSON at line {error.lineno}, column {error.colno}") from error
     require(isinstance(value, dict), "expected JSON object")
     return value
 
@@ -56,6 +62,33 @@ def read_bounded(path, size):
         data = source.read(size + 1)
     require(len(data) <= size, "input exceeds size bound")
     return data
+
+
+def pinned_bytes(path, size, expected, role):
+    data = read_bounded(path, size)
+    require(hashlib.sha256(data).hexdigest() == expected, role + " SHA-256 mismatch")
+    return data
+
+
+def check_listing(data, receipt):
+    """Bind the supplied acquisition receipt to one exact entry in a saved file list."""
+    listing = json_object(data)
+    require("_fixture_notice" not in listing, "fixture file list cannot establish attachment identity")
+    require(listing["accession"] == receipt["accession"] and
+            listing["docket"] == receipt["docket"] == "RM26-6-000", "file list scope mismatch")
+    name, size, *_ = PROFILES[receipt["accession"]]
+    files = listing["files"]
+    require(isinstance(files, list) and all(isinstance(row, dict) for row in files), "invalid file list")
+    candidates = [row for row in files if row.get("fileName") == name]
+    require(len(candidates) == 1, "missing or ambiguous named attachment")
+    row = candidates[0]
+    require(row.get("availability") == "P", "attachment is not public")
+    require(type(row.get("fileSizeBytes")) is int and row["fileSizeBytes"] == size,
+            "listed workbook size mismatch")
+    file_id = row.get("fileId")
+    require(isinstance(file_id, str) and file_id.strip() and file_id == receipt.get("file_id")
+            and sum(f.get("fileId") == file_id for f in files) == 1,
+            "missing, mismatched or ambiguous attachment ID")
 
 
 def coordinate(value):
@@ -211,13 +244,39 @@ def read_cells(blob, requested):
     return result
 
 
-def extract(blob, receipt, mapping_bytes, mapping_sha256):
+def review_population(mapping):
+    """Resolve exclusion citations separately from the eligible calculation inputs."""
+    owner = mapping.get("admission")
+    require(isinstance(owner, dict), "physical review requires an admission and declared CID population")
+    declared, exclusions = owner["declared_cids"], owner["exclusions"]
+    require(isinstance(declared, list) and 0 < len(declared) <= 4096
+            and all(isinstance(c, str) and re.fullmatch(r"C[0-9]{6}", c) for c in declared)
+            and len(set(declared)) == len(declared), "invalid or duplicate declared CID")
+    require(isinstance(exclusions, list) and len(exclusions) + len(mapping["eligible"]) == len(declared),
+            "declared cohort does not cover eligible and excluded CIDs")
+    cited = {}
+    for row in exclusions:
+        require(isinstance(row, dict) and set(row) == {"cid", "reason"}, "invalid exclusion")
+        for role in ("cid", "reason"):
+            entry = row[role]
+            require(isinstance(entry, dict) and set(entry) == {"sheet", "cell", "value"},
+                    "missing exclusion locator")
+            addr = coordinate([entry["sheet"], entry["cell"]])
+            value = entry["value"]
+            require(isinstance(value, str) and value.strip() and len(value.encode()) <= 4096,
+                    "empty or excessive exclusion token")
+            require(cited.setdefault(addr, value) == value, "conflicting exclusion tokens")
+    return set(declared), cited
+
+
+def extract(blob, receipt, mapping_bytes, mapping_sha256, *, review=False):
     accession = receipt["accession"]
     require(accession in PROFILES, "unsupported accession")
     name, size, answer, eligible_n, retained_n = PROFILES[accession]
     require(receipt["docket"] == "RM26-6-000" and receipt["availability"] == "P",
             "workbook must be admitted public RM26-6-000 material")
-    require(receipt["file_name"] == name and receipt["byte_size"] == size and len(blob) == size,
+    require(receipt["file_name"] == name and type(receipt["byte_size"]) is int
+            and receipt["byte_size"] == size and len(blob) == size,
             "attachment does not match accession name or size")
     digest = hashlib.sha256(blob).hexdigest()
     require(receipt["sha256"] == digest, "workbook SHA-256 mismatch")
@@ -251,6 +310,17 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
         uses.add(coordinate(mapping[role]))
     if "ppi_series" in mapping:
         uses.add(coordinate(mapping["ppi_series"]))
+    if review:
+        require("answer_unit" in mapping and "ppi_series" in mapping and all(has_growth),
+                "physical review requires answer units, PPI series and all eligible growth cells")
+        declared, cited = review_population(mapping)
+        operands = [coordinate(row[key]) for row in rows for key in ENDPOINTS]
+        require(len(set(operands)) == len(operands), "reused eligible endpoint locator")
+        summary = [answer] + [coordinate(mapping[k]) for k in
+                              ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper")]
+        require(len(set(summary)) == len(summary) and set(operands).isdisjoint(summary),
+                "reused summary or endpoint locator")
+        uses.update(cited)
     cells = read_cells(blob, uses)
 
     def resolve(locator, kind):
@@ -272,6 +342,13 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
     retained_set = {r["value"] for r in retained_rows}
     require(len(eligible_set) == eligible_n and len(retained_set) == retained_n and
             retained_set <= eligible_set, "duplicate, missing or foreign cohort CID")
+    if review:
+        for addr, value in cited.items():
+            require(resolve(addr, "text")["value"] == value,
+                    f"exclusion token differs at {addr[0]}!{addr[1]}")
+        excluded = {row["cid"]["value"] for row in mapping["admission"]["exclusions"]}
+        require(eligible_set | excluded == declared and eligible_set.isdisjoint(excluded),
+                "declared CID population differs from workbook")
     result = {"schema": "fpline.rm26-extracted-cells/1", "accession": accession,
               "file_name": name, "byte_size": len(blob), "source_sha256": digest,
               "mapping_sha256": mapping_sha256, "answer": resolve(answer, "number"),
@@ -298,17 +375,59 @@ def encode_report(result):
     return data
 
 
+def verify_report(extracted, data):
+    """Match every token and locator. Leave both the saved report and its byte pin intact."""
+    report = json_object(data)
+    require(set(report) == set(extracted), "extraction fields differ")
+    for key, expected in extracted.items():
+        observed = report[key]
+        if key in ("eligible", "retained"):
+            require(isinstance(observed, list) and len(observed) == len(expected),
+                    key + " cohort count differs")
+
+            def cid(row):
+                value = row["cid"]["value"] if key == "eligible" else row["value"]
+                require(isinstance(value, str), "expected CID text")
+                return value
+
+            for wanted, actual in zip(expected, sorted(observed, key=cid)):
+                if key == "eligible" and actual != wanted:
+                    for role, cell in wanted.items():
+                        require(actual.get(role) == cell, f"{cid(wanted)} {role} differs at "
+                                f"{cell['sheet']}!{cell['cell']}")
+                require(wanted == actual, f"{key} row differs at {cid(wanted)}")
+        else:
+            require(observed == expected and (key != "byte_size" or type(observed) is int), key + " differs")
+    return {"accession": extracted["accession"], "source_sha256": extracted["source_sha256"],
+            "mapping_sha256": extracted["mapping_sha256"], "report_sha256": hashlib.sha256(data).hexdigest(),
+            "eligible_count": len(extracted["eligible"]), "retained_count": len(extracted["retained"]),
+            "report_matches_workbook": True, "known_answer_qualified": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workbook", type=Path)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("cell_map", type=Path)
     parser.add_argument("--map-sha256", required=True)
+    parser.add_argument("--verify-report", type=Path, help="re-read the original workbook and compare a saved report")
+    parser.add_argument("--report-sha256", help="independently retained SHA-256 of the saved report")
+    parser.add_argument("--file-list", type=Path, help="compare the receipt's file_id to a saved eLibrary listing")
+    parser.add_argument("--file-list-sha256", help="independently retained SHA-256 of the listing")
     args = parser.parse_args()
     try:
+        require((args.verify_report is None) == (args.report_sha256 is None),
+                "supply --verify-report and --report-sha256 together")
+        require((args.file_list is None) == (args.file_list_sha256 is None),
+                "supply --file-list and --file-list-sha256 together")
         receipt = json_object(read_bounded(args.receipt, 64 * 1024))
+        if args.file_list:
+            check_listing(pinned_bytes(args.file_list, MAX_MAP, args.file_list_sha256, "file list"), receipt)
         result = extract(read_bounded(args.workbook, max(p[1] for p in PROFILES.values())), receipt,
-                         read_bounded(args.cell_map, MAX_MAP), args.map_sha256)
+                         read_bounded(args.cell_map, MAX_MAP), args.map_sha256, review=bool(args.verify_report))
+        if args.verify_report:
+            result = verify_report(result, pinned_bytes(args.verify_report, MAX_REPORT, args.report_sha256, "report"))
+            result["file_list_sha256"] = args.file_list_sha256
         encoded = encode_report(result)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, zipfile.BadZipFile,
             ET.ParseError, zlib.error) as error:
