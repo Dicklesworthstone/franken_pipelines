@@ -82,6 +82,25 @@ def _filing_diff(data, start, end, expected_rows, *, seen=None, complete=True):
     return True
 
 
+def _filing_changes(data, start, end, rows, direct):
+    """The exact admitted facts plus their authorized capture and respondent."""
+    steps = data["steps"]
+    if not (
+        data["question_id"] == "Q-DATA-03" and data["pinned_anchor"] == end
+        and data["authority_unchanged"] is True and data["answered_by_expected_refusal"] is False
+        and data["next_action"] is None and data["steps_executed"] == len(steps) == 1
+        and steps[0]["verb"] == "anchor.diff" and steps[0]["class"] == "read"
+        and steps[0]["ok"] is True and steps[0]["envelope"]["anchor"] == end
+        and _filing_diff(direct, start, end, rows)
+    ):
+        return False
+    enriched = [
+        dict(entry, company_id="C001060", source_key="fixture.one", raw_sha256=row["sha"])
+        for entry, row in zip(direct["entries"], rows)
+    ]
+    return steps[0]["envelope"]["data"] == dict(direct, entries=enriched)
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl099-", dir="/tmp"))
     binaries = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True))
@@ -166,12 +185,17 @@ def main():
             first["issuer"] = {"kind": "originally_filed", "revision": None}
             amended["issuer"] = {"kind": "amended", "revision": 1}
             a, b, c = first["before"], first["cut"], amended["cut"]
+            def changes(subject, start=a, end=c):
+                return ["question", "run", "Q-DATA-03", "--subject", subject, "--from", start, "--to", end]
+
             def diff(start, end, limit=100):
                 return ["anchor", "diff", "--from", start, "--to", end, "--kind", "filing.admitted",
                         "--limit", str(limit)]
             current = ["gate", "run", GATE, "--cut", rows[-1]["cut"]]
             if epoch:
                 invoke("diff.restart", diff(a, c), lambda d: d == whole and _filing_diff(d, a, c, rows))
+                invoke("restart.question.changes", changes("fixture.one"),
+                       lambda d: d == by_source and _filing_changes(d, a, c, rows, whole))
                 invoke("restart.trace", current + ["--expected-digest", full["trace_digest"]],
                        lambda d: d == full)
                 for row in rows:
@@ -182,7 +206,18 @@ def main():
                 revision = invoke("diff.amendment", diff(b, c), lambda d: _filing_diff(d, b, c, [amended]))
                 whole = invoke("diff.full", diff(a, c), lambda d: _filing_diff(d, a, c, rows)
                                and d["entries"] == original["entries"] + revision["entries"])
-                invoke("diff.identity", diff(b, b), lambda d: _filing_diff(d, b, b, []))
+                identity = invoke("diff.identity", diff(b, b), lambda d: _filing_diff(d, b, b, []))
+                by_source = invoke("question.changes.source", changes("fixture.one"),
+                                   lambda d: _filing_changes(d, a, c, rows, whole))
+                invoke("question.changes.cid", changes("C001060", b),
+                       lambda d: _filing_changes(d, b, c, [amended], revision))
+                invoke("question.changes.original", changes("C001060", a, b),
+                       lambda d: _filing_changes(d, a, b, [first], original))
+                invoke("question.changes.identity", changes("fixture.one", b, b),
+                       lambda d: _filing_changes(d, b, b, [], identity))
+                empty = dict(whole, counts={}, entries=[], delta_count=0, seen_delta_count=0)
+                invoke("question.changes.unrelated", changes("fixture.other"),
+                       lambda d: _filing_changes(d, a, c, [], empty))
                 page = invoke("diff.page", diff(a, c, 1), lambda d: _filing_diff(d, a, c, [first], complete=False)
                               and d["entries"] == original["entries"])
                 resume = diff(a, c, 7) + ["--cursor", page["next_cursor"]]

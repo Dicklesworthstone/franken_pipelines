@@ -14,7 +14,7 @@ use fpline_claim::{DisclosureForm, FilingVintage};
 use fpline_core::hash::hash;
 use fpline_envelope::{ExitCode, JsonValue};
 use fpline_ledger::ContextId;
-use fpline_service::{ServiceReply, ServiceRequest, filing_access::{FilingReadConfig, FilingReader}};
+use fpline_service::{CallerSurface, ServiceRoleCap, ServiceReply, ServiceRequest, filing_access::{FilingReadConfig, FilingReader}};
 use fpline_time::{AvailabilityTime, SupportedTime};
 use filing_rpc_common::{Filing, Rig, filing, registry, sha};
 use source_common::{at, id, world};
@@ -302,7 +302,6 @@ fn correction_args(registration: &str, predecessor: &str) -> Args {
 
 #[test]
 fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_grants() {
-    use fpline_service::{CallerSurface, ServiceRoleCap};
     let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
     let mut rig = Rig::new(&[&filing]);
     let (raw, witness) = rig.input(&filing, 0);
@@ -341,6 +340,78 @@ fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_gran
 }
 
 #[test]
+fn filing_question_continues_at_the_original_cut_after_another_issuer_files() {
+    // Cross the real 32-row question limit. All companies use the same
+    // source, so an accidental source-wide answer to a CID query is visible.
+    let filings: Vec<_> = (0..34).map(|n| {
+        filing_rpc_common::filing_with_company_label(
+            "7", FilingVintage::OriginallyFiled, n * 100 - 20, "v1", None,
+            fpline_claim::Label::public(), &format!("C{:06}", 1000 + n),
+        )
+    }).collect();
+    let mut rig = Rig::new(&filings.iter().collect::<Vec<_>>());
+    let writer = rig.credential.clone();
+    let reader = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
+    let (raw, witness) = rig.input(&filings[0], 0);
+    let from = call(&mut rig, "doctor.run", Args::new(), None).envelope.anchor().unwrap().to_owned();
+    rig.admit(&filings[0], &raw, &witness, "changes-0", 50, AvailabilityTime::at(at(20)), None);
+    let admit = |rig: &mut Rig, n: usize| {
+        let start = n as i64 * 100;
+        let (raw, witness) = rig.input(&filings[n], start);
+        rig.admit(&filings[n], &raw, &witness, &format!("changes-{n}"), start + 50,
+            AvailabilityTime::at(at(start + 20)), None).anchor
+    };
+    for n in 1..32 { admit(&mut rig, n); }
+    let pinned = admit(&mut rig, 32);
+    configure(&mut rig);
+    rig.credential = reader.clone();
+    let request = |subject: &str| Args::from([
+        ("question_id".into(), JsonValue::string("Q-DATA-03")),
+        ("subject".into(), JsonValue::string(subject)),
+        ("from".into(), JsonValue::string(&from)),
+    ]);
+    let page = |reply: &ServiceReply| {
+        assert_ok(reply);
+        let JsonValue::Array(steps) = &reply.envelope.data()["steps"] else { panic!("missing steps") };
+        let Some(JsonValue::Object(data)) = steps[0].get("envelope").and_then(|e| e.get("data")) else {
+            panic!("missing anchor diff");
+        };
+        data.clone()
+    };
+    let heads = rig.node.ledger().all_heads();
+    let single = page(&call(&mut rig, "question.run", request("C001032"), None));
+    let JsonValue::Array(last) = &single["entries"] else { panic!("missing CID entries") };
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].get("subject").unwrap().as_str(), Some(filings[32].extracted.fact().id().as_str()));
+    let answer = call(&mut rig, "question.run", request("fixture.one"), None);
+    let first = page(&answer);
+    assert_eq!(first["complete"], JsonValue::Bool(false));
+    let JsonValue::Array(rows) = &first["entries"] else { panic!("missing source entries") };
+    assert_eq!(rows.len(), 32);
+    for (row, filing) in rows.iter().zip(&filings) {
+        assert_eq!(row.get("subject").unwrap().as_str(), Some(filing.extracted.fact().id().as_str()));
+    }
+    let [action] = answer.envelope.next_actions() else { panic!("expected a single continuation") };
+    assert_eq!(action.verb_id(), Some("anchor.diff"));
+    assert_eq!(action.args()["to"], JsonValue::string(&pinned));
+    assert_eq!(action.args()["cursor"], first["next_cursor"]);
+    assert_eq!(action.args()["subject"], JsonValue::string("fixture.one"));
+    assert_eq!(heads, rig.node.ledger().all_heads());
+    rig.credential = writer;
+    assert_ne!(admit(&mut rig, 33), pinned);
+    rig.credential = reader;
+    let tail = call(&mut rig, "anchor.diff", action.args().clone(), None);
+    assert_ok(&tail);
+    assert_eq!(tail.envelope.anchor(), Some(pinned.as_str()));
+    assert_eq!(tail.envelope.data()["entries"], single["entries"]);
+    assert_eq!(tail.envelope.data()["seen_delta_count"], JsonValue::unsigned(33));
+    assert_eq!(tail.envelope.data()["complete"], JsonValue::Bool(true));
+    assert!(tail.envelope.next_actions().is_empty());
+}
+
+#[test]
 fn filing_diff_counts_only_currently_authorized_admissions_and_rechecks_cursors() {
     let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
     let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
@@ -371,6 +442,9 @@ fn filing_diff_counts_only_currently_authorized_admissions_and_rechecks_cursors(
     // OperatorRead alone does not grant even admission existence.
     empty(call(&mut rig, "anchor.diff", query.clone(), None));
     configure(&mut rig);
+    rig.credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
     let one = call(&mut rig, "anchor.diff", query.clone(), None);
     assert_ok(&one);
     let next = one.envelope.next_actions().first().unwrap().args().clone();
@@ -406,9 +480,80 @@ fn filing_diff_counts_only_currently_authorized_admissions_and_rechecks_cursors(
     for batch in rig.node.ledger().batches_for(ContextId::CellFil) {
         assert!(!log_bytes.contains(&batch.batch_id));
     }
+    let changes = |subject: &str| Args::from([
+        ("question_id".into(), JsonValue::string("Q-DATA-03")),
+        ("subject".into(), JsonValue::string(subject)),
+        ("from".into(), JsonValue::string(&before)),
+    ]);
+    let page = |reply: &ServiceReply| {
+        assert_ok(reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("missing diff") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("verb").unwrap().as_str(), Some("anchor.diff"));
+        let diff = steps[0].get("envelope").unwrap().get("data").unwrap();
+        assert_eq!(diff.get("complete"), Some(&JsonValue::Bool(true)));
+        let JsonValue::Array(entries) = diff.get("entries").unwrap() else { panic!("missing changes") };
+        assert_eq!(diff.get("delta_count"), Some(&JsonValue::unsigned(entries.len() as u64)));
+        entries.clone()
+    };
+    let answer = call(&mut rig, "question.run", changes("C001060"), None);
+    let entries = page(&answer);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(answer.envelope.anchor(), Some(second.anchor.as_str()));
+    for (entry, source, commit, vintage) in [
+        (&entries[0], &raw, &first, "originally_filed"), (&entries[1], &raw2, &second, "amended"),
+    ] {
+        assert_eq!(entry.get("subject").unwrap().as_str(), Some(commit.receipt.fact.as_str()));
+        assert_eq!(entry.get("company_id").unwrap().as_str(), Some("C001060"));
+        assert_eq!(entry.get("source_key").unwrap().as_str(), Some("fixture.one"));
+        assert_eq!(entry.get("raw_sha256"), Some(&JsonValue::string(source.raw.source_sha256.to_hex())));
+        assert!(entry.get("value").is_none() && entry.get("raw_token").is_none());
+        assert!(answer.human.contains(commit.receipt.fact.as_str()) && answer.human.contains(vintage));
+    }
+    let mut by_source = changes("fixture.one");
+    by_source.insert("to".into(), JsonValue::string("latest"));
+    assert_eq!(page(&call(&mut rig, "question.run", by_source.clone(), None)), entries);
+    by_source.insert("to".into(), JsonValue::string(&first.anchor));
+    assert_eq!(page(&call(&mut rig, "question.run", by_source.clone(), None)), entries[..1]);
+    by_source.insert("as_of".into(), JsonValue::string(&second.anchor));
+    for invalid in [by_source, changes("fixture..one"), changes("C1060"), changes("47")] {
+        let refused = call(&mut rig, "question.run", invalid, None);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
+    }
+    for miss in ["fixture.other", "C001061"] {
+        assert!(page(&call(&mut rig, "question.run", changes(miss), None)).is_empty());
+    }
+    let mut scoped = query.clone();
+    scoped.insert("kind".into(), JsonValue::string("CELL-SRC,CELL-FIL"));
+    assert_eq!(call(&mut rig, "anchor.diff", scoped.clone(), None).envelope.refusal().unwrap().code(), 201);
+    scoped.insert("subject".into(), JsonValue::string("fixture.one"));
+    let part = call(&mut rig, "anchor.diff", scoped, None);
+    assert_ok(&part);
+    assert_eq!(part.envelope.data()["entries"], JsonValue::Array(entries[..1].to_vec()));
+    let resume = part.envelope.next_actions()[0].args().clone();
+    let mut wrong = resume.clone();
+    wrong.insert("subject".into(), JsonValue::string("C001060"));
+    assert_eq!(call(&mut rig, "anchor.diff", wrong, None).envelope.refusal().unwrap().code(), 305);
+    let rest = call(&mut rig, "anchor.diff", resume.clone(), None);
+    assert_ok(&rest);
+    assert_eq!(rest.envelope.data()["entries"], JsonValue::Array(entries[1..].to_vec()));
+    let operator = rig.credential.clone();
+    rig.credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead].into_iter().collect(), CallerSurface::Service, "fplined", 501);
+    let denied = call(&mut rig, "question.run", changes("fixture.one"), None);
+    assert_eq!(denied.envelope.refusal().unwrap().code(), 306);
+    let bytes = String::from_utf8(denied.envelope.encode_line().unwrap()).unwrap();
+    for secret in [first.receipt.fact.as_str(), second.receipt.fact.as_str(), "raw_sha256", "counts"] {
+        assert!(!bytes.contains(secret));
+    }
+    rig.credential = operator;
     rig.fixture.current_rights.clear();
     rig.fixture.refresh_disclosure(2);
     configure(&mut rig);
+    assert!(page(&call(&mut rig, "question.run", changes("C001060"), None)).is_empty());
+    assert_eq!(call(&mut rig, "anchor.diff", resume, None).envelope.refusal().unwrap().code(), 305);
     let expired = call(&mut rig, "anchor.diff", next, None);
     assert_eq!(expired.envelope.refusal().unwrap().code(), 305);
     assert!(!expired.envelope.data().contains_key("counts"));
@@ -425,7 +570,6 @@ fn filing_diff_counts_only_currently_authorized_admissions_and_rechecks_cursors(
 
 #[test]
 fn filing_question_pins_revision_provenance_and_current_permissions() {
-    use fpline_service::{CallerSurface, ServiceRoleCap};
     let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
     let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
     let mut rig = Rig::new(&[&original, &revised]);
@@ -545,7 +689,6 @@ fn filing_question_pins_revision_provenance_and_current_permissions() {
 
 #[test]
 fn provenance_census_checks_the_entire_authorized_history_at_each_anchor() {
-    use fpline_service::{CallerSurface, ServiceRoleCap};
     let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
     let revised = filing("12.500", FilingVintage::Amended(1), 150, "v1", None);
     let mut rig = Rig::new(&[&original, &revised]);

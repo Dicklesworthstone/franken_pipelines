@@ -723,6 +723,31 @@ const VALID_READERS: &[&str] = &[
     "AGENT", "CTRL", "SCHR", "INTEG", "RATES", "MEASR", "FIN", "EXEC", "ACQ", "REGR", "OWNER",
 ];
 
+/// Select filing admissions by verified source key or FERC respondent.
+pub const FILING_DIFF_KIND: &str = "CELL-SRC,CELL-FIL";
+
+pub fn valid_filing_subject(value: &str) -> bool {
+    if let Some(digits) = value.strip_prefix('C') {
+        return digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    value.len() <= 256 && value.contains('.') && value.split('.').all(|part| {
+        part.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    })
+}
+
+fn valid_filing_diff(card: &QuestionCard) -> bool {
+    let [step] = card.recipe.as_slice() else { return false };
+    let slots = [("subject", "filing_subject", true), ("from", "anchor_id", true), ("to", "anchor_id", false)];
+    card.expected_refusals == [241, 242] && card.slots.len() == slots.len()
+        && slots.iter().all(|&(name, kind, required)| card.slots.iter().any(|s|
+            s.name == name && s.kind == kind && s.required == required && s.default.is_none()))
+        && step.verb == "anchor.diff" && step.class == "read" && step.page_limit == 32
+        && step.args.len() == 4
+        && [("kind", FILING_DIFF_KIND), ("from", "{from}"), ("to", "{to}"), ("subject", "{subject}")]
+            .iter().all(|&(key, value)| step.args.get(key).is_some_and(|v| v == value))
+}
+
 fn valid_filing_trace(card: &QuestionCard) -> bool {
     let [proof, vintage] = card.recipe.as_slice() else { return false };
     card.expected_refusals == [246, 208, 221]
@@ -882,6 +907,15 @@ impl CanonicalQuestions {
                 }
                 if card.id == "Q-DATA-02" && !valid_filing_trace(&card) {
                     return Err(invalid("a filing trace must verify one fact before reading its retained vintage"));
+                }
+                if card.id == "Q-DATA-03" {
+                    if !valid_filing_diff(&card) {
+                        return Err(invalid("filing changes require a bounded source or CID diff between retained cuts"));
+                    }
+                } else if card.slots.iter().any(|s| s.kind == "filing_subject")
+                    || card.recipe.iter().any(|s| s.args.get("kind").is_some_and(|v| v == FILING_DIFF_KIND))
+                {
+                    return Err(invalid("the filing change selector belongs to Q-DATA-03"));
                 }
                 if card.id == "Q-DATA-06" && !valid_company_comparison(&card) {
                     return Err(invalid("company comparison requires one bounded, policy-bound explanation for each side"));

@@ -566,7 +566,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("from", "Required retained start anchor; the suffix excludes this cut.", true),
             str_arg("to", "Retained target anchor or latest (default). Continuations keep the initially resolved cut.", false),
             str_arg("subject", "Exact subject filter, at most 4096 UTF-8 bytes; preserve it on every continuation.", false),
-            str_arg("kind", "Exact kind filter, at most 4096 UTF-8 bytes; epoch selects recorded epoch changes.", false),
+            str_arg("kind", "Exact kind filter up to 4096 UTF-8 bytes. Use epoch for epoch changes or CELL-SRC,CELL-FIL with --subject for filing changes by source key or FERC CID.", false),
             number_arg("limit", "Visible entries per page: integer 1 through 100 (default 100), also subject to the encoded byte limit."),
             str_arg("cursor", "Opaque returned continuation. Same cuts, filters, principal and permissions; limit may change. Restart after daemon restart or cursor eviction.", false),
         ],
@@ -859,8 +859,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     let mut question_args = vec![
         Argument { position: Some(0), ..str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true) },
         str_arg("as_of", "Optional pinned anchor ID.", false),
-        str_arg("from", "Q-AGENT-03 starting anchor.", false),
-        str_arg("to", "Q-AGENT-03 ending anchor for both the diff and obligations.", false),
+        str_arg("from", "Q-AGENT-03 or Q-DATA-03 starting anchor, excluded from the changes.", false),
+        str_arg("to", "Q-AGENT-03 or Q-DATA-03 ending anchor, included in the changes. Defaults to the selected cut.", false),
         choice_arg("oracle", "Q-RATES-01 compares captured cells from the final RM26-6 workpaper by default. Select nopr for the proposal.", &["nopr", "final"]),
         bool_arg("allow_older_cut", "Permit a retained workpaper or census anchor. Current disclosure rights still apply."),
         str_arg("ka_id", "Q-RATES-06 gate ID (default KA-RB-02).", false),
@@ -875,6 +875,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "year" => number_arg(&slot.name, &help),
                 "source_feed" => str_arg(&slot.name,
                     "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),
+                "filing_subject" => str_arg(&slot.name, "Q-DATA-03 source key or FERC CID, for example ferc.ecollection or C001060.", false),
                 "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
                 "fact_id" => str_arg(&slot.name, "Q-DATA-02 or Q-REGR-01 filing fact ID (ff_ and 64 lowercase hex digits).", false),
                 "unix_seconds" => number_arg(&slot.name, if slot.name == "cut_unix_secs" {

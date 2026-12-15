@@ -55,11 +55,12 @@ const MAX_EVENTS: usize = 100_000;
 
 /// Recover the guarded archive once per diff page, never per suffix row.
 /// A revision is an admission even when it is no longer the latest version.
-/// Only the verified fact identity, exact commit and issuer revision escape.
+/// Scoped reads also bind the respondent and the original CELL-SRC capture.
+/// Neither availability witnesses nor retries are additional filing changes.
 pub(crate) fn diff_admissions(
     node: &crate::ServiceNode, session: &crate::session::VerifiedSession, anchor: &Anchor,
-    after: u64,
-) -> Option<(Digest, BTreeMap<String, (u64, JsonValue)>)> {
+    after: u64, subject: Option<&str>,
+) -> Option<(Digest, BTreeMap<String, (u64, BTreeMap<String, JsonValue>)>)> {
     node.with_filing_read_context(session, "anchor.diff", |registry, reader, context, _, _| {
         let Projected::Visible(state) = consumers::filing_state_for_query(
             &node.ledger, &node.cas, &reader.scope, registry, context, anchor, None,
@@ -68,13 +69,40 @@ pub(crate) fn diff_admissions(
         pin.update(b"fpline.diff.filing-read/1\0");
         pin.update(context.policy.digest().as_bytes());
         let mut admissions = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         for (id, record) in state.facts {
             if record.committed.seq <= after { continue; }
+            let key = record.fact.key();
+            let mut fields = BTreeMap::from([
+                ("issuer_vintage".into(), crate::filing_wire::vintage(key.vintage)),
+            ]);
+            if let Some(subject) = subject {
+                let cid = match &key.cell.respondent {
+                    fpline_claim::FilingRespondent::Cid(cid) => Some(cid.as_str()),
+                    fpline_claim::FilingRespondent::Opid(_) => None,
+                };
+                let by_cid = subject.starts_with('C');
+                if by_cid && cid != Some(subject) { continue; }
+                // One original XBRL capture often backs many admitted cells.
+                let source = &record.source;
+                let source_key = match sources.entry(source.committed) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let verified = crate::harvest_store::verify_captured_source(
+                            &node.ledger, &node.cas, &source.raw, source.committed,
+                        ).ok()?;
+                        entry.insert(verified.source_key)
+                    }
+                };
+                if !by_cid && source_key.as_str() != subject { continue; }
+                fields.insert("source_key".into(), JsonValue::string(source_key.as_str()));
+                fields.insert("raw_sha256".into(), JsonValue::string(source.raw.source_sha256.to_hex()));
+                fields.insert("company_id".into(), cid.map_or(JsonValue::Null, JsonValue::string));
+                pin.update(source.committed.digest.as_bytes());
+            }
             pin.update(record.committed.digest.as_bytes());
             pin.update(record.fact.digest().as_bytes());
-            admissions.insert(id.as_str().to_owned(), (
-                record.committed.seq, crate::filing_wire::vintage(record.fact.key().vintage),
-            ));
+            admissions.insert(id.as_str().to_owned(), (record.committed.seq, fields));
         }
         Some((pin.finalize(), admissions))
     }).ok().flatten()

@@ -306,6 +306,39 @@ status = "active"
 }
 
 #[test]
+fn filing_changes_bind_subject_interval_and_page_policy() {
+    use fpline_registry::canonical::valid_filing_subject;
+    let text = include_str!("../../../registries/questions.toml");
+    let card = CanonicalQuestions::embedded().get("Q-DATA-03").unwrap();
+    assert_eq!(card.recipe.len(), 1);
+    assert_eq!(card.recipe[0].args["kind"], "CELL-SRC,CELL-FIL");
+    for key in ["C001060", "ferc.data_api.0", "fixture.one"] {
+        assert!(valid_filing_subject(key));
+    }
+    for key in ["", "C1060", "c001060", "47", ".a", "ferc..data", "ferc.*", "a.b ", "C001060.x"] {
+        assert!(!valid_filing_subject(key));
+    }
+    let start = text.find("id = \"Q-DATA-03\"").unwrap();
+    for (from, to) in [
+        ("Q-DATA-03", "Q-DATA-99"),
+        ("filing_subject", "company_id"),
+        ("required = true", "required = false"),
+        ("required = false", "required = true"),
+        ("anchor.diff", "log.show"),
+        ("CELL-SRC,CELL-FIL", "filing.admitted"),
+        ("subject = \"{subject}\"", "subject = \"fixture.one\""),
+        ("from = \"{from}\"", "from = \"{to}\""),
+        ("to = \"{to}\"", "to = \"latest\""),
+        ("page_limit = 32", "page_limit = 33"),
+        ("[241, 242]", "[241, 305]"),
+    ] {
+        let invalid = format!("{}{}", &text[..start], text[start..].replacen(from, to, 1));
+        assert_ne!(invalid, text);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue, "{from}");
+    }
+}
+
+#[test]
 fn retained_vintage_requires_exactly_the_preceding_verified_fact() {
     let text = include_str!("../../../registries/questions.toml");
     let card = CanonicalQuestions::embedded().get("Q-DATA-02").unwrap();

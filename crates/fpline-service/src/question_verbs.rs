@@ -73,6 +73,7 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
     match kind {
         "anchor_id" => (name == "to" && value == "latest")
             || fpline_ledger::anchor::anchor_number(value).is_some(),
+        "filing_subject" => fpline_registry::canonical::valid_filing_subject(value),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
         "phmsa_opid" => value.parse::<fpline_core::Opid>().is_ok_and(|id| id.get() <= 99_999),
@@ -808,6 +809,7 @@ impl ServiceNode {
         let mut next_action: Option<JsonValue> = None;
         let mut actions = Vec::new();
         let mut answered_by_expected_refusal = false;
+        let mut filing_changes = None;
         let mut failed_step = None;
 
         let mut survey: Option<SourceQuestion> = None;
@@ -1020,6 +1022,45 @@ impl ServiceNode {
                 return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
                     "Cannot encode the answer step.", ExitCode::Degraded, vec![]);
             };
+            if card.id == "Q-DATA-03" && step_ok {
+                // Carry the diff's exact continuation (including its resolved
+                // target) so callers never have to re-resolve "latest".
+                actions.extend_from_slice(step_reply.envelope.next_actions());
+                let page = step_reply.envelope.data();
+                let Some(JsonValue::Array(entries)) = page.get("entries") else {
+                    return self.reply_refusal("question.run", 542, "InvalidFilingDiff",
+                        "The filing diff has no entries array.", ExitCode::Degraded, vec![]);
+                };
+                let mut summary = format!("{} visible filing change(s) on this page", entries.len());
+                for row in entries {
+                    let vintage = row.get("issuer_vintage");
+                    let kind = vintage.and_then(|v| v.get("kind")).and_then(JsonValue::as_str);
+                    let id = row.get("subject").and_then(JsonValue::as_str);
+                    let source = row.get("source_key").and_then(JsonValue::as_str);
+                    let (Some(kind), Some(id), Some(source)) = (kind, id, source) else {
+                        return self.reply_refusal("question.run", 542, "InvalidFilingDiff",
+                            "A filing change lacks its source, fact or vintage.", ExitCode::Degraded, vec![]);
+                    };
+                    summary.push('\n');
+                    summary.push_str(id);
+                    summary.push_str("  ");
+                    summary.extend(source.escape_default());
+                    if let Some(cid) = row.get("company_id").and_then(JsonValue::as_str) {
+                        summary.push_str("  ");
+                        summary.extend(cid.escape_default());
+                    }
+                    summary.push_str("  ");
+                    summary.push_str(kind);
+                    if let Some(JsonValue::Number(n)) = vintage.and_then(|v| v.get("revision")) {
+                        summary.push(' ');
+                        summary.push_str(n);
+                    }
+                }
+                if page.get("complete") == Some(&JsonValue::Bool(false)) {
+                    summary.push_str("\nMore changes available. Follow the anchor.diff action.");
+                }
+                filing_changes = Some(summary);
+            }
             if card.id == "Q-DATA-06" && step_ok {
                 // Bound the complete trace, not just each individual read.
                 let size = json::encode(&step_env_json).map_or(json::MAX_BYTES, |bytes| bytes.len());
@@ -1082,6 +1123,10 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        if let Some(summary) = filing_changes {
+            human.push('\n');
+            human.push_str(&summary);
+        }
         if card.id == "Q-DATA-02" {
             if answered_by_expected_refusal {
                 human.push_str("\nNo verified filing vintage was available at this cut.");

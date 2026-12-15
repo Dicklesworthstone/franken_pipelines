@@ -30,6 +30,19 @@ fn diff_schema_and_help_describe_the_executable_paging_surface() {
         assert!(properties.get(field).is_some(), "missing output field {field}");
     }
     assert_eq!(properties.get("entries").unwrap().get("maxItems"), Some(&JsonValue::unsigned(100)));
+    let delta = schema.get("$defs").unwrap().get("delta").unwrap();
+    let fields = delta.get("properties").unwrap();
+    for name in ["issuer_vintage", "source_key", "company_id", "raw_sha256"] {
+        assert!(fields.get(name).is_some(), "missing filing field {name}");
+    }
+    assert!(fields.get("raw_token").is_none());
+    assert_eq!(delta.get("additionalProperties"), Some(&JsonValue::Bool(false)));
+    let Some(JsonValue::Array(contexts)) = fields.get("context").unwrap().get("enum") else {
+        panic!("missing contexts");
+    };
+    for name in ["CELL-SRC", "CELL-FIL", "CELL-MEAS", "CELL-EP"] {
+        assert!(contexts.iter().any(|v| v.as_str() == Some(name)));
+    }
     let help = call(&["anchor", "diff", "--help"], 0);
     let prose = help.data()["help"].as_str().unwrap();
     for option in ["--from", "--to", "--subject", "--kind", "--limit", "--cursor"] {
@@ -41,6 +54,10 @@ fn diff_schema_and_help_describe_the_executable_paging_surface() {
 fn valid_diff_paging_options_reach_the_actual_stopped_daemon_boundary() {
     for words in [
         vec!["anchor", "diff", "--from", "anc_0000000000000001"],
+        vec!["anchor", "diff", "--from", "anc_0000000000000001",
+            "--kind", "CELL-SRC,CELL-FIL", "--subject", "C001060"],
+        vec!["question", "run", "Q-DATA-03", "--subject", "ferc.ecollection",
+            "--from", "anc_0000000000000001", "--to", "latest"],
         vec!["anchor", "diff", "--from", "anc_0000000000000001", "--to", "latest",
             "--subject", "fact-a", "--kind", "filing_fact", "--limit", "7", "--cursor", "opaque-continuation"],
         vec!["anchor", "diff", "--from=anc_0000000000000001", "--to=anc_0000000000000002",

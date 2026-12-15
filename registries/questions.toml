@@ -94,6 +94,22 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-03"
+reader = "INTEG"
+audience = "Operator monitoring a filing source or company"
+question = "What changed in the filings for {subject} since {from}?"
+slots = [{ name = "subject", kind = "filing_subject", required = true }, { name = "from", kind = "anchor_id", required = true }, { name = "to", kind = "anchor_id", required = false }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "anchor.diff", class = "read", args = { from = "{from}", to = "{to}", subject = "{subject}", kind = "CELL-SRC,CELL-FIL" }, page_limit = 32 }]
+answer_fields = ["from_anchor", "to_anchor", "entries", "counts", "complete", "next_cursor"]
+expected_refusals = [241, 242]
+access = "Requires operator access to retained filings and sources. Give --subject a source key or FERC CID and --from a retained anchor. Optionally set --to. Follow the anchor.diff action for additional pages."
+owner = "§46.1, §47.7"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-DATA-06"
 reader = "INTEG"
 audience = "Operator reviewing a company match"

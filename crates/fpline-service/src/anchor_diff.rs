@@ -12,6 +12,7 @@ use fpline_envelope::{
     EnvelopeError, ExitCode, JsonValue, McpRoute, PageScope, PageTokenCodec, Refusal, json,
 };
 use fpline_ledger::{Anchor, ContextHead, ContextId, ServedAnchor, ServedContextHead};
+use fpline_registry::canonical::{FILING_DIFF_KIND, valid_filing_subject};
 use fpline_registry::{Idempotency, VerbClass, VerbEffect, VerbRow};
 
 use super::{ModeToRegistry, ServiceNode, ServiceReply, anchor_number};
@@ -30,7 +31,7 @@ enum Position {
 }
 
 const FIRST_DELTA: Position = Position::Log { context: 1, seq: 0, delta: 0 };
-type Admissions = BTreeMap<String, (u64, JsonValue)>;
+type Admissions = BTreeMap<String, (u64, BTreeMap<String, JsonValue>)>;
 
 #[derive(Clone, Debug)]
 pub(super) struct Continuation {
@@ -86,17 +87,32 @@ impl<'a> Selection<'a> {
             },
             Some(_) => return Err("anchor diff --limit must be an integer between 1 and 100."),
         };
+        let subject = text("subject", MAX_FILTER_BYTES)?;
+        let kind = text("kind", MAX_FILTER_BYTES)?;
+        if kind == Some(FILING_DIFF_KIND) {
+            if !cfg!(feature = "m0") {
+                return Err("Filing changes require the M0 service.");
+            }
+            if !subject.is_some_and(valid_filing_subject) {
+                return Err("Filing changes require --subject with a source key or FERC CID.");
+            }
+        }
         Ok(Self {
             from,
             to,
-            subject: text("subject", MAX_FILTER_BYTES)?,
-            kind: text("kind", MAX_FILTER_BYTES)?,
+            subject,
+            kind,
             cursor: text("cursor", 16 * 1024)?,
             limit,
         })
     }
 
     fn matches(&self, subject: &str, kind: &str) -> bool {
+        if self.kind == Some(FILING_DIFF_KIND) {
+            // The selected subject belongs to the recovered filing, while
+            // the ledger subject is the immutable filing fact ID.
+            return kind == "filing.admitted";
+        }
         self.subject.is_none_or(|value| value == subject)
             && self.kind.is_none_or(|value| value == kind)
     }
@@ -137,6 +153,11 @@ impl ServiceNode {
                 return self.diff_refusal(session, 201, "InvalidArgument", why, ExitCode::Usage);
             }
         };
+        if selection.kind == Some(FILING_DIFF_KIND)
+            && let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead)
+        {
+            return self.reply_auth_err("anchor.diff", &error);
+        }
         // The current gate also applies to old endpoints and existing cursors.
         if self.measured_k_failure("GATE-DIFF-01") {
             return self.reply_refusal(
@@ -377,8 +398,10 @@ impl ServiceNode {
             let head = |cut: &Anchor| cut.contexts.get(&ContextId::CellFil).map_or(0, |h| h.seq);
             if session.roles.contains(&ServiceRoleCap::OperatorRead)
                 && head(to) > head(from)
-                && selection.kind.is_none_or(|kind| kind == "filing.admitted")
-                && let Some((pin, rows)) = crate::filing_store::diff_admissions(self, session, to, head(from))
+                && selection.kind.is_none_or(|kind| matches!(kind, "filing.admitted" | FILING_DIFF_KIND))
+                && let Some((pin, rows)) = crate::filing_store::diff_admissions(
+                    self, session, to, head(from), selection.subject.filter(|_| selection.kind == Some(FILING_DIFF_KIND)),
+                )
             {
                 return (Some(pin), rows);
             }
@@ -436,13 +459,13 @@ impl ServiceNode {
                         }
                         // One admission per authorized fact. Archive companions
                         // and batch manifests are storage details, never deltas.
-                        let vintage = if record.kind.starts_with("filing.admitted") {
+                        let filing_fields = if record.kind.starts_with("filing.admitted") {
                             if context != ContextId::CellFil || record.kind != "filing.admitted" {
                                 continue;
                             }
-                            let Some((seq, revision)) = admissions.get(&record.subject) else { continue };
+                            let Some((seq, fields)) = admissions.get(&record.subject) else { continue };
                             if *seq != batch.seq { continue; }
-                            Some(revision)
+                            Some(fields)
                         } else {
                             None
                         };
@@ -480,8 +503,8 @@ impl ServiceNode {
                             ("subject".into(), JsonValue::string(&record.subject)),
                             ("kind".into(), JsonValue::string(&record.kind)),
                         ]);
-                        if let Some(vintage) = vintage {
-                            row.insert("issuer_vintage".into(), vintage.clone());
+                        if let Some(fields) = filing_fields {
+                            row.extend(fields.clone());
                         }
                         return Some((
                             JsonValue::Object(row),

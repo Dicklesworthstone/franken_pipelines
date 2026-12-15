@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:fpline:anchor.diff:output:1",
   "title": "An authorized page of authoritative changes between two retained cuts",
-  "description": "Entries are ordered by context, batch and delta, followed by recorded epoch transitions in publication order. Only visible entries count toward page limits and cumulative counts. Encoded entries are limited to 512 KiB, the cumulative count dictionary to 64 KiB, and the complete envelope to 900 KiB. No projection rebuild is required.",
+  "description": "Entries follow publication order. Within each interval they follow context, batch and delta order, then recorded epoch transitions. Only visible entries count toward page limits and cumulative counts. Encoded entries are limited to 512 KiB, the cumulative count dictionary to 64 KiB, and the complete envelope to 900 KiB. No projection rebuild is required.",
   "type": "object",
   "required": [
     "from_anchor",
@@ -145,7 +145,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/digest"
           },
-          "description": "Keyed per-lane commitments for all ten known contexts. Missing heads use genesis so a first hidden append cannot reveal context presence."
+          "description": "Keyed per-lane commitments for all twelve known contexts. Missing heads use genesis so a first hidden append cannot reveal context presence."
         },
         "registry_epoch": {
           "type": "integer",
@@ -189,7 +189,9 @@
             "CELL-QUAR",
             "CELL-DEC",
             "CELL-GATE",
-            "CELL-AUD"
+            "CELL-AUD",
+            "CELL-MEAS",
+            "CELL-EP"
           ]
         },
         "subject": {
@@ -197,6 +199,39 @@
         },
         "kind": {
           "type": "string"
+        },
+        "issuer_vintage": {
+          "type": "object",
+          "required": ["kind", "revision"],
+          "properties": {
+            "kind": { "enum": ["originally_filed", "amended", "resubmitted"] },
+            "revision": { "type": ["integer", "null"], "minimum": 0, "maximum": 4294967295 }
+          },
+          "if": { "properties": { "kind": { "const": "originally_filed" } } },
+          "then": { "properties": { "revision": { "type": "null" } } },
+          "else": { "properties": { "revision": { "type": "integer" } } },
+          "additionalProperties": false
+        },
+        "source_key": { "type": "string", "minLength": 1 },
+        "raw_sha256": { "$ref": "#/$defs/digest" },
+        "company_id": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "kind": { "const": "filing.admitted" } } },
+      "then": {
+        "required": ["issuer_vintage"],
+        "properties": { "context": { "const": "CELL-FIL" } },
+        "dependentRequired": {
+          "source_key": ["raw_sha256", "company_id"],
+          "raw_sha256": ["source_key", "company_id"],
+          "company_id": ["source_key", "raw_sha256"]
+        }
+      },
+      "else": {
+        "properties": {
+          "issuer_vintage": false,
+          "source_key": false,
+          "raw_sha256": false,
+          "company_id": false
         }
       },
       "additionalProperties": false

@@ -221,6 +221,17 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   chain (246), unavailable evidence (208) or unspecified vintage (221)
   yields an expected refusal in the step trace. A superseded fact (207)
   fails the command. None of these paths returns partial evidence.
+- **Filing changes (BD-048)** Run
+  `fpline question run Q-DATA-03 --subject C001060 --from "$START" --to "$END"`.
+  Substitute an exact capture source key such as `ferc.ecollection` for
+  the CID to follow a source. Omit `--to` to use the selected anchor.
+  The read requires operator access and returns up to 32 visible admissions
+  after the start through the end. Each entry in the `anchor.diff` step
+  names the fact in `subject`, its issuer vintage, the original source
+  key and SHA-256, and the FERC CID when present. Pass the fact ID to
+  Q-DATA-02 at the same end anchor to inspect the extraction. Follow the
+  returned `anchor.diff` action until `complete` is true. Empty pages make
+  no claim about filings outside the current reader's access.
 - **Company identity (BD-048)** An operator can compare two identifiers with
   `fpline question run Q-DATA-06 --company-id C000101 --opid 47 --history-id HISTORY --policy-id POLICY --cut-unix-secs SECONDS --disclosure-use-file USE.json`.
   Supply an admitted history and policy and a typed `internal-crosswalk`
@@ -917,6 +928,14 @@ scope yields no filing rows. Empty results describe what the caller can see.
 Companion archives and batch manifests never contribute entries or counts.
 Generic `log.show` omits the guarded filing batches. A change to the
 authorized filing set invalidates a pending continuation with refusal 305.
+
+The selector `--kind CELL-SRC,CELL-FIL --subject "$KEY_OR_CID"` joins
+each visible admission to its verified original capture. Selection by CID
+uses the filing respondent. Selection by source uses the capture's source
+key. The interval applies to the admission, so an earlier capture can
+support a new fact. Standalone fetches, availability witnesses, retries
+and source health events do not count as changes to a filing. This read
+does not certify source freshness or schema compatibility.
 
 A measured class K failure of GATE-DIFF-01 withholds diffs, including
 historical and question reads, with refusal 614 until a measured pass
