@@ -358,6 +358,14 @@ perform acquisition or authorize access.
 The capture integration test uses a local HTTP server and validates its structured testlog. It does not fetch
 production data. The negative Clippy probe checks that direct platform math calls cannot silently bypass `core::det`.
 
+## Recheck an RM26-6 workpaper
+
+With authorized local captures, [replay the NOPR or final calculation](docs/source-workpaper-replay.md#recalculate-from-the-original-cells)
+directly from workbook cells. The offline command checks each filer, both
+percentile ranges, base-year weights and the unrounded result. It can also
+compare a saved `fpline` answer at a specified read anchor. Official source
+qualification remains pending.
+
 ## Reconcile a synthetic pipeline month
 
 [BD-196](satellites/fpline-fa-conformance/) exercises a synthetic gas company's March 2026 transportation

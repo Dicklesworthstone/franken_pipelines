@@ -122,6 +122,49 @@ Expected operands and cohort identities must come from the independent source
 review. Copying them from the candidate calculation does not provide an
 independent comparison.
 
+## Recalculate from the original cells
+
+Run the following from the repository root with authorized local files.
+Supply the oracle SHA-256 from independent review. That oracle pins the
+workbook, map, saved report and tolerance. Use `--review final` with the
+corresponding final files to check the other accession.
+
+```sh
+python3 -I -B crates/fpline-coupon/tools/replay_rm26.py \
+    --review nopr --workbook "$WORKBOOK" --receipt "$RECEIPT" \
+    --mapping "$CELL_MAP" --report "$SAVED_REPORT" --tolerance "$TOLERANCE" \
+    --oracle "$ORACLE" --oracle-sha256 "$ORACLE_SHA256"
+```
+
+This repeats the physical cell comparison above. Run the separate file-list
+check when reviewing the acquisition. Both percentile formulas must specify
+literal type-7 ranges covering all eligible growth cells. The command compares
+each endpoint and PPI value with the oracle, then recomputes growth from the
+endpoints. It uses exact fractions for ranking, inclusive trimming, the full
+median and the two means. The existing Python reference takes each fifth root
+separately at 100-digit precision. The JSON output distinguishes the diagnostic
+band median, calculated differential, workbook answer and signed residuals.
+The saved cell and recalculation must both meet the unrounded tolerance and
+match the displayed hundredths. A refusal exits 2 with no partial JSON.
+
+To check a saved CLI result as well, append all three options to the same command.
+
+```sh
+    --answer "$SAVED_RESULT" --binding "$CAPTURE_HANDLES" --anchor "$SERVED_ANCHOR"
+```
+
+Use a single JSON result envelope and the original `captures` object described
+below. Supply the read anchor independently. The original decision cut comes
+from the handles and may predate that read. The checker compares those pins,
+source references, row identities, located tokens and exact binary64 residuals
+against the selected material. A mismatch fails even if the display agrees.
+
+Keep inputs and output in the authorized review environment. The checker
+does not authenticate a saved envelope, replay CAS history, issue an oracle
+seal, or prove independent filing lineage. The BLS comparison remains
+unavailable and `known_answer_qualified` stays false. Only the optional
+comparison sets `saved_answer_checked` to true.
+
 ## Freeze the original binding
 
 After acquisition and material authorization, retain an anchor containing all
