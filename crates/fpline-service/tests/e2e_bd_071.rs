@@ -15,6 +15,71 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[test]
+fn only_the_operator_can_read_the_installed_diagnostic() {
+    use fpline_core::{WorldId, hash::hash};
+    use fpline_envelope::ExitCode;
+    use fpline_service::{
+        CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap as Role,
+    };
+    use std::collections::BTreeSet;
+
+    let dir = std::env::temp_dir().join(format!(
+        "fpl071-role-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        WorldId::parse("sho.deplocal.1").unwrap(),
+        *hash(b"071 role test").as_bytes(),
+        None,
+    )
+    .unwrap();
+    let bytes = br#"{"schema":"fpline.archive-monitor/1","world":"sho.deplocal.1","calendar":[],"requests":[],"window_start":1750000000,"evaluated_at":1750000000,"admitted_monitor_days":0}"#;
+    assert!(node.install_archive_monitor(bytes, hash(b"wrong")).is_err());
+    node.install_archive_monitor(bytes, hash(bytes)).unwrap();
+    assert!(node.install_archive_monitor(bytes, hash(bytes)).is_err());
+    for (name, roles) in [
+        ("public", BTreeSet::from([Role::PublicRead])),
+        (
+            "ops",
+            BTreeSet::from([Role::PublicRead, Role::OperatorRead]),
+        ),
+    ] {
+        let credential =
+            node.sessions_mut()
+                .issue(name, roles, CallerSurface::InteractiveHuman, "fplined", 501);
+        let mut request = ServiceRequest {
+            credential,
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "gate.run".into(),
+            args: BTreeMap::from([("gate_id".into(), J::string("GATE-DATA-04"))]),
+            idempotency_key: None,
+        };
+        let response = node.dispatch(request.clone());
+        if name == "public" {
+            assert_eq!(response.exit, ExitCode::Authorization);
+            assert!(!response.envelope.data().contains_key("input_digest"));
+        } else {
+            assert_eq!(response.exit, ExitCode::Ok);
+            assert_eq!(
+                response.envelope.data()["input_digest"],
+                J::string(hash(bytes).to_hex())
+            );
+            assert_eq!(response.envelope.data()["status"], J::string("pending"));
+            request.args.insert("calendar".into(), J::Array(vec![]));
+            assert_eq!(node.dispatch(request).exit, ExitCode::Usage);
+        }
+    }
+}
+
 fn smoke_result() -> J {
     let seeds: &[&[u8]] = &[
         b"<table><tr><th>Cycle</th><th>OAC</th></tr><tr><td>ID3</td><td>0</td></tr></table>",

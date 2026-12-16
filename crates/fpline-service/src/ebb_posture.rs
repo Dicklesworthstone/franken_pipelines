@@ -97,6 +97,25 @@ fn terms_reading(terms: &AccessTerms) -> J {
     ])
 }
 
+fn archive_datasets(card: &SourceCard) -> impl Iterator<Item = &str> {
+    // Service feeds and the independent current customer index are outside OPEN-010.
+    card.feeds
+        .iter()
+        .map(String::as_str)
+        .filter(|v| v.starts_with("ebb.") && *v != "ebb.ioc")
+}
+
+#[cfg(feature = "m0")]
+pub(crate) fn has_archive_pair(pipeline: &str, dataset: &str) -> bool {
+    let Some(Rows::SourceSchema { sources, .. }) = installed_catalog().map(|c| c.rows()) else {
+        return false;
+    };
+    SOURCES.iter().any(|&(key, _)| key == pipeline)
+        && sources.iter().any(|card| {
+            card.source_key == pipeline && archive_datasets(card).any(|name| name == dataset)
+        })
+}
+
 fn dossier(card: &SourceCard, terms: &AccessTerms, name: &str, summary: &mut String) -> Option<J> {
     let operator = card.source_key.strip_prefix("ebb.")?;
     if terms.artifact_scope != format!("ebb/{operator}")
@@ -117,13 +136,7 @@ fn dossier(card: &SourceCard, terms: &AccessTerms, name: &str, summary: &mut Str
     writeln!(summary, "{name} ({host}) · {} {validity}. Access {}, automated access {}. Robots disallow {:?} for {}.",
         terms.id, card.access.as_str(), terms.automated_access.as_str(),
         terms.robots.disallow, terms.robots.agent).ok()?;
-    // Only archive datasets on this card. A service feed (sys.gas.*)
-    // or the independent current customer index is never an archive request.
-    for dataset in card
-        .feeds
-        .iter()
-        .filter(|v| v.starts_with("ebb.") && v.as_str() != "ebb.ioc")
-    {
+    for dataset in archive_datasets(card) {
         let mut actions = vec![
             ("retention_probe", None),
             ("backfill", None),
@@ -176,13 +189,17 @@ fn dossier(card: &SourceCard, terms: &AccessTerms, name: &str, summary: &mut Str
     ]))
 }
 
-pub(crate) fn decision_packet(row: &OpenRow) -> Option<(J, String)> {
+pub(crate) fn installed_catalog() -> Option<&'static Registry> {
     static CATALOG: OnceLock<Option<Registry>> = OnceLock::new();
-    let catalog = CATALOG
+    CATALOG
         .get_or_init(|| {
             Registry::load("sources", include_str!("../../../registries/sources.toml")).ok()
         })
-        .as_ref()?;
+        .as_ref()
+}
+
+pub(crate) fn decision_packet(row: &OpenRow) -> Option<(J, String)> {
+    let catalog = installed_catalog()?;
     let Rows::SourceSchema {
         sources,
         access_terms,
@@ -259,6 +276,20 @@ pub(crate) fn decision_packet(row: &OpenRow) -> Option<(J, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "m0")]
+    #[test]
+    fn archive_replay_uses_the_decision_packet_feed_scope() {
+        for (source, _) in SOURCES {
+            assert!(has_archive_pair(source, "ebb.oac"));
+            assert!(!has_archive_pair(source, "ebb.ioc"));
+        }
+        assert!(has_archive_pair("ebb.alliance", "ebb.nonotice"));
+        assert!(has_archive_pair("ebb.viking", "ebb.nonotice"));
+        assert!(!has_archive_pair("ebb.gtn", "ebb.nonotice"));
+        assert!(!has_archive_pair("ebb.alliance", "sys.gas.1"));
+        assert!(!has_archive_pair("ebb.ioc", "ebb.oac"));
+    }
 
     #[test]
     fn packet_scopes_separate() {

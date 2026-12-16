@@ -37,6 +37,64 @@ and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
 anchor ID, the Public lane, a stale marker and the projection backend enter
 the export. The publisher refuses to replace an unrecognized file.
 
+## Offline EBB archive health (BD-071)
+
+On an M0 daemon, an operator with public and operator read access can run
+`fpline gate run GATE-DATA-04`. Without evidence it returns `pending`,
+`basis=no_evidence`, no observation time, and zero observed counts. This
+command never visits a source, grants permission, or registers a gate record.
+Live mode refuses gate runs. The current customer index is a separate lane.
+
+For a replay, add `--archive-monitor <file> <blake3>` to daemon startup.
+Supply the 64 lowercase hex characters from independent custody of the exact
+file. The daemon checks the pin once, binds the world, and keeps the result
+in memory. A restart without this option returns to the empty state.
+Use `fpline gate run GATE-DATA-04 --expected-digest <evaluation_digest>`
+to check a result. A mismatch returns 614. The input digest covers the source
+bytes. The monitor digest canonicalizes calendar order and admitted evidence.
+The evaluation digest also covers the input pin, installed source catalog
+digest and recorded request outcomes.
+
+The offline owner supplies one JSON object of at most 1 MiB. Unknown, duplicate
+and missing fields are invalid. Use integer Unix seconds and lowercase hex
+digests. The executable example is `fixture()` in
+[`bd071_archive_monitor.py`](../../tests/e2e/bd071_archive_monitor.py).
+Its inputs are synthetic.
+
+* Set `schema` to `fpline.archive-monitor/1`. Supply `world`, `window_start`,
+  `evaluated_at`, `admitted_monitor_days`, `calendar` and `requests`.
+  The UTC date of `window_start` must match the first calendar gas day.
+* Each calendar row has `pipeline` (ebb.alliance, ebb.viking, ebb.gtn or
+  ebb.nbpl), `dataset`, ISO `gas_day`, `cycle_or_window`, `schema_digest`
+  and a Boolean `transactional`. Provide contiguous dates for one window.
+  Use only archive feeds listed on that pipeline's installed source card,
+  as in the OPEN-EBB-HARVEST decision packet. The separate `ebb.ioc` customer
+  index and `sys.gas.*` service feeds are excluded.
+* Each request has `request_digest`, `pipeline`, `dataset`, `requested_at`,
+  `odr` (decision ID or null), Boolean `approved`, `kind` (snapshot or
+  retention_probe), and `result`. A null result records a request without
+  admission. Exact duplicate requests count once. Conflicting IDs fail.
+* A result has `observed_at`, Boolean `active` at admission, and a distinct
+  `receipt_digest`. Snapshot results also have `gas_day`, `cycle_or_window`,
+  `status` (complete, partial, unsupported, outage or revoked), `raw_sha256`,
+  `original_vintage` (ISO date or UTC timestamp) and `schema_digest`.
+  The same raw response may support several independently identified slots.
+
+The owner supplies the scoped period, expected calendar and historical
+permission observations. The evaluator cannot authenticate the supplied
+permission history or discover omitted requests. The inclusive period runs
+from `window_start` through `evaluated_at`. Count requests by `requested_at`
+and admissions by `observed_at`. Only approved retention probes with a
+result can have earlier requests. Earlier admitted probes count separately
+as `prior_probe_receipts` and still establish freshness.
+The 30-day comparison requires both the admitted clock and 30 distinct
+calendar dates. Coverage uses complete slots, with a 99% minimum, zero
+missed transactional windows and a probe no older than 35 days per pair.
+Denied operations raise a 340 alarm even during a partial window. Read
+`status` and `alarms` in the response. Exit zero indicates that computation
+completed. This optional diagnostic and the separate HTML parser smoke are
+outside milestone acceptance.
+
 ## Installed capture verification (BD-041)
 
 `oracle.verify` requires `OperatorRead` and reads only the existing

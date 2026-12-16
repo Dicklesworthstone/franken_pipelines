@@ -326,7 +326,7 @@ fn main() -> process::ExitCode {
     let mut node = match ServiceNode::open(
         role,
         &data_dir,
-        world.clone(),
+        world,
         secret,
         Some(DEFAULT_WORDING_TOML),
     ) {
@@ -348,7 +348,7 @@ fn main() -> process::ExitCode {
             eprintln!("cannot read offline archive replay");
             return process::ExitCode::from(5);
         }
-        if let Err(error) = node.install_archive_monitor(&raw, pin, &world) {
+        if let Err(error) = node.install_archive_monitor(&raw, pin) {
             eprintln!("invalid archive monitor evidence: {error}");
             return process::ExitCode::from(2);
         }

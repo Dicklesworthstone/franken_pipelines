@@ -59,11 +59,23 @@ def fixture(case):
         calendar.reverse()
     elif case == "future":
         requests[-1]["result"]["observed_at"] = end + 1
+    elif case == "early":
+        requests[0]["requested_at"] = int(START.timestamp()) - 1
+    elif case in {"wrong_feed", "customer_index", "service_feed"}:
+        source, dataset = {"wrong_feed": ("ebb.gtn", "ebb.nonotice"),
+                           "customer_index": ("ebb.nbpl", "ebb.ioc"),
+                           "service_feed": ("ebb.alliance", "sys.gas.1")}[case]
+        for row in calendar + requests:
+            row.update(pipeline=source, dataset=dataset)
+    elif case in {"crossing", "inside"}:
+        requests[-1]["requested_at"] = int(START.timestamp()) - int(case == "crossing")
+        requests[-1]["result"]["observed_at"] = int(START.timestamp())
     elif case == "relabel":
         requests[1]["result"]["receipt_digest"] = requests[0]["result"]["receipt_digest"]
-    elif case not in {"full", "short", "stale", "other_world", "bad_pin"}:
+    elif case not in {"full", "short", "stale", "other_world", "bad_pin", "misaligned"}:
         raise ValueError("unknown case")
     return dict(schema="fpline.archive-monitor/1", world="sho.deplocal.2" if case == "other_world" else km.WORLD,
+                window_start=int(START.timestamp()) - int(case == "misaligned"),
                 evaluated_at=end, admitted_monitor_days=days, calendar=calendar, requests=requests)
 
 
@@ -86,27 +98,33 @@ def alarm_detected(data, kind, target, at, code):
 def verify(case, d):
     if not (d["gate_id"] == GATE and d["world"] == km.WORLD and d["registered"] is False
             and d["outside_milestone_acceptance_closure"] is True
+            and re.fullmatch("[0-9a-f]{64}", d["catalog_digest"]) and d["catalog_digest"] != "0" * 64
             and re.fullmatch("[0-9a-f]{64}", d["evaluation_digest"])):
         return False
     if case == "default":
         return (d["status"] == "pending" and d["basis"] == "no_evidence" and d["input_digest"] is None
+                and d["window_start"] is None and d["evaluated_at"] is None and d["prior_probe_receipts"] == 0
                 and d["admitted_monitor_days"] == d["distinct_requests"] == d["distinct_admissions"] == 0
                 and d["alarms"] == [] and d["probes"] == [] and d["window_complete"] is False)
     days = 29 if case == "short" else 30
     expected = days * 5
     complete = expected - int(case in {"outage", "drift", "revoked"})
-    status = "pending" if case == "short" else "pass" if case in {"full", "duplicate"} else "fail"
+    current_probe = case in {"crossing", "inside"}
+    age = 30 if current_probe else 36 if case == "stale" else 35
+    status = "pending" if case == "short" else "pass" if current_probe or case in {"full", "duplicate"} else "fail"
     if not (d["basis"] == "offline_replay" and d["status"] == status and d["required_monitor_days"] == 30
             and d["evaluated_at"] == CUT - (30 - days) * DAY
+            and d["window_start"] == int(START.timestamp())
             and d["calendar_days"] == d["admitted_monitor_days"] == days
             and d["window_complete"] is (days == 30)
             and d["admitted_complete_snapshots"] == complete and d["expected_snapshots"] == expected
             and d["coverage_bps"] == 10000 * complete // expected and d["coverage_meets_threshold"] is True
             and d["missed_90d_windows"] == int(case == "outage")
-            and d["distinct_requests"] == expected + 1 + int(case == "revoked")
-            and d["distinct_admissions"] == complete + 1
+            and d["distinct_requests"] == expected + int(case in {"revoked", "inside"})
+            and d["distinct_admissions"] == complete + int(current_probe)
+            and d["prior_probe_receipts"] == int(not current_probe)
             and d["disallowed_admissions"] == d["disallowed_requests"] == int(case == "revoked")
-            and d["probes"] == [dict(**PAIR, age_days=36 if case == "stale" else 35,
+            and d["probes"] == [dict(**PAIR, age_days=age,
                                     receipt_digest=sha("probe receipt"))]):
         return False
     if case == "outage":
@@ -196,18 +214,26 @@ def main():
             km._stop_daemon(proc)
 
     try:
-        replay("default", "default_pending")
+        empty = replay("default", "default_pending")
         emit("load_expected_calendar", len(fixture("full")["calendar"]) == 150)
         good = replay("full", "replay_admitted_window")
+        emit("same_catalog", good["catalog_digest"] == empty["catalog_digest"])
         emit("coverage", good["admitted_complete_snapshots"] == good["expected_snapshots"] == 150)
         emit("missed_90d_windows", good["missed_90d_windows"] == 0)
         emit("probe_age", good["probes"][0]["age_days"] == 35)
         replay("short", "short_pending")
+        replay("crossing", "probe_admitted_at_start")
+        replay("inside", "probe_requested_at_start")
         replay("stale", "stale_probe", "stale_probe")
         replay("revoked", "withdrawn", "withdrawn")
         for case, detail in [("bad_pin", "duplicate, oversized or unpinned archive input"),
                              ("other_world", "archive world mismatch"),
                              ("future", "invalid observation time"),
+                             ("early", "request outside archive window"),
+                             ("misaligned", "archive window does not start on first gas day"),
+                             ("wrong_feed", "pair outside installed archive scope"),
+                             ("customer_index", "pair outside installed archive scope"),
+                             ("service_feed", "pair outside installed archive scope"),
                              ("relabel", "invalid archive calendar or receipt lineage")]:
             replay(case, "reject." + case, case, detail)
         again = replay("duplicate", "reordered")

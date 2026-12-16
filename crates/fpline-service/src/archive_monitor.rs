@@ -69,15 +69,9 @@ fn digest(v: &J) -> Checked<Digest> {
 }
 fn key(row: &Map) -> Checked<SnapshotSlotKey> {
     let pipeline = string(&row["pipeline"])?;
-    if !matches!(
-        pipeline,
-        "ebb.alliance" | "ebb.viking" | "ebb.gtn" | "ebb.nbpl"
-    ) {
-        return Err("expected archive pipeline");
-    }
     let dataset = string(&row["dataset"])?;
-    if matches!(dataset, "ebb.ioc" | "ioc") {
-        return Err("customer index is outside archive scope");
+    if !crate::ebb_posture::has_archive_pair(pipeline, dataset) {
+        return Err("pair outside installed archive scope");
     }
     Ok(SnapshotSlotKey {
         pipeline: pipeline.into(),
@@ -89,6 +83,8 @@ fn key(row: &Map) -> Checked<SnapshotSlotKey> {
 
 #[derive(Default)]
 struct Traffic {
+    window_start: i64,
+    prior_probe_receipts: BTreeSet<Digest>,
     requests: u64,
     denied: BTreeSet<Digest>,
     alarms: Vec<MonitorAlarm>,
@@ -101,6 +97,7 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
         &[
             "schema",
             "world",
+            "window_start",
             "evaluated_at",
             "admitted_monitor_days",
             "calendar",
@@ -112,6 +109,10 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
     }
     let world = WorldId::parse(string(&root["world"])?).map_err(|_| "invalid archive world")?;
     let at = number(&root["evaluated_at"])?;
+    let start = number(&root["window_start"])?;
+    if start > at {
+        return Err("archive window starts after evaluation cut");
+    }
     let mut input = MonitorInput {
         evaluated_at_unix_secs: at,
         admitted_monitor_days: u32::try_from(number(&root["admitted_monitor_days"])?)
@@ -143,7 +144,18 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
             is_90d_transactional_window: boolean(&row["transactional"])?,
         });
     }
-    let mut traffic = Traffic::default();
+    if let Some(first) = slots.iter().map(|k| &k.gas_day).min() {
+        let day = first
+            .parse::<fpline_time::CivilDate>()
+            .map_err(|_| "invalid first gas day")?;
+        if day.unix_days() != start.div_euclid(86_400) {
+            return Err("archive window does not start on first gas day");
+        }
+    }
+    let mut traffic = Traffic {
+        window_start: start,
+        ..Traffic::default()
+    };
     let mut seen = BTreeMap::new();
     for v in rows(&root["requests"])? {
         let row = fields(
@@ -180,7 +192,17 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
             v => Some(string(v)?.to_owned()),
         };
         let approved = boolean(&row["approved"])? && odr.as_deref().is_some_and(valid_decision_ref);
-        traffic.requests += 1;
+        let kind = string(&row["kind"])?;
+        if !matches!(kind, "snapshot" | "retention_probe") {
+            return Err("unknown request kind");
+        }
+        // A still-fresh retention probe can precede the reporting period.
+        // Keep its evidence without adding its request to this period's totals.
+        if requested < start && (kind != "retention_probe" || !approved || row["result"] == J::Null)
+        {
+            return Err("request outside archive window");
+        }
+        traffic.requests += u64::from(requested >= start);
         if !approved {
             traffic.denied.insert(id);
             traffic.alarms.push(MonitorAlarm {
@@ -192,10 +214,6 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
                 refusal_code: Some(340),
                 detail: "unapproved or revoked archive request".into(),
             });
-        }
-        let kind = string(&row["kind"])?;
-        if !matches!(kind, "snapshot" | "retention_probe") {
-            return Err("unknown request kind");
         }
         if row["result"] == J::Null {
             continue;
@@ -225,6 +243,12 @@ fn decode(raw: &[u8]) -> Checked<(WorldId, MonitorInput, Traffic)> {
         let active = boolean(&result["active"])? && approved;
         let receipt_digest = digest(&result["receipt_digest"])?;
         if kind == "retention_probe" {
+            if observed < start {
+                if !active {
+                    return Err("invalid prior probe");
+                }
+                traffic.prior_probe_receipts.insert(receipt_digest);
+            }
             input.retention_probes.push(RetentionProbeRecord {
                 pipeline,
                 dataset,
@@ -305,6 +329,11 @@ fn evaluate(
 ) -> Checked<ArchiveReplay> {
     let report = evaluate_archive_monitor(input)
         .map_err(|_| "invalid archive calendar or receipt lineage")?;
+    let prior = traffic.prior_probe_receipts.len() as u64;
+    let admissions = report
+        .distinct_admissions
+        .checked_sub(prior)
+        .ok_or("unmatched prior probe")?;
     let status = if traffic.denied.is_empty() {
         report.status
     } else {
@@ -332,6 +361,15 @@ fn evaluate(
         .collect();
     let mut data: Map = BTreeMap::from([
         ("gate_id".into(), J::string(GATE_DATA_04_ID)),
+        (
+            "catalog_digest".into(),
+            J::string(
+                crate::ebb_posture::installed_catalog()
+                    .ok_or("archive source catalog unavailable")?
+                    .digest()
+                    .to_hex(),
+            ),
+        ),
         ("world".into(), J::string(world.to_string())),
         (
             "basis".into(),
@@ -351,6 +389,10 @@ fn evaluate(
         (
             "monitor_digest".into(),
             J::string(report.report_digest.to_hex()),
+        ),
+        (
+            "window_start".into(),
+            pin.map_or(J::Null, |_| J::Number(traffic.window_start.to_string())),
         ),
         (
             "evaluated_at".into(),
@@ -393,10 +435,8 @@ fn evaluate(
             "disallowed_requests".into(),
             J::unsigned(traffic.denied.len() as u64),
         ),
-        (
-            "distinct_admissions".into(),
-            J::unsigned(report.distinct_admissions),
-        ),
+        ("distinct_admissions".into(), J::unsigned(admissions)),
+        ("prior_probe_receipts".into(), J::unsigned(prior)),
         (
             "disallowed_admissions".into(),
             J::unsigned(report.disallowed_admissions),
@@ -431,17 +471,12 @@ fn evaluate(
 }
 
 impl ServiceNode {
-    pub fn install_archive_monitor(
-        &mut self,
-        raw: &[u8],
-        pin: Digest,
-        expected_world: &WorldId,
-    ) -> Checked<()> {
+    pub fn install_archive_monitor(&mut self, raw: &[u8], pin: Digest) -> Checked<()> {
         if self.archive_monitor.is_some() || raw.len() > json::MAX_BYTES || hash(raw) != pin {
             return Err("duplicate, oversized or unpinned archive input");
         }
         let (world, input, traffic) = decode(raw)?;
-        if &world != expected_world || matches!(world, WorldId::Live { .. }) {
+        if &world != self.sessions.active_world() || matches!(world, WorldId::Live { .. }) {
             return Err("archive world mismatch");
         }
         self.archive_monitor = Some(evaluate(world, Some(pin), &input, traffic)?);
