@@ -60,6 +60,8 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
         | ["prover", "ppa", "prepare" | "check", ..]
+        | ["tariff", "bill" | "true-up", "prepare" | "check", ..]
+        | ["effect", "list" | "status" | "withdraw", ..]
         | ["prover", "lauf-posterior", "run", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
@@ -143,6 +145,9 @@ fn parse_daemon_command_opt(
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
         ["packet", "check", rest @ ..] => ("packet.check", rest),
         ["effect", "check", rest @ ..] => ("effect.check", rest),
+        ["effect", "list", rest @ ..] => ("effect.list", rest),
+        ["effect", "status", rest @ ..] => ("effect.status", rest),
+        ["effect", "withdraw", rest @ ..] => ("effect.withdraw", rest),
         ["open", "list", rest @ ..] => ("open.list", rest),
         ["open", "show", rest @ ..] => ("open.show", rest),
         ["open", "resolve", rest @ ..] => ("open.resolve", rest),
@@ -222,6 +227,7 @@ fn parse_daemon_command_opt(
         || verb.starts_with("books.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
+        || matches!(verb, "effect.list" | "effect.status" | "effect.withdraw")
         || matches!(verb, "prover.fuel.show" | "prover.lauf_posterior.run" | "tariff.capture.show")
         || tariff_source_mode
     {
@@ -2181,6 +2187,9 @@ fn catalog_read_arguments(
     let route: &[&str] = match verb {
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
         "tariff.bill.prepare" => &["fpline", "tariff", "bill", "prepare"],
+        "effect.list" => &["fpline", "effect", "list"],
+        "effect.status" => &["fpline", "effect", "status"],
+        "effect.withdraw" => &["fpline", "effect", "withdraw"],
         "tariff.bill.check" => &["fpline", "tariff", "bill", "check"],
         "tariff.true_up.prepare" => &["fpline", "tariff", "true-up", "prepare"],
         "tariff.true_up.check" => &["fpline", "tariff", "true-up", "check"],
@@ -2230,13 +2239,13 @@ fn catalog_read_arguments(
             "--cut" if verb == "survey.vintage.get" => "--anchor",
             name => name,
         };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage" | "--awaiting-release") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
-        if verb.ends_with(".prepare") && name == "--idempotency-key" {
+        if (verb.ends_with(".prepare") || verb == "effect.withdraw") && name == "--idempotency-key" {
             domain.push(format!("--key={value}"));
             transport.push(name.to_owned());
             transport.push(value.to_owned());
@@ -2276,7 +2285,7 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let mut args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog arguments")?.into_arguments();
-    if verb.ends_with(".prepare") { args.remove("key"); }
+    if verb.ends_with(".prepare") || verb == "effect.withdraw" { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
             return Err("coverage requires a canonical --as-of anchor");
@@ -2451,6 +2460,7 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "packet.prepare"
             | "prover.ppa.prepare"
             | "tariff.bill.prepare"
+            | "effect.withdraw"
             | "tariff.true_up.prepare"
             | "ratebase.screen.register"
             | "forecast.register"
@@ -2760,6 +2770,45 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn effect_docket_binds_keys_only_on_writes() {
+        let list = ["effect", "list", "--awaiting-release", "--family=bill", "--since", "anc_0000000000000001"];
+        assert!(needs_catalog_for_parse(&list));
+        let read = parse_daemon_command(&list).unwrap().unwrap();
+        assert_eq!(read.args["awaiting_release"], JsonValue::Bool(true));
+        assert_eq!(read.args["family"].as_str(), Some("bill"));
+        assert_eq!(read.args["since"].as_str(), Some("anc_0000000000000001"));
+        assert!(!requires_idempotency_key(read.verb));
+        assert!(parse_daemon_command(&list[..2]).is_err());
+        let old = "fpline1:sim.w7kq2ma.3e81c0d9:trueup:SYS-A:trk_fuel:PM2027-03:g0";
+        let status = parse_daemon_command(&["effect", "status", old]).unwrap().unwrap();
+        assert_eq!(status.args["target"].as_str(), Some(old));
+        assert!(status.idempotency_key.is_none());
+        let digest = "a".repeat(64);
+        let id = format!("eff_{digest}");
+        let withdraw = format!("fpline1:sim.w7kq2ma.3e81c0d9:withdraw:SYS-A:{id}:NT:g0");
+        let mut words = vec!["effect", "withdraw", &id, "--expect-digest", &digest];
+        assert!(parse_daemon_command(&words).is_err());
+        words.extend(["--key", withdraw.as_str()]);
+        let write = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(write.idempotency_key.as_deref(), Some(withdraw.as_str()));
+        assert!(requires_idempotency_key(write.verb));
+        assert_eq!(write.args, BTreeMap::from([
+            ("target".into(), JsonValue::string(&id)),
+            ("expect_digest".into(), JsonValue::string(&digest)),
+        ]));
+        words.extend(["--key", withdraw.as_str()]);
+        assert!(parse_daemon_command(&words).is_err());
+        let next = old.replace(":g0", ":g1");
+        let prepare = ["tariff", "true-up", "prepare", "--trk", "trk_fuel", "--period", "PM2027-03",
+                       "--supersede", old, "--key", &next];
+        assert!(needs_catalog_for_parse(&prepare));
+        let successor = parse_daemon_command(&prepare).unwrap().unwrap();
+        assert_eq!(successor.idempotency_key.as_deref(), Some(next.as_str()));
+        assert_eq!(successor.args["supersede"].as_str(), Some(old));
+        assert!(!successor.args.contains_key("key"));
     }
 
     #[test]

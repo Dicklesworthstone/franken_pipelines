@@ -1510,6 +1510,34 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "effect.list",
+        "effect_list",
+        "Group the preparer's pending simulated bills and true-ups by family.",
+        vec![
+            Argument { required: true, ..bool_arg("awaiting_release", "List pending effects.") },
+            str_arg("family", "Restrict to bill or trueup.", false),
+            str_arg("since", "Retained anchor before a preparation or witness change.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "effect.status",
+        "effect_status",
+        "Inspect a simulation effect, its digest and the freshness of its evidence.",
+        vec![Argument { position: Some(0), ..str_arg("target", "Effect ID or preparation key.", true) }],
+        None,
+    );
+    add_daemon(
+        "effect.withdraw",
+        "effect_withdraw",
+        "Withdraw a pending simulation effect with its current digest. Other worlds refuse.",
+        vec![
+            Argument { position: Some(0), ..str_arg("target", "Effect ID.", true) },
+            str_arg("expect_digest", "Digest from effect status.", true),
+        ],
+        Some("withdraw"),
+    );
+    add_daemon(
         "effect.check",
         "effect_check",
         "Generic IW-10 check twin for effect families (`effect check <family> --body <json>`); authorizes first, evaluates visible guards without stopping, never previews approvers or advances Gym time.",

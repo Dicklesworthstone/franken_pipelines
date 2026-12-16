@@ -1158,6 +1158,10 @@ impl ServiceNode {
             "packet.check" => {
                 self.handle_packet_check(&session, &req.args, req.idempotency_key.as_deref())
             }
+            #[cfg(feature = "m1")]
+            "effect.list" | "effect.status" => self.effect_docket(&session, &req.verb, &req.args),
+            #[cfg(feature = "m1")]
+            "effect.withdraw" => self.withdraw_effect(&session, &req.verb, &req.args, req.idempotency_key.as_deref()),
             "effect.check" => {
                 self.handle_effect_check(&session, &req.args, req.idempotency_key.as_deref())
             }

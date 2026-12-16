@@ -2,6 +2,7 @@
 //! immutable preparation receipts distinct from any future issuer act.
 use super::*;
 use crate::idempotency::StoredIdempotencyRecord;
+use fpline_authz::effect::Effect;
 use fpline_envelope::IdempotencyKey;
 use fpline_formats::trench_m1::{CloseComponentStatus, PeriodCloseDelta};
 use fpline_ledger::{DeltaRecord, HeadWitness};
@@ -11,6 +12,7 @@ use fpline_tariff::billing::{self as kernel, Bill, Determinant, Fuel, Lines, Ref
 use fpline_time::CivilDate;
 #[path = "billing/plan.rs"]
 mod config;
+mod docket;
 use config::Agreement;
 pub(super) use config::{Book, read};
 
@@ -18,6 +20,7 @@ const POST: ContextId = ContextId::CellPost;
 const MEAS: ContextId = ContextId::CellMeas;
 const BILL: &str = "tariff.bill.prepared.v1";
 const TRACK: &str = "tariff.trueup.prepared.v1";
+const WITHDRAW: &str = "effect.withdrawn.v1";
 
 fn field<'a>(m: &'a Map, name: &str) -> Result<&'a str> {
     m.get(name)
@@ -75,7 +78,7 @@ fn details(Refusal(code): Refusal) -> (u16, &'static str, &'static str, ExitCode
         ),
         561 => (
             "StaleAnchor",
-            "Use the original closed bill and the next adopted correction in order.",
+            "Check the original bill and correction order. After withdrawal, supersede the previous key with the next generation.",
         ),
         542 => (
             "BillingIntegrity",
@@ -150,7 +153,7 @@ struct Prepared {
     kind: &'static str,
     slot: String,
     data: Map,
-    replay: bool,
+    replay: Option<Effect>,
 }
 
 impl ServiceNode {
@@ -159,27 +162,6 @@ impl ServiceNode {
             matches!(p.world, WorldId::Sim { .. })
                 && !(p.billing.agreements.is_empty() && p.billing.trackers.is_empty())
         })
-    }
-
-    fn tariff_receipts(&self, kind: &str) -> Result<Vec<Map>> {
-        let mut out = Vec::new();
-        for batch in self.ledger.batches_for(POST) {
-            for d in batch.deltas.iter().filter(|d| d.kind == kind) {
-                let mut data = object(&d.payload)?;
-                data.retain(|k, _| !k.starts_with("_idem_"));
-                let root = d.cas_root.ok_or(Refusal(542))?;
-                let (_, raw) = self.cas.get_verified(root).map_err(|_| Refusal(542))?;
-                if raw != encode(&data)?
-                    || field(&data, "slot")? != d.subject
-                    || integer(&data, "seq")? != batch.seq
-                {
-                    return Err(Refusal(542));
-                }
-                data.insert("cas_root".into(), J::string(root.to_hex()));
-                out.push(data);
-            }
-        }
-        Ok(out)
     }
 
     fn closed_input(&self, a: &Agreement, month: &str) -> Result<(Close, Vec<Adoption>)> {
@@ -421,7 +403,7 @@ impl ServiceNode {
         a: &Agreement,
         month: &str,
         adjustment: Option<(&str, &str)>,
-        history: &[Map],
+        history: &docket::Journal,
     ) -> Result<Map> {
         let scope = &a.terms.scope;
         let mut data = Map::new();
@@ -440,9 +422,8 @@ impl ServiceNode {
             {
                 return Err(Refusal(709));
             }
-            let r = self
-                .tariff_receipts(TRACK)?
-                .into_iter()
+            let r = history
+                .pending(TRACK)
                 .find(|m| {
                     m.get("tracker") == Some(&J::string(tracker))
                         && m.get("production_month") == Some(&J::string(month))
@@ -460,7 +441,7 @@ impl ServiceNode {
         let base = self.at_meter_cut(p, a, month, close.cut, Some(&close))?;
         let (bill, lines, cut) = if let Some((original, source)) = adjustment {
             let prior: Vec<_> = history
-                .iter()
+                .pending(BILL)
                 .filter(|m| {
                     m.get("agreement") == Some(&J::string(&scope.agreement))
                         && m.get("production_month") == Some(&J::string(month))
@@ -581,10 +562,15 @@ impl ServiceNode {
 
     fn calculate_preparation(
         &self,
+        session: &VerifiedSession,
         family: &str,
         args: &Map,
         key: Option<&str>,
     ) -> Result<Prepared> {
+        let request = hash(&encode(args)?).to_hex();
+        let mut body = args.clone();
+        let predecessor = body.remove("supersede");
+        let args = &body;
         let p = self
             .meter_plan
             .as_ref()
@@ -654,26 +640,25 @@ impl ServiceNode {
             }
         }
         let slot = format!("{family}:{system}:{subject}:{period}");
-        let request = hash(&encode(args)?).to_hex();
-        let history = self.tariff_receipts(kind)?;
-        if let Some(old) = history
-            .iter()
-            .find(|m| m.get("slot") == Some(&J::string(&slot)))
-        {
-            if field(old, "request_digest")? != request {
-                return Err(Refusal(560));
+        let history = self.effect_journal()?;
+        let previous = match history.admit(session, &slot, key, &request, predecessor.as_ref())? {
+            docket::Admission::Replay(old) => {
+                return Ok(Prepared {
+                    kind,
+                    slot,
+                    data: old.data.clone(),
+                    replay: Some(old.effect.clone()),
+                });
             }
-            return Ok(Prepared {
-                kind,
-                slot,
-                data: old.clone(),
-                replay: true,
-            });
-        }
+            docket::Admission::New(previous) => previous,
+        };
         let mut data = match agreement {
             Some(a) => self.compile_bill(p, a, period, adj, &history)?,
             None => self.prepare_track(p, &subject, period)?,
         };
+        if let Some(previous) = previous {
+            data.insert("supersedes_effect".into(), J::string(previous));
+        }
         data.extend([
             ("plan_digest".into(), J::string(p.digest.to_hex())),
             ("request_digest".into(), J::string(request)),
@@ -692,7 +677,7 @@ impl ServiceNode {
             kind,
             slot,
             data,
-            replay: false,
+            replay: None,
         })
     }
 
@@ -713,6 +698,12 @@ impl ServiceNode {
             return self.reply_auth_err(verb, &e);
         }
         let check = verb != owner;
+        if check
+            && let Some(reply) =
+                self.failed_effect_key_check(session, verb, owner, family, args, key)
+        {
+            return reply;
+        }
         let context = Some(POST.as_str());
         let admission = if key.is_some() || !check {
             match self.check_required_keyed(
@@ -730,7 +721,7 @@ impl ServiceNode {
         } else {
             None
         };
-        let result = self.calculate_preparation(family, args, key);
+        let result = self.calculate_preparation(session, family, args, key);
         if check {
             return self.finish_billing_check(verb, owner, result.map(|v| v.data).map_err(details));
         }
@@ -748,16 +739,17 @@ impl ServiceNode {
             Err(e) => return refuse(self, e),
         };
         if let Some(Err((_, prior))) = &admission {
-            if !replay || object(prior.outcome_json.as_bytes()).as_ref() != Ok(&data) {
+            if replay.is_none() || object(prior.outcome_json.as_bytes()).as_ref() != Ok(&data) {
                 return refuse(self, Refusal(542));
             }
         }
-        if replay {
+        if let Some(effect) = replay {
             let anchor = match self.flush_replay_durability(session, context, verb) {
                 Ok(a) => a,
                 Err(r) => return r,
             };
             data.insert("status".into(), J::string("already_prepared"));
+            docket::describe(&mut data, &effect);
             return self.reply_ok(
                 verb,
                 anchor,
@@ -765,8 +757,33 @@ impl ServiceNode {
                 "Returned the original tariff preparation.".into(),
             );
         }
-        let Some(Ok((_, key, request_digest))) = admission else {
+        let Some(Ok(binding)) = admission else {
             return refuse(self, Refusal(542));
+        };
+        self.commit_effect_record(session, verb, kind, slot, data, binding)
+    }
+
+    fn commit_effect_record(
+        &mut self,
+        session: &VerifiedSession,
+        verb: &str,
+        kind: &str,
+        slot: String,
+        mut data: Map,
+        (canonical, key, request_digest): (String, String, String),
+    ) -> ServiceReply {
+        let refuse = |node: &Self, e| {
+            let (c, t, m, exit) = details(e);
+            node.reply_refusal_for(
+                Some(session),
+                Some(POST.as_str()),
+                verb,
+                c,
+                t,
+                m,
+                exit,
+                vec![],
+            )
         };
         let head = self.ledger.head(POST);
         let Some(seq) = head.seq.checked_add(1) else {
@@ -789,6 +806,19 @@ impl ServiceNode {
         let Ok(status_ref) = field(&data, "reference").map(str::to_owned) else {
             return refuse(self, Refusal(542));
         };
+        if kind != WITHDRAW {
+            let Ok(effect) = docket::identity(
+                &session.world,
+                kind,
+                &session.principal_id,
+                &canonical,
+                manifest.root,
+                &request_digest,
+            ) else {
+                return refuse(self, Refusal(542));
+            };
+            docket::describe(&mut data, &effect);
+        }
         let rec = StoredIdempotencyRecord {
             key,
             request_digest,
@@ -842,7 +872,7 @@ impl ServiceNode {
         self.ledger.register_writer(POST, &writer);
         let receipt = match self.ledger.append_batch(
             POST,
-            format!("tariff-prepare-{seq}"),
+            format!("effect-record-{seq}"),
             &writer,
             "m1-dev",
             self.stack_lock_digest,
@@ -872,7 +902,12 @@ impl ServiceNode {
             verb,
             Some(anchor),
             data,
-            "Prepared a simulated tariff calculation. Issuance and posting remain separate.".into(),
+            if kind == WITHDRAW {
+                "Withdrew the pending simulation effect.".into()
+            } else {
+                "Prepared a simulated tariff calculation. Issuance and posting remain separate."
+                    .into()
+            },
         )
     }
 }

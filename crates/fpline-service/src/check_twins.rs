@@ -290,17 +290,33 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m1")]
+    pub(crate) fn failed_effect_key_check(
+        &self, session: &VerifiedSession, verb: &str, owner: &str, family: &str,
+        args: &BTreeMap<String, JsonValue>, key: Option<&str>,
+    ) -> Option<ServiceReply> {
+        let guard = self.readonly_key_precond(session, owner, family, args, key);
+        (guard.status != "pass").then(|| self.finish_check_with_data(
+            verb, owner, self.check_anchor_id(), vec![guard], Vec::new(), BTreeMap::new(),
+        ))
+    }
+
+    #[cfg(feature = "m1")]
     pub(crate) fn finish_billing_check(
         &self, verb: &str, owner: &str, result: Result<BTreeMap<String, JsonValue>,
         (u16, &'static str, &'static str, ExitCode)>,
     ) -> ServiceReply {
+        let (gate, message) = if owner == "effect.withdraw" {
+            ("G-WITHDRAW", "Verified the withdrawal request against the retained preparation.")
+        } else {
+            ("G-BILL", "Verified agreement or tracker and pinned receipt inputs.")
+        };
         let (data, guard) = match result {
             Ok(mut data) => {
                 data.insert("status".into(), JsonValue::string("checked"));
-                (data, DaemonPrecond::pass("G-BILL", "Verified agreement or tracker and pinned receipt inputs."))
+                (data, DaemonPrecond::pass(gate, message))
             }
             Err((code,title,reason,exit)) => (BTreeMap::new(),
-                DaemonPrecond::fail("G-BILL", code, title, reason, exit, Vec::new())),
+                DaemonPrecond::fail(gate, code, title, reason, exit, Vec::new())),
         };
         self.finish_check_with_data(verb, owner, self.check_anchor_id(), vec![guard], Vec::new(), data)
     }
@@ -959,6 +975,10 @@ impl ServiceNode {
             _ => BTreeMap::new(),
         };
 
+        #[cfg(feature = "m1")]
+        if family == "withdraw" {
+            return self.withdraw_effect(session, "effect.check", &body_map, idem_key);
+        }
         #[cfg(feature = "m1")]
         if matches!(family, "bill" | "trueup") {
             return self.tariff_preparation(session, "effect.check", family, &body_map, idem_key);

@@ -273,7 +273,7 @@ impl ServiceNode {
             for delta in &batch.deltas {
                 // A tariff preparation is not a legacy obligation. In particular
                 // its scoped key and commercial terms must stay out of public reads.
-                if matches!(delta.kind.as_str(), "tariff.bill.prepared.v1" | "tariff.trueup.prepared.v1") {
+                if matches!(delta.kind.as_str(), "tariff.bill.prepared.v1" | "tariff.trueup.prepared.v1" | "effect.withdrawn.v1") {
                     continue;
                 }
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {

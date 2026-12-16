@@ -505,7 +505,7 @@ tui_view = "ratebase"
 [[verbs]]
 id = "tariff.bill.prepare"
 class = "prepare"
-effect = "record"
+effect = "effect"
 key_family = "bill"
 modes = ["G"]
 input_schema = "urn:fpline:tariff.bill.prepare:input:1"
@@ -538,7 +538,7 @@ tui_view = "ratebase"
 [[verbs]]
 id = "tariff.true-up.prepare"
 class = "prepare"
-effect = "record"
+effect = "effect"
 key_family = "trueup"
 modes = ["G"]
 input_schema = "urn:fpline:tariff.true-up.prepare:input:1"
@@ -1322,13 +1322,62 @@ mcp_cluster = "stamp"
 tui_view = "stamp"
 
 [[verbs]]
+id = "effect.list"
+class = "read"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:effect.list:input:1"
+output_schema = "urn:fpline:effect.list:output:1"
+refusals = [201, 301, 302, 303, 305, 306, 542, 561]
+idempotency = "none"
+examples = [
+  { description = "List visible pending simulation effects by family.", argv = ["fpline", "effect", "list", "--awaiting-release"] },
+  { description = "Show only bills awaiting release.", argv = ["fpline", "effect", "list", "--awaiting-release", "--family", "bill"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
+
+[[verbs]]
+id = "effect.status"
+class = "read"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:effect.status:input:1"
+output_schema = "urn:fpline:effect.status:output:1"
+refusals = [201, 301, 302, 303, 305, 306, 542]
+idempotency = "none"
+examples = [
+  { description = "Inspect a preparation by effect ID.", argv = ["fpline", "effect", "status", "eff_1111111111111111111111111111111111111111111111111111111111111111"] },
+  { description = "Recover a bill by its original key.", argv = ["fpline", "effect", "status", "fpline1:sim.w7kq2ma.3e81c0d9:bill:SYS-A:sa_A:PM2027-03:g0"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
+
+[[verbs]]
+id = "effect.withdraw"
+class = "prepare"
+effect = "record"
+key_family = "withdraw"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:effect.withdraw:input:1"
+output_schema = "urn:fpline:effect.withdraw:output:1"
+refusals = [103, 201, 301, 302, 303, 305, 306, 505, 542, 560, 561]
+idempotency = "required"
+examples = [
+  { description = "Withdraw the identified pending preparation in SYS-A.", argv = ["fpline", "effect", "withdraw", "eff_1111111111111111111111111111111111111111111111111111111111111111", "--expect-digest", "1111111111111111111111111111111111111111111111111111111111111111", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:withdraw:SYS-A:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g0"] },
+  { description = "Withdraw the identified pending preparation in SYS-B.", argv = ["fpline", "effect", "withdraw", "eff_2222222222222222222222222222222222222222222222222222222222222222", "--expect-digest", "2222222222222222222222222222222222222222222222222222222222222222", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:withdraw:SYS-B:eff_2222222222222222222222222222222222222222222222222222222222222222:NT:g0"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
+
+[[verbs]]
 id = "effect.check"
 class = "compute"
 effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:effect.check:input:1"
 output_schema = "urn:fpline:effect.check:output:1"
-refusals = [201, 301, 302, 303, 305, 306, 402, 561]
+refusals = [103, 201, 301, 302, 303, 305, 306, 402, 542, 561]
 idempotency = "none"
 examples = [
   { description = "Evaluate all visible preconditions for an effect family at the pinned anchor without advancing Gym time or previewing approvers", argv = ["fpline", "effect", "check", "rate_filing", "--body", "{\"floor_removal\":false}"] },

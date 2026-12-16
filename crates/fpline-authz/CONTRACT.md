@@ -131,3 +131,34 @@ services. Opaque alias minting and its independence proof belong to fpline-score
 Native rch checks, dual-platform execution, the full BD-034 qualification and
 closure are not claimed. No physics crate currently exists to provide a real
 authority-independence replay; absence of a dependency today is not that proof.
+
+## BD-149 simulation preparations
+
+The reducer checks the world, frozen effect digest and permitted transitions
+of admitted records. It has no authority to mint a token, release a bill,
+file a tracker or post to a book. The service currently records preparation
+and withdrawal for simulated bills and true-ups. The preparer needs the
+matching role and operator read access to inspect the docket.
+
+```text
+fpline effect list --awaiting-release [--family bill|trueup] [--since anc_ID]
+fpline effect status eff_ID
+fpline effect status PREPARATION_KEY
+fpline effect check withdraw --body '{"target":"eff_ID","expect_digest":"DIGEST"}'
+fpline effect withdraw eff_ID --expect-digest DIGEST --key fpline1:WORLD:withdraw:SCOPE:eff_ID:NT:g0
+```
+
+Use the preparation's world and authority scope. Status returns the digest.
+The list groups pending effects by family. A retained anchor limits the list to
+new preparations and those whose relevant meter evidence changed since that
+cut. A proposal alone does not change the witness. The first adopted
+correction beyond its meter cut marks it stale. The last released analogue
+and diff are null because these receipts carry no releases.
+
+Withdraw dependent adjustments before their bills and bills before their
+true-ups. Retry a lost response with the unchanged request and key, even after
+a restart. Replaying a preparation returns its immutable original receipt.
+Use status for the current phase. To prepare again after withdrawal, repeat
+the owning tariff command with `--supersede PREPARATION_KEY` and a key for
+the same slot at exactly the next generation. No approval, delegate access,
+sealed scoring or Live authority follows from this simulation path.
