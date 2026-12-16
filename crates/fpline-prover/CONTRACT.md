@@ -161,6 +161,82 @@ The service fixture reopens the retained source panel and compares result
 bytes. Its [independent checks](../../tests/e2e/bd121_fuel_retention_ledger.py)
 recalculate the expected annual values and verify missing terms.
 
+## Synthetic gas measurements (BD-162)
+
+Start the M1 daemon with `--meter-plan FILE BLAKE3_HEX` and use its
+operator session. The digest covers the exact JSON bytes. For example,
+this plan selects four independent meters for a single gas day.
+
+```json
+{
+  "schema": "fpline.synthetic-meters/1",
+  "world": "sho.deplocal.1",
+  "periods": [{
+    "system": "sys_demo",
+    "period": "2025-02-01",
+    "basis": "dry_60F_14.73psia",
+    "points": {
+      "receipts": "pt_syn_receipts",
+      "deliveries": "pt_syn_deliveries",
+      "fuel": "pt_syn_fuel",
+      "inventory_change": "pt_syn_inventory_change"
+    },
+    "sigma_dth": {
+      "receipts": "50000", "deliveries": "24625",
+      "fuel": "2400", "inventory_change": "20000"
+    },
+    "assumed_tariff": {
+      "rule": "tracker", "determinant": "receipts",
+      "zones": [{"id": "whole", "share": "1", "rate": "7/500"}],
+      "position": null
+    }
+  }]
+}
+```
+
+Use `meas.vintage.commit` to supply one Dth reading per point and
+day. The worked example uses 10000000, 9850000, 120000 and 10000 Dth,
+each at scale 0 and vintage 0. Inventory change is signed. The runnable
+example in `tests/e2e/m1_fuel_retention.py` writes the readings and
+replays them after correction. With the socket and credential configured,
+run these commands.
+
+```sh
+fpline prover fuel show --system sys_demo --period 2025-02-01
+fpline prover lauf-posterior run --system sys_demo --period 2025-02-01 --level E1
+```
+
+Use `--as-of ANCHOR` to select an earlier measurement cut. Reproducing
+a result also requires the same plan digest. A month such as `2025-02`
+needs its own entry and all four readings on every day. The standard
+deviations apply to the whole selected period. Set `sigma_dth` to null
+for E0 only. E0 gives the measured residual, E1 adds the independent-error
+fit and exact covariance. The matrix follows `axis_order`. The four
+adjustments are estimates. Neither level identifies a loss cause, edits
+a measurement or changes an allocation.
+
+Set `assumed_tariff` to null to leave retention unknown. For a scenario
+use `fixed_retention` or `tracker`, receipts or deliveries, and reduced
+fraction strings. Zone shares must sum to one. A tracker position can
+cite the returned `tickets_digest` alongside `opening_credit`,
+`settled_credit` and `true_up` (a `tup_` reference in `reference` and a
+signed quantity in `dth`). Missing or stale positions withhold the closing
+credit. Recovery already includes the true-up. Only separately settled
+credits are subtracted. Scenario outputs carry no tariff authority,
+posted balance or billing effect.
+
+An optional `neutral` array attaches point-day evidence to receipts or
+deliveries. Each entry contains the measured ticket's `source_root`, a
+binary `measurement` frame, and arrays of `allocations`, `schedules` and
+`curtailments` as hex strings. See `neutral_period` in the example.
+The plan prefixes S0 identifiers with `pt_syn_` and `sys_`. The first
+`ms_` vintage is 1 and the first CELL-MEAS vintage is 0. The reader checks
+the selected ticket, binding quantities, current schedule format and
+public curtailment citations. It rejects provisional and superseding
+allocation inputs. A null ticket citation means that no allocation was
+checked. These checks do not establish contractual PDA weights or
+authorize a title close.
+
 ## Known gaps
 
 BD-314 requires a witnessed panel declaration through BD-038 before

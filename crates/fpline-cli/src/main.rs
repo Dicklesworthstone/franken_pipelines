@@ -184,6 +184,7 @@ fn invoke(
             );
             let human = format!("{human}\n\nFERC eCollection (m0)\n  fpline filing ingest --record-kind ecollection_rss --retrieved-at-unix-secs SECONDS (--raw-rss-file FILE | --staged-rss-sha256 HEX --key KEY)\n  fpline ratebase screen --recipe ecollection_feed [--cid C000633] [--form-filter 6q] [--only-eligible-downloads] [--limit 1..100] [--cursor TOKEN]");
             let human = format!("{human}\n\nForm 2 fuel (m0 + m1)\n  fpline prover fuel show --system C001060 --period 2025 [--as-of ANCHOR]\n  A YYYY-MM period shows the annual evidence without a monthly estimate.");
+            let human = format!("{human}\n\nSynthetic meters (m1)\n  fpline prover fuel show --system sys_demo --period 2025-03\n  fpline prover lauf-posterior run --system sys_demo --period 2025-03 --level E1 [--as-of ANCHOR]");
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
         }

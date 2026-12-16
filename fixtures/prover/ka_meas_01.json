@@ -1,0 +1,8 @@
+{
+  "case": "KA-MEAS-01",
+  "axes": ["receipts", "deliveries", "fuel", "inventory_change"],
+  "observed_dth": ["10000000", "9850000", "120000", "10000"],
+  "sigma_dth": ["50000", "24625", "2400", "20000"],
+  "adjustment_dth": ["-14236", "3453", "33", "2278"],
+  "chi_square": "57/500"
+}

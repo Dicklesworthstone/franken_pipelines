@@ -6,6 +6,8 @@
 pub mod clock;
 #[cfg(feature = "m1")]
 mod books;
+#[cfg(feature = "m1")]
+mod meters;
 mod check_twins;
 #[cfg(feature = "m0")]
 pub mod cos_store;

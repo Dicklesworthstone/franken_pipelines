@@ -305,6 +305,8 @@ pub struct ServiceNode {
     pub(crate) archive_history: Option<crate::archive_monitor::ArchiveReplay>,
     #[cfg(feature = "m1")]
     pub(crate) books_replay: Option<crate::books::Replay>,
+    #[cfg(feature = "m1")]
+    pub(crate) meter_plan: Option<crate::meters::Plan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     log_pages: Continuations<LogPosition>,
@@ -525,6 +527,8 @@ impl ServiceNode {
             archive_history: None,
             #[cfg(feature = "m1")]
             books_replay: None,
+            #[cfg(feature = "m1")]
+            meter_plan: None,
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             log_pages: Continuations::new(),
@@ -1170,6 +1174,11 @@ impl ServiceNode {
             "oracle.verify" => self.handle_oracle_verify(&session, &req.args),
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
+            #[cfg(feature = "m1")]
+            "prover.lauf_posterior.run" => self.run_meters(&session, &req.verb, &req.args),
+            #[cfg(feature = "m1")]
+            "prover.fuel.show" if req.args.get("system").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("sys_")) =>
+                self.run_meters(&session, &req.verb, &req.args),
             #[cfg(all(feature = "m0", feature = "m1"))]
             "prover.fuel.show" => self.run_retention(&session, &req.args),
             #[cfg(all(feature = "m0", feature = "m1"))]

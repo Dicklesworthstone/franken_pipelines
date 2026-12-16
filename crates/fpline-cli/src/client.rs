@@ -59,6 +59,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["filing", "query", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
+        | ["prover", "lauf-posterior", "run", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
@@ -152,6 +153,7 @@ fn parse_daemon_command_opt(
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf_posterior.run", rest),
         ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
@@ -211,7 +213,7 @@ fn parse_daemon_command_opt(
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || verb.starts_with("books.")
-        || matches!(verb, "prover.fuel.show" | "tariff.capture.show")
+        || matches!(verb, "prover.fuel.show" | "prover.lauf_posterior.run" | "tariff.capture.show")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -2169,6 +2171,7 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "prover.lauf_posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
         "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
@@ -2763,6 +2766,18 @@ mod tests {
         assert!(parse_daemon_command(&words[..5]).is_err());
         for option in ["--fuel-used", "--rate", "--lu", "--period", "--tariff-basis"] {
             assert!(parse_daemon_command(&[&words[..], &[option, "1"]].concat()).is_err());
+        }
+    }
+
+    #[test]
+    fn prover_posterior_accepts_selectors_only() {
+        let words = ["prover", "lauf-posterior", "run", "--system", "sys_demo", "--period", "2025-03", "--level", "E1"];
+        let request = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(request.verb, "prover.lauf_posterior.run");
+        assert_eq!(request.args["level"].as_str(), Some("E1"));
+        assert!(parse_daemon_command(&words[..7]).is_err());
+        for flag in ["--receipts", "--sigma", "--rate", "--lu", "--level", "--tolerance"] {
+            assert!(parse_daemon_command(&[&words[..], &[flag, "1"]].concat()).is_err());
         }
     }
 

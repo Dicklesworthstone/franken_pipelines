@@ -6,6 +6,8 @@ use fpline_claim::{FilingFactId, LegalFactId, ScopeId, SourceSha256};
 use fpline_units::{BasisRow, Rational, Unit, UnitError};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod meters;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     MissingTerm,
@@ -264,17 +266,14 @@ fn assess_on(zones: Vec<Zone>, expected: Option<&BasisRow>) -> Result<Option<Ass
     let mut retained = Rational::ZERO;
     let mut complete = !ordered.is_empty();
     for zone in ordered.values() {
-        let rate = zone.fraction;
-        if rate.numerator() < 0 || rate.numerator().unsigned_abs() > rate.denominator() {
-            return Err(Error::InvalidAmount);
-        }
+        let rate = checked_rate(zone.fraction)?;
         match zone.determinant.amount() {
             Err(Error::MissingTerm) => complete = false,
             Err(error) => return Err(error),
-            Ok(amount) if amount.numerator() < 0 => return Err(Error::InvalidAmount),
             Ok(amount) => {
+                let charge = retention(rate, amount)?;
                 determinant = determinant.checked_add(amount)?;
-                retained = retained.checked_add(rate.checked_mul(amount)?)?;
+                retained = retained.checked_add(charge)?;
             }
         }
     }
@@ -283,6 +282,20 @@ fn assess_on(zones: Vec<Zone>, expected: Option<&BasisRow>) -> Result<Option<Ass
         determinant,
         retained,
     }))
+}
+
+fn checked_rate(rate: Rational) -> Result<Rational, Error> {
+    if rate.numerator() < 0 || rate.numerator().unsigned_abs() > rate.denominator() {
+        return Err(Error::InvalidAmount);
+    }
+    Ok(rate)
+}
+
+fn retention(rate: Rational, amount: Rational) -> Result<Rational, Error> {
+    if amount.numerator() < 0 {
+        return Err(Error::InvalidAmount);
+    }
+    Ok(rate.checked_mul(amount)?)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

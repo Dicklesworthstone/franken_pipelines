@@ -1,0 +1,21 @@
+registry = "tolerances"
+schema_version = 1
+epoch = 1
+
+[[tolerances]]
+id = "TOL-MEAS-01-ADJUSTMENT"
+qoi = "meter-adjustment-dth"
+kind = "abs"
+value = { numerator = "1", denominator = "1" }
+class = "WithinTol"
+source = { reference = "KA-MEAS-01", locator = "fixtures/prover/ka_meas_01.json", digest = { algorithm = "sha256", hex = "7a01237161e832da314d92185fcb9a307586855c83bd1d0b716f4f3a83d41f4b" }, origin = "synthetic" }
+owner = "14"
+
+[[tolerances]]
+id = "TOL-MEAS-01-CHI2"
+qoi = "meter-balance-chi-square"
+kind = "abs"
+value = { numerator = "1", denominator = "1000" }
+class = "WithinTol"
+source = { reference = "KA-MEAS-01", locator = "fixtures/prover/ka_meas_01.json", digest = { algorithm = "sha256", hex = "7a01237161e832da314d92185fcb9a307586855c83bd1d0b716f4f3a83d41f4b" }, origin = "synthetic" }
+owner = "14"

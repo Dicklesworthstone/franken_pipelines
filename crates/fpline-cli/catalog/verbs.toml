@@ -506,9 +506,22 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:prover.fuel.show:input:1"
 output_schema = "urn:fpline:prover.fuel.show:output:1"
-refusals = [104, 108, 146, 180, 181, 184, 201, 208, 221, 250, 270, 305, 306, 340]
+refusals = [101, 103, 104, 108, 141, 146, 180, 181, 184, 186, 187, 201, 208, 221, 250, 270, 305, 306, 340, 542, 561]
 idempotency = "none"
 examples = [{ description = "Compare annual filed fuel and retained gas for one Form 2 respondent.", argv = ["fpline", "prover", "fuel", "show", "--system", "C001060", "--period", "2024"] }]
+mcp_cluster = "prover"
+tui_view = "prover"
+
+[[verbs]]
+id = "prover.lauf_posterior.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:prover.lauf_posterior.run:input:1"
+output_schema = "urn:fpline:prover.lauf_posterior.run:output:1"
+refusals = [101, 103, 104, 141, 144, 146, 180, 186, 187, 201, 305, 306, 542, 561, 614, 650]
+idempotency = "none"
+examples = [{ description = "Reconcile a synthetic meter boundary from retained observations.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "sys_demo", "--period", "2025-03", "--level", "E1"] }]
 mcp_cluster = "prover"
 tui_view = "prover"
 

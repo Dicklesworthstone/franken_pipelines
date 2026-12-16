@@ -31,6 +31,16 @@ use crate::daemon::{
 };
 use crate::session::{CallerSurface, ServiceRoleCap, VerifiedSession};
 
+/// The CAS evidence must match the exact measurement carried by the ledger.
+pub(crate) fn meter_evidence(
+    claim_id: &str, point_id: &str, gas_day: &str, vintage: u32, qty: &QtyParts,
+) -> Vec<u8> {
+    format!(
+        "fpline.meas.evidence/1|claim={claim_id}|point={point_id}|day={gas_day}|v={vintage}|qty={}e-{}:{}:{}",
+        qty.mantissa, qty.scale, qty.kind, qty.basis
+    ).into_bytes()
+}
+
 pub(crate) const PROJECTED_CONTEXTS: [ContextId; 3] = [
     ContextId::CellFil,
     ContextId::CellMeas,
@@ -363,10 +373,12 @@ impl ServiceNode {
         };
 
         // Stage raw measurement evidence durably in CAS (OB-SEAL root-last).
-        let raw_evidence = format!(
-            "fpline.meas.evidence/1|claim={claim_id}|point={point_id}|day={gas_day}|v={vintage}|qty={qty_mantissa}e-{qty_scale}:{qty_unit}:{qty_basis}"
-        )
-        .into_bytes();
+        let quantity = QtyParts {
+            mantissa: qty_mantissa, scale: qty_scale, kind: qty_unit.to_owned(),
+            basis: qty_basis.to_owned(), source_scale: qty_scale,
+            reporting_scale: qty_scale, currency: None,
+        };
+        let raw_evidence = meter_evidence(&claim_id, point_id, gas_day, vintage, &quantity);
         let prov = RawProvenance {
             source_key: format!("meas:{point_id}"),
             parser_id: "fpline-meas-writer".into(),
@@ -396,15 +408,7 @@ impl ServiceNode {
             gas_day: gas_day.to_owned(),
             vintage,
             supersedes_vintage: vintage.checked_sub(1),
-            quantity: QtyParts {
-                mantissa: qty_mantissa,
-                scale: qty_scale,
-                kind: qty_unit.to_owned(),
-                basis: qty_basis.to_owned(),
-                source_scale: qty_scale,
-                reporting_scale: qty_scale,
-                currency: None,
-            },
+            quantity,
             heating_value: None,
             source_cas_digest: cas_root,
             correction_reason,

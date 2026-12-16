@@ -769,12 +769,25 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "prover.fuel.show",
         "prover_fuel_show",
-        "Show filed fuel and retained gas by system. Monthly reads preserve the annual evidence.",
+        "Show Form 2 evidence or measured synthetic fuel. Annual filings are never imputed to a month.",
         vec![
-            str_arg("system", "Form 2 CID, including the C prefix. Returns each non-total system member separately.", true),
-            str_arg("period", "Calendar year YYYY or month YYYY-MM.", true),
-            str_arg("as_of", "Retained filing anchor.", false),
+            str_arg("system", "Form 2 CID or installed synthetic sys_ identifier.", true),
+            str_arg("period", "Filing year or month, or the configured synthetic month or gas day.", true),
+            str_arg("as_of", "Retained filing or measurement anchor.", false),
             bool_arg("allow_older_cut", "Permit an explicitly identified older ready filing cut."),
+        ],
+        None,
+    );
+    add_daemon(
+        "prover.lauf_posterior.run",
+        "prover_lauf_posterior_run",
+        "Compute a signed gas balance or a non-binding independent-meter reconciliation.",
+        vec![
+            str_arg("system", "Installed synthetic sys_ identifier.", true),
+            str_arg("period", "Production month YYYY-MM or gas day YYYY-MM-DD.", true),
+            str_arg("level", "E0 for parity or E1 for weighted least squares.", true),
+            str_arg("as_of", "Retained measurement anchor.", false),
+            str_arg("use", "Diagnostic use only. Attribution, allocation, editing and sealed queries are refused.", false),
         ],
         None,
     );

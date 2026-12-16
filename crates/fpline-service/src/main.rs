@@ -61,6 +61,8 @@ fn main() -> process::ExitCode {
     let mut archive_history = None;
     #[cfg(feature = "m1")]
     let mut books_replay = None;
+    #[cfg(feature = "m1")]
+    let mut meter_plan = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -112,6 +114,18 @@ fn main() -> process::ExitCode {
             "--print-filing-forecast-policies" => {
                 print_filing_forecast_policies = true;
                 i += 1;
+            }
+            #[cfg(feature = "m1")]
+            "--meter-plan" if i + 2 < args.len() => {
+                let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
+                    eprintln!("--meter-plan expects a file and its BLAKE3 digest");
+                    return process::ExitCode::from(2);
+                };
+                if meter_plan.replace((PathBuf::from(&args[i + 1]), pin)).is_some() {
+                    eprintln!("--meter-plan takes one pinned synthetic boundary plan");
+                    return process::ExitCode::from(2);
+                }
+                i += 3;
             }
             #[cfg(feature = "m1")]
             "--books-replay" if i + 2 < args.len() => {
@@ -208,6 +222,8 @@ fn main() -> process::ExitCode {
                 i += 2;
             }
             "--help" | "-h" => {
+                #[cfg(feature = "m1")]
+                eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3>] for CELL-MEAS fuel and reconciliation reads");
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
                 #[cfg(feature = "m1")]
@@ -361,6 +377,19 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(exit as u8);
         }
     };
+    #[cfg(feature = "m1")]
+    if let Some((path, pin)) = meter_plan {
+        let mut raw = Vec::new();
+        if role != ProcessRole::Daemon || File::open(path)
+            .and_then(|f| f.take(json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err() {
+            eprintln!("--meter-plan requires a readable plan and daemon role");
+            return process::ExitCode::from(2);
+        }
+        if let Err(reason) = node.install_meter_plan(&raw, pin) {
+            eprintln!("invalid synthetic meter plan: {reason}");
+            return process::ExitCode::from(2);
+        }
+    }
     #[cfg(feature = "m1")]
     if let Some((path, pin)) = books_replay {
         if role != ProcessRole::Daemon {
