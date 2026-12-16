@@ -4,13 +4,13 @@ use super::*;
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
 use std::process::Command;
 
-const TERMS: [(&str, &str, &str, &str); 3] = [
+pub(super) const TERMS: [(&str, &str, &str, &str); 3] = [
     ("fuel_used", "fuel", "Fuel", "20"),
     ("retained_fuel", "rf", "ReceivedFuel", "13"),
     ("retained_lauf", "rl", "ReceivedLauf", "6"),
 ];
 
-fn mapping() -> JsonValue {
+pub(super) fn mapping() -> JsonValue {
     object(TERMS.map(|(id, line, concept, _)| {
         (id, object([("line", text(line)), ("concept", q(concept))]))
     }))
@@ -158,7 +158,10 @@ fn annual_and_monthly_rebuild_from_the_same_guarded_cut() {
         short.get("retained_fuel").unwrap().get("dth"),
         Some(&amount("13"))
     );
+    let (reviewed, reopened) = super::manifest::reviewed_frames();
     let inputs = object([
+        ("reviewed", reviewed),
+        ("reviewed_reopen", reopened),
         ("annual", JsonValue::Object(first.envelope.data().clone())),
         ("month", JsonValue::Object(month.envelope.data().clone())),
         ("replay", JsonValue::Object(replay.envelope.data().clone())),

@@ -1,4 +1,5 @@
 """Independent comparisons for BD-121's synthetic Form 2 service replay."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,42 @@ def amount(n):
     return {"numerator": str(n), "denominator": "1"}
 
 
+def reviewed_checks(frames):
+    data = frames["reviewed"]
+    yield "review.reopen", frames["reviewed_reopen"] == data
+    coverage = data["coverage"]
+    one = {"numerator": 1, "denominator": 1}
+    zero = {"numerator": 0, "denominator": 1}
+    yield "review.denominator", (coverage["tariff_manifest"] == "verified_review"
+                                 and coverage["captured"] == one
+                                 and coverage["classified"] == coverage["non_in_kind_clause"] == zero
+                                 and coverage["unknown"] == {"no_operative_legal_fact": one})
+    review = data["tariff_review"]
+    evidence = review["filer_year"]
+    row, = data["rows"]
+    yield "review.scope", (review["scope"] == "capture_review_only"
+                           and evidence["cid"] == data["system"] == "C001060"
+                           and evidence["year"] == row["source"]["year"] == 2025
+                           and evidence["disposition"] == "captured"
+                           and row["tariff_basis"] == {"state": "unknown", "reason": "no_operative_legal_fact"}
+                           and row["retained"] is row["rate_ref"] is row["true_up_posted"] is None
+                           and row["annual"]["filed_difference"] == amount(2))
+    before, after = evidence["clauses"]
+    yield "review.amendment", (before["root"] == after["root"]
+                               and before["raw_sha256"] == after["raw_sha256"]
+                               and before["until"] == after["from"] == "2025-07-01"
+                               and before["from"] == "2025-01-01" and after["until"] == "2026-01-01")
+    for item, version, filing, change in ((before, "5.2.0", "62601", ""), (after, "5.3.0", "62602", "amended ")):
+        clause = f"Shippers furnish compressor fuel & LAUF retention per {change}Rate Schedule FT-1."
+        yield "review.span." + filing, (item["span_sha256"] == hashlib.sha256(clause.encode()).hexdigest()
+                                       and item["version"] == version and item["filing_id"] == filing
+                                       and item["tariff_id"] == "TRF-404" and item["record_id"] == "4001"
+                                       and item["service"] == "FT-1" and item["basis"] == "receipt"
+                                       and item["unit"] == "Dth" and clause not in json.dumps(data))
+
+
 def checks(frames):
+    yield from reviewed_checks(frames)
     first = frames["annual"]
     row, = first["rows"]
     source = row["source"]

@@ -2,7 +2,7 @@
 //! These records carry no authority to write the books or adjust a meter.
 #![forbid(unsafe_code)]
 
-use fpline_claim::{FilingFactId, LegalFactId, ScopeId};
+use fpline_claim::{FilingFactId, LegalFactId, ScopeId, SourceSha256};
 use fpline_units::{BasisRow, Rational, Unit, UnitError};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -164,12 +164,71 @@ fn validate_terms<'a>(
     Ok(expected)
 }
 
+/// BD-314 capture evidence without the operative LegalFact required to
+/// attribute recovery. A reviewed cost clause is still useful to BD-124.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClauseReview {
+    Captured,
+    NonInKind,
+    NoPublicTariff,
+    AmbiguousService,
+    CeiiWithheld,
+    ParseFailed,
+    DownloadDenied,
+    Unsupported,
+    Conflicting,
+}
+
+impl TryFrom<&str> for ClauseReview {
+    type Error = Error;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "captured" => Ok(Self::Captured),
+            "non_in_kind_clause" => Ok(Self::NonInKind),
+            "no_public_tariff" => Ok(Self::NoPublicTariff),
+            "ambiguous_service" => Ok(Self::AmbiguousService),
+            "ceii_withheld" => Ok(Self::CeiiWithheld),
+            "parse_failed" => Ok(Self::ParseFailed),
+            "download_denied" => Ok(Self::DownloadDenied),
+            "unsupported" => Ok(Self::Unsupported),
+            "conflicting" => Ok(Self::Conflicting),
+            _ => Err(Error::IncompatibleClause),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TariffBasis {
     MissingClause,
+    Reviewed {
+        review_sha256: SourceSha256,
+        disposition: ClauseReview,
+    },
     NonInKind(LegalFactId),
     FixedRetention(LegalFactId),
     Tracker(LegalFactId),
+}
+
+impl TariffBasis {
+    pub fn unknown_reason(self) -> Option<&'static str> {
+        match self {
+            Self::FixedRetention(_) | Self::Tracker(_) => None,
+            Self::MissingClause => Some("missing_clause"),
+            Self::NonInKind(_) => Some("non_in_kind_clause"),
+            Self::Reviewed { disposition, .. } => Some(match disposition {
+                ClauseReview::Captured => "no_operative_legal_fact",
+                ClauseReview::NonInKind => "non_in_kind_clause",
+                ClauseReview::NoPublicTariff => "no_public_tariff",
+                ClauseReview::AmbiguousService => "ambiguous_service",
+                ClauseReview::CeiiWithheld => "ceii_withheld",
+                ClauseReview::ParseFailed => "parse_failed",
+                ClauseReview::DownloadDenied => "download_denied",
+                ClauseReview::Unsupported => "unsupported",
+                ClauseReview::Conflicting => "conflicting",
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -352,7 +411,9 @@ impl FuelRetentionLedger {
             .map(|(r, a)| r.checked_sub(a))
             .transpose()?;
         let tracker_balance = match tariff_basis {
-            TariffBasis::MissingClause | TariffBasis::NonInKind(_) => Balance::Unknown,
+            TariffBasis::MissingClause
+            | TariffBasis::Reviewed { .. }
+            | TariffBasis::NonInKind(_) => Balance::Unknown,
             TariffBasis::FixedRetention(_) => Balance::NotApplicable,
             TariffBasis::Tracker(_) => match (&tracker, recovery, actual) {
                 (Some(t), Some(r), Some(a)) => Balance::Credit(t.close(r, a)?),

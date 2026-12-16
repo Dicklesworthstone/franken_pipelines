@@ -6,6 +6,9 @@ mod releases;
 #[cfg(feature = "m1")]
 #[path = "page520/retention.rs"]
 mod retention;
+#[cfg(feature = "m1")]
+#[path = "page520/manifest.rs"]
+mod manifest;
 use super::*;
 use fpline_service::{census_capture::Page520KnownAnswer, filing_config_io::load_filing_deployment};
 use fpline_units::BasisDefinition;
@@ -31,7 +34,8 @@ fn member() -> JsonValue { object([("explicit", q("Main"))]) }
 
 fn basis() -> JsonValue {
     let basis = energy_basis();
-    let BasisDefinition::Energy { joules_per_btu, .. } = basis.definition() else { panic!("Dth basis"); };
+    let joules_per_btu = fpline_units::constants::btu_it_joules();
+    assert_eq!(basis.definition(), &BasisDefinition::Energy { btu: fpline_units::BtuDef::It, joules_per_btu });
     object([("id", text(basis.id().as_str())), ("unit", text("Dth")), ("btu", text("it")),
         ("joules_per_btu", object([("numerator", text(joules_per_btu.numerator())), ("denominator", text(joules_per_btu.denominator()))])),
         ("source", object([("reference", text(basis.source().reference())), ("digest", text(basis.source().digest()))])),
@@ -63,6 +67,10 @@ enum Case { Complete, ChangedOracle, MissingLauf, HiddenLauf, RawAbsentLauf, Swa
 struct Panel {
     rig: Rig, handles: JsonValue, old_anchor: String, anchor: String, oracle: String,
     oracle_root: Digest, fact_ids: [Option<String>; 4],
+    #[cfg(feature = "m1")]
+    input: Page520KnownAnswer,
+    #[cfg(feature = "m1")]
+    snapshot: Vec<u8>,
 }
 
 fn setup_panel(case: Case) -> Panel {
@@ -127,12 +135,10 @@ fn setup_with_supplement(case: Case, extra: &[FilingRow<'_>], mapping: Option<Js
     capture_panel(rig, old_anchor, fact_ids, &snapshot, &links, &oracle, 50)
 }
 
-fn capture_panel(mut rig: Rig, old_anchor: String, fact_ids: [Option<String>; 4],
-    snapshot: &[u8], links: &[u8], oracle: &[u8], start: i64) -> Panel {
-    let docs = [snapshot, links, TOL, oracle];
-    let digests = docs.map(hash);
-    for right in &mut rig.fixture.current_rights { right.byte_objects.extend(digests); }
-    for grant in &mut rig.fixture.spec.permissions { grant.rights.byte_objects.extend(digests); }
+fn capture_documents(rig: &mut Rig, docs: &[&[u8]], start: i64) -> (Vec<CaptureReceipt>, Vec<CapturedBytes>) {
+    let digests: Vec<_> = docs.iter().copied().map(hash).collect();
+    for right in &mut rig.fixture.current_rights { right.byte_objects.extend(digests.iter().copied()); }
+    for grant in &mut rig.fixture.spec.permissions { grant.rights.byte_objects.extend(digests.iter().copied()); }
     rig.fixture.spec.epoch += 1;
     rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
     rig.time(start - 1);
@@ -141,13 +147,24 @@ fn capture_panel(mut rig: Rig, old_anchor: String, fact_ids: [Option<String>; 4]
     rig.node.with_governed_capture(id("reader"), config(), at(0), |store|
         store.record_policy_fence(&fixture.catalog, &fixture.policy(), &fixture.context(), evidence(start - 1))).unwrap();
     let receipts: Vec<_> = docs.iter().enumerate().map(|(index, bytes)| rig.capture(bytes, start + index as i64 * 10)).collect();
-    let materials = rig.material(&receipts.iter().collect::<Vec<_>>(), start + 40);
+    let materials = rig.material(&receipts.iter().collect::<Vec<_>>(), start + docs.len() as i64 * 10);
+    (receipts, materials)
+}
+
+fn capture_panel(mut rig: Rig, old_anchor: String, fact_ids: [Option<String>; 4],
+    snapshot: &[u8], links: &[u8], oracle: &[u8], start: i64) -> Panel {
+    let (receipts, materials) = capture_documents(&mut rig, &[snapshot, links, TOL, oracle], start);
     let input = Page520KnownAnswer::from_captured(rig.scope.clone(), &materials[0], &materials[1], &materials[2], &materials[3]).unwrap();
     let handles = input.capture_handles().unwrap();
     let oracle_root = receipts[3].raw.as_ref().unwrap().cas_root;
     let served = call(&mut rig, "doctor.run", Args::new(), None); ok(&served);
     let anchor = served.envelope.anchor().unwrap().to_owned();
-    Panel { rig, handles, old_anchor, anchor, oracle: sha(oracle).to_hex(), oracle_root, fact_ids }
+    Panel { rig, handles, old_anchor, anchor, oracle: sha(oracle).to_hex(), oracle_root, fact_ids,
+        #[cfg(feature = "m1")]
+        input,
+        #[cfg(feature = "m1")]
+        snapshot: snapshot.to_vec(),
+    }
 }
 
 impl Panel {

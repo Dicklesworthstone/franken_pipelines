@@ -118,6 +118,56 @@ fn mechanism_unknown_without_clause() {
 }
 
 #[test]
+fn review_preserves_cause_and_evidence_without_legal_authority() {
+    let review_sha256 = fpline_claim::SourceSha256::parse_hex(&"42".repeat(32)).unwrap();
+    for name in [
+        "captured",
+        "non_in_kind_clause",
+        "no_public_tariff",
+        "ambiguous_service",
+        "ceii_withheld",
+        "parse_failed",
+        "download_denied",
+        "unsupported",
+        "conflicting",
+    ] {
+        let reviewed = TariffBasis::Reviewed {
+            review_sha256,
+            disposition: ClauseReview::try_from(name).unwrap(),
+        };
+        let row =
+            FuelRetentionLedger::new(annual(), Slice::Annual, reviewed, vec![], None).unwrap();
+        assert_eq!(row.tariff_basis, reviewed);
+        assert_eq!(
+            row.tariff_basis.unknown_reason(),
+            Some(if name == "captured" {
+                "no_operative_legal_fact"
+            } else {
+                name
+            })
+        );
+        assert_eq!(row.tracker_balance, Balance::Unknown);
+        assert_eq!(row.filed_retained, Some(Q::from_integer(95)));
+        assert_eq!((row.assessment, row.tariff_difference), (None, None));
+        assert_eq!(
+            FuelRetentionLedger::new(
+                annual(),
+                Slice::Annual,
+                reviewed,
+                vec![zone("north", 100, 1)],
+                None
+            ),
+            Err(Error::IncompatibleClause)
+        );
+    }
+    for name in ["tracker", "fixed_retention", ""] {
+        assert_eq!(ClauseReview::try_from(name), Err(Error::IncompatibleClause));
+    }
+    assert_eq!(TariffBasis::Tracker(clause()).unknown_reason(), None);
+    assert_eq!(TariffBasis::FixedRetention(clause()).unknown_reason(), None);
+}
+
+#[test]
 fn tracker_sign_90() {
     let tracker = Tracker {
         opening_credit: Q::from_integer(10),

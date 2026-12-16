@@ -16,6 +16,7 @@ use fpline_time::Instant;
 
 mod clause;
 mod command;
+pub(crate) mod handoff;
 #[cfg(test)]
 mod tests;
 pub use command::run;
@@ -23,6 +24,7 @@ pub use command::run;
 const GATE: &str = "GATE-TRF-03";
 const PANEL: usize = 20;
 const MAX_ROWS: usize = 4096;
+const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
 const CASH: [&str; 4] = [
     "signed_true_up",
     "eligible_determinant",
@@ -63,13 +65,16 @@ struct Inventory {
 impl Inventory {
     fn read(bytes: &[u8]) -> Result<Self> {
         let doc = json::parse(bytes).map_err(|_| Error::Invalid("invalid Page 520 snapshot"))?;
-        let (cut, filings) = crate::census_inputs::fuel_inventory(&doc)?;
+        let (cut, filings, totals) = crate::census_inputs::fuel_inventory(&doc)?;
         let mut systems = BTreeMap::<Key, BTreeSet<_>>::new();
         for f in filings {
             let cid = f.key.cid.as_str();
             require(canonical_cid(cid), "expected canonical FERC CID")?;
             if f.published > cut {
                 return Err(Error::Refusal(208));
+            }
+            if totals.contains(&f.key.system) {
+                continue;
             }
             systems
                 .entry((cid.to_owned(), f.key.year))
@@ -211,11 +216,20 @@ impl Declaration {
     }
 }
 
+fn tolerance_registry(bytes: &[u8]) -> Result<Registry> {
+    Registry::load(
+        "tolerances",
+        std::str::from_utf8(bytes)
+            .map_err(|_| Error::Invalid("expected UTF-8 tolerance registry"))?,
+    )
+    .map_err(|_| Error::Invalid("invalid tolerance registry"))
+}
+
 fn declare(
     inventory: &Inventory,
     plan: &Value,
     tolerances: &Registry,
-    cas: &CasStore,
+    mut intake: clause::Intake<'_>,
 ) -> Result<Declaration> {
     fields(
         plan,
@@ -274,7 +288,6 @@ fn declare(
         inputs.len() == inventory.systems.len(),
         "missing filer-year, supply an explicit disposition",
     )?;
-    let mut intake = clause::Intake::new(cas, inventory.cut)?;
     let mut wider = Coverage::default();
     let mut selected = Coverage::default();
     let mut rows = Vec::new();
@@ -363,7 +376,7 @@ fn declare(
         let line =
             json::encode(&record).map_err(|_| Error::Invalid("oversized declaration record"))?;
         require(
-            bytes.len() + line.len() < 32 * 1024 * 1024,
+            bytes.len() + line.len() < MAX_MANIFEST_BYTES,
             "manifest too large",
         )?;
         bytes.extend_from_slice(&line);

@@ -13,7 +13,7 @@ use fpline_harvest::SourceCatalog;
 use fpline_time::{AvailabilityTime, CivilDate};
 use std::io::Read;
 
-const SOURCE: &str = "ferc.etariff";
+pub(super) const SOURCE: &str = "ferc.etariff";
 const RECORD_KEYS: [&str; 16] = [
     "root",
     "raw_sha256",
@@ -45,7 +45,7 @@ fn date(s: &str) -> Result<CivilDate> {
     require(d.to_string() == s, "expected canonical civil date")?;
     Ok(d)
 }
-fn retrieved(s: &str) -> Result<Instant> {
+pub(super) fn retrieved(s: &str) -> Result<Instant> {
     if let Some(unix) = s.strip_prefix("unix:") {
         let seconds = unix.parse::<i64>().map_err(|_| INVALID)?;
         require(
@@ -83,6 +83,9 @@ struct Export {
 
 pub(super) struct Intake<'a> {
     cas: &'a CasStore,
+    // Governed captures use put_bytes. Their admission evidence lives in
+    // CELL-SRC, not RawObject metadata. Never mix the two authorities.
+    governed: Option<BTreeMap<Digest, (String, String)>>,
     cut: Instant,
     catalog: SourceCatalog,
     patterns: InjectionPatterns,
@@ -96,6 +99,7 @@ impl<'a> Intake<'a> {
     pub(super) fn new(cas: &'a CasStore, cut: Instant) -> Result<Self> {
         Ok(Self {
             cas,
+            governed: None,
             cut,
             catalog: SourceCatalog::embedded().map_err(|_| Error::Invalid("source catalogue"))?,
             patterns: InjectionPatterns::load(EMBED_INJECTION_PATTERNS_TOML)
@@ -105,33 +109,49 @@ impl<'a> Intake<'a> {
         })
     }
 
+    pub(super) fn governed(mut self, exports: BTreeMap<Digest, (String, String)>) -> Self {
+        self.governed = Some(exports);
+        self
+    }
+
+    pub(super) fn catalog(&self) -> &SourceCatalog {
+        &self.catalog
+    }
+
     fn load(&self, root: Digest, cid: &str) -> Result<Export> {
+        let guarded = self
+            .governed
+            .as_ref()
+            .map(|allowed| allowed.get(&root).ok_or(INVALID))
+            .transpose()?;
         let mut reader = self
             .cas
             .open_verified(root)
             .map_err(|_| Error::Refusal(108))?;
-        let provenance = reader
-            .manifest()
-            .provenance
-            .as_ref()
-            .ok_or(INVALID)?
-            .clone();
-        validate_admitted_source(&self.catalog, &provenance.source_key)?;
         let card = self.catalog.source(SOURCE).ok_or(INVALID)?;
         let url = card.url_template.replace("{cid}", cid);
-        require(
-            provenance.source_key == SOURCE
-                && provenance.locator == url
-                && matches!(
-                    (
-                        provenance.parser_id.as_str(),
-                        provenance.parser_version.as_str()
+        let retrieved_at = if let Some((endpoint, timestamp)) = guarded {
+            require(endpoint == &url, "wrong governed eTariff CID")?;
+            timestamp.clone()
+        } else {
+            let provenance = reader.manifest().provenance.as_ref().ok_or(INVALID)?;
+            validate_admitted_source(&self.catalog, &provenance.source_key)?;
+            require(
+                provenance.source_key == SOURCE
+                    && provenance.locator == url
+                    && matches!(
+                        (
+                            provenance.parser_id.as_str(),
+                            provenance.parser_version.as_str()
+                        ),
+                        (ETARIFF_PARSER_ID, ETARIFF_PARSER_VERSION)
+                            | ("fplined-harvester", "0.1.0")
                     ),
-                    (ETARIFF_PARSER_ID, ETARIFF_PARSER_VERSION) | ("fplined-harvester", "0.1.0")
-                ),
-            "expected exact public eTariff CID URL and export parser",
-        )?;
-        let at = retrieved(&provenance.retrieved_at_utc)?;
+                "expected exact public eTariff CID URL and export parser",
+            )?;
+            provenance.retrieved_at_utc.clone()
+        };
+        let at = retrieved(&retrieved_at)?;
         if at > self.cut {
             return Err(Error::Refusal(208));
         }
@@ -150,7 +170,7 @@ impl<'a> Intake<'a> {
             root,
             batch,
             url,
-            retrieved_at: provenance.retrieved_at_utc,
+            retrieved_at,
             terms: self.catalog.terms_digest(SOURCE).ok_or(INVALID)?,
         })
     }
@@ -395,20 +415,21 @@ impl<'a> Intake<'a> {
         single: bool,
     ) -> Result<Value> {
         let clauses = array(get(row, "clauses")?, 128)?;
+        use fpline_prover::ClauseReview;
+        let disposition = ClauseReview::try_from(disposition)
+            .map_err(|_| Error::Invalid("unrecognized disposition"))?;
         match disposition {
-            "captured" | "non_in_kind_clause" => require(
+            ClauseReview::Captured | ClauseReview::NonInKind => require(
                 single && !clauses.is_empty(),
                 "requires one system and actual clause evidence",
             )?,
-            "no_public_tariff" | "ambiguous_service" | "ceii_withheld" | "parse_failed"
-            | "download_denied" | "unsupported" | "conflicting" => {
+            _ => {
                 require(
                     clauses.is_empty(),
                     "missing dispositions cannot carry admitted clauses",
                 )?;
                 return Ok(Value::Array(vec![]));
             }
-            _ => return Err(Error::Invalid("unrecognized disposition")),
         }
         let mut timeline = BTreeMap::new();
         let mut service = None;
@@ -417,8 +438,8 @@ impl<'a> Intake<'a> {
             require(
                 matches!(
                     (disposition, field(v, "basis")?),
-                    ("captured", "receipt" | "delivery")
-                        | ("non_in_kind_clause", "cost" | "electric_drive")
+                    (ClauseReview::Captured, "receipt" | "delivery")
+                        | (ClauseReview::NonInKind, "cost" | "electric_drive")
                 ),
                 "clause recovery basis differs from disposition",
             )?;

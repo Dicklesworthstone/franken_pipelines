@@ -39,6 +39,16 @@ synthetic issuer schemes, axes and concepts in the `urn:synthetic:`
 namespace across the original sources. The service rejects a mixed panel.
 See the [executable fixture](../fpline-service/tests/filing_fuel/page520/retention.rs).
 
+To include tariff coverage, run `fpline-fuel-manifest review` against that
+same snapshot and the public export store. Keep the canonical NDJSON private.
+Use `Page520KnownAnswer::with_fuel_manifest` before `capture_handles()` to
+attach governed captures of the exact NDJSON, its tolerance registry and
+one copy of each distinct XML export cited by a clause or cash reference.
+Install those handles in the reader's existing `page520_panels` entry.
+For issuer preflight, each export must be a `ferc.etariff` capture with the
+same CID URL, retrieval instant and bytes as the import. A synthetic panel
+can replay copies captured under its synthetic review authority.
+
 ## Outputs
 
 The service returns annual evidence with each reported fact ID, unit,
@@ -50,6 +60,18 @@ Coverage counts distinct CIDs in the requested year. A filer counts once
 if any of its non-total members reports negative LAUF. Missing values never
 count as negative. A small panel can match its own oracle while
 `full_census_conforms` remains false.
+
+When a review is installed, the daemon rechecks the source and material
+grants at the requested anchor, reparses the exports and reproduces the
+declaration byte for byte. A missing or inconsistent attachment withholds
+the fuel read. The ordinary census still uses its four original documents.
+`coverage.captured` counts reviewed in-kind clauses. Cost or electric
+clauses count separately in `coverage.non_in_kind_clause`. Both shares
+use the whole annual filing roster. `coverage.classified` requires a
+cited operative legal basis. Each remaining CID counts once by reason in
+`coverage.unknown`, including `no_operative_legal_fact` for in-kind captures.
+`tariff_review` contains only the requested CID-year's selectors, cash
+references and document hashes. A reference does not establish payment.
 
 ## Invariants
 
@@ -98,7 +120,7 @@ recalculate the expected annual values and verify missing terms.
 
 BD-314 requires a witnessed panel declaration through BD-038 before
 unblinding issuer comparisons. Until that input is available, preflight
-withholds retained quantities and exceptions. The tariff manifest, the
-BD-063 legal selection and durable annual CELL-MEAS replay remain pending.
-The service reports unavailable tariff coverage as null. The synthetic
+withholds retained quantities and exceptions. The BD-063 legal selection
+and durable annual CELL-MEAS replay remain pending. Without a review the
+service reports unavailable tariff coverage as null. The synthetic
 fixture supplies no official taxonomy, historical reproduction or gate result.

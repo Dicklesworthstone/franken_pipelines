@@ -226,13 +226,17 @@ fn snapshot_header(value: &JsonValue) -> Parsed<Page520Taxonomy> {
 /// BD-314 needs the original filing identities, never the oracle's arithmetic,
 /// the XBRL objects or the retention measurements. Use the same roster decoder.
 #[cfg(feature = "m1")]
-pub(crate) fn fuel_inventory(value: &JsonValue) -> Parsed<(Instant, Vec<CensusFiling>)> {
+pub(crate) fn fuel_inventory(value: &JsonValue) -> Parsed<(Instant, Vec<CensusFiling>, BTreeSet<FilingDimensionValue>)> {
     let taxonomy = snapshot_header(value)?;
     let known = taxonomy.members.into_values().collect();
     let extraction = read_extraction(get(value, "extraction")?)?;
     let releases = value.get("releases").map(|rows| read_releases(rows, &known)).transpose()?.unwrap_or_default();
     let roster = read_roster(get(value, "roster")?, &known, &extraction, &releases)?;
-    Ok((instant(value, "cut_unix_secs")?, roster))
+    // Match the system-level census. A taxonomy total is not another
+    // service and cannot disqualify a single-system candidate.
+    let totals = unique(get(value, "totals")?, MAX_ROWS, read_dimension)?;
+    if !totals.is_subset(&known) { return Err(invalid()); }
+    Ok((instant(value, "cut_unix_secs")?, roster, totals))
 }
 
 fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {

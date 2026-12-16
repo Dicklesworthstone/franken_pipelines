@@ -1,7 +1,8 @@
 //! Only the requested CID's operands are disclosed. Shares count distinct
 //! filers, regardless of how many system members a filer reports.
 use super::*;
-use fpline_prover::{LaufUse, Screen};
+use crate::fuel_manifest::handoff::Review;
+use fpline_prover::{ClauseReview, LaufUse, Screen};
 use fpline_ratebase::census::{Page520Filing, comparison::CensusComparison};
 
 fn dth(value: Option<Rational>) -> JsonValue {
@@ -104,7 +105,13 @@ fn annual(row: &Row, a: &Annual, ledger: Option<&FuelRetentionLedger>) -> Option
     ]))
 }
 
-fn coverage(year: i32, terms: &BTreeMap<CensusKey, Annual>, synthetic: bool) -> Option<JsonValue> {
+fn coverage(
+    year: i32,
+    terms: &BTreeMap<CensusKey, Annual>,
+    synthetic: bool,
+    review: Option<&Review>,
+    human: &mut String,
+) -> Option<JsonValue> {
     let mut filers = BTreeSet::new();
     let mut reported = BTreeSet::new();
     let mut negative = BTreeSet::new();
@@ -132,7 +139,56 @@ fn coverage(year: i32, terms: &BTreeMap<CensusKey, Annual>, synthetic: bool) -> 
             ("denominator", number(filers.len())),
         ])
     };
-    Some(object([
+    let (manifest, captured, non_in_kind, classified, unknown) = if let Some(review) = review {
+        if !review.matches(terms.keys()) {
+            return None;
+        }
+        let mut captured = 0;
+        let mut non_in_kind = 0;
+        let mut classified = 0;
+        let mut causes = BTreeMap::new();
+        for cid in &filers {
+            let basis = review.basis(cid.as_str(), year)?;
+            match basis {
+                TariffBasis::Reviewed {
+                    disposition: ClauseReview::Captured,
+                    ..
+                } => captured += 1,
+                TariffBasis::Reviewed {
+                    disposition: ClauseReview::NonInKind,
+                    ..
+                } => non_in_kind += 1,
+                _ => (),
+            }
+            if let Some(reason) = basis.unknown_reason() {
+                *causes.entry(reason.to_owned()).or_insert(0) += 1;
+            } else {
+                classified += 1;
+            }
+        }
+        // BD-314 pins tariff text. Only an operative lf_ can classify a
+        // mechanism. Count non-in-kind separately as in the declaration.
+        human.push_str(&format!(
+            "\n{year} tariff coverage · {} filers · {captured} in-kind · {non_in_kind} non-in-kind · {classified} classified · {} unknown",
+            filers.len(), filers.len() - classified
+        ));
+        (
+            text("verified_review"),
+            share(captured),
+            share(non_in_kind),
+            share(classified),
+            JsonValue::Object(causes.into_iter().map(|(k, n)| (k, share(n))).collect()),
+        )
+    } else {
+        (
+            text("unavailable"),
+            JsonValue::Null,
+            JsonValue::Null,
+            JsonValue::Null,
+            object([("missing_clause", share(filers.len()))]),
+        )
+    };
+    let mut result = object([
         ("year", number(year)),
         ("distinct_filers", number(filers.len())),
         ("reported_lauf", share(reported.len())),
@@ -145,11 +201,17 @@ fn coverage(year: i32, terms: &BTreeMap<CensusKey, Annual>, synthetic: bool) -> 
                 JsonValue::Null
             },
         ),
-        ("tariff_manifest", text("unavailable")),
-        ("captured", JsonValue::Null),
-        ("classified", JsonValue::Null),
-        ("unknown", object([("missing_clause", share(filers.len()))])),
-    ]))
+        ("tariff_manifest", manifest),
+        ("captured", captured),
+        ("classified", classified),
+        ("unknown", unknown),
+    ]);
+    if let JsonValue::Object(fields) = &mut result
+        && review.is_some()
+    {
+        fields.insert("non_in_kind_clause".into(), non_in_kind);
+    }
+    Some(result)
 }
 
 type Data = BTreeMap<String, JsonValue>;
@@ -177,7 +239,7 @@ pub(super) fn render(
         Ok(values) => values,
         Err(error) => return Some(Err(error)),
     };
-    let denominator = coverage(year, &terms, panel.synthetic_replay)?;
+    let review = panel.review.as_ref();
     let mut rows = Vec::new();
     let mut exceptions = Vec::new();
     let mut human = format!("Form 2 · {cid} · annual {year}");
@@ -191,6 +253,18 @@ pub(super) fn render(
             "\nFiling preflight. Retention comparison withheld until the study panel is frozen.",
         );
     }
+    let denominator = coverage(year, &terms, panel.synthetic_replay, review, &mut human)?;
+    let tariff_basis = if let Some(review) = review {
+        let basis = review.basis(cid, year)?;
+        let state = field(review.row(cid, year)?, "disposition").ok()?;
+        let reason = basis.unknown_reason()?;
+        human.push_str(&format!(
+            "\nTariff review for {cid} in {year} · {state}. Mechanism unknown ({reason})."
+        ));
+        basis
+    } else {
+        TariffBasis::MissingClause
+    };
     for (key, terms) in terms {
         if key.cid.as_str() != cid || key.year != year {
             continue;
@@ -230,13 +304,7 @@ pub(super) fn render(
             continue;
         }
         // A filed recovery is never evidence that a tariff provision exists.
-        let ledger = match FuelRetentionLedger::new(
-            terms,
-            slice,
-            TariffBasis::MissingClause,
-            vec![],
-            None,
-        ) {
+        let ledger = match FuelRetentionLedger::new(terms, slice, tariff_basis, vec![], None) {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
         };
@@ -257,7 +325,7 @@ pub(super) fn render(
                 "tariff_basis",
                 object([
                     ("state", text("unknown")),
-                    ("reason", text("missing_clause")),
+                    ("reason", text(ledger.tariff_basis.unknown_reason()?)),
                 ]),
             ),
             ("basis_status", text("missing_basis")),
@@ -279,49 +347,50 @@ pub(super) fn render(
             rows.len()
         ));
     }
-    Some(Ok((
-        BTreeMap::from([
-            ("system".into(), text(cid)),
-            ("period".into(), text(requested)),
-            ("unit".into(), text("Dth")),
-            ("basis".into(), basis(panel.basis.as_ref()?).ok()?),
-            ("cut_unix_secs".into(), number(measured.cut.unix_seconds())),
-            (
-                "snapshot_sha256".into(),
-                text(measured.pins.snapshot.to_hex()),
-            ),
-            ("oracle_sha256".into(), text(comparison.manifest.to_hex())),
-            (
-                "linkbase_sha256".into(),
-                text(measured.pins.linkbase.to_hex()),
-            ),
-            (
-                "tolerance_sha256".into(),
-                text(measured.pins.tolerance_row.to_hex()),
-            ),
-            (
-                "full_census_conforms".into(),
-                JsonValue::Bool(comparison.agrees()),
-            ),
-            ("coverage".into(), denominator),
-            ("rows".into(), JsonValue::Array(rows)),
-            (
-                "fuel_scope".into(),
-                text(if panel.synthetic_replay {
-                    "synthetic_replay"
-                } else {
-                    "filing_preflight"
-                }),
-            ),
-            (
-                "annual_exceptions".into(),
-                if panel.synthetic_replay {
-                    JsonValue::Array(exceptions)
-                } else {
-                    JsonValue::Null
-                },
-            ),
-        ]),
-        human,
-    )))
+    let mut data = BTreeMap::from([
+        ("system".into(), text(cid)),
+        ("period".into(), text(requested)),
+        ("unit".into(), text("Dth")),
+        ("basis".into(), basis(panel.basis.as_ref()?).ok()?),
+        ("cut_unix_secs".into(), number(measured.cut.unix_seconds())),
+        (
+            "snapshot_sha256".into(),
+            text(measured.pins.snapshot.to_hex()),
+        ),
+        ("oracle_sha256".into(), text(comparison.manifest.to_hex())),
+        (
+            "linkbase_sha256".into(),
+            text(measured.pins.linkbase.to_hex()),
+        ),
+        (
+            "tolerance_sha256".into(),
+            text(measured.pins.tolerance_row.to_hex()),
+        ),
+        (
+            "full_census_conforms".into(),
+            JsonValue::Bool(comparison.agrees()),
+        ),
+        ("coverage".into(), denominator),
+        ("rows".into(), JsonValue::Array(rows)),
+        (
+            "fuel_scope".into(),
+            text(if panel.synthetic_replay {
+                "synthetic_replay"
+            } else {
+                "filing_preflight"
+            }),
+        ),
+        (
+            "annual_exceptions".into(),
+            if panel.synthetic_replay {
+                JsonValue::Array(exceptions)
+            } else {
+                JsonValue::Null
+            },
+        ),
+    ]);
+    if let Some(review) = review {
+        data.insert("tariff_review".into(), review.citation(cid, year)?);
+    }
+    Some(Ok((data, human)))
 }

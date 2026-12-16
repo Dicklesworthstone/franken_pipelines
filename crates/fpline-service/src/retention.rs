@@ -199,6 +199,7 @@ impl Row {
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    pub(crate) review: Option<crate::fuel_manifest::handoff::Review>,
     pub(crate) synthetic_replay: bool,
     evidence: BTreeMap<CensusKey, Row>,
     projected: Option<Result<BTreeMap<CensusKey, Annual>, Error>>,

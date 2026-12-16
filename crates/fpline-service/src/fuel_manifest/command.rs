@@ -28,7 +28,10 @@ in clauses. Example selector for a reviewed record in a public RawObject
 Use field plain or rtf. from is inclusive, until exclusive. Each cash leg
 is null if unresolved or a reviewed eTariff record selector. RawObject provenance
 must use the catalogue URL for the CID and UTC retrieval time YYYY-MM-DDTHH:MM:SSZ.
-Review writes a private canonical NDJSON declaration. Commit and verify take
+Review writes a private canonical NDJSON declaration. For fuel show, attach
+that exact output, this registry and the referenced exports as governed
+Page520KnownAnswer::with_fuel_manifest captures. Review coverage alone
+cannot unseal outcomes or supply an operative legal fact. Commit and verify take
 the same private 32 raw nonce bytes on stdin (generate a fresh nonce per panel).
 Only submit the blinded commitment to the independently pinned log.
 Verification checks the proof against the supplied owner policies. It cannot
@@ -73,15 +76,16 @@ fn evaluate(args: &[&str], stdin: impl Read) -> Result<Vec<u8>> {
     )?;
     let inventory = Inventory::read(&read(snapshot)?)?;
     let plan = json::parse(&read(plan)?).map_err(|_| Error::Invalid("invalid review document"))?;
-    let registry = Registry::load(
-        "tolerances",
-        std::str::from_utf8(&read(tolerances)?)
-            .map_err(|_| Error::Invalid("expected UTF-8 tolerance registry"))?,
-    )
-    .map_err(|_| Error::Invalid("invalid tolerance registry"))?;
-    let declaration =
-        CasStore::inspect_existing(path, |cas| declare(&inventory, &plan, &registry, cas))
-            .map_err(|_| Error::Invalid("cannot inspect offline CAS"))??;
+    let registry = tolerance_registry(&read(tolerances)?)?;
+    let declaration = CasStore::inspect_existing(path, |cas| {
+        declare(
+            &inventory,
+            &plan,
+            &registry,
+            clause::Intake::new(cas, inventory.cut)?,
+        )
+    })
+    .map_err(|_| Error::Invalid("cannot inspect offline CAS"))??;
     if *verb == "review" {
         return Ok(declaration.bytes);
     }

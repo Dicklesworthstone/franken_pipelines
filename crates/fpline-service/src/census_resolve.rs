@@ -36,11 +36,15 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
 
 pub(crate) fn resolve_with(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &Anchor,
     registry: &Registry, context: &ViewContext<'_>,
-    #[cfg(feature = "m1")] retention: Option<&mut crate::retention::Panel>,
+    #[cfg(feature = "m1")] mut retention: Option<&mut crate::retention::Panel>,
 ) -> Option<(CensusResult, CensusComparison)> {
     let at = anchor.record_time.supported().earliest();
     if at > context.viewer.at() || &input.scope.world != context.viewer.world() { return None; }
     let sources: Vec<_> = input.sources.iter().collect();
+    #[cfg(feature = "m1")]
+    let manifest = input.fuel_manifest.as_ref().filter(|_| retention.is_some());
+    #[cfg(feature = "m1")]
+    let sources: Vec<_> = sources.into_iter().chain(manifest.into_iter().flat_map(|m| m.inputs())).collect();
     let mut ready = BTreeMap::new();
     let mut source_usage = context.usage.clone();
     source_usage.sources.retain(|right, _| sources.iter().any(|source|
@@ -48,8 +52,10 @@ pub(crate) fn resolve_with(node: &ServiceNode, input: &Page520KnownAnswer, ancho
     for form in [DisclosureForm::TypedValue, DisclosureForm::FreeText] {
         source_usage.form = form;
         let source_context = ViewContext { usage: &source_usage, ..*context };
-        if !matches!(guard_source_inputs(&node.ledger, &sources, &source_context), Ok(Projected::Visible(()))) {
-            return None;
+        for group in sources.chunks(16) {
+            if !matches!(guard_source_inputs(&node.ledger, group, &source_context), Ok(Projected::Visible(()))) {
+                return None;
+            }
         }
     }
     // Source-wide occurrence checks will open original XBRL bytes. Preflight
@@ -66,15 +72,22 @@ pub(crate) fn resolve_with(node: &ServiceNode, input: &Page520KnownAnswer, ancho
         if !source_at_cut(&node.ledger, source, anchor, at, &mut ready).ok()? { return None; }
     }
     let source_context = ViewContext { usage: &source_usage, ..*context };
-    let Projected::Visible(verified) = project_source_inputs(&node.ledger, &node.cas, &sources, &source_context).ok()?
-        else { return None; };
+    let mut verified = Vec::with_capacity(sources.len());
+    for group in sources.chunks(16) {
+        let Projected::Visible(batch) = project_source_inputs(&node.ledger, &node.cas, group, &source_context).ok()?
+            else { return None; };
+        for actual in &batch {
+            if actual.metadata.retrieved_at > at
+                || actual.refs.iter().any(|r| !reference_at_cut(&node.ledger, *r, anchor, at, &mut ready)) { return None; }
+        }
+        verified.extend(batch);
+    }
     let [snapshot, linkbase, tolerance, oracle] = &input.sources;
     let pins = CensusPins { snapshot: snapshot.raw.source_sha256, linkbase: linkbase.raw.source_sha256,
         tolerance_row: tolerance.raw.source_sha256 };
     let mut payloads = Vec::with_capacity(4);
-    for (actual, source) in verified.iter().zip(&sources) {
-        if actual.metadata.retrieved_at > at || actual.metadata.size > 16 * 1024 * 1024
-            || actual.refs.iter().any(|r| !reference_at_cut(&node.ledger, *r, anchor, at, &mut ready)) { return None; }
+    for (actual, source) in verified.iter().zip(&input.sources) {
+        if actual.metadata.size > 16 * 1024 * 1024 { return None; }
         let (_, bytes) = node.cas.get_verified(source.raw.cas_root).ok()?;
         if hash(&bytes) != source.raw.content_digest { return None; }
         payloads.push(bytes);
@@ -82,6 +95,10 @@ pub(crate) fn resolve_with(node: &ServiceNode, input: &Page520KnownAnswer, ancho
     let [roster, mapping, budget, comparison] = payloads.as_slice() else { return None; };
     let documents = census_inputs::decode(roster, mapping, budget, comparison, pins, oracle.raw.source_sha256).ok()?;
     if documents.panel.cut > at { return None; }
+    #[cfg(feature = "m1")]
+    if let (Some(review), Some(output)) = (manifest, retention.as_deref_mut()) {
+        output.review = Some(review.resolve(&node.cas, roster, &verified[input.sources.len()..])?);
+    }
     let Projected::Visible(state) = filing_consumer_state(&node.ledger, &node.cas, &input.scope,
         registry, context, anchor, at).ok()? else { return None; };
     let mut restrictions = state.restrictions.clone();
