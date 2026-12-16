@@ -1,0 +1,401 @@
+//! M1 read-only projections of owner-pinned synthetic workpapers. The only
+//! source of account balances is the existing BD-090 shadow fold.
+use crate::daemon::{ServiceNode, ServiceReply};
+use crate::session::{ServiceRoleCap, VerifiedSession};
+use fpline_books::{
+    BASIS, Book, Workpaper, books,
+    metrics::{self, Metric, ReturnInputs},
+};
+use fpline_core::{Digest, WorldId, hash::hash};
+use fpline_envelope::{ExitCode, JsonValue as J};
+use fpline_fa_bridge::ShadowFold;
+use std::collections::BTreeMap;
+
+mod bridge;
+mod replay;
+type Checked<T> = Result<T, &'static str>;
+type Map = BTreeMap<String, J>;
+
+pub(crate) struct Replay {
+    world: WorldId,
+    pin: Digest,
+    periods: BTreeMap<(String, String), Period>,
+}
+struct Period {
+    current: Workpaper,
+    receipts: Vec<J>,
+    fold: ShadowFold,
+    returns: ReturnInputs,
+    financials: Option<Financials>,
+    bridge: Option<bridge::Inputs>,
+}
+struct Financials {
+    drivers: metrics::Drivers,
+    reported_dcf: Option<fpline_money::Rational>,
+    source: J,
+}
+
+fn obj<const N: usize>(values: [(&str, J); N]) -> J {
+    J::Object(values.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+fn money(cents: i128) -> J {
+    J::string(cents.to_string())
+}
+fn arguments(args: &Map, names: &[&str]) -> bool {
+    args.len() == names.len()
+        && names.iter().all(|k| {
+            args.get(*k)
+                .and_then(J::as_str)
+                .is_some_and(|v| !v.is_empty() && v.len() <= 128)
+        })
+}
+fn overview(book: &Book) -> J {
+    obj([
+        ("book", J::string(book.id)),
+        ("respondent", J::string(book.respondent)),
+        ("entity", J::string(book.entity)),
+        ("system", J::string(book.system)),
+        ("basis", J::string("FERC")),
+        ("part", J::string(book.part)),
+    ])
+}
+impl ServiceNode {
+    pub(crate) fn handle_books(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        args: &Map,
+    ) -> ServiceReply {
+        if let Err(e) = self
+            .sessions
+            .require_role(session, ServiceRoleCap::OperatorRead)
+        {
+            return self.reply_auth_err(verb, &e);
+        }
+        let usage = || {
+            self.reply_refusal(
+                verb,
+                201,
+                "InvalidArg",
+                "Use the installed synthetic book, period and named metric definition.",
+                ExitCode::Usage,
+                vec![],
+            )
+        };
+        let missing = || {
+            self.reply_refusal(
+                verb,
+                201,
+                "NoClaimInDomain",
+                "No matching synthetic book, period or account at this cut.",
+                ExitCode::DomainLaw,
+                vec![],
+            )
+        };
+        let mut data = Map::from([
+            ("basis_state".into(), J::string(BASIS)),
+            ("currency".into(), J::string("USD")),
+            ("synthetic".into(), J::Bool(true)),
+            ("world".into(), J::string(session.world.to_string())),
+            (
+                "books_digest".into(),
+                J::string(hash(fpline_books::BOOKS.as_bytes()).to_hex()),
+            ),
+        ]);
+        if verb == "books.book.list" {
+            if !args.is_empty() {
+                return usage();
+            }
+            let Ok(registered) = books() else {
+                return missing();
+            };
+            data.insert(
+                "books".into(),
+                J::Array(registered.iter().map(overview).collect()),
+            );
+            return self.reply_ok(
+                verb,
+                None,
+                data,
+                format!(
+                    "{BASIS} · synthetic FERC books · {}",
+                    registered
+                        .iter()
+                        .map(|b| b.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+        }
+        let names: &[&str] = match verb {
+            "books.trial_balance.explain" => &["book", "period", "account"],
+            "books.metric.run" => &["book", "period", "metric", "definition"],
+            _ => &["book", "period"],
+        };
+        if !arguments(args, names) {
+            return usage();
+        }
+        let get = |k: &str| args.get(k).and_then(J::as_str).unwrap_or_default();
+        let Some(replay) = self
+            .books_replay
+            .as_ref()
+            .filter(|r| r.world == session.world)
+        else {
+            return missing();
+        };
+        let Some(p) = replay
+            .periods
+            .get(&(get("book").to_owned(), get("period").to_owned()))
+        else {
+            return missing();
+        };
+        let f = &p.fold;
+        let current = &p.current;
+        data.extend([
+            ("scope".into(), overview(&current.book)),
+            ("period".into(), J::string(current.period.to_string())),
+            ("package_digest".into(), J::string(replay.pin.to_hex())),
+            ("workpaper".into(), J::string(current.locator.to_string())),
+            (
+                "workpaper_digest".into(),
+                J::string(current.source_digest.to_hex()),
+            ),
+            ("ledger".into(), J::string(current.ledger.to_hex())),
+            ("approval".into(), J::string(current.approval.to_string())),
+            ("chart_digest".into(), J::string(&f.chart_digest)),
+            ("fold_digest".into(), J::string(&f.fold_digest)),
+            ("scope_kind".into(), J::string("close-adit")),
+        ]);
+        let summary = match verb {
+            "books.slot.check" | "books.slot.show" => {
+                data.insert("receipts".into(), J::Array(p.receipts.clone()));
+                data.insert(
+                    "active_keys".into(),
+                    J::Array(f.active_keys.iter().map(J::string).collect()),
+                );
+                format!(
+                    "{} approved tax workpaper vintages, {} active",
+                    p.receipts.len(),
+                    f.active_keys.len()
+                )
+            }
+            "books.trial_balance.show" => {
+                let mut rows = vec![];
+                let mut labels = vec![];
+                for (k, r) in &f.trial_balance {
+                    let Ok(net) = r.net_debit_minor() else {
+                        return missing();
+                    };
+                    rows.push(obj([
+                        ("account", J::string(&k.account)),
+                        ("debit_cents", money(r.debit_minor)),
+                        ("credit_cents", money(r.credit_minor)),
+                        ("net_debit_cents", money(net)),
+                    ]));
+                    labels.push(format!("{} {net}", k.account));
+                }
+                data.insert("accounts".into(), J::Array(rows));
+                format!(
+                    "tax entries only · net debit in USD cents · {}",
+                    labels.join(", ")
+                )
+            }
+            "books.trial_balance.explain" => {
+                let account = get("account");
+                let lines: Vec<_> = f
+                    .register
+                    .iter()
+                    .filter(|line| line.account == account)
+                    .map(|line| {
+                        obj([
+                            ("key", J::string(&line.key)),
+                            ("outbox", J::string(&line.outbox_id)),
+                            ("amount_cents", money(line.minor)),
+                            ("side", J::string(line.side.as_str())),
+                            ("reversed", J::Bool(line.reversed)),
+                        ])
+                    })
+                    .collect();
+                if lines.is_empty() {
+                    return missing();
+                }
+                let count = lines.len();
+                data.insert("account".into(), J::string(account));
+                data.insert("lines".into(), J::Array(lines));
+                data.insert("receipts".into(), J::Array(p.receipts.clone()));
+                format!("account {account} · {count} shadow register lines including reversals")
+            }
+            "books.metric_bridge.run" => {
+                let Some(inputs) = &p.bridge else {
+                    return missing();
+                };
+                let Ok(projection) = inputs.project() else {
+                    return self.reply_refusal(verb,520,"MetricGapUndecomposed","Reconcile the approved revenue observations with all factors and signed lines.",ExitCode::Verification,vec![]);
+                };
+                let summary = format!(
+                    "contract LMDI-I · revenue change {} cents",
+                    projection["delta_cents"].as_str().unwrap_or_default()
+                );
+                data.extend(projection);
+                summary
+            }
+            "books.metric.run" => {
+                let Some(id) = Metric::ALL.into_iter().find(|m| m.id() == get("metric")) else {
+                    return usage();
+                };
+                let definition = get("definition");
+                if id.definition().ok() != Some(definition) {
+                    let choices = Metric::ALL
+                        .into_iter()
+                        .filter_map(|m| m.definition().ok().map(|d| format!("{}={d}", m.id())))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return self.reply_refusal(
+                        verb,
+                        201,
+                        "InvalidArg",
+                        &format!("Choose a matching metric and definition. {choices}"),
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+                let result = if matches!(id, Metric::ReturnOnRateBase | Metric::EarnedEquityReturn)
+                {
+                    metrics::return_metric(id, metrics::VERSION, definition, p.returns)
+                } else {
+                    let Some(fin) = &p.financials else {
+                        return missing();
+                    };
+                    if matches!(id, Metric::Dcf | Metric::Coverage) {
+                        data.insert("capex_rules".into(), J::string(metrics::CAPEX_VERSION));
+                    }
+                    data.insert("financials".into(), fin.source.clone());
+                    metrics::financial_metric(
+                        id,
+                        metrics::VERSION,
+                        definition,
+                        &fin.drivers,
+                        fin.reported_dcf,
+                    )
+                };
+                let value = match result.and_then(|v| v.for_basis(id)) {
+                    Ok(q) => q,
+                    Err(fpline_books::Error::CapexClassMissing) => {
+                        return self.reply_refusal(
+                            verb,
+                            521,
+                            "CapexClassMissing",
+                            "Every capex line requires capex_class@1 project evidence.",
+                            ExitCode::Verification,
+                            vec![],
+                        );
+                    }
+                    Err(fpline_books::Error::MetricGap) => {
+                        return self.reply_refusal(
+                            verb,
+                            520,
+                            "MetricGapUndecomposed",
+                            "Reconcile the reported amount with unique named items.",
+                            ExitCode::Verification,
+                            vec![],
+                        );
+                    }
+                    Err(_) => return missing(),
+                };
+                let unit = match id {
+                    Metric::Ebitda | Metric::Adjusted | Metric::Dcf => "USD_cents",
+                    _ => "ratio",
+                };
+                data.extend([
+                    ("unit".into(), J::string(unit)),
+                    ("metric".into(), J::string(id.id())),
+                    ("definition".into(), J::string(get("definition"))),
+                    ("rules_version".into(), J::string(metrics::VERSION)),
+                    (
+                        "rules_digest".into(),
+                        J::string(hash(metrics::DEFINITIONS.as_bytes()).to_hex()),
+                    ),
+                    ("driver_source".into(), J::string("approved_workpaper")),
+                    ("numerator".into(), J::string(value.numerator().to_string())),
+                    (
+                        "denominator".into(),
+                        J::string(value.denominator().to_string()),
+                    ),
+                    ("income_cents".into(), money(p.returns.income.minor())),
+                    ("rate_base_cents".into(), money(p.returns.rate_base.minor())),
+                    (
+                        "equity_bps".into(),
+                        J::unsigned(p.returns.equity_bps.into()),
+                    ),
+                    (
+                        "debt_return_cents".into(),
+                        money(p.returns.debt_return.minor()),
+                    ),
+                ]);
+                format!(
+                    "{} {}/{} {unit} · {}",
+                    id.id(),
+                    value.numerator(),
+                    value.denominator(),
+                    get("definition")
+                )
+            }
+            "books.close.status" => {
+                // A partial tax fold is not a close. In particular, a zero
+                // trial balance cannot stand in for the Prover or billing.
+                use fpline_books::close::{self, Receipt, Stage, State, Task};
+                let receipts = BTreeMap::from([(
+                    Task::Tax,
+                    Receipt {
+                        book: current.book.id.into(),
+                        period: current.period,
+                        ledger: current.ledger,
+                        evidence: current.source_digest,
+                    },
+                )]);
+                let Ok(run) = close::evaluate(current, Stage::Provisional, &receipts) else {
+                    return missing();
+                };
+                let mut missing_inputs = vec![];
+                let mut tasks = vec![];
+                for (task, state) in run.tasks() {
+                    let (status, reason) = match state {
+                        State::Missing => {
+                            missing_inputs.push(J::string(task.name()));
+                            ("missing", J::Null)
+                        }
+                        State::Waiting { on, .. } => ("waiting", J::string(on.name())),
+                        State::Deferred(m) => ("deferred", J::string(*m)),
+                        State::Complete(_) => ("complete", J::Null),
+                    };
+                    tasks.push(obj([
+                        ("task", J::string(task.name())),
+                        ("state", J::string(status)),
+                        ("reason", reason),
+                    ]));
+                }
+                let status = if run.ready() { "ready" } else { "incomplete" };
+                data.insert("close_run".into(), J::string(run.id()));
+                data.insert("status".into(), J::string(status));
+                data.insert("stage".into(), J::string("provisional"));
+                data.insert("tasks".into(), J::Array(tasks));
+                data.insert("missing_inputs".into(), J::Array(missing_inputs));
+                data.insert(
+                    "tax_workpaper_replayed".into(),
+                    J::Bool(receipts.contains_key(&Task::Tax)),
+                );
+                format!("period close {status} · tax workpaper replayed")
+            }
+            _ => return usage(),
+        };
+        self.reply_ok(
+            verb,
+            None,
+            data,
+            format!(
+                "{BASIS} · synthetic {} {} · {summary}",
+                current.book.id, current.period
+            ),
+        )
+    }
+}

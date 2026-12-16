@@ -487,6 +487,113 @@ mcp_cluster = "gate"
 tui_view = "gate"
 
 [[verbs]]
+id = "books.book.list"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.book.list:input:1"
+output_schema = "urn:fpline:books.book.list:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "List synthetic FERC books on the M1 daemon.", argv = ["fpline", "books", "book", "list"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.slot.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.slot.show:input:1"
+output_schema = "urn:fpline:books.slot.show:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "Show approved tax workpaper vintages and the active shadow key.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-02"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.slot.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.slot.check:input:1"
+output_schema = "urn:fpline:books.slot.check:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "Check the pinned tax slot against its approved workpaper and shadow fold.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-02"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.trial-balance.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.trial-balance.show:input:1"
+output_schema = "urn:fpline:books.trial-balance.show:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "Show the monthly tax trial balance in USD cents, including prior reversals.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-02"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.trial-balance.explain"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.trial-balance.explain:input:1"
+output_schema = "urn:fpline:books.trial-balance.explain:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "Explain a tax account through the ordered shadow register and approval references.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-02", "--account", "254"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.close.status"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.close.status:input:1"
+output_schema = "urn:fpline:books.close.status:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [{ description = "Check the synthetic period close and identify missing inputs.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-02"] }]
+mcp_cluster = "books"
+tui_view = "books"
+
+[[verbs]]
+id = "books.metric-bridge.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.metric-bridge.run:input:1"
+output_schema = "urn:fpline:books.metric-bridge.run:output:1"
+refusals = [201, 305, 306, 520]
+idempotency = "none"
+examples = [{ description = "Explain a revenue change using the matched contract cuts.", argv = ["fpline", "books", "metric-bridge", "run", "--book", "bk_gas", "--period", "2024-08"] }]
+mcp_cluster = "metrics"
+tui_view = "books"
+
+[[verbs]]
+id = "books.metric.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:books.metric.run:input:1"
+output_schema = "urn:fpline:books.metric.run:output:1"
+refusals = [201, 305, 306, 520, 521]
+idempotency = "none"
+examples = [
+    { description = "Compute a named metric from approved workpaper inputs. Use the matching metrics@1 definition for EBITDA, AdjustedEBITDA, DCF, Coverage, Leverage, ROIC, ReturnOnRateBase or EarnedEquityReturn.", argv = ["fpline", "books", "metric", "run", "--book", "bk_gas", "--period", "2024-02", "--metric", "EarnedEquityReturn", "--definition", "ferc-after-tax-ending-equity-net-of-debt"] },
+    { description = "Reconcile cash flow with maintenance spending and named adjustments.", argv = ["fpline", "books", "metric", "run", "--book", "bk_gas", "--period", "2024-05", "--metric", "DCF", "--definition", "adjusted-less-cash-costs-and-maintenance"] },
+]
+mcp_cluster = "metrics"
+tui_view = "books"
+
+[[verbs]]
 id = "gate.run"
 class = "compute"
 effect = "none"

@@ -58,6 +58,7 @@ def _start_daemon(
     filing_config: Path | None = None,
     archive_monitor: tuple[Path, str] | None = None,
     archive_history: tuple[Path, str] | None = None,
+    books_replay: tuple[Path, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     for p in (sock_path, op_cred, owner_cred, ci_cred):
         if p.exists():
@@ -87,6 +88,7 @@ def _start_daemon(
             *(["--filing-config", str(filing_config)] if filing_config else []),
             *(["--archive-monitor", str(archive_monitor[0]), archive_monitor[1]] if archive_monitor else []),
             *(["--archive-history", str(archive_history[0]), archive_history[1]] if archive_history else []),
+            *(["--books-replay", str(books_replay[0]), books_replay[1]] if books_replay else []),
             *(arg for commit, path in ratebase_issues
               for arg in ("--ratebase-issues", commit, str(path))),
         ],

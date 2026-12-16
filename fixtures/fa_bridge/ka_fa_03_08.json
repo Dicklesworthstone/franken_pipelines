@@ -1,0 +1,35 @@
+{
+  "schema": "fpline.books-hands/1",
+  "source": "BD-142 KA-FA-03 and KA-FA-08, synthetic hand computations",
+  "gas": {
+    "book_basis_cents": "40000000000",
+    "tax_basis_cents": "0",
+    "old_bps": 3500,
+    "new_bps": 2100,
+    "reversals_cents": ["10000000000", "10000000000", "20000000000"],
+    "debit_citation": "18 CFR Part 201, account 282, paragraph A",
+    "credit_citation": "18 CFR Part 201, account 254, paragraph A"
+  },
+  "oil": {
+    "opening_difference_cents": "100000",
+    "closing_difference_cents": "120000",
+    "rate_bps": 2100,
+    "debit_citation": "18 CFR Part 352, account 671(a)",
+    "credit_citation": "18 CFR Part 352, account 64(a)"
+  },
+  "returns": {
+    "rate_base_cents": "10000",
+    "equity_bps": 5000,
+    "income_cents": "1000",
+    "debt_return_cents": "250"
+  },
+  "expected": {
+    "prior_cents": "14000000000",
+    "revised_cents": "8400000000",
+    "to_254_cents": "5600000000",
+    "aram_cents": ["1400000000","1400000000","2800000000"],
+    "to_64_cents": "4200",
+    "ReturnOnRateBase": [1, 10],
+    "EarnedEquityReturn": [3, 20]
+  }
+}

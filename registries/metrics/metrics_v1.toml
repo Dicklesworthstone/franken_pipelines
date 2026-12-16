@@ -1,0 +1,10 @@
+# Named synthetic definitions, never interchangeable across bases.
+version = "metrics@1"
+EBITDA = "ferc-operating-income-plus-da"
+AdjustedEBITDA = "ebitda-plus-named-items"
+DCF = "adjusted-less-cash-costs-and-maintenance"
+Coverage = "dcf-over-declared-distributions"
+Leverage = "debt-over-ltm-adjusted"
+ROIC = "nopat-over-average-invested"
+ReturnOnRateBase = "ferc-after-tax-ending-total"
+EarnedEquityReturn = "ferc-after-tax-ending-equity-net-of-debt"

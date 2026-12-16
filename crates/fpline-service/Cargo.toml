@@ -12,6 +12,7 @@ name = "fplined"
 path = "src/main.rs"
 
 [features]
+m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",
@@ -30,6 +31,8 @@ projection-fsqlite = ["fpline-projection/fsqlite"]
 projection-segments = ["fpline-projection/segments-only"]
 
 [dependencies]
+fpline-books = { path = "../fpline-books", optional = true }
+fpline-fa-bridge = { path = "../fpline-fa-bridge", optional = true }
 fpline-core = { path = "../fpline-core" }
 fpline-formats = { path = "../fpline-formats" }
 fpline-units = { path = "../fpline-units" }

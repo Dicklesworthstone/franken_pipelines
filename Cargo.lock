@@ -668,6 +668,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-books"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-money",
+ "fpline-time",
+]
+
+[[package]]
 name = "fpline-claim"
 version = "0.0.1"
 dependencies = [
@@ -916,12 +926,14 @@ version = "0.0.1"
 dependencies = [
  "fpline-authz",
  "fpline-automata",
+ "fpline-books",
  "fpline-claim",
  "fpline-core",
  "fpline-cos",
  "fpline-coupon",
  "fpline-crosswalk",
  "fpline-envelope",
+ "fpline-fa-bridge",
  "fpline-filing",
  "fpline-forecast",
  "fpline-formats",

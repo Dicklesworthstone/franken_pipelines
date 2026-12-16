@@ -59,6 +59,8 @@ fn main() -> process::ExitCode {
     let mut ratebase_issues = Vec::new();
     let mut archive_monitor = None;
     let mut archive_history = None;
+    #[cfg(feature = "m1")]
+    let mut books_replay = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -110,6 +112,18 @@ fn main() -> process::ExitCode {
             "--print-filing-forecast-policies" => {
                 print_filing_forecast_policies = true;
                 i += 1;
+            }
+            #[cfg(feature = "m1")]
+            "--books-replay" if i + 2 < args.len() => {
+                let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
+                    eprintln!("--books-replay expects a file and its BLAKE3 digest");
+                    return process::ExitCode::from(2);
+                };
+                if books_replay.replace((PathBuf::from(&args[i + 1]), pin)).is_some() {
+                    eprintln!("--books-replay takes one pinned replay");
+                    return process::ExitCode::from(2);
+                }
+                i += 3;
             }
             "--archive-monitor" | "--archive-history" if i + 2 < args.len() => {
                 let option = &args[i];
@@ -196,6 +210,8 @@ fn main() -> process::ExitCode {
             "--help" | "-h" => {
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
+                #[cfg(feature = "m1")]
+                eprintln!("M1 daemon: [--books-replay <synthetic.json> <blake3>] for read-only shadow accounting");
                 eprintln!("M0 daemon: [--archive-history <offline.json> <blake3>] for KA-DATA-10");
                 eprintln!(
                     "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
@@ -345,6 +361,24 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(exit as u8);
         }
     };
+    #[cfg(feature = "m1")]
+    if let Some((path, pin)) = books_replay {
+        if role != ProcessRole::Daemon {
+            eprintln!("--books-replay requires the daemon role");
+            return process::ExitCode::from(2);
+        }
+        let mut raw = Vec::new();
+        let mut signing_key = [0u8; 32];
+        if File::open(path).and_then(|f| f.take(fpline_envelope::json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err()
+            || File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut signing_key)).is_err() {
+            eprintln!("cannot initialize offline books replay");
+            return process::ExitCode::from(5);
+        }
+        if let Err(reason) = node.install_books_replay(&raw, pin, signing_key) {
+            eprintln!("invalid books replay: {reason}");
+            return process::ExitCode::from(2);
+        }
+    }
     #[cfg(feature = "m0")]
     for (kind, archive) in [("monitor", archive_monitor), ("history", archive_history)] {
         let Some((path, pin)) = archive else { continue };

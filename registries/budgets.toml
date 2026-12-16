@@ -251,7 +251,8 @@ main_deps = ["money", "claim"]
 kloc_target = 8.0
 first_ship = "M1"
 first_ship_slices = ["M1 (synthetic v0)", "M2"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-books/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-alignment"

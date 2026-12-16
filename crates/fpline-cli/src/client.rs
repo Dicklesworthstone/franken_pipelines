@@ -57,6 +57,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
         ["filing", "query", ..]
+        | ["books", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
@@ -148,6 +149,14 @@ fn parse_daemon_command_opt(
         ["gate", "show", rest @ ..] => ("gate.show", rest),
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
+        ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
+        ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
+        ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
+        ["books", "trial-balance", "show", rest @ ..] => ("books.trial_balance.show", rest),
+        ["books", "trial-balance", "explain", rest @ ..] => ("books.trial_balance.explain", rest),
+        ["books", "close", "status", rest @ ..] => ("books.close.status", rest),
+        ["books", "metric", "run", rest @ ..] => ("books.metric.run", rest),
+        ["books", "metric-bridge", "run", rest @ ..] => ("books.metric_bridge.run", rest),
         ["gate", "run", rest @ ..] => ("gate.run", rest),
         ["gate", "register", rest @ ..] => ("gate.register", rest),
         ["gate", "decision", "register", rest @ ..] => ("gate.decision.register", rest),
@@ -197,6 +206,7 @@ fn parse_daemon_command_opt(
     let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
+        || verb.starts_with("books.")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -2153,6 +2163,14 @@ fn catalog_read_arguments(
     verb: &str, words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
+        "books.book.list" => &["fpline", "books", "book", "list"],
+        "books.slot.show" => &["fpline", "books", "slot", "show"],
+        "books.slot.check" => &["fpline", "books", "slot", "check"],
+        "books.trial_balance.show" => &["fpline", "books", "trial-balance", "show"],
+        "books.trial_balance.explain" => &["fpline", "books", "trial-balance", "explain"],
+        "books.close.status" => &["fpline", "books", "close", "status"],
+        "books.metric.run" => &["fpline", "books", "metric", "run"],
+        "books.metric_bridge.run" => &["fpline", "books", "metric-bridge", "run"],
         "filing.query" => &["fpline", "filing", "query"],
         "oracle.verify" => &["fpline", "oracle", "verify"],
         "question.list" => &["fpline", "question", "list"],
@@ -2707,6 +2725,39 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn books_cli_routes_use_canonical_wire_verbs_and_only_named_selectors() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let selectors = ["--book", "bk_gas", "--period", "2024-02"];
+        for (noun, action, extra) in [
+            ("book", "list", &[][..]),
+            ("slot", "show", &[]),
+            ("slot", "check", &[]),
+            ("close", "status", &[]),
+            ("trial-balance", "show", &[]),
+            ("trial-balance", "explain", &["--account", "254"]),
+            ("metric-bridge", "run", &[]),
+            ("metric", "run", &["--metric", "ReturnOnRateBase", "--definition", "ferc-after-tax-ending-total"]),
+        ] {
+            let mut words = vec!["books", noun, action];
+            if noun != "book" {
+                words.extend(selectors);
+            }
+            words.extend_from_slice(extra);
+            assert!(needs_catalog_for_parse(&words));
+            assert!(parse_daemon_command_fast(&words).unwrap().is_none());
+            let request = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+            assert_eq!(request.verb, format!("books.{}.{action}", noun.replace('-', "_")));
+            assert!(request.idempotency_key.is_none());
+            assert_eq!(request.args.len(), (words.len() - 3) / 2);
+            for pair in words[3..].chunks_exact(2) {
+                assert_eq!(request.args[pair[0].trim_start_matches("--")].as_str(), Some(pair[1]));
+            }
+            words.extend(["--amount", "42"]);
+            assert!(super::parse_daemon_command(&words, &catalog).is_err());
+        }
     }
 
     #[test]

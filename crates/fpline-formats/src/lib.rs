@@ -10,6 +10,7 @@ pub mod erb;
 pub mod frame;
 pub mod hex;
 pub mod http_endpoint;
+pub mod outbox;
 pub mod qty;
 pub mod testlog;
 pub mod trench_m1;

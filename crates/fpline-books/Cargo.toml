@@ -1,0 +1,17 @@
+[package]
+name = "fpline-books"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+description = "Synthetic regulatory workpapers, deferred tax and named metrics (BD-142)"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-money = { path = "../fpline-money" }
+fpline-time = { path = "../fpline-time" }
+fpline-claim = { path = "../fpline-claim" }
+
+[lints]
+workspace = true

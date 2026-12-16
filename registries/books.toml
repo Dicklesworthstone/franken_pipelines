@@ -1,0 +1,4 @@
+# Synthetic respondent CID, legal entity, system, accounting basis and chart part.
+# Keys are intentionally distinct from real filing respondents.
+bk_gas = "SYN001|GasCo|gas|FERC|201"
+bk_oil = "SYN002|OilCo|oil|FERC|352"

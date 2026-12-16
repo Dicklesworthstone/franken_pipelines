@@ -303,6 +303,8 @@ pub struct ServiceNode {
     pub(crate) archive_monitor: Option<crate::archive_monitor::ArchiveReplay>,
     #[cfg(feature = "m0")]
     pub(crate) archive_history: Option<crate::archive_monitor::ArchiveReplay>,
+    #[cfg(feature = "m1")]
+    pub(crate) books_replay: Option<crate::books::Replay>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     log_pages: Continuations<LogPosition>,
@@ -521,6 +523,8 @@ impl ServiceNode {
             archive_monitor: None,
             #[cfg(feature = "m0")]
             archive_history: None,
+            #[cfg(feature = "m1")]
+            books_replay: None,
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             log_pages: Continuations::new(),
@@ -1166,6 +1170,10 @@ impl ServiceNode {
             "oracle.verify" => self.handle_oracle_verify(&session, &req.args),
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
+            #[cfg(feature = "m1")]
+            "books.book.list" | "books.slot.check" | "books.slot.show"
+            | "books.trial_balance.show" | "books.trial_balance.explain"
+            | "books.metric.run" | "books.metric_bridge.run" | "books.close.status" => self.handle_books(&session, &req.verb, &req.args),
             "gate.register" => {
                 self.handle_gate_register(&session, &req.args, req.idempotency_key.as_deref())
             }

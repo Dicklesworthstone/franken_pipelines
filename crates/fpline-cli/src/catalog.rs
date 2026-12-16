@@ -756,6 +756,86 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "books.book.list",
+        "books_book_list",
+        "List synthetic FERC books on the M1 daemon.",
+        vec![],
+        None,
+    );
+    add_daemon(
+        "books.slot.show",
+        "books_slot_show",
+        "Show approved tax workpaper vintages and the active shadow key.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.slot.check",
+        "books_slot_check",
+        "Check the pinned tax slot against its approved workpaper and shadow fold.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.trial-balance.show",
+        "books_trial_balance_show",
+        "Show the monthly tax trial balance in USD cents, including prior reversals.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.trial-balance.explain",
+        "books_trial_balance_explain",
+        "Explain a tax account through the ordered shadow register and approval references.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+            str_arg("account", "FERC account code.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.close.status",
+        "books_close_status",
+        "Check the synthetic period close and identify missing inputs.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.metric-bridge.run",
+        "books_metric_bridge_run",
+        "Explain the revenue change by contract using the approved LMDI factors and signed additive lines.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "books.metric.run",
+        "books_metric_run",
+        "Compute a named metric from approved workpaper inputs. Use the matching metrics@1 definition for EBITDA, AdjustedEBITDA, DCF, Coverage, Leverage, ROIC, ReturnOnRateBase or EarnedEquityReturn.",
+        vec![
+            str_arg("book", "Synthetic book id.", true),
+            str_arg("period", "Production month, YYYY-MM.", true),
+            str_arg("metric", "Registered metric ID.", true),
+            str_arg("definition", "Matching metrics@1 definition.", true),
+        ],
+        None,
+    );
+    add_daemon(
         "gate.run",
         "gate_run",
         "Verify a pinned CELL-GATE record or run an evaluator offline. Check reproduced for execution and cas_payload_verified for integrity. GATE-DATA-02 checks source tokens and locators for authorized filing history. A complete trace alone leaves the gate NOT-RUN.",

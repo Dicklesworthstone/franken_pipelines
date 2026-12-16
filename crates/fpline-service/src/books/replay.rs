@@ -1,0 +1,583 @@
+//! Replay only a trusted, independently pinned synthetic package. No RPC
+//! supplies amounts, entries, approvals, credentials or current-vintage claims.
+use super::*;
+use fpline_books::{
+    check_budget,
+    tax::{Amortization, deferred, remeasure},
+};
+use fpline_claim::ScopeId;
+use fpline_core::hash::hash;
+use fpline_envelope::json;
+use fpline_fa_bridge::{
+    ChartOfAccounts, EntryClass, OutboxBody, OutboxDocument, OutboxKey, OutboxLog, PostingLine,
+    ShadowExecutor, Side, WorkflowIntent, WorkpaperBinding, compile_workflow_intent,
+    parse_civil_date_strict,
+};
+use fpline_formats::outbox::UsdTransfer;
+use fpline_money::UsdMoney;
+use fpline_time::Month;
+use std::collections::BTreeSet;
+
+const SCHEMA: &str = "fpline.books-replay/1";
+const GAS: &str = include_str!("../../../../registries/charts/ferc_part_201.toml");
+const OIL: &str = include_str!("../../../../registries/charts/ferc_part_352.toml");
+
+pub(super) fn fields<'a>(v: &'a J, names: &[&str]) -> Checked<&'a Map> {
+    let J::Object(m) = v else {
+        return Err("expected object");
+    };
+    if m.len() != names.len() || names.iter().any(|k| !m.contains_key(*k)) {
+        return Err("unexpected or missing field");
+    }
+    Ok(m)
+}
+pub(super) fn array(v: &J) -> Checked<&[J]> {
+    if let J::Array(v) = v {
+        Ok(v)
+    } else {
+        Err("expected list")
+    }
+}
+pub(super) fn text(v: &J) -> Checked<&str> {
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .ok_or("expected bounded text")
+}
+pub(super) fn id(v: &J) -> Checked<ScopeId> {
+    ScopeId::parse(text(v)?).map_err(|_| "invalid identifier")
+}
+fn digest(v: &J) -> Checked<Digest> {
+    let s = text(v)?;
+    Digest::parse_hex(s)
+        .ok()
+        .filter(|d| d.as_bytes() != &[0; 32] && d.to_hex() == s)
+        .ok_or("invalid digest")
+}
+fn number(v: &J) -> Checked<u16> {
+    let J::Number(n) = v else {
+        return Err("expected unsigned integer");
+    };
+    n.parse::<u16>()
+        .ok()
+        .filter(|x| x.to_string() == *n)
+        .ok_or("invalid integer")
+}
+fn cents(v: &J) -> Checked<UsdMoney> {
+    let s = text(v)?;
+    s.parse::<i128>()
+        .ok()
+        .filter(|n| n.to_string() == s)
+        .map(UsdMoney::new)
+        .ok_or("expected integer USD cents string")
+}
+
+fn parse_returns(row: &J) -> Checked<ReturnInputs> {
+    let r = fields(
+        row,
+        &[
+            "income_cents",
+            "rate_base_cents",
+            "equity_bps",
+            "debt_return_cents",
+        ],
+    )?;
+    Ok(ReturnInputs {
+        income: cents(&r["income_cents"])?,
+        rate_base: cents(&r["rate_base_cents"])?,
+        equity_bps: number(&r["equity_bps"])?,
+        debt_return: cents(&r["debt_return_cents"])?,
+    })
+}
+
+fn parse_financials(v: &J, returns: ReturnInputs) -> Checked<Financials> {
+    use metrics::{Drivers, Project};
+    let row = fields(
+        v,
+        &[
+            "operating_income_cents",
+            "da_cents",
+            "adjustments",
+            "capex",
+            "cash_interest_cents",
+            "cash_taxes_cents",
+            "preferred_cents",
+            "nci_cents",
+            "dcf_items",
+            "declared_cents",
+            "debt_cents",
+            "ltm_adjusted_cents",
+            "ebit_cents",
+            "tax_bps",
+            "average_invested_cents",
+            "reported_dcf_cents",
+        ],
+    )?;
+    let items = |name: &str| {
+        array(&row[name])?
+            .iter()
+            .map(|line| {
+                let m = fields(line, &["reason", "amount_cents"])?;
+                Ok((id(&m["reason"])?, cents(&m["amount_cents"])?))
+            })
+            .collect::<Checked<Vec<_>>>()
+    };
+    let mut capex = Vec::new();
+    let mut projects = BTreeSet::new();
+    for line in array(&row["capex"])? {
+        let m = fields(line, &["project", "amount_cents", "qualification"])?;
+        if !projects.insert(id(&m["project"])?) {
+            return Err("duplicate capital project");
+        }
+        let amount = cents(&m["amount_cents"])?;
+        if amount.minor() < 0 {
+            return Err("negative capital spending");
+        }
+        let project = match &m["qualification"] {
+            J::Null => None,
+            q => {
+                let tag = fields(q, &["rules", "kind", "evidence"])?;
+                if text(&tag["rules"])? != metrics::CAPEX_VERSION {
+                    return Err("unknown capex rule");
+                }
+                let evidence = id(&tag["evidence"])?;
+                Some(match text(&tag["kind"])? {
+                    "incremental_capacity" => Project::IncrementalCapacity {
+                        certificate: evidence,
+                    },
+                    "new_service" => Project::NewService {
+                        binding_agreement: evidence,
+                    },
+                    "acquisition" => Project::Acquisition {
+                        transaction: evidence,
+                    },
+                    "existing_service" => Project::ExistingService {
+                        work_order: evidence,
+                    },
+                    _ => return Err("unknown project qualification"),
+                })
+            }
+        };
+        capex.push((project, amount));
+    }
+    let reported_dcf = match &row["reported_dcf_cents"] {
+        J::Null => None,
+        reported => Some(fpline_money::Rational::from_integer(
+            cents(reported)?.minor(),
+        )),
+    };
+    let drivers = Drivers {
+        returns,
+        operating_income: cents(&row["operating_income_cents"])?,
+        depreciation_amortization: cents(&row["da_cents"])?,
+        adjustments: items("adjustments")?,
+        capex,
+        cash_interest: cents(&row["cash_interest_cents"])?,
+        cash_taxes: cents(&row["cash_taxes_cents"])?,
+        preferred_distributions: cents(&row["preferred_cents"])?,
+        distributions_to_nci: cents(&row["nci_cents"])?,
+        dcf_items: items("dcf_items")?,
+        declared: cents(&row["declared_cents"])?,
+        debt: cents(&row["debt_cents"])?,
+        ltm_adjusted: cents(&row["ltm_adjusted_cents"])?,
+        ebit: cents(&row["ebit_cents"])?,
+        tax_bps: number(&row["tax_bps"])?,
+        average_invested: cents(&row["average_invested_cents"])?,
+    };
+    Ok(Financials {
+        drivers,
+        reported_dcf,
+        source: v.clone(),
+    })
+}
+
+// An increase in the Part 352 deferred tax liability debits 671. A decrease
+// reverses both the amounts and their account-specific paragraph witnesses.
+fn tax_transfer(p: &Workpaper, v: &J) -> Checked<(i128, Map)> {
+    let mut detail = Map::new();
+    let amount = match p.book.part {
+        "201" => {
+            // The approved policy directs the unprotected schedule in cents.
+            // A protected row supplies underlying basis reversals instead.
+            let ordered = v.get("ordered_cents").is_some();
+            let schedule = if ordered {
+                "ordered_cents"
+            } else {
+                "reversals_cents"
+            };
+            let r = fields(
+                v,
+                &[
+                    "book_basis_cents",
+                    "tax_basis_cents",
+                    "old_bps",
+                    "new_bps",
+                    schedule,
+                    "debit_citation",
+                    "credit_citation",
+                ],
+            )?;
+            if text(&r["debit_citation"])? != "18 CFR Part 201, account 282, paragraph A"
+                || text(&r["credit_citation"])? != "18 CFR Part 201, account 254, paragraph A"
+            {
+                return Err("missing account witness");
+            }
+            let amounts = array(&r[schedule])?
+                .iter()
+                .map(cents)
+                .collect::<Checked<Vec<_>>>()?;
+            let policy = if ordered {
+                Amortization::Ordered {
+                    order: p.policy.clone(),
+                    installments: amounts,
+                }
+            } else {
+                Amortization::Protected(amounts)
+            };
+            let result = remeasure(
+                cents(&r["book_basis_cents"])?,
+                cents(&r["tax_basis_cents"])?,
+                number(&r["old_bps"])?,
+                number(&r["new_bps"])?,
+                policy,
+            )
+            .map_err(|_| "invalid rate cut or schedule")?;
+            detail.insert("prior_cents".into(), money(result.old.minor()));
+            detail.insert("revised_cents".into(), money(result.revised.minor()));
+            detail.insert(
+                if ordered {
+                    "ordered_cents"
+                } else {
+                    "aram_cents"
+                }
+                .into(),
+                J::Array(
+                    result
+                        .installments
+                        .iter()
+                        .map(|x| money(x.minor()))
+                        .collect(),
+                ),
+            );
+            result.liability_254.minor()
+        }
+        "352" => {
+            let r = fields(
+                v,
+                &[
+                    "opening_difference_cents",
+                    "closing_difference_cents",
+                    "rate_bps",
+                    "debit_citation",
+                    "credit_citation",
+                ],
+            )?;
+            if text(&r["debit_citation"])? != "18 CFR Part 352, account 671(a)"
+                || text(&r["credit_citation"])? != "18 CFR Part 352, account 64(a)"
+            {
+                return Err("missing account witness");
+            }
+            let bps = number(&r["rate_bps"])?;
+            let liability = |k: &str| -> Checked<i128> {
+                let d = cents(&r[k])?;
+                if d.minor() < 0 {
+                    return Err("asset classification required");
+                }
+                deferred(d, bps)
+                    .map(|q| q.minor())
+                    .map_err(|_| "invalid tax provision")
+            };
+            let before = liability("opening_difference_cents")?;
+            let after = liability("closing_difference_cents")?;
+            detail.insert("prior_cents".into(), money(before));
+            detail.insert("revised_cents".into(), money(after));
+            after - before
+        }
+        _ => return Err("unsupported book"),
+    };
+    if amount == 0 {
+        return Err("no posting amount");
+    }
+    Ok((amount, detail))
+}
+
+fn compile(
+    p: &Workpaper,
+    world: &WorldId,
+    tax: &J,
+    head: &str,
+    prior: Option<String>,
+) -> Checked<(UsdTransfer, Map)> {
+    let (amount, detail) = tax_transfer(p, tax)?;
+    let (debit, credit) = if p.book.part == "201" {
+        ("282", "254")
+    } else {
+        ("671", "64")
+    };
+    let citation = |k| text(tax.get(k).ok_or("missing account witness")?).map(str::to_owned);
+    let mut transfer = UsdTransfer {
+        key: format!(
+            "fpline1:{world}:fa.close-adit:{}:{}.{}:PM{}:g{}",
+            p.book.id, p.book.entity, p.book.system, p.period, p.generation
+        ),
+        effective_date: p.period.end_inclusive().to_string(),
+        locator: p.locator.to_string(),
+        workpaper: p.source_digest,
+        ledger_vintage: p.ledger,
+        approval: p.approval.to_string(),
+        policy: p.policy.to_string(),
+        predecessor: head.to_owned(),
+        supersedes: prior,
+        debit: debit.to_owned(),
+        credit: credit.to_owned(),
+        debit_citation: citation("debit_citation")?,
+        credit_citation: citation("credit_citation")?,
+        cents: amount.checked_abs().ok_or("amount overflow")?,
+    };
+    if amount < 0 {
+        std::mem::swap(&mut transfer.debit, &mut transfer.credit);
+        std::mem::swap(&mut transfer.debit_citation, &mut transfer.credit_citation);
+    }
+    Ok((transfer, detail))
+}
+
+fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
+    let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
+    let line = |side, account: &str, citation: &str| PostingLine {
+        entity: key.entity().to_owned(),
+        account: account.into(),
+        side,
+        amount: UsdMoney::new(t.cents).as_money(),
+        dimensions: BTreeMap::new(),
+        ecfr_citation: Some(citation.into()),
+        memo: None,
+    };
+    let entry = compile_workflow_intent(WorkflowIntent::Reclass {
+        description: "Synthetic deferred tax workpaper".into(),
+        lines: vec![
+            line(Side::Debit, &t.debit, &t.debit_citation),
+            line(Side::Credit, &t.credit, &t.credit_citation),
+        ],
+    })
+    .map_err(|_| "invalid money intent")?;
+    let body = OutboxBody {
+        key,
+        principal_scope: "synthetic-books".into(),
+        preparer: "fplined-books".into(),
+        effective_date: parse_civil_date_strict(&t.effective_date)
+            .map_err(|_| "invalid month end")?,
+        entry_class: match &t.supersedes {
+            None => EntryClass::Original,
+            Some(k) => EntryClass::Supersession {
+                supersedes_key: k.clone(),
+                reason: "Approved workpaper correction".into(),
+            },
+        },
+        evidence_refs: vec![
+            t.locator.clone(),
+            format!("approval:{}", t.approval),
+            format!("policy:{}", t.policy),
+            format!("ledger:{}", t.ledger_vintage.to_hex()),
+        ],
+        workpaper: Some(WorkpaperBinding {
+            workpaper_digest: format!("blake3:{}", t.workpaper.to_hex()),
+            expected_predecessor: t.predecessor.clone(),
+            compat_version: SCHEMA.into(),
+        }),
+        entry: Some(entry),
+    };
+    OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")
+}
+
+fn replay_month(
+    book: Book,
+    period: Month,
+    vintages: &[J],
+    world: &WorldId,
+    secret: &str,
+    chart: &ChartOfAccounts,
+    seen: &mut BTreeSet<ScopeId>,
+) -> Checked<Period> {
+    check_budget(vintages.len()).map_err(|_| "516 EntryBudgetExceeded")?;
+    let mut log = OutboxLog::new(secret)
+        .map_err(|_| "shadow executor unavailable")?
+        .with_compat_version(SCHEMA);
+    let mut receipts = vec![];
+    let mut latest = None;
+    let mut previous_key = None;
+    let mut approvals = BTreeSet::new();
+    let mut ledgers = BTreeSet::new();
+    for v in vintages {
+        let approved = fields(v, &["workpaper", "approved_digest", "approval"])?;
+        let source = &approved["workpaper"];
+        let mut names = vec![
+            "locator",
+            "world",
+            "book",
+            "period",
+            "ledger",
+            "policy",
+            "generation",
+            "replaces",
+            "tax",
+            "returns",
+        ];
+        if source.get("financials").is_some() {
+            names.push("financials");
+        }
+        if source.get("revenue_bridge").is_some() {
+            names.push("revenue_bridge");
+        }
+        let r = fields(source, &names)?;
+        let raw = json::encode(source).map_err(|_| "invalid workpaper")?;
+        let current = digest(&approved["approved_digest"])?;
+        if hash(&raw) != current
+            || text(&r["world"])? != world.to_string()
+            || text(&r["book"])? != book.id
+            || text(&r["period"])? != period.to_string()
+        {
+            return Err("workpaper digest or scope mismatch");
+        }
+        let paper = Workpaper {
+            book,
+            period,
+            locator: id(&r["locator"])?,
+            approval: id(&approved["approval"])?,
+            ledger: digest(&r["ledger"])?,
+            source_digest: current,
+            policy: id(&r["policy"])?,
+            generation: number(&r["generation"])?.into(),
+            replaces: if r["replaces"] == J::Null {
+                None
+            } else {
+                Some(digest(&r["replaces"])?)
+            },
+        };
+        if !seen.insert(paper.locator.clone())
+            || !approvals.insert(paper.approval.clone())
+            || !ledgers.insert(paper.ledger)
+        {
+            return Err("reused workpaper identity, approval or ledger vintage");
+        }
+        let prior = latest.as_ref().map(|(p, _, _, _)| p);
+        paper
+            .check(prior)
+            .map_err(|_| "stale workpaper or correction")?;
+        let returns = parse_returns(&r["returns"])?;
+        let bridge = r.get("revenue_bridge").map(bridge::parse).transpose()?;
+        let financials = r
+            .get("financials")
+            .map(|v| parse_financials(v, returns))
+            .transpose()?;
+        let (t, mut receipt) = compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
+        let doc = document(&t, secret)?;
+        let predecessor = log.head_digest().to_owned();
+        let outcome = log
+            .append_bound(doc, &format!("blake3:{}", current.to_hex()), &predecessor)
+            .map_err(|_| "outbox rejected workpaper")?;
+        let saved = outcome.receipt();
+        previous_key = Some(saved.key.clone());
+        receipt.extend([
+            ("key".into(), J::string(&saved.key)),
+            ("body_digest".into(), J::string(&saved.body_digest)),
+            ("workpaper_digest".into(), J::string(current.to_hex())),
+            ("workpaper".into(), J::string(t.locator)),
+            ("approval".into(), J::string(t.approval)),
+            ("ledger".into(), J::string(t.ledger_vintage.to_hex())),
+            ("policy".into(), J::string(t.policy)),
+            ("effective_date".into(), J::string(t.effective_date)),
+            ("predecessor".into(), J::string(predecessor)),
+            ("debit".into(), J::string(t.debit)),
+            ("credit".into(), J::string(t.credit)),
+            ("amount_cents".into(), money(t.cents)),
+        ]);
+        receipts.push(J::Object(receipt));
+        latest = Some((paper, returns, financials, bridge));
+    }
+    let (current, returns, financials, bridge) = latest.ok_or("no approved workpapers")?;
+    let fold = ShadowExecutor::new(chart, BTreeMap::new())
+        .fold(log.documents(), secret)
+        .map_err(|_| "invalid shadow fold")?;
+    if fold.basis_state().as_str() != BASIS
+        || fold.active_keys.len() != 1
+        || !previous_key.is_some_and(|k| fold.active_keys.contains(&k))
+    {
+        return Err("inconsistent shadow receipt");
+    }
+    Ok(Period {
+        fold,
+        current,
+        receipts,
+        returns,
+        financials,
+        bridge,
+    })
+}
+
+impl ServiceNode {
+    pub fn install_books_replay(
+        &mut self,
+        raw: &[u8],
+        pin: Digest,
+        signing_key: [u8; 32],
+    ) -> Checked<()> {
+        let world = self.sessions.active_world().clone();
+        if self.books_replay.is_some()
+            || !matches!(world, WorldId::ShadowOperator { .. } | WorldId::Sim { .. })
+            || signing_key.iter().fold(0u8, |any, byte| any | *byte) == 0
+            || raw.len() > json::MAX_BYTES
+            || hash(raw) != pin
+        {
+            return Err("duplicate, oversized or unpinned books replay");
+        }
+        let root = json::parse(raw).map_err(|_| "invalid books JSON")?;
+        let map = fields(&root, &["schema", "world", "months"])?;
+        if text(&map["schema"])? != SCHEMA || text(&map["world"])? != world.to_string() {
+            return Err("books scope mismatch");
+        }
+        let months = array(&map["months"])?;
+        if months.is_empty() || months.len() > 240 {
+            return Err("invalid replay horizon");
+        }
+        let gas = ChartOfAccounts::from_toml(GAS).map_err(|_| "gas chart")?;
+        let oil = ChartOfAccounts::from_toml(OIL).map_err(|_| "oil chart")?;
+        let registry = books().map_err(|_| "book registry")?;
+        let secret = Digest::from_bytes(signing_key).to_hex();
+        let mut periods = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for month in months {
+            let m = fields(month, &["book", "period", "vintages"])?;
+            let name = text(&m["book"])?;
+            let book = registry
+                .iter()
+                .copied()
+                .find(|b| b.id == name)
+                .ok_or("unknown book")?;
+            let period = text(&m["period"])?;
+            let first =
+                parse_civil_date_strict(&format!("{period}-01")).map_err(|_| "invalid period")?;
+            let ym = Month::new(first.year(), first.month()).map_err(|_| "invalid period")?;
+            let chart = if book.part == "201" { &gas } else { &oil };
+            let result = replay_month(
+                book,
+                ym,
+                array(&m["vintages"])?,
+                &world,
+                &secret,
+                chart,
+                &mut seen,
+            )?;
+            if periods
+                .insert((book.id.to_owned(), period.to_owned()), result)
+                .is_some()
+            {
+                return Err("duplicate book period");
+            }
+        }
+        self.books_replay = Some(Replay {
+            world,
+            pin,
+            periods,
+        });
+        Ok(())
+    }
+}
