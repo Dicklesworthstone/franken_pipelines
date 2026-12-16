@@ -240,6 +240,7 @@ fn daemon_command_discovery_uses_the_installed_catalog_without_credentials() {
         (&["forecast", "show"][..], "forecast.show", "--as-of"),
         (&["explain"][..], "explain.id", "--as-of"),
         (&["filing", "query"][..], "filing.query", "--cursor"),
+        (&["survey", "coverage", "show"][..], "survey.coverage.show", "--company-id"),
         (&["ratebase", "known-answer", "run"][..], "ratebase.known-answer.run", "--oracle"),
         (&["ratebase", "screen", "register"][..], "ratebase.screen.register", "--company-id"),
     ] {
@@ -264,4 +265,24 @@ fn daemon_command_discovery_uses_the_installed_catalog_without_credentials() {
     }
     call(&["forecast.show", "--schema"], 2);
     call(&["forecast", "show", "unexpected", "--schema"], 2);
+}
+
+#[test]
+fn coverage_accepts_exact_selectors_and_rejects_caller_supplied_results() {
+    let root = ["survey", "coverage", "show"];
+    for args in [
+        &["main"][..],
+        &["main", "--company-id", "C001060", "--year", "2025", "--as-of", "anc_0000000000000001"],
+    ] {
+        let (reply, _) = call(&[&root[..], args].concat(), 4);
+        assert_eq!(reply.refusal().unwrap().code(), 542);
+    }
+    for args in [
+        &[][..], &["main", "second"], &["main", "--as-of", "latest"],
+        &["main", "--company-id", "1060"], &["main", "--year", "2025", "--year", "2026"],
+        &["main", "--year", "1899"], &["main", "--heat-basis", "daily"],
+        &["main", "--qualified"], &["main", "--idempotency-key", "write"],
+    ] {
+        call(&[&root[..], args].concat(), 2);
+    }
 }

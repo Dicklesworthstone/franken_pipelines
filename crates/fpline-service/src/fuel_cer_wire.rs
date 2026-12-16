@@ -2,7 +2,7 @@
 //!
 //! These are projections of the shared coverage and comparison owners. No
 //! ratios, qualified slots or replacement daily observations are computed here.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_claim::{
     FilingAdmission, FilingPeriod, FilingRespondent,
@@ -271,6 +271,69 @@ fn provenance(value: &FuelCerProvenance, panel: Option<(i32, i32)>, evidence: &m
         ]));
     }
     Some(payload)
+}
+
+/// Project one authorized D-14 panel from the same evidence used by the
+/// cross-schedule screen. Only the three annual and twelve quarterly windows
+/// belong to this read, not the separate five fuel comparisons.
+pub(crate) fn coverage_data(
+    input: &crate::fuel_inputs::CrossScheduleInput,
+    key: &fpline_regscreen::cross_schedule_fuel::FuelCaseKey,
+    resolved: &crate::fuel_inputs::ResolvedCrossSchedule,
+    context: &fpline_claim::ViewContext<'_>,
+) -> Option<(BTreeMap<String, JsonValue>, String)> {
+    let snapshot = &resolved.view.snapshot;
+    let result = &resolved.view.cases.get(key)?.cer_comparison;
+    let CerComparison::Compared(view) = result else { return None };
+    let coverage = &view.coverage;
+    let request = coverage.request();
+    if request.system != key.system || request.cid != key.cid || request.cut != snapshot.cut {
+        return None;
+    }
+    let mut evidence = BTreeSet::new();
+    let mut witnesses = BTreeSet::new();
+    let JsonValue::Object(mut panel) = comparison(
+        result, resolved.cer_provenance.get(key), &mut evidence, &mut witnesses,
+    )? else { return None };
+    let data = BTreeMap::from([
+        ("input_anchor".into(), text(snapshot.cut.anchor().as_str())),
+        ("input_anchor_digest".into(), text(resolved.input_anchor_digest.to_hex())),
+        ("decision_unix_seconds".into(), number(snapshot.cut.at().unix_seconds())),
+        ("vintage".into(), text("latest-at-cut")),
+        ("declaration_id".into(), text(snapshot.id.as_str())),
+        ("declaration_digest".into(), text(input.fingerprint().ok()?.to_hex())),
+        ("case_year".into(), number(key.year)),
+        ("disclosure_policy_epoch".into(), number(context.policy.epoch())),
+        ("disclosure_policy_digest".into(), text(context.policy.digest().to_hex())),
+        ("engine".into(), panel.remove("engine")?),
+        ("coverage".into(), panel.remove("coverage")?),
+        ("source_slots".into(), panel.remove("source_slots")?),
+        ("provenance".into(), panel.remove("provenance")?),
+        ("qualified".into(), JsonValue::Bool(coverage.require_qualified().is_ok())),
+        ("assured".into(), JsonValue::Bool(false)),
+        ("system_slot_promoted".into(), JsonValue::Bool(false)),
+    ]);
+    let heat = match &request.series.heat_basis {
+        BoundaryHeatBasis::Fixed { gigajoules_per_thousand_cubic_metres: h, .. } =>
+            format!("fixed {}/{} GJ per thousand cubic metres", h.numerator(), h.denominator()),
+        BoundaryHeatBasis::Daily { .. } => "daily".to_owned(),
+    };
+    let reason = match coverage.state() {
+        BoundaryState::Failed => "A required window is invalid or below 80%.",
+        BoundaryState::Provisional if request.adverse_heat.is_none() => "No independent adverse heat bound.",
+        BoundaryState::Provisional => "The lower bound does not clear the required margin.",
+        BoundaryState::Qualified => "The panel clears the point and heat margin rules.",
+    };
+    let mut summary = format!("{} {} D-14 {} over {}–{}. Heat basis {heat}. {reason}",
+        key.system.as_str().escape_default(), key.cid.as_str(), boundary_state(coverage.state()),
+        request.last_complete_year - 2, request.last_complete_year);
+    if let Some(margin) = coverage.heat_margin() {
+        let min = margin.minimum_quarter_share;
+        summary.push_str(&format!(" Minimum quarterly share {}/{}.", min.numerator(), min.denominator()));
+    }
+    summary.push_str(" No slot designation. ");
+    summary.push_str(&coverage.id());
+    Some((data, summary))
 }
 
 pub(crate) fn comparison(

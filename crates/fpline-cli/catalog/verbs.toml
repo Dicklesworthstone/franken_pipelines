@@ -693,6 +693,19 @@ mcp_cluster = "survey"
 tui_view = "survey"
 
 [[verbs]]
+id = "survey.coverage.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.coverage.show:input:1"
+output_schema = "urn:fpline:survey.coverage.show:output:1"
+refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 254, 270, 305, 306, 542, 561, 614]
+idempotency = "none"
+examples = [{ description = "Inspect an owner-configured gas boundary panel and heat margin", argv = ["fpline", "survey", "coverage", "show", "main", "--company-id", "C001060", "--year", "2025"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
 id = "survey.source.show"
 class = "read"
 effect = "none"

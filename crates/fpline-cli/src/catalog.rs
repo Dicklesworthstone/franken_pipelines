@@ -955,6 +955,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "survey.coverage.show",
+        "survey_coverage_show",
+        "Read the D-14 gas boundary panel, heat basis and independence for one owner-configured system. A failed panel returns 254 with all 15 windows. This read never promotes a slot.",
+        vec![
+            Argument { position: Some(0), ..str_arg("system", "Exact system ID from the filing declaration.", true) },
+            str_arg("company_id", "FERC CID to disambiguate systems.", false),
+            number_arg("year", "Filing case year to select one declaration. The panel states its last complete year."),
+            str_arg("as_of", "Retained evidence anchor. Current disclosure rights still apply.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "survey.source.show",
         "survey_source_show",
         "Show a registered §46 SourceCard by source_key (refuses 240 NoSourceCard if absent).",

@@ -1212,6 +1212,11 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "survey.source.list" => self.handle_survey_source_list(&session, &req.args),
             #[cfg(feature = "m0")]
+            "survey.coverage.show" if req.idempotency_key.is_some() => self.reply_refusal(
+                "survey.coverage.show", 201, "UnexpectedKey", "This read takes no idempotency key.", ExitCode::Usage, vec![]),
+            #[cfg(feature = "m0")]
+            "survey.coverage.show" => self.handle_survey_coverage_show(&session, &req.args),
+            #[cfg(feature = "m0")]
             "survey.source.show" => self.handle_survey_source_show(&session, &req.args),
             #[cfg(feature = "m0")]
             "survey.terms.show" => self.handle_survey_terms_show(&session, &req.args),

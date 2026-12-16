@@ -57,6 +57,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
         ["filing", "query", ..]
+        | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
         | ["ratebase", "known-answer", ..]
@@ -164,6 +165,7 @@ fn parse_daemon_command_opt(
         ["survey", "source", "check", rest @ ..] => ("survey.source.check", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         ["survey", "source", "list", rest @ ..] => ("survey.source.list", rest),
+        ["survey", "coverage", "show", rest @ ..] => ("survey.coverage.show", rest),
         ["survey", "source", "show", rest @ ..] => ("survey.source.show", rest),
         ["survey", "terms", "show", rest @ ..] => ("survey.terms.show", rest),
         ["survey", "provenance", "show", rest @ ..] => ("survey.provenance.show", rest),
@@ -193,7 +195,7 @@ fn parse_daemon_command_opt(
     let recovery = verb.starts_with("replay.bundle.") || verb == "replay.restore.run";
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
     let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
-        | "question.list" | "question.show" | "question.run")
+        | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || tariff_source_mode
     {
@@ -2156,6 +2158,7 @@ fn catalog_read_arguments(
         "question.list" => &["fpline", "question", "list"],
         "question.show" => &["fpline", "question", "show"],
         "question.run" => &["fpline", "question", "run"],
+        "survey.coverage.show" => &["fpline", "survey", "coverage", "show"],
         "survey.vintage.get" => &["fpline", "survey", "vintage", "get"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
@@ -2190,6 +2193,9 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
+        if verb == "survey.coverage.show" && name == "--idempotency-key" {
+            return Err("survey coverage show is read-only and takes no idempotency key");
+        }
         let accepts_use = matches!(verb, "ratebase.known_answer" | "question.run");
         if accepts_use && matches!(name, "--disclosure-use" | "--disclosure-use-file")
             && !seen.insert("--disclosure-use")
@@ -2221,6 +2227,19 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
+    if verb == "survey.coverage.show" {
+        if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
+            return Err("coverage requires a canonical --as-of anchor");
+        }
+        if args.get("company_id").and_then(JsonValue::as_str).is_some_and(|cid|
+            !cid.strip_prefix('C').is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))) {
+            return Err("coverage requires a six-digit FERC CID prefixed by C");
+        }
+        if let Some(JsonValue::Number(n)) = args.get("year")
+            && !n.parse::<u16>().is_ok_and(|n| (1900..=9998).contains(&n)) {
+            return Err("coverage case year must be in 1900 through 9998");
+        }
+    }
     if verb == "survey.vintage.get" {
         if !args.get("anchor").and_then(JsonValue::as_str).is_some_and(canonical_anchor_id)
             || !args.get("fact_id").and_then(JsonValue::as_str).and_then(|id| id.strip_prefix("ff_")).is_some_and(oracle_digest)
@@ -2343,6 +2362,27 @@ fn normalize_anchor_diff_options(words: &[&str]) -> Result<Vec<String>, &'static
         return Err("anchor diff requires --from <anc_...>");
     }
     Ok(normalized)
+}
+
+/// A missing quarter cannot be replaced by a second copy of a good one.
+fn complete_coverage_panel(coverage: &JsonValue) -> Option<()> {
+    let JsonValue::Number(last) = coverage.get("last_complete_year")? else { return None };
+    let last = last.parse::<u64>().ok().filter(|n| (1902..=9998).contains(n))?;
+    let JsonValue::Array(rows) = coverage.get("windows")? else { return None };
+    if rows.len() != 15 { return None; }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let key = row.get("window")?;
+        let JsonValue::Number(year) = key.get("year")? else { return None };
+        let year = year.parse::<u64>().ok().filter(|n| (last - 2..=last).contains(n))?;
+        let q = match (key.get("kind")?.as_str()?, key.get("quarter")?) {
+            ("annual", JsonValue::Null) => 0,
+            ("quarter", JsonValue::Number(n)) => n.parse::<u8>().ok().filter(|v| (1..=4).contains(v))?,
+            _ => return None,
+        };
+        if !seen.insert((year, q)) { return None; }
+    }
+    Some(())
 }
 
 fn canonical_anchor_id(value: &str) -> bool {
@@ -2530,11 +2570,32 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let result_anchor = match inv.verb {
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
+        "survey.coverage.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
     };
     envelope.check_rpc_terminal(verb, result_anchor, exit).ok()?;
+    if inv.verb == "survey.coverage.show"
+        && (exit == ExitCode::Ok || envelope.refusal().is_some_and(|r| r.code() == 254))
+    {
+        let data = envelope.data();
+        let coverage = data.get("coverage")?;
+        let state = coverage.get("coverage_rule_state")?.as_str()?;
+        complete_coverage_panel(coverage)?;
+        if !matches!(state, "qualified" | "provisional" | "failed")
+            || (state == "failed") != (exit != ExitCode::Ok)
+            || data.get("qualified")? != &JsonValue::Bool(state == "qualified")
+            || data.get("system_slot_promoted")? != &JsonValue::Bool(false)
+            || data.get("assured")? != &JsonValue::Bool(false)
+            || coverage.get("system")?.as_str()? != requested("system")?
+            || requested("company_id").is_some_and(|id| coverage.get("company_id").and_then(JsonValue::as_str) != Some(id))
+            || inv.args.get("year").is_some_and(|year| data.get("case_year") != Some(year))
+            || data.get("input_anchor")?.as_str()? != envelope.anchor()?
+        {
+            return None;
+        }
+    }
     if exit == ExitCode::Ok {
         let data = envelope.data();
         match inv.verb {
@@ -2702,6 +2763,58 @@ mod tests {
             ("envelope".into(), env.to_value().unwrap()),
             ("human".into(), JsonValue::string("message")),
         ]));
+        let coverage_cmd = ["survey", "coverage", "show", "main", "--year=2025",
+            "--company-id", "C001060", "--as-of", "anc_0000000000000007"];
+        assert!(needs_catalog_for_parse(&coverage_cmd));
+        let coverage_inv = parse_daemon_command(&coverage_cmd).unwrap().unwrap();
+        let coverage_wire = |system: &str, cid: &str, year, n, state: &str, promoted| {
+            let windows = (0..n).map(|i| {
+                let quarter = i % 5;
+                let window = JsonValue::Object(BTreeMap::from([
+                    ("year".into(), JsonValue::unsigned(2023 + i / 5)),
+                    ("kind".into(), JsonValue::string(if quarter == 0 { "annual" } else { "quarter" })),
+                    ("quarter".into(), if quarter == 0 { JsonValue::Null } else { JsonValue::unsigned(quarter) }),
+                ]));
+                JsonValue::Object(BTreeMap::from([("window".into(), window)]))
+            }).collect();
+            let panel = JsonValue::Object(BTreeMap::from([
+                ("system".into(), JsonValue::string(system)),
+                ("company_id".into(), JsonValue::string(cid)),
+                ("coverage_rule_state".into(), JsonValue::string(state)),
+                ("last_complete_year".into(), JsonValue::unsigned(2025)),
+                ("windows".into(), JsonValue::Array(windows)),
+            ]));
+            let cut = "anc_0000000000000007";
+            let data = BTreeMap::from([
+                ("input_anchor".into(), JsonValue::string(cut)),
+                ("case_year".into(), JsonValue::unsigned(year)),
+                ("qualified".into(), JsonValue::Bool(true)),
+                ("assured".into(), JsonValue::Bool(false)),
+                ("system_slot_promoted".into(), JsonValue::Bool(promoted)),
+                ("coverage".into(), panel),
+            ]);
+            wire(&Envelope::result("survey.coverage.show", Some(cut.into()), Mode::Shadow, data).unwrap(), 0)
+        };
+        assert!(exchange(&coverage_inv, coverage_wire("main", "C001060", 2025, 15, "qualified", false)).is_some());
+        let mut duplicate = coverage_wire("main", "C001060", 2025, 15, "qualified", false);
+        let mut cur = &mut duplicate;
+        for name in ["envelope", "data", "coverage", "windows"] {
+            let JsonValue::Object(map) = cur else { panic!("missing field {name}") };
+            cur = map.get_mut(name).unwrap();
+        }
+        let JsonValue::Array(rows) = cur else { panic!("missing windows") };
+        rows[2] = rows[1].clone();
+        assert!(exchange(&coverage_inv, duplicate).is_none());
+        for bad in [
+            coverage_wire("other", "C001060", 2025, 15, "qualified", false),
+            coverage_wire("main", "C000581", 2025, 15, "qualified", false),
+            coverage_wire("main", "C001060", 2024, 15, "qualified", false),
+            coverage_wire("main", "C001060", 2025, 14, "qualified", false),
+            coverage_wire("main", "C001060", 2025, 15, "provisional", false),
+            coverage_wire("main", "C001060", 2025, 15, "qualified", true),
+        ] {
+            assert!(exchange(&coverage_inv, bad).is_none());
+        }
         let pin = "a".repeat(64);
         let cmd = ["oracle", "verify", "OR-A", "--oracle-version=1", "--expected-digest", &pin];
         assert!(needs_catalog_for_parse(&cmd));

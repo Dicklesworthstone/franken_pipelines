@@ -5,6 +5,7 @@ use fpline_claim::{Existence, GuardedOutput, Projected, SourceRestrictions, View
 use fpline_core::hash::hash;
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
+use fpline_regscreen::cross_schedule_fuel::CerComparison;
 use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply, json_u64};
@@ -22,6 +23,92 @@ struct PreparedFuel {
 }
 
 impl ServiceNode {
+    /// Resolve one reader's installed mapping. Never choose an arbitrary year
+    /// or a same-named system belonging to a different filing respondent.
+    pub(crate) fn handle_survey_coverage_show(
+        &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        const VERB: &str = "survey.coverage.show";
+        let invalid = |why| self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+            201, "InvalidCoverageSelector", why, ExitCode::Usage, vec![]);
+        if args.keys().any(|k| !matches!(k.as_str(), "system" | "company_id" | "year" | "as_of")) {
+            return invalid("Select a system, optional FERC CID, case year and retained anchor. Values and grants come from the filing authority.");
+        }
+        let Some(system) = args.get("system").and_then(JsonValue::as_str)
+            .filter(|s| fpline_claim::ScopeId::parse(s).is_ok()) else {
+            return invalid("A canonical system identifier is required.");
+        };
+        let cid = match args.get("company_id") {
+            None => None,
+            Some(JsonValue::String(v)) if crate::domain_verbs::is_cid(v) => Some(v.as_str()),
+            _ => return invalid("Use a six-digit FERC CID prefixed by C."),
+        };
+        let year = match args.get("year") {
+            None => None,
+            Some(value @ JsonValue::Number(_)) => match json_u64(value) {
+                Some(n @ 1900..=9998) => Some(n as i32),
+                _ => return invalid("The filing case year must be in 1900 through 9998."),
+            },
+            _ => return invalid("Use an integer filing case year."),
+        };
+        if let Err(error) = self.sessions.require_role(session, crate::session::ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(VERB, &error);
+        }
+        let cut = match self.filing_read_cut(session, VERB, args, false) {
+            Ok(cut) => cut, Err(reply) => return *reply,
+        };
+        // The same refusal covers a missing mapping, an ambiguous selection
+        // and a hidden panel. Never disclose matching IDs or their count.
+        let unavailable = || self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+            270, "FilingIncomplete",
+            "No unique readable coverage panel at this cut. Check the system, company ID, filing case year and current grants.",
+            ExitCode::DomainLaw, vec![]);
+        let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return unavailable() };
+        let result = self.with_filing_read_context(session, VERB, |registry, reader, context, _, _| {
+            let Some(config) = &self.filing_reads else { return unavailable() };
+            let mut matches = config.cross_schedule_inputs().iter()
+                .filter(|input| input.snapshot.decision == reader.scope)
+                .flat_map(|input| input.cer_inputs().keys().map(move |key| (input, key)))
+                .filter(|(_, key)| key.system.as_str() == system
+                    && cid.is_none_or(|v| v == key.cid.as_str()) && year.is_none_or(|v| v == key.year));
+            let Some((input, key)) = matches.next() else { return unavailable() };
+            if matches.next().is_some() { return unavailable(); }
+            let resolved = match resolve_cross_schedule(
+                &self.ledger, &self.cas, input, &reader.scope, anchor, registry, context,
+            ) {
+                Ok(Projected::Visible(value)) => value,
+                Ok(_) => return unavailable(),
+                Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+                    error.refusal_code().unwrap_or(270), "CoverageUnavailable",
+                    "The retained inputs cannot support a coverage calculation at this cut.",
+                    ExitCode::DomainLaw, vec![]),
+            };
+            let Some(case) = resolved.view.cases.get(key) else { return unavailable() };
+            let view = match &case.cer_comparison {
+                CerComparison::Compared(view) => view,
+                CerComparison::NoMatchedSeries => return unavailable(),
+                CerComparison::Refused(error) => return self.reply_refusal_for(Some(session),
+                    Some("CELL-FIL"), VERB, error.refusal_code().unwrap_or(270), "CoverageUnavailable",
+                    "The selected boundary series cannot be compared to the filing panel.", ExitCode::DomainLaw, vec![]),
+            };
+            let Some((data, summary)) = crate::fuel_cer_wire::coverage_data(
+                input, key, &resolved, context,
+            ) else { return unavailable() };
+            if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+                    201, "CoverageViewTooLarge", "The complete coverage panel exceeds the response bound.",
+                    ExitCode::DomainLaw, vec![]);
+            }
+            if view.coverage.state() == fpline_claim::boundary_coverage::BoundaryState::Failed {
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+                    254, "BoundaryCoverageBelowRule", &summary, ExitCode::DomainLaw, vec![])
+                    .with_screen_inputs(data);
+            }
+            self.reply_ok(VERB, Some(cut.anchor_id.clone()), data, summary)
+        });
+        result.unwrap_or_else(|reply| *reply).at_screen_cut(&cut.anchor_id)
+    }
+
     pub(crate) fn run_cross_schedule_fuel_screen(
         &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str,
     ) -> ServiceReply {
