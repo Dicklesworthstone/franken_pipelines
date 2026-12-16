@@ -12,7 +12,7 @@ name = "fplined"
 path = "src/main.rs"
 
 [features]
-m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim"]
+m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",
@@ -45,6 +45,7 @@ fpline-runtime = { path = "../fpline-runtime" }
 fpline-object = { path = "../fpline-object" }
 fpline-ledger = { path = "../fpline-ledger" }
 fpline-projection = { path = "../fpline-projection" }
+fpline-prover = { path = "../fpline-prover", optional = true }
 
 fpline-claim = { path = "../fpline-claim", optional = true }
 fpline-authz = { path = "../fpline-authz", optional = true }

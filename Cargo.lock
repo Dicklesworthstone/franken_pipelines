@@ -881,6 +881,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-prover"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-ratebase"
 version = "0.0.1"
 dependencies = [
@@ -942,6 +950,7 @@ dependencies = [
  "fpline-money",
  "fpline-object",
  "fpline-projection",
+ "fpline-prover",
  "fpline-ratebase",
  "fpline-registry",
  "fpline-regscreen",

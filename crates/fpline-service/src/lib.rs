@@ -53,6 +53,8 @@ mod census_resolve;
 mod census_wire;
 #[cfg(feature = "m0")]
 mod census_compute;
+#[cfg(all(feature = "m0", feature = "m1"))]
+mod retention;
 #[cfg(feature = "m0")]
 pub mod workpaper_capture;
 #[cfg(feature = "m0")]

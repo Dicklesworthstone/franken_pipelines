@@ -34,6 +34,10 @@ pub(crate) struct CensusRelease {
 }
 
 pub(crate) struct CensusDocuments {
+    #[cfg(feature = "m1")]
+    pub(crate) fuel: crate::retention::Mappings,
+    #[cfg(feature = "m1")]
+    pub(crate) synthetic_replay: bool,
     pub(crate) releases: BTreeMap<String, CensusRelease>,
     pub(crate) roster: Vec<CensusFiling>,
     pub(crate) panel: FrozenCensusPanel,
@@ -208,6 +212,11 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
     match field(value, "schema")? {
         "fpline.page520.snapshot/1" => (),
         "fpline.page520.snapshot/2" => keys.push("releases"),
+        #[cfg(feature = "m1")]
+        "fpline.page520.snapshot/3" => {
+            keys.extend(["fuel_concepts", "fuel_scope"]);
+            if value.get("releases").is_some() { keys.push("releases"); }
+        }
         _ => return Err(invalid()),
     }
     fields(value, &keys)?;
@@ -233,7 +242,20 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
     let extraction = read_extraction(get(value, "extraction")?)?;
     let releases = value.get("releases").map(|rows| read_releases(rows, &known)).transpose()?.unwrap_or_default();
     let roster = read_roster(get(value, "roster")?, &known, &extraction, &releases)?;
-    Ok(CensusDocuments { releases, roster, panel, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
+    #[cfg(feature = "m1")]
+    let fuel = crate::retention::read_mappings(value, &releases, &concepts, &system_axis)?;
+    #[cfg(feature = "m1")]
+    let synthetic_replay = match value.get("fuel_scope").map(string).transpose()? {
+        None | Some("filing_preflight") => false,
+        Some("synthetic_replay") => true,
+        _ => return Err(invalid()),
+    };
+    Ok(CensusDocuments {
+        #[cfg(feature = "m1")]
+        fuel,
+        #[cfg(feature = "m1")]
+        synthetic_replay,
+        releases, roster, panel, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
 }
 
 pub(crate) fn decode(snapshot: &[u8], linkbase: &[u8], tolerance_row: &[u8], oracle: &[u8],

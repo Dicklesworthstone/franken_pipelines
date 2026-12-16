@@ -58,6 +58,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
         ["filing", "query", ..]
         | ["books", ..]
+        | ["prover", "fuel", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
@@ -149,6 +150,7 @@ fn parse_daemon_command_opt(
         ["gate", "show", rest @ ..] => ("gate.show", rest),
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
+        ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
         ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
@@ -207,6 +209,7 @@ fn parse_daemon_command_opt(
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || verb.starts_with("books.")
+        || verb == "prover.fuel.show"
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -2163,6 +2166,7 @@ fn catalog_read_arguments(
     verb: &str, words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
+        "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
         "books.slot.check" => &["fpline", "books", "slot", "check"],
@@ -2725,6 +2729,21 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn fuel_show_requires_both_selectors_and_never_accepts_operands() {
+        let words = ["prover", "fuel", "show", "--system", "C001060", "--period=2024-02", "--peer-uid", "1000"];
+        assert!(needs_catalog_for_parse(&words));
+        assert!(parse_daemon_command_fast(&words).unwrap().is_none());
+        let read = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(read.verb, "prover.fuel.show");
+        assert_eq!(read.args["system"].as_str(), Some("C001060"));
+        assert_eq!(read.args["period"].as_str(), Some("2024-02"));
+        assert!(parse_daemon_command(&words[..5]).is_err());
+        for option in ["--fuel-used", "--rate", "--lu", "--period", "--tariff-basis"] {
+            assert!(parse_daemon_command(&[&words[..], &[option, "1"]].concat()).is_err());
+        }
     }
 
     #[test]

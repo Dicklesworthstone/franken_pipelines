@@ -756,6 +756,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "prover.fuel.show",
+        "prover_fuel_show",
+        "Show filed fuel and retained gas by system. Monthly reads preserve the annual evidence.",
+        vec![
+            str_arg("system", "Form 2 CID, including the C prefix. Returns each non-total system member separately.", true),
+            str_arg("period", "Calendar year YYYY or month YYYY-MM.", true),
+            str_arg("as_of", "Retained filing anchor.", false),
+            bool_arg("allow_older_cut", "Permit an explicitly identified older ready filing cut."),
+        ],
+        None,
+    );
+    add_daemon(
         "books.book.list",
         "books_book_list",
         "List synthetic FERC books on the M1 daemon.",

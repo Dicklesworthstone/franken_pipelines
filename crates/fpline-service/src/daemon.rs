@@ -1170,6 +1170,8 @@ impl ServiceNode {
             "oracle.verify" => self.handle_oracle_verify(&session, &req.args),
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
+            #[cfg(all(feature = "m0", feature = "m1"))]
+            "prover.fuel.show" => self.run_retention(&session, &req.args),
             #[cfg(feature = "m1")]
             "books.book.list" | "books.slot.check" | "books.slot.show"
             | "books.trial_balance.show" | "books.trial_balance.explain"

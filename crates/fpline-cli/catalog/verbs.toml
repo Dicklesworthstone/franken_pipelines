@@ -487,6 +487,19 @@ mcp_cluster = "gate"
 tui_view = "gate"
 
 [[verbs]]
+id = "prover.fuel.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:prover.fuel.show:input:1"
+output_schema = "urn:fpline:prover.fuel.show:output:1"
+refusals = [104, 108, 146, 180, 181, 184, 201, 208, 221, 250, 270, 305, 306, 340]
+idempotency = "none"
+examples = [{ description = "Compare annual filed fuel and retained gas for one Form 2 respondent.", argv = ["fpline", "prover", "fuel", "show", "--system", "C001060", "--period", "2024"] }]
+mcp_cluster = "prover"
+tui_view = "prover"
+
+[[verbs]]
 id = "books.book.list"
 class = "read"
 effect = "none"

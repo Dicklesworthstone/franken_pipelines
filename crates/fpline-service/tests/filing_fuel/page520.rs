@@ -3,6 +3,9 @@
 #![cfg(unix)]
 #[path = "page520/releases.rs"]
 mod releases;
+#[cfg(feature = "m1")]
+#[path = "page520/retention.rs"]
+mod retention;
 use super::*;
 use fpline_service::{census_capture::Page520KnownAnswer, filing_config_io::load_filing_deployment};
 use fpline_units::BasisDefinition;
@@ -63,16 +66,23 @@ struct Panel {
 }
 
 fn setup_panel(case: Case) -> Panel {
+    setup_with_supplement(case, &[], None, None, false, "filing_preflight")
+}
+
+fn setup_with_supplement(case: Case, extra: &[FilingRow<'_>], mapping: Option<JsonValue>,
+    omit: Option<&str>, nil: bool, scope: &str) -> Panel {
     let raw_absent = matches!(case, Case::RawAbsentLauf);
-    let source_rows: Vec<_> = LINES.into_iter().map(|(line,name,amount)| {
+    let mut source_rows: Vec<_> = LINES.into_iter().map(|(line,name,amount)| {
         // An unrelated quarterly occurrence must not make an absent annual line present.
         let (period, amount) = if line == "32" && raw_absent { ("q4", "17") } else { ("annual", amount) };
         (line, name, period, None, "520", amount)
     }).collect();
-    let filing = Filing::from_rows(None, false, &LINES.map(|(_,name,_)| name), &source_rows);
+    source_rows.extend_from_slice(extra);
+    let concepts = source_rows.iter().map(|row| row.1).collect::<Vec<_>>();
+    let filing = Filing::from_rows(None, nil, &concepts, &source_rows);
     let mut rig = Rig::new(std::slice::from_ref(&filing));
     let absent = matches!(case, Case::MissingLauf | Case::HiddenLauf).then_some("32");
-    let (_, old_anchor) = rig.admit(&filing, 10, absent, None);
+    let (_, old_anchor) = rig.admit(&filing, 10, absent.or(omit), None);
     let fact_ids = LINES.map(|(line,_,_)| {
         if line == "32" && raw_absent { None }
         else { Some(filing.facts[line].fact().id().as_str().to_owned()) }
@@ -83,15 +93,22 @@ fn setup_panel(case: Case) -> Panel {
     let view = visible(filing.facts["16"].fact().project(&rig.fixture.context()).unwrap()).unwrap();
     let mut row = identity(&filing);
     row.insert("lines".into(), JsonValue::Array(binding.to_vec()));
-    let snapshot = json::encode(&object([
-        ("schema", text("fpline.page520.snapshot/1")), ("cut_unix_secs", number(at(CUT).unix_seconds())),
+    let cut = if mapping.is_some() { 47 } else { CUT };
+    let mut snapshot = object([
+        ("schema", text("fpline.page520.snapshot/1")), ("cut_unix_secs", number(at(cut).unix_seconds())),
         ("minutes_east_of_utc", number(0)), ("basis", basis()),
         ("extraction", object([("parser", text(view.extraction().parser.as_str())), ("parser_version", text(view.extraction().parser_version.as_str()))])),
         ("system_axis", q("SystemAxis")), ("members", JsonValue::Array(vec![object([("raw", member()), ("canonical", member())])])),
         ("totals", JsonValue::Array(vec![])), ("concepts", object(LINES.map(|(line,name,_)| (line,q(name))))),
         ("calculation_role", text(ROLE)), ("locators", object(LINES.map(|(line,name,_)| (line,text(href(name)))))),
         ("roster", JsonValue::Array(vec![JsonValue::Object(row)])),
-    ])).unwrap();
+    ]);
+    if let (Some(concepts), JsonValue::Object(fields)) = (mapping, &mut snapshot) {
+        fields.insert("schema".into(), text("fpline.page520.snapshot/3"));
+        fields.insert("fuel_concepts".into(), concepts);
+        fields.insert("fuel_scope".into(), text(scope));
+    }
+    let snapshot = json::encode(&snapshot).unwrap();
     let links = linkbase().into_bytes();
     // Expected row flags are fixed independently of the computation under test.
     let mut expected = identity(&filing);
@@ -105,7 +122,7 @@ fn setup_panel(case: Case) -> Panel {
     let oracle = json::encode(&object([
         ("schema", text("fpline.page520.oracle/1")), ("snapshot_sha256", text(sha(&snapshot).to_hex())),
         ("linkbase_sha256", text(sha(&links).to_hex())), ("tolerance_sha256", text(sha(TOL).to_hex())),
-        ("cut_unix_secs", number(at(CUT).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
+        ("cut_unix_secs", number(at(cut).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
     ])).unwrap();
     capture_panel(rig, old_anchor, fact_ids, &snapshot, &links, &oracle, 50)
 }

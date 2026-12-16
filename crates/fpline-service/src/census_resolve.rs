@@ -29,6 +29,15 @@ use crate::ServiceNode;
 /// inputs. No partial denominator or failed-row identity escapes that boundary.
 pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &Anchor,
     registry: &Registry, context: &ViewContext<'_>) -> Option<(CensusResult, CensusComparison)> {
+    resolve_with(node, input, anchor, registry, context,
+        #[cfg(feature = "m1")]
+        None)
+}
+
+pub(crate) fn resolve_with(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &Anchor,
+    registry: &Registry, context: &ViewContext<'_>,
+    #[cfg(feature = "m1")] retention: Option<&mut crate::retention::Panel>,
+) -> Option<(CensusResult, CensusComparison)> {
     let at = anchor.record_time.supported().earliest();
     if at > context.viewer.at() || &input.scope.world != context.viewer.world() { return None; }
     let sources: Vec<_> = input.sources.iter().collect();
@@ -81,16 +90,28 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
     }
     let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id).ok()?,
         anchor.contexts.get(&ContextId::CellFil)?.seq, documents.panel.cut).ok()?;
-    measure(node, documents, pins, &input.scope, &state, cut, restrictions, context)
+    measure(node, documents, pins, &input.scope, &state, cut, restrictions, context,
+        #[cfg(feature = "m1")]
+        retention)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, scope: &FilingDecisionScope,
     state: &crate::filing_store::FilingConsumerState, cut: QueryCut,
-    restrictions: SourceRestrictions, context: &ViewContext<'_>) -> Option<(CensusResult, CensusComparison)> {
+    restrictions: SourceRestrictions, context: &ViewContext<'_>,
+    #[cfg(feature = "m1")] mut retention: Option<&mut crate::retention::Panel>,
+) -> Option<(CensusResult, CensusComparison)> {
     let CensusDocuments { roster, panel, concepts, system_axis, members, totals, basis,
+        #[cfg(feature = "m1")]
+        fuel,
+        #[cfg(feature = "m1")]
+        synthetic_replay,
         minutes_east_of_utc, extraction, releases } = documents;
     let canonical = Page520Taxonomy { concepts, system_axis, members };
+    #[cfg(feature = "m1")]
+    if let Some(output) = retention.as_deref_mut() {
+        output.synthetic_replay = synthetic_replay;
+    }
     let mut winners = BTreeMap::new();
     for row in &roster {
         if row.published > cut.at() { continue; }
@@ -136,7 +157,13 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             }
             None => (&canonical, None),
         };
-        let raw_scope = raw::Scope { concepts: names(taxonomy), axis: &taxonomy.system_axis,
+        let concepts = raw::LINES.into_iter().zip(names(taxonomy));
+        #[cfg(feature = "m1")]
+        let concepts = concepts.chain(retention.as_ref().and_then(|_| fuel.get(&release_id.cloned()))
+            .into_iter().flatten().map(|(line, name)| (line.as_str(), name)));
+        let raw_scope = raw::Scope { concepts: concepts.collect(), axis: &taxonomy.system_axis,
+            #[cfg(feature = "m1")]
+            synthetic_replay: retention.is_some() && synthetic_replay,
             aliases: &taxonomy.members, convention, schema_ref };
         raw::prove(node, source, cid, filing, by_source.get(&source)?, &raw_scope, parser, &rows)?;
     }
@@ -150,21 +177,31 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
         let parser = row.extraction.as_ref().unwrap_or(&extraction);
         let mut seen = BTreeSet::new();
         let mut witness = false;
+        #[cfg(feature = "m1")]
+        let mut fuel_row = retention.as_deref_mut().map(|output|
+            output.start(&row.key, fuel.get(&row.release)));
         let mut lines: [Option<FilingSelection>; 4] = [None, None, None, None];
         for record in records {
             let fact = &record.fact;
             let cell = &fact.key().cell;
             if fact.filing_id() != &row.filing_id || fact.extraction() != parser
-                || fact.publication_time() != AvailabilityTime::at(row.published)
                 || cell.form != FilingForm::Form2 || cell.respondent != FilingRespondent::Cid(row.key.cid.clone())
                 || cell.period != period { continue; }
+            let published = fact.publication_time() == AvailabilityTime::at(row.published);
             // Require a real public-availability proof even when every census
             // line was absent. Other systems/lines never contribute an amount.
-            if !witness && select(fact.id(), parser).is_some() { witness = true; }
+            if published && !witness && select(fact.id(), parser).is_some() { witness = true; }
             let FilingLocator::Xbrl { element, dimensions, .. } = &cell.locator else { continue; };
             if dimensions.len() != 1 || dimensions.get(&taxonomy.system_axis).and_then(|raw| taxonomy.members.get(raw)) != Some(&row.key.system) {
                 continue;
             }
+            #[cfg(feature = "m1")]
+            if let Some(output) = fuel_row.as_mut()
+                && let Some(slot) = output.slot(element, names[1], names[2]) {
+                if !published { return None; }
+                output.insert(slot, select(fact.id(), parser)?, &record.provenance)?;
+            }
+            if !published { continue; }
             let Some(index) = names.iter().position(|name| *name == element) else { continue; };
             let address = record.provenance.get("address")?;
             let coordinate = record.provenance.get("coordinate")?;
@@ -189,6 +226,16 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
     let sender = Label::new([Restriction::Internal]).ok()?;
     let Projected::Visible(Ok(measured)) = snapshot.project_with_taxonomies(&sender, context, &taxonomies).ok()? else { return None; };
     let comparison = compare_measured_census(&measured, &panel);
+    #[cfg(feature = "m1")]
+    if let Some(output) = retention {
+        // Fuel is an evidence read over the installed panel. Require exact
+        // pins and every independent row, even for a smaller panel. Only
+        // agrees() can additionally report the full KA-RB-04 counts.
+        if !comparison.same_inputs || !comparison.missing.is_empty()
+            || !comparison.unexpected.is_empty() || !comparison.changed.is_empty()
+            || !comparison.outside_period.is_empty() { return None; }
+        output.project(&snapshot, &measured, &sender, context)?;
+    }
     Some((measured, comparison))
 }
 

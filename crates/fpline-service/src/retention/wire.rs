@@ -1,0 +1,327 @@
+//! Only the requested CID's operands are disclosed. Shares count distinct
+//! filers, regardless of how many system members a filer reports.
+use super::*;
+use fpline_prover::{LaufUse, Screen};
+use fpline_ratebase::census::{Page520Filing, comparison::CensusComparison};
+
+fn dth(value: Option<Rational>) -> JsonValue {
+    value.map_or(JsonValue::Null, |n| {
+        object([
+            ("numerator", text(n.numerator())),
+            ("denominator", text(n.denominator())),
+        ])
+    })
+}
+
+fn filed(value: &Filed, evidence: Option<&Evidence>) -> Option<JsonValue> {
+    let state = match value {
+        Filed::Withheld => return Some(object([("state", text("withheld_pending_panel_freeze"))])),
+        Filed::Absent => return Some(object([("state", text("absent"))])),
+        Filed::Unmapped => return Some(object([("state", text("unmapped"))])),
+        Filed::Nil(_) => "nil",
+        Filed::Reported { .. } => "reported",
+    };
+    let evidence = evidence?;
+    let fact = evidence.selection.fact();
+    let FilingLocator::Xbrl {
+        element,
+        context,
+        dimensions: axes,
+    } = &fact.key().cell.locator
+    else {
+        return None;
+    };
+    let (unit, accuracy) = match fact.value() {
+        FilingValueView::ReportedQuantity { unit, accuracy, .. } => (
+            text(unit),
+            object([
+                ("attribute", text(accuracy.attribute())),
+                ("raw", text(accuracy.raw())),
+            ]),
+        ),
+        FilingValueView::Quantity { unit, .. } => (text(unit), JsonValue::Null),
+        FilingValueView::Nil { reason } => {
+            (JsonValue::Null, object([("nil_reason", text(reason))]))
+        }
+        _ => return None,
+    };
+    Some(object([
+        ("state", text(state)),
+        ("fact_id", text(fact.id())),
+        ("dth", dth(value.amount().ok())),
+        ("unit", unit),
+        ("accuracy", accuracy),
+        ("concept", name(element).ok()?),
+        ("context", text(context)),
+        ("dimensions", dimensions(axes).ok()?),
+        ("address", evidence.address.clone()),
+        ("coordinate", evidence.coordinate.clone()),
+    ]))
+}
+
+fn scope(filing: &Page520Filing) -> Option<JsonValue> {
+    Some(object([
+        ("cid", text(&filing.key.cid)),
+        ("system_member", dimension(&filing.key.system).ok()?),
+        ("year", number(filing.key.year)),
+        ("filing_id", text(&filing.filing_id)),
+        (
+            "published_unix_secs",
+            number(filing.published.unix_seconds()),
+        ),
+        ("source_sha256", text(filing.source.to_hex())),
+    ]))
+}
+
+fn annual(row: &Row, a: &Annual, ledger: Option<&FuelRetentionLedger>) -> Option<JsonValue> {
+    let screen = match a.screen(LaufUse::Screen).ok()? {
+        Screen::MeasurementDominated => "measurement_dominated",
+        Screen::NonNegative => "nonnegative",
+        Screen::Missing => "missing",
+    };
+    Some(object([
+        ("fuel_used", filed(&a.fuel_used, row.cells[0].as_ref())?),
+        (
+            "retained_fuel",
+            filed(&a.retained_fuel, row.cells[1].as_ref())?,
+        ),
+        (
+            "retained_lauf",
+            filed(&a.retained_lauf, row.cells[2].as_ref())?,
+        ),
+        (
+            "deliveries_30",
+            filed(&a.deliveries, row.cells[3].as_ref())?,
+        ),
+        ("lu", filed(&a.lu, row.cells[4].as_ref())?),
+        ("lauf_screen", text(screen)),
+        ("actual", dth(a.actual().ok()?)),
+        ("filed_retained", dth(ledger.and_then(|r| r.filed_retained))),
+        (
+            "filed_difference",
+            dth(ledger.and_then(|r| r.filed_difference)),
+        ),
+    ]))
+}
+
+fn coverage(year: i32, terms: &BTreeMap<CensusKey, Annual>, synthetic: bool) -> Option<JsonValue> {
+    let mut filers = BTreeSet::new();
+    let mut reported = BTreeSet::new();
+    let mut negative = BTreeSet::new();
+    let mut complete = BTreeSet::new();
+    for (key, a) in terms.iter().filter(|(k, _)| k.year == year) {
+        filers.insert(&key.cid);
+        match a.screen(LaufUse::Screen).ok()? {
+            Screen::Missing => continue,
+            Screen::NonNegative => (),
+            Screen::MeasurementDominated => {
+                negative.insert(&key.cid);
+            }
+        }
+        reported.insert(&key.cid);
+        if [&a.fuel_used, &a.retained_fuel, &a.retained_lauf]
+            .iter()
+            .all(|v| v.amount().is_ok())
+        {
+            complete.insert(&key.cid);
+        }
+    }
+    let share = |n: usize| {
+        object([
+            ("numerator", number(n)),
+            ("denominator", number(filers.len())),
+        ])
+    };
+    Some(object([
+        ("year", number(year)),
+        ("distinct_filers", number(filers.len())),
+        ("reported_lauf", share(reported.len())),
+        ("any_negative_lauf", share(negative.len())),
+        (
+            "any_complete_fuel_comparison",
+            if synthetic {
+                share(complete.len())
+            } else {
+                JsonValue::Null
+            },
+        ),
+        ("tariff_manifest", text("unavailable")),
+        ("captured", JsonValue::Null),
+        ("classified", JsonValue::Null),
+        ("unknown", object([("missing_clause", share(filers.len()))])),
+    ]))
+}
+
+type Data = BTreeMap<String, JsonValue>;
+
+fn display_term(value: &Filed) -> String {
+    match value {
+        Filed::Reported { dth, .. } => format!("{} Dth", dth.numerator()),
+        Filed::Withheld => "withheld".into(),
+        Filed::Unmapped => "unmapped".into(),
+        Filed::Absent => "absent".into(),
+        Filed::Nil(_) => "nil".into(),
+    }
+}
+
+pub(super) fn render(
+    panel: Panel,
+    measured: &CensusResult,
+    comparison: &CensusComparison,
+    cid: &str,
+    year: i32,
+    requested: &str,
+    slice: Slice,
+) -> Option<Result<(Data, String), Error>> {
+    let terms = match panel.projected? {
+        Ok(values) => values,
+        Err(error) => return Some(Err(error)),
+    };
+    let denominator = coverage(year, &terms, panel.synthetic_replay)?;
+    let mut rows = Vec::new();
+    let mut exceptions = Vec::new();
+    let mut human = format!("Form 2 · {cid} · annual {year}");
+    if slice == Slice::Month {
+        human.push_str(&format!("\nNo monthly basis for {requested}."));
+    }
+    if panel.synthetic_replay {
+        human.push_str("\nSynthetic replay. Tariff basis unavailable.");
+    } else {
+        human.push_str(
+            "\nFiling preflight. Retention comparison withheld until the study panel is frozen.",
+        );
+    }
+    for (key, terms) in terms {
+        if key.cid.as_str() != cid || key.year != year {
+            continue;
+        }
+        let source = scope(&measured.rows.get(&key)?.filing)?;
+        let row = panel.evidence.get(&key)?;
+        if rows.len() < 5 {
+            let actual = terms.actual().ok()?.map_or_else(
+                || "unavailable".to_owned(),
+                |q| format!("{} Dth", q.numerator()),
+            );
+            human.push_str(&format!(
+                "\nRow {} · fuel used {} · signed LAUF {} · total {}",
+                rows.len() + 1,
+                display_term(&terms.fuel_used),
+                display_term(&terms.lu),
+                actual
+            ));
+            if terms.screen(LaufUse::Screen).ok()? == Screen::MeasurementDominated {
+                human.push_str(" · measurement dominated");
+            }
+        }
+        // BD-314 requires a witnessed BD-038 panel declaration before
+        // creating any study ledger row or revealing the residual.
+        if !panel.synthetic_replay {
+            let actual = if slice == Slice::Annual {
+                terms.actual().ok()?
+            } else {
+                None
+            };
+            rows.push(object([
+                ("source", source),
+                ("basis_status", text("missing_basis")),
+                ("annual", annual(row, &terms, None)?),
+                ("actual", dth(actual)),
+            ]));
+            continue;
+        }
+        // A filed recovery is never evidence that a tariff provision exists.
+        let ledger = match FuelRetentionLedger::new(
+            terms,
+            slice,
+            TariffBasis::MissingClause,
+            vec![],
+            None,
+        ) {
+            Ok(value) => value,
+            Err(error) => return Some(Err(error)),
+        };
+        let evidence = annual(row, &ledger.annual, Some(&ledger))?;
+        if let Some(delta) = ledger.filed_difference.filter(|d| *d != Rational::ZERO) {
+            exceptions.push(object([
+                ("kind", text("annual_filed_retained_minus_actual")),
+                ("retained_scope", source.clone()),
+                ("actual_scope", source.clone()),
+                ("difference", dth(Some(delta))),
+            ]));
+        }
+        rows.push(object([
+            ("source", source),
+            ("component", text("fuel_and_lauf")),
+            ("service", text("form2_system")),
+            (
+                "tariff_basis",
+                object([
+                    ("state", text("unknown")),
+                    ("reason", text("missing_clause")),
+                ]),
+            ),
+            ("basis_status", text("missing_basis")),
+            ("annual", evidence),
+            ("actual", dth(ledger.actual)),
+            ("determinant", JsonValue::Null),
+            ("rate_ref", JsonValue::Null),
+            ("retained", JsonValue::Null),
+            ("true_up_posted", JsonValue::Null),
+            ("tracker_balance", object([("state", text("unknown"))])),
+        ]));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    if rows.len() > 5 {
+        human.push_str(&format!(
+            "\nShowing 5 of {} systems. See the full result for each member.",
+            rows.len()
+        ));
+    }
+    Some(Ok((
+        BTreeMap::from([
+            ("system".into(), text(cid)),
+            ("period".into(), text(requested)),
+            ("unit".into(), text("Dth")),
+            ("basis".into(), basis(panel.basis.as_ref()?).ok()?),
+            ("cut_unix_secs".into(), number(measured.cut.unix_seconds())),
+            (
+                "snapshot_sha256".into(),
+                text(measured.pins.snapshot.to_hex()),
+            ),
+            ("oracle_sha256".into(), text(comparison.manifest.to_hex())),
+            (
+                "linkbase_sha256".into(),
+                text(measured.pins.linkbase.to_hex()),
+            ),
+            (
+                "tolerance_sha256".into(),
+                text(measured.pins.tolerance_row.to_hex()),
+            ),
+            (
+                "full_census_conforms".into(),
+                JsonValue::Bool(comparison.agrees()),
+            ),
+            ("coverage".into(), denominator),
+            ("rows".into(), JsonValue::Array(rows)),
+            (
+                "fuel_scope".into(),
+                text(if panel.synthetic_replay {
+                    "synthetic_replay"
+                } else {
+                    "filing_preflight"
+                }),
+            ),
+            (
+                "annual_exceptions".into(),
+                if panel.synthetic_replay {
+                    JsonValue::Array(exceptions)
+                } else {
+                    JsonValue::Null
+                },
+            ),
+        ]),
+        human,
+    )))
+}
