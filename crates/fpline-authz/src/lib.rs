@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+pub mod effect;
 mod model;
 mod registry;
 mod session;
