@@ -1175,6 +1175,10 @@ impl ServiceNode {
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
             #[cfg(feature = "m1")]
+            "prover.ppa.prepare" => self.prepare_ppa(&session, &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
+            "prover.ppa.check" => self.check_ppa(&session, &req.verb, &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
             "prover.lauf_posterior.run" => self.run_meters(&session, &req.verb, &req.args),
             #[cfg(feature = "m1")]
             "prover.fuel.show" if req.args.get("system").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("sys_")) =>

@@ -514,3 +514,47 @@ establish a claim. KA-TRF-03 authority remains with M2.
 The `filing_fuel` and `filing_ceiling` integration tests feed synthetic
 service replies into `tests/e2e/tariff_capture.sh` and retain the validated
 testlogs in CAS. Official panel coverage and independent qualification remain open.
+
+## Prior-period measurement adjustments (BD-112)
+
+The `correction` module selects a governing tariff clause for the original
+production month. A deadline is exclusive. For a six-month submission
+window after March 2027 the last eligible day label is September 30.
+The cutoff is October 1 at midnight or 09:00 Chicago time, according to
+the clause. A missing boundary holds the decision. Missing text exposes
+the six-plus-three-month assumption for comparison only.
+
+The service adapter is limited to a pinned simulation. Use an isolated
+daemon data directory, `--simulation-world sim.w7kq2ma.3e81c0d9` and
+`--meter-plan PLAN BLAKE3`. The `plan` function in
+`tests/e2e/bd112_correction_windows.py` shows the full input shape.
+The operator supplies a fixed evaluation instant and verification expiry
+per point and month. A restart must retain the rules and times bound to
+recorded tickets. Only this explicit simulation startup gives the local
+operator measurement authority.
+
+Commit the original reading to `meas.vintage.commit` as vintage zero.
+A subsequent ticket at `pt_syn_PT-100` reserves OB-PPA and remains
+outside the effective series. For claims named as in the fixture, run
+
+```sh
+fpline prover ppa check --point-or-meter PT-100 --production-month PM2027-03 \
+  --source-vintage clm_mar_v1 --expect-predecessor clm_mar_v0
+fpline prover ppa prepare --point-or-meter PT-100 --production-month PM2027-03 \
+  --source-vintage clm_mar_v1 --expect-predecessor clm_mar_v0 \
+  --key fpline1:sim.w7kq2ma.3e81c0d9:ppa:CTR-42:PT-100.clm_mar_v1:PM2027-03:g0
+```
+
+Pass the returned `ppa_ref` as the sole argument to the daemon RPC
+`meas.vintage.commit`. Adoption compares the predecessor again and
+records the superseding ticket and signed Dth change in one batch.
+`obligation list` shows reservations and their outcomes. A late prepare
+records a dispute and returns 142. A close requires a complete month of
+verified tickets, the system ID and a balanced simulated title. The
+close receipt includes each governing window and the earliest last
+eligible day. There is no final settlement by timer.
+
+The frozen producer covers all twelve complete monthly closes, with
+the March case also exercising corrections across a daemon restart.
+Independent source review, integrated close qualification and any
+compensating bill or accounting entry require separate evidence.

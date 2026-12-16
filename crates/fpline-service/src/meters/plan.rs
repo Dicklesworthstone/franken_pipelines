@@ -27,6 +27,7 @@ pub(crate) struct Plan {
     pub(super) world: WorldId,
     pub(super) digest: Digest,
     pub(super) periods: BTreeMap<(String, String), Period>,
+    pub(super) corrections: ppa::Windows,
 }
 
 pub(super) fn fields<'a>(j: &'a J, names: &[&str]) -> Option<&'a Map> {
@@ -156,7 +157,8 @@ fn scenario(j: &J) -> Option<Scenario> {
 
 fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
     let root = json::parse(raw).ok()?;
-    let m = fields(&root, &["schema", "world", "periods"])?;
+    let m = fields(&root, &["schema", "world", "periods"])
+        .or_else(|| fields(&root, &["schema", "world", "periods", "correction_windows"]))?;
     if m["schema"].as_str()? != "fpline.synthetic-meters/1"
         || m["world"].as_str()? != world.to_string()
     {
@@ -240,6 +242,7 @@ fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
         }
     }
     Some(Plan {
+        corrections: ppa::windows(m.get("correction_windows"), &world, &periods)?,
         world,
         digest,
         periods,
@@ -258,8 +261,11 @@ impl ServiceNode {
                 "expected a single pinned synthetic meter plan in a simulation or operator shadow",
             );
         }
-        self.meter_plan =
-            Some(read(raw, world, pin).ok_or("invalid meter boundary, world or scenario")?);
+        let plan = read(raw, world, pin).ok_or("invalid meter boundary, world or scenario")?;
+        if !plan.matches_history(self) {
+            return Err("correction rules disagree with retained meter evidence");
+        }
+        self.meter_plan = Some(plan);
         Ok(())
     }
 }

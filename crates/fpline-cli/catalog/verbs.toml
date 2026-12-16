@@ -495,9 +495,45 @@ input_schema = "urn:fpline:tariff.capture.show:input:1"
 output_schema = "urn:fpline:tariff.capture.show:output:1"
 refusals = [108, 180, 201, 208, 222, 270, 286, 305, 306, 704]
 idempotency = "none"
-examples = [{ description = "Show the source of owner or shipper entitlement for a fuel term.", argv = ["fpline", "tariff", "capture", "show", "--term", "fuel.C001060.2025"] }]
+examples = [
+  { description = "Show the source of owner or shipper entitlement for a fuel term.", argv = ["fpline", "tariff", "capture", "show", "--term", "fuel.C001060.2025"] },
+  { description = "Inspect an earlier annual fuel capture term.", argv = ["fpline", "tariff", "capture", "show", "--term", "fuel.C001060.2024"] },
+]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
+
+[[verbs]]
+id = "prover.ppa.prepare"
+class = "prepare"
+effect = "record"
+key_family = "ppa"
+modes = ["G"]
+input_schema = "urn:fpline:prover.ppa.prepare:input:1"
+output_schema = "urn:fpline:prover.ppa.prepare:output:1"
+refusals = [142, 201, 206, 305, 306, 505, 541, 542, 560, 561]
+idempotency = "required"
+examples = [
+  { description = "Prepare a simulated correction against the original March production month.", argv = ["fpline", "prover", "ppa", "prepare", "--point-or-meter", "PT-100", "--production-month", "PM2027-03", "--source-vintage", "clm_mar_v1", "--expect-predecessor", "clm_mar_v0", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:ppa:CTR-42:PT-100.clm_mar_v1:PM2027-03:g0"] },
+  { description = "Prepare the next March correction after adopting the first.", argv = ["fpline", "prover", "ppa", "prepare", "--point-or-meter", "PT-100", "--production-month", "PM2027-03", "--source-vintage", "clm_mar_v2", "--expect-predecessor", "clm_mar_v1", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:ppa:CTR-42:PT-100.clm_mar_v2:PM2027-03:g0"] },
+]
+mcp_cluster = "prover"
+tui_view = "prover"
+
+[[verbs]]
+id = "prover.ppa.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:prover.ppa.check:input:1"
+output_schema = "urn:fpline:prover.ppa.check:output:1"
+refusals = [142, 201, 206, 305, 306, 505, 541, 542, 560, 561]
+idempotency = "none"
+examples = [
+  { description = "Check a staged measurement without changing the ledger.", argv = ["fpline", "prover", "ppa", "check", "--point-or-meter", "PT-100", "--production-month", "PM2027-03", "--source-vintage", "clm_mar_v1", "--expect-predecessor", "clm_mar_v0"] },
+  { description = "Check a second March correction against the newly effective reading.", argv = ["fpline", "prover", "ppa", "check", "--point-or-meter", "PT-100", "--production-month", "PM2027-03", "--source-vintage", "clm_mar_v2", "--expect-predecessor", "clm_mar_v1"] },
+]
+mcp_cluster = "prover"
+tui_view = "prover"
 
 [[verbs]]
 id = "prover.fuel.show"
@@ -506,22 +542,28 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:prover.fuel.show:input:1"
 output_schema = "urn:fpline:prover.fuel.show:output:1"
-refusals = [101, 103, 104, 108, 141, 145, 146, 180, 181, 184, 186, 187, 201, 208, 221, 250, 270, 305, 306, 340, 542, 561]
+refusals = [101, 103, 104, 108, 141, 145, 146, 180, 181, 184, 186, 187, 201, 206, 208, 221, 250, 270, 305, 306, 340, 542, 561]
 idempotency = "none"
-examples = [{ description = "Compare annual filed fuel and retained gas for one Form 2 respondent.", argv = ["fpline", "prover", "fuel", "show", "--system", "C001060", "--period", "2024"] }]
+examples = [
+  { description = "Compare annual filed fuel and retained gas for one Form 2 respondent.", argv = ["fpline", "prover", "fuel", "show", "--system", "C001060", "--period", "2024"] },
+  { description = "Read the complete synthetic March boundary.", argv = ["fpline", "prover", "fuel", "show", "--system", "sys_clock", "--period", "2027-03"] },
+]
 mcp_cluster = "prover"
 tui_view = "prover"
 
 [[verbs]]
-id = "prover.lauf_posterior.run"
+id = "prover.lauf-posterior.run"
 class = "compute"
 effect = "none"
 modes = ["G", "S"]
-input_schema = "urn:fpline:prover.lauf_posterior.run:input:1"
-output_schema = "urn:fpline:prover.lauf_posterior.run:output:1"
-refusals = [101, 103, 104, 141, 144, 145, 146, 180, 186, 187, 201, 305, 306, 542, 561, 614, 650]
+input_schema = "urn:fpline:prover.lauf-posterior.run:input:1"
+output_schema = "urn:fpline:prover.lauf-posterior.run:output:1"
+refusals = [101, 103, 104, 141, 144, 145, 146, 180, 186, 187, 201, 206, 305, 306, 542, 561, 614, 650]
 idempotency = "none"
-examples = [{ description = "Reconcile a synthetic meter boundary from retained observations.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "sys_demo", "--period", "2025-03", "--level", "E1"] }]
+examples = [
+  { description = "Reconcile a synthetic meter boundary from retained observations.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "sys_demo", "--period", "2025-03", "--level", "E1"] },
+  { description = "Inspect unadjusted parity for one gas day.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "sys_clock", "--period", "2027-03-01", "--level", "E0"] },
+]
 mcp_cluster = "prover"
 tui_view = "prover"
 
@@ -534,7 +576,10 @@ input_schema = "urn:fpline:books.book.list:input:1"
 output_schema = "urn:fpline:books.book.list:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "List synthetic FERC books on the M1 daemon.", argv = ["fpline", "books", "book", "list"] }]
+examples = [
+  { description = "List synthetic FERC books on the M1 daemon.", argv = ["fpline", "books", "book", "list"] },
+  { description = "Print the synthetic book identifiers as JSON.", argv = ["fpline", "books", "book", "list", "--json"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -547,7 +592,10 @@ input_schema = "urn:fpline:books.slot.show:input:1"
 output_schema = "urn:fpline:books.slot.show:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "Show approved tax workpaper vintages and the active shadow key.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-02"] }]
+examples = [
+  { description = "Show approved tax workpaper vintages and the active shadow key.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Show the prior month’s approved tax workpaper.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-01"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -560,7 +608,10 @@ input_schema = "urn:fpline:books.slot.check:input:1"
 output_schema = "urn:fpline:books.slot.check:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "Check the pinned tax slot against its approved workpaper and shadow fold.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-02"] }]
+examples = [
+  { description = "Check the pinned tax slot against its approved workpaper and shadow fold.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Check the opening month of the synthetic gas book.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-01"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -573,7 +624,10 @@ input_schema = "urn:fpline:books.trial-balance.show:input:1"
 output_schema = "urn:fpline:books.trial-balance.show:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "Show the monthly tax trial balance in USD cents, including prior reversals.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-02"] }]
+examples = [
+  { description = "Show the monthly tax trial balance in USD cents, including prior reversals.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Inspect opening debits and credits in January.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-01"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -586,7 +640,10 @@ input_schema = "urn:fpline:books.trial-balance.explain:input:1"
 output_schema = "urn:fpline:books.trial-balance.explain:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "Explain a tax account through the ordered shadow register and approval references.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-02", "--account", "254"] }]
+examples = [
+  { description = "Explain a tax account through the ordered shadow register and approval references.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-02", "--account", "254"] },
+  { description = "Trace account 254 in the opening period.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-01", "--account", "254"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -599,7 +656,10 @@ input_schema = "urn:fpline:books.close.status:input:1"
 output_schema = "urn:fpline:books.close.status:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
-examples = [{ description = "Check the synthetic period close and identify missing inputs.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-02"] }]
+examples = [
+  { description = "Check the synthetic period close and identify missing inputs.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Inspect January close readiness for the gas book.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-01"] },
+]
 mcp_cluster = "books"
 tui_view = "books"
 
@@ -612,7 +672,10 @@ input_schema = "urn:fpline:books.metric-bridge.run:input:1"
 output_schema = "urn:fpline:books.metric-bridge.run:output:1"
 refusals = [201, 305, 306, 520]
 idempotency = "none"
-examples = [{ description = "Explain a revenue change using the matched contract cuts.", argv = ["fpline", "books", "metric-bridge", "run", "--book", "bk_gas", "--period", "2024-08"] }]
+examples = [
+  { description = "Explain a revenue change using the matched contract cuts.", argv = ["fpline", "books", "metric-bridge", "run", "--book", "bk_gas", "--period", "2024-08"] },
+  { description = "Compare July revenue to the preceding contract cut.", argv = ["fpline", "books", "metric-bridge", "run", "--book", "bk_gas", "--period", "2024-07"] },
+]
 mcp_cluster = "metrics"
 tui_view = "books"
 
@@ -847,7 +910,10 @@ input_schema = "urn:fpline:survey.coverage.show:input:1"
 output_schema = "urn:fpline:survey.coverage.show:output:1"
 refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 254, 270, 305, 306, 542, 561, 614]
 idempotency = "none"
-examples = [{ description = "Inspect an owner-configured gas boundary panel and heat margin", argv = ["fpline", "survey", "coverage", "show", "main", "--company-id", "C001060", "--year", "2025"] }]
+examples = [
+  { description = "Inspect an owner-configured gas boundary panel and heat margin", argv = ["fpline", "survey", "coverage", "show", "main", "--company-id", "C001060", "--year", "2025"] },
+  { description = "Read the configured panel for a unique system name.", argv = ["fpline", "survey", "coverage", "show", "main"] },
+]
 mcp_cluster = "survey"
 tui_view = "survey"
 

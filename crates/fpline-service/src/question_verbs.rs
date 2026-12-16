@@ -380,6 +380,19 @@ impl ServiceNode {
         // 2. CELL-POST automaton-verified obligations (BD-028) + legacy CELL-POST rows.
         let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations_at(max_post_seq);
         let persisted_ids = self.persisted_obligation_ids(&ob_ledger, max_post_seq);
+        #[cfg(feature = "m1")]
+        let (ob_ledger, persisted_ids) = if session.roles.contains(&ServiceRoleCap::OperatorRead)
+            && matches!(session.world, WorldId::Sim { .. }) {
+            let cap = anchor.as_deref().and_then(|id| self.anchor_at(id))
+                .and_then(|a| a.contexts.get(&ContextId::CellMeas).map(|h| h.seq)).unwrap_or(0);
+            let mut ledger = ob_ledger;
+            let mut persisted = persisted_ids;
+            match self.replay_meter_duties(&mut ledger, cap) {
+                Ok(ids) => persisted.extend(ids),
+                Err(reason) => return self.reply_refusal("obligation.list", 542, "CorrectionIntegrity", reason, ExitCode::Degraded, vec![]),
+            }
+            (ledger, persisted)
+        } else { (ob_ledger, persisted_ids) };
         let (quiescent, unpersisted_live_ids) = match ob_ledger.check_quiescence(&persisted_ids) {
             Ok(()) => (true, Vec::new()),
             Err(r) => (false, r.unpersisted_live_ids.into_iter().map(JsonValue::string).collect()),
@@ -394,7 +407,9 @@ impl ServiceNode {
                 ("status".into(), JsonValue::string(rec.status.as_str())),
                 ("subject".into(), JsonValue::string(&rec.subject)),
                 ("due_label".into(), rec.due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
-                ("cell_post_seq".into(), JsonValue::unsigned(rec.batch_id)),
+                ((if rec.kind.as_str() == "OB-PPA" && rec.automaton == "ppa_hook" && matches!(session.world, WorldId::Sim { .. }) {
+                    "cell_meas_seq"
+                } else { "cell_post_seq" }).into(), JsonValue::unsigned(rec.batch_id)),
                 ("last_transition_id".into(), JsonValue::string(&rec.last_transition_id)),
             ])));
         }

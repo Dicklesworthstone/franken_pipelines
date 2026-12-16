@@ -63,6 +63,8 @@ fn main() -> process::ExitCode {
     let mut books_replay = None;
     #[cfg(feature = "m1")]
     let mut meter_plan = None;
+    #[cfg(feature = "m1")]
+    let mut simulation_world = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -114,6 +116,18 @@ fn main() -> process::ExitCode {
             "--print-filing-forecast-policies" => {
                 print_filing_forecast_policies = true;
                 i += 1;
+            }
+            #[cfg(feature = "m1")]
+            "--simulation-world" if i + 1 < args.len() => {
+                let Ok(id @ WorldId::Sim { .. }) = WorldId::parse(&args[i + 1]) else {
+                    eprintln!("--simulation-world requires a sim world identifier");
+                    return process::ExitCode::from(2);
+                };
+                if simulation_world.replace(id).is_some() {
+                    eprintln!("select exactly one simulation world");
+                    return process::ExitCode::from(2);
+                }
+                i += 2;
             }
             #[cfg(feature = "m1")]
             "--meter-plan" if i + 2 < args.len() => {
@@ -223,7 +237,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 #[cfg(feature = "m1")]
-                eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3>] for CELL-MEAS fuel and reconciliation reads");
+                eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for CELL-MEAS reads and simulated corrections");
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
                 #[cfg(feature = "m1")]
@@ -345,6 +359,21 @@ fn main() -> process::ExitCode {
     let world = WorldId::ShadowOperator { deployment, opid };
     #[cfg(feature = "m0")]
     let world = filing_config.as_ref().map_or(world, |config| config.world().clone());
+    #[cfg(feature = "m1")]
+    let simulated = simulation_world.is_some();
+    #[cfg(feature = "m1")]
+    let world = if let Some(id) = simulation_world {
+        #[cfg(feature = "m0")]
+        if filing_config.is_some() {
+            eprintln!("cannot mix simulated meters and a filing deployment");
+            return process::ExitCode::from(2);
+        }
+        if meter_plan.is_none() || role != ProcessRole::Daemon {
+            eprintln!("--simulation-world requires a daemon with --meter-plan");
+            return process::ExitCode::from(2);
+        }
+        id
+    } else { world };
     let secret = match load_session_secret() {
         Ok(s) => s,
         Err(e) => {
@@ -476,7 +505,14 @@ fn main() -> process::ExitCode {
         Ok(cred.credential_id)
     };
     let cred_path = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
-    let Ok(bootstrap_id) = issue_cred("operator-local", &[ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite, ServiceRoleCap::CertRead, ServiceRoleCap::RepairAdmin, ServiceRoleCap::Harvester], CallerSurface::InteractiveHuman, &cred_path, None) else { return process::ExitCode::from(5); };
+    let roles = vec![ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite, ServiceRoleCap::CertRead, ServiceRoleCap::RepairAdmin, ServiceRoleCap::Harvester];
+    #[cfg(feature = "m1")]
+    let roles = {
+        let mut roles = roles;
+        if simulated { roles.push(ServiceRoleCap::MeasurementAuthority); }
+        roles
+    };
+    let Ok(bootstrap_id) = issue_cred("operator-local", &roles, CallerSurface::InteractiveHuman, &cred_path, None) else { return process::ExitCode::from(5); };
     eprintln!("fplined daemon listening on unix:{} (bootstrap credential_id={bootstrap_id} written 0600 to {})", socket_path.display(), cred_path.display());
     if let Some(owner_path) = owner_credential_out {
         let Ok(owner_id) = issue_cred("owner-local", &[ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::Owner, ServiceRoleCap::LeadDecision], CallerSurface::InteractiveHuman, &owner_path, Some("owner")) else { return process::ExitCode::from(5); };

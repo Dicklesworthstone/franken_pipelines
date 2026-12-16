@@ -245,6 +245,7 @@ impl Scenario {
         &self,
         base: J,
         corrections: impl Iterator<Item = &'a MeasVintageDelta>,
+        window: calc::Window,
     ) -> Result<J, ReadError> {
         let J::Object(mut out) = base else {
             return Err(Allocation);
@@ -273,7 +274,7 @@ impl Scenario {
             let pin = selection(current.prepared(), &ms)?;
             let predecessor = current.digest();
             current = current
-                .correct(predecessor, &ms, &pin, calc::Window::Open)
+                .correct(predecessor, &ms, &pin, window)
                 .map_err(refusal)?;
             history.push(J::Object(Map::from([
                 ("source_root".into(), J::string(root.to_hex())),

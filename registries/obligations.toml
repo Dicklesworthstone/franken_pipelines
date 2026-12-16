@@ -69,6 +69,19 @@ d_plus_3_applicable = false
 runtime_managed_by = "fpline-automata"
 
 [[obligation]]
+id = "OB-PPA"
+name = "MeasurementCorrection"
+owner = "§9.5"
+automaton = "ppa_hook"
+reserve_trigger = "CELL-MEAS admits a source correction for the original production month"
+resolution = "Adopt a superseding vintage and signed adjustment, or record the dispute"
+clock = "tariff_correction_window"
+refusal_code = 142
+refusal_name = "CorrectionOutsideWindow"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"
+
+[[obligation]]
 id = "OB-CLOSE"
 name = "PeriodCloseResolution"
 owner = "§39.6, §39.7"

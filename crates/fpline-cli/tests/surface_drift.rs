@@ -53,6 +53,10 @@ fn normalize_daemon_id(catalog_id: &str) -> &str {
         "tariff.cos.run" => "tariff.cos",
         "ratebase.screen.run" => "ratebase.screen",
         "ratebase.known-answer.run" => "ratebase.known_answer",
+        "prover.lauf-posterior.run" => "prover.lauf_posterior.run",
+        "books.trial-balance.show" => "books.trial_balance.show",
+        "books.trial-balance.explain" => "books.trial_balance.explain",
+        "books.metric-bridge.run" => "books.metric_bridge.run",
         other => other,
     }
 }

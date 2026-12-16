@@ -267,6 +267,16 @@ impl ServiceNode {
         idem_key: Option<&str>,
     ) -> ServiceReply {
         const VERB: &str = "meas.vintage.commit";
+        #[cfg(feature = "m1")]
+        if args.contains_key("ppa_ref") {
+            return self.adopt_ppa(session, args, idem_key);
+        }
+        #[cfg(feature = "m1")]
+        if matches!(self.sessions.active_world(), fpline_core::WorldId::Sim { .. })
+            && let Err(e) = self.sessions.require_role(session, ServiceRoleCap::MeasurementAuthority)
+        {
+            return self.reply_auth_err(VERB, &e);
+        }
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err(VERB, &e);
         }
@@ -435,6 +445,10 @@ impl ServiceNode {
             payload,
         };
 
+        #[cfg(feature = "m1")]
+        if matches!(self.sessions.active_world(), fpline_core::WorldId::Sim { .. }) {
+            return self.stage_measurement(session, delta_struct, delta, witnesses, &writer_principal);
+        }
         let batch_id = idem_key
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("meas-{claim_id}-seq{}", self.ledger.head(ContextId::CellMeas).seq + 1));
@@ -564,6 +578,13 @@ impl ServiceNode {
             Ok(v) => v,
             Err(m) => return self.reply_refusal(VERB, 201, "InvalidDeadline", m, ExitCode::Usage, vec![]),
         };
+        #[cfg(feature = "m1")]
+        let snapshot = match self.provisional_meter_close(session, args, period) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        #[cfg(feature = "m1")]
+        let correction_deadline = snapshot.as_ref().map(|(day, _)| day.clone()).or(correction_deadline);
 
         self.ledger
             .register_writer(ContextId::CellMeas, "fplined-CELL-MEAS");
@@ -576,6 +597,17 @@ impl ServiceNode {
             "fpline.close.evidence/1|id={close_id}|period={period}|policy={close_policy_id}|v={vintage}"
         )
         .into_bytes();
+        #[cfg(feature = "m1")]
+        let raw_close = if let Some((_, statement)) = &snapshot {
+            let mut m = statement.clone();
+            m.insert("close_id".into(), JsonValue::string(&close_id));
+            m.insert("close_policy_id".into(), JsonValue::string(close_policy_id));
+            m.insert("vintage".into(), JsonValue::unsigned(u64::from(vintage)));
+            match json::encode(&JsonValue::Object(m)) {
+                Ok(raw) => raw,
+                Err(_) => return self.reply_refusal(VERB, 201, "InvalidClose", "Cannot encode the meter statement.", ExitCode::Usage, vec![]),
+            }
+        } else { raw_close };
         let prov = RawProvenance {
             source_key: close_policy_id.to_owned(),
             parser_id: "fpline-close-writer".into(),
@@ -732,6 +764,10 @@ impl ServiceNode {
             ("cas_root".into(), JsonValue::string(cas_root.to_hex())),
             ("projection_digest".into(), JsonValue::string(hex_bytes(&proj_digest))),
         ]);
+        #[cfg(feature = "m1")]
+        let data = if let Some((_, statement)) = snapshot {
+            data.into_iter().chain(statement).collect()
+        } else { data };
         self.reply_ok(
             VERB,
             Some(anchor_id),
@@ -1239,7 +1275,7 @@ impl ServiceNode {
         Ok(())
     }
 
-    fn reply_ledger_error(
+    pub(crate) fn reply_ledger_error(
         &self,
         session: &VerifiedSession,
         ctx: ContextId,

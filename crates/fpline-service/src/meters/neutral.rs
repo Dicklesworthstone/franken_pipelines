@@ -17,13 +17,14 @@ impl Link {
         &self,
         earlier: &[MeasVintageDelta],
         latest: &MeasVintageDelta,
+        window: fpline_prover::allocation::Window,
     ) -> Result<J, ReadError> {
         let Some(scenario) = &self.scenario else {
             return self.citation(latest);
         };
         let first = earlier.first().unwrap_or(latest);
         let initial = self.citation(first)?;
-        scenario.replay(initial, earlier.iter().chain([latest]).skip(1))
+        scenario.replay(initial, earlier.iter().chain([latest]).skip(1), window)
     }
 
     pub fn citation(&self, ticket: &MeasVintageDelta) -> Result<J, ReadError> {

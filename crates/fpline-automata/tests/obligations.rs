@@ -73,6 +73,26 @@ fn ferc_bday_registry(holidays: Vec<CivilDate>, effective_to: CivilDate) -> (Bus
 }
 
 #[test]
+fn correction_clock_survives_replay_and_dispute() {
+    let catalog = ObligationCatalog::load(OBLIGATIONS_TOML).unwrap();
+    let row = catalog.get(ObligationKind::ObPpa).unwrap();
+    assert_eq!(row.clock, "tariff_correction_window");
+    assert_eq!(row.refusal_code, 142);
+    assert_eq!(m1_hooks::ppa_hook_automaton().verify().unwrap().name, row.automaton);
+    for dispute in [true, false] {
+        let mut ledger = ObligationLedger::new();
+        let deadline = Instant::from_unix_seconds(1234);
+        let source = "PT-100.ms_v2";
+        m1_hooks::reserve_correction(&mut ledger, source, 1, hash(b"v2"), Some(deadline)).unwrap();
+        assert_eq!(ledger.list(true)[0].due_label.as_deref(), Some("exclusive-unix:1234"));
+        m1_hooks::settle_correction(&mut ledger, source, 2, hash(b"decision"), dispute).unwrap();
+        assert!(ledger.list(true).is_empty());
+        assert!(m1_hooks::settle_correction(&mut ledger, source, 2, hash(b"decision"), !dispute).is_err());
+        ledger.verify_conservation().unwrap();
+    }
+}
+
+#[test]
 fn all_six_registries_automata_and_obligations_verify_clean() {
     let catalog = ObligationCatalog::load(OBLIGATIONS_TOML).expect("load obligations.toml");
     assert!(catalog.get(ObligationKind::ObPin).is_some());

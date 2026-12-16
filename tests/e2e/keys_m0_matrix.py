@@ -60,6 +60,7 @@ def _start_daemon(
     archive_history: tuple[Path, str] | None = None,
     books_replay: tuple[Path, str] | None = None,
     meter_plan: tuple[Path, str] | None = None,
+    simulation_world: str | None = None,
     max_requests: int = 100,
 ) -> subprocess.Popen[bytes]:
     for p in (sock_path, op_cred, owner_cred, ci_cred):
@@ -92,6 +93,7 @@ def _start_daemon(
             *(["--archive-history", str(archive_history[0]), archive_history[1]] if archive_history else []),
             *(["--books-replay", str(books_replay[0]), books_replay[1]] if books_replay else []),
             *(["--meter-plan", str(meter_plan[0]), meter_plan[1]] if meter_plan else []),
+            *(["--simulation-world", simulation_world] if simulation_world else []),
             *(arg for commit, path in ratebase_issues
               for arg in ("--ratebase-issues", commit, str(path))),
         ],

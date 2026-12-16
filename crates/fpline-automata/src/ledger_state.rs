@@ -132,6 +132,7 @@ impl ObligationCatalog {
             ObligationKind::ObOac,
             ObligationKind::ObNoNotice,
             ObligationKind::ObSeal,
+            ObligationKind::ObPpa,
             ObligationKind::ObClose,
             ObligationKind::ObEp,
         ] {
@@ -555,9 +556,8 @@ impl ObligationLedger {
 /// and `OB-SEAL`.
 ///
 /// `OB-CLOSE` and `OB-EP` run directly on `registries/automata/{close,episode}.toml`.
-/// `OB-PPA`'s full correction-window clock and transition table belong to downstream `BD-112`,
-/// and `OB-SEAL`'s runtime staging lifecycle belongs to `fpline-object` (`BD-024`); these
-/// hooks expose the exact reserve/commit/abort conservation substrate needed by `BD-110`.
+/// The tariff owner supplies the OB-PPA clock. CELL-MEAS resolves the
+/// reservation on adoption or dispute. OB-SEAL lives in fpline-object.
 pub mod m1_hooks {
     use super::*;
 
@@ -566,8 +566,8 @@ schema = 1
 registry = "automaton"
 name = "ppa_hook"
 initial = "idle"
-states = ["idle", "reserved", "committed", "aborted"]
-terminals = ["committed", "aborted"]
+states = ["idle", "reserved", "committed", "aborted", "disputed"]
+terminals = ["committed", "aborted", "disputed"]
 
 [[transition]]
 from = "idle"
@@ -590,6 +590,14 @@ from = "reserved"
 event = "abort_ppa"
 to = "aborted"
 guard = "ppa_withdrawn_before_close"
+obligation_op = "abort"
+obligation_kind = "OB-PPA"
+
+[[transition]]
+from = "reserved"
+event = "dispute_ppa"
+to = "disputed"
+guard = "ppa_dispute_recorded"
 obligation_op = "abort"
 obligation_kind = "OB-PPA"
 "#;
@@ -635,6 +643,32 @@ obligation_kind = "OB-SEAL"
     #[must_use]
     pub fn seal_hook_automaton() -> AutomatonTable {
         AutomatonTable::load(SEAL_HOOK_TOML).expect("valid static OB-SEAL hook automaton")
+    }
+
+    /// A missing tariff boundary keeps the duty live with an unavailable
+    /// deadline. The caller supplies the immutable source identity.
+    pub fn reserve_correction(
+        ledger: &mut ObligationLedger, source: &str, batch_id: u64,
+        evidence_digest: Digest, submit_before: Option<fpline_time::Instant>,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        ledger.apply_transition(&ppa_hook_automaton(), &ObligationTransition {
+            transition_id: format!("reserve:{source}"), batch_id, obligation_id: format!("ppa:{source}"),
+            kind: ObligationKind::ObPpa, event: "reserve_ppa".into(), subject: source.into(),
+            due_label: submit_before.map(|at| format!("exclusive-unix:{}", at.unix_seconds())),
+            evidence_digest,
+        })
+    }
+
+    pub fn settle_correction(
+        ledger: &mut ObligationLedger, source: &str, batch_id: u64,
+        evidence_digest: Digest, disputed: bool,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        ledger.apply_transition(&ppa_hook_automaton(), &ObligationTransition {
+            transition_id: format!("settle:{source}"), batch_id, obligation_id: format!("ppa:{source}"),
+            kind: ObligationKind::ObPpa,
+            event: if disputed { "dispute_ppa" } else { "resolve_ppa" }.into(),
+            subject: source.into(), due_label: None, evidence_digest,
+        })
     }
 
     /// Reserve an `OB-PPA` obligation hook on `CELL-MEAS` when a `v + 1` vintage is appended.

@@ -286,9 +286,43 @@ impl ServiceNode {
         preconditions: Vec<DaemonPrecond>,
         next_actions: Vec<Action>,
     ) -> ServiceReply {
+        self.finish_check_with_data(verb, owning_prepare, anchor, preconditions, next_actions, BTreeMap::new())
+    }
+
+    #[cfg(feature = "m1")]
+    pub(crate) fn finish_ppa_check(
+        &self, session: &VerifiedSession, verb: &str,
+        args: &BTreeMap<String, JsonValue>, key: Option<&str>,
+        decision: Result<BTreeMap<String, JsonValue>, (u16, &'static str, &'static str, ExitCode)>,
+    ) -> ServiceReply {
+        let anchor = self.check_anchor_id();
+        let key_guard = self.readonly_key_precond(session, "prover.ppa.prepare", "ppa", args, key);
+        let (data, guard) = match decision {
+            Ok(mut details) => {
+                details.insert("status".into(), JsonValue::string("checked"));
+                (details, DaemonPrecond::pass("G-PPA", "Verified correction source, tariff decision and predecessor or retained replay."))
+            }
+            Err((code, title, reason, exit)) => {
+                let fix = if code == 561 { self.refresh_anchor_action(session) } else { Vec::new() };
+                (BTreeMap::new(), DaemonPrecond::fail("G-PPA", code, title, reason, exit, fix))
+            }
+        };
+        // A check may offer a supplied, validated key but cannot choose a generation.
+        let actions = key.and_then(|k| self.build_prepare_continuation(
+            session, "prover.ppa.prepare", "ppa", "prover", vec![Mode::Gym], &anchor,
+            args.clone(), Some(k), "Prepare the checked prior-period adjustment.",
+        )).into_iter().collect();
+        self.finish_check_with_data(verb, "prover.ppa.prepare", anchor, vec![key_guard, guard], actions, data)
+    }
+
+    fn finish_check_with_data(
+        &self, verb: &str, owning_prepare: &str, anchor: String,
+        preconditions: Vec<DaemonPrecond>, next_actions: Vec<Action>,
+        mut data: BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
         let ready = preconditions.iter().all(|p| p.status == "pass");
         let actions = if ready { next_actions } else { Vec::new() };
-        let data = BTreeMap::from([
+        data.extend([
             ("anchor".into(), JsonValue::string(&anchor)),
             (
                 "budget_assumptions".into(),
@@ -909,6 +943,10 @@ impl ServiceNode {
             _ => BTreeMap::new(),
         };
 
+        #[cfg(feature = "m1")]
+        if family == "ppa" {
+            return self.check_ppa(session, "effect.check", &body_map, idem_key);
+        }
         let fam_ok = !family.is_empty()
             && family
                 .bytes()

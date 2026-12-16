@@ -59,6 +59,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["filing", "query", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
+        | ["prover", "ppa", "prepare" | "check", ..]
         | ["prover", "lauf-posterior", "run", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
@@ -153,6 +154,8 @@ fn parse_daemon_command_opt(
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["prover", "ppa", "prepare", rest @ ..] => ("prover.ppa.prepare", rest),
+        ["prover", "ppa", "check", rest @ ..] => ("prover.ppa.check", rest),
         ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf_posterior.run", rest),
         ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
@@ -213,6 +216,7 @@ fn parse_daemon_command_opt(
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || verb.starts_with("books.")
+        || verb.starts_with("prover.ppa.")
         || matches!(verb, "prover.fuel.show" | "prover.lauf_posterior.run" | "tariff.capture.show")
         || tariff_source_mode
     {
@@ -2171,6 +2175,8 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "prover.ppa.prepare" => &["fpline", "prover", "ppa", "prepare"],
+        "prover.ppa.check" => &["fpline", "prover", "ppa", "check"],
         "prover.lauf_posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
         "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "books.book.list" => &["fpline", "books", "book", "list"],
@@ -2221,6 +2227,12 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
+        if verb == "prover.ppa.prepare" && name == "--idempotency-key" {
+            domain.push(format!("--key={value}"));
+            transport.push(name.to_owned());
+            transport.push(value.to_owned());
+            continue;
+        }
         if verb == "survey.coverage.show" && name == "--idempotency-key" {
             return Err("survey coverage show is read-only and takes no idempotency key");
         }
@@ -2254,7 +2266,8 @@ fn catalog_read_arguments(
         domain.push("--".into());
         domain.extend(positions.into_iter().map(str::to_owned));
     }
-    let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
+    let mut args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog arguments")?.into_arguments();
+    if verb == "prover.ppa.prepare" { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
             return Err("coverage requires a canonical --as-of anchor");
@@ -2427,6 +2440,7 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "repair.run"
             | "open.resolve"
             | "packet.prepare"
+            | "prover.ppa.prepare"
             | "ratebase.screen.register"
             | "forecast.register"
             | "forecast.receipt.record"
@@ -2752,6 +2766,26 @@ mod tests {
             bad.push(arg);
             assert!(parse_daemon_command(&bad).is_err(), "{arg}");
         }
+    }
+
+    #[test]
+    fn ppa_uses_original_month_and_one_transport_key() {
+        let key = "fpline1:sim.w7kq2ma.3e81c0d9:ppa:CTR-42:PT-100.clm_mar_v1:PM2027-03:g0";
+        let mut words = vec!["prover", "ppa", "prepare", "--point-or-meter", "PT-100",
+            "--production-month=PM2027-03", "--source-vintage", "clm_mar_v1",
+            "--expect-predecessor", "clm_mar_v0"];
+        assert!(parse_daemon_command(&words).is_err());
+        words.extend(["--key", key]);
+        let req = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(req.verb, "prover.ppa.prepare");
+        assert_eq!(req.args.len(), 4);
+        assert_eq!(req.args["production_month"].as_str(), Some("PM2027-03"));
+        assert_eq!(req.idempotency_key.as_deref(), Some(key));
+        words.push("--source-vintage=clm_other");
+        assert!(parse_daemon_command(&words).is_err());
+        words.truncate(10);
+        words[2] = "check";
+        assert_eq!(parse_daemon_command(&words).unwrap().unwrap().verb, "prover.ppa.check");
     }
 
     #[test]

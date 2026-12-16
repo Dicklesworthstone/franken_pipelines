@@ -18,7 +18,7 @@ path = "src/bin/fpline-fuel-manifest.rs"
 required-features = ["m0", "m1"]
 
 [features]
-m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover"]
+m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",

@@ -766,6 +766,17 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         ],
         None,
     );
+    for (verb, handler, stage, description) in [
+        ("prover.ppa.prepare", "prover_ppa_prepare", Some("prepare"), "Prepare a staged simulated correction. Adopt its ppa_ref separately in CELL-MEAS."),
+        ("prover.ppa.check", "prover_ppa_check", None, "Check the meter, tariff clock and predecessor without reserving a key."),
+    ] {
+        add_daemon(verb, handler, description, vec![
+            str_arg("point_or_meter", "Synthetic measurement point.", true),
+            str_arg("production_month", "Original production month PMyyyy-mm.", true),
+            str_arg("source_vintage", "Claim ID of the staged correction.", true),
+            str_arg("expect_predecessor", "Claim ID of the effective measurement.", true),
+        ], stage);
+    }
     add_daemon(
         "prover.fuel.show",
         "prover_fuel_show",
@@ -779,7 +790,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
-        "prover.lauf_posterior.run",
+        "prover.lauf-posterior.run",
         "prover_lauf_posterior_run",
         "Compute a signed gas balance or a non-binding independent-meter reconciliation.",
         vec![
@@ -1521,6 +1532,35 @@ mod tests {
     use crate::client::parse_daemon_command;
     use fpline_verbs::DocsFilter;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn installed_meter_tariff_coverage_and_book_examples_reach_daemon_routes() {
+        let catalog = build(&Snapshot::embedded().unwrap()).unwrap();
+        let registry = Registry::load("offline-verbs.toml", VERBS).unwrap();
+        let fpline_verbs::Rows::Verbs(rows) = registry.rows() else { panic!("verb rows") };
+        let mut seen = BTreeSet::new();
+        for row in rows.iter().filter(|v| v.id.starts_with("prover.") || v.id.starts_with("books.")
+            || matches!(v.id.as_str(), "survey.coverage.show" | "tariff.capture.show")) {
+            let mut distinct = BTreeSet::new();
+            for example in &row.examples {
+                // Global output options are consumed before domain parsing.
+                let words: Vec<_> = example.argv.iter().skip(1).map(String::as_str)
+                    .filter(|w| !matches!(*w, "--json" | "--human")).collect();
+                let cmd = parse_daemon_command(&words, &catalog).unwrap_or_else(|e|
+                    panic!("{}: {words:?} failed with {e}", row.id)).expect("live command");
+                assert_eq!(cmd.verb, row.id.replace('-', "_"));
+                assert_eq!(cmd.idempotency_key.is_some(), row.key_family.is_some());
+                assert!(!cmd.args.contains_key("key"));
+                assert!(distinct.insert(&example.argv));
+            }
+            assert!(distinct.len() >= 2);
+            seen.insert(row.id.as_str());
+        }
+        for id in ["prover.ppa.prepare", "prover.ppa.check", "prover.lauf-posterior.run",
+                   "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show"] {
+            assert!(seen.contains(id), "missing {id}");
+        }
+    }
 
     #[test]
     fn catalog_and_daemon_cli_flag_parity_wave26() {

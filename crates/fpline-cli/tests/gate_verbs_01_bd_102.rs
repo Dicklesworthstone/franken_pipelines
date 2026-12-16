@@ -305,7 +305,14 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
     };
     let covered_twins = fpline_verbs::check_twin::verify_catalog_twin_coverage(rows)
         .expect("BD-116 CI rule: every prepare verb in catalog/verbs.toml must have its check twin and obey <=7 MCP cap");
-    assert_eq!(covered_twins, 4, "expected all 4 installed prepare verbs to have verified check twins");
+    let prepares: BTreeSet<_> = rows.iter()
+        .filter(|row| row.class == fpline_verbs::VerbClass::Prepare)
+        .map(|row| row.id.as_str()).collect();
+    assert_eq!(prepares, BTreeSet::from([
+        "packet.prepare", "prover.ppa.prepare", "repair.prepare",
+        "replay.bundle.prepare", "stamp.draft.prepare",
+    ]));
+    assert_eq!(covered_twins, prepares.len(), "every installed prepare must have a verified check twin");
     let mut expected_mcp = BTreeSet::new();
     let mut expected_tui = BTreeSet::new();
     let mut all_ids = BTreeSet::new();

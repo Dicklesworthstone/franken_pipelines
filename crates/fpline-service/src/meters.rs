@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Map = BTreeMap<String, J>;
 mod neutral;
 mod plan;
+mod ppa;
 pub(crate) use plan::Plan;
 
 const TOLERANCES: &str = include_str!("../../../registries/tolerances.toml");
@@ -200,6 +201,7 @@ fn fuel(boundary: &plan::Period, physical: &Parity, pin: Digest) -> Option<J> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReadError {
+    Expired,
     Allocation,
     Method,
     Tolerance,
@@ -213,6 +215,48 @@ enum ReadError {
     Arithmetic,
 }
 use ReadError::*;
+
+// Keep the existing physical pin stable while a correction is under review.
+// An adopted replacement changes the ticket itself and therefore the pin.
+fn measurement_identity(
+    plan: &Plan,
+    system: &str,
+    period: &str,
+    basis: &str,
+    mut tickets: J,
+) -> Result<(Map, Digest), ReadError> {
+    let mut windows = Vec::new();
+    if let J::Array(rows) = &mut tickets {
+        for (index, row) in rows.iter_mut().enumerate() {
+            if let J::Object(ticket) = row
+                && let Some(w) = ticket.remove("correction_window")
+            {
+                windows.push((index, w));
+            }
+        }
+    }
+    let identity = J::Object(Map::from([
+        ("system".into(), J::string(system)),
+        ("period".into(), J::string(period)),
+        ("world".into(), J::string(plan.world.to_string())),
+        ("basis".into(), J::string(basis)),
+        ("tickets".into(), tickets),
+    ]));
+    let pin = hash(&json::encode(&identity).map_err(|_| Arithmetic)?);
+    let J::Object(mut data) = identity else {
+        return Err(Evidence);
+    };
+    let Some(J::Array(rows)) = data.get_mut("tickets") else {
+        return Err(Evidence);
+    };
+    for (i, w) in windows {
+        let J::Object(ticket) = &mut rows[i] else {
+            return Err(Evidence);
+        };
+        ticket.insert("correction_window".into(), w);
+    }
+    Ok((data, pin))
+}
 
 impl ServiceNode {
     fn verify_meter_source(&self, v: &MeasVintageDelta) -> Result<(), ReadError> {
@@ -285,12 +329,15 @@ impl ServiceNode {
         }
         let mut observed = [Q::ZERO; 4];
         let mut tickets = Vec::with_capacity(active.len());
+        let duties = self.measurement_duties_at(cap)?;
         for ((day, axis), (v, record)) in active {
             let neutral = match links.get(&(day, axis)) {
                 None => J::Null,
-                Some(link) => {
-                    link.replay(history.get(&(day, axis)).map_or(&[], Vec::as_slice), &v)?
-                }
+                Some(link) => link.replay(
+                    history.get(&(day, axis)).map_or(&[], Vec::as_slice),
+                    &v,
+                    self.allocation_window(&v)?,
+                )?,
             };
             let q = &v.quantity;
             if q.kind != "Dth"
@@ -303,7 +350,8 @@ impl ServiceNode {
             self.verify_meter_source(&v)?;
             let amount = Q::from_decimal(q.mantissa, q.scale).map_err(|_| Arithmetic)?;
             observed[axis] = observed[axis].checked_add(amount).map_err(|_| Arithmetic)?;
-            tickets.push(J::Object(Map::from([
+            let window = self.meter_window(&v, &duties)?;
+            let mut ticket = Map::from([
                 ("neutral".into(), neutral),
                 ("axis".into(), J::string(AXES[axis])),
                 ("day".into(), J::string(v.gas_day)),
@@ -316,7 +364,11 @@ impl ServiceNode {
                     "source_root".into(),
                     J::string(v.source_cas_digest.to_hex()),
                 ),
-            ])));
+            ]);
+            if let Some(w) = window {
+                ticket.insert("correction_window".into(), w);
+            }
+            tickets.push(J::Object(ticket));
         }
         Ok((
             Parity::measure(observed).map_err(|_| Arithmetic)?,
@@ -495,6 +547,14 @@ impl ServiceNode {
                     ExitCode::DomainLaw,
                 );
             }
+            Err(Expired) => {
+                return deny(
+                    206,
+                    "Stale",
+                    "The meter verification expired at this cut.",
+                    ExitCode::DomainLaw,
+                );
+            }
             Err(Method) => {
                 return deny(
                     145,
@@ -556,22 +616,11 @@ impl ServiceNode {
         };
         // Independent of the requested diagnostic level, assumptions, and
         // unrelated ledger traffic. A new vintage invalidates a position.
-        let mut data = Map::from([
-            ("system".into(), J::string(system)),
-            ("period".into(), J::string(period)),
-            ("world".into(), J::string(plan.world.to_string())),
-            ("basis".into(), J::string(&boundary.basis)),
-            ("tickets".into(), tickets),
-        ]);
-        let identity = J::Object(data);
-        let Ok(encoded) = json::encode(&identity) else {
+        let Ok((mut data, pin)) =
+            measurement_identity(plan, system, period, &boundary.basis, tickets)
+        else {
             return arithmetic();
         };
-        let J::Object(fields) = identity else {
-            return arithmetic();
-        };
-        data = fields;
-        let pin = hash(&encoded);
         let negative = physical.screen == Screen::MeasurementDominated;
         let screen = if negative {
             "measurement-dominated"
