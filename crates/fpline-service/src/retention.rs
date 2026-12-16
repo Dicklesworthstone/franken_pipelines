@@ -285,6 +285,48 @@ fn period(value: &str) -> Option<(i32, Slice)> {
     (value == year.to_string() || value.starts_with(&format!("{year}-"))).then_some((year, slice))
 }
 
+pub(crate) struct AnnualReview {
+    pub(crate) citation: Option<JsonValue>,
+    pub(crate) synthetic: bool,
+}
+
+/// Resolve a single annual ledger row under the caller's existing clock,
+/// disclosure grants and anchor. Reuse the full denominator and basis checks.
+pub(crate) fn annual_review(
+    node: &ServiceNode,
+    input: &crate::census_capture::Page520KnownAnswer,
+    anchor: &fpline_ledger::Anchor,
+    registry: &fpline_units::Registry,
+    context: &ViewContext<'_>,
+    cid: &str,
+    year: i32,
+) -> Option<AnnualReview> {
+    let mut panel = Panel::default();
+    let (measured, comparison) = crate::census_resolve::resolve_with(
+        node,
+        input,
+        anchor,
+        registry,
+        context,
+        Some(&mut panel),
+    )?;
+    let synthetic = panel.synthetic_replay;
+    let (mut data, _) = wire::render(
+        panel,
+        &measured,
+        &comparison,
+        cid,
+        year,
+        &year.to_string(),
+        Slice::Annual,
+    )?
+    .ok()?;
+    Some(AnnualReview {
+        citation: data.remove("tariff_review"),
+        synthetic,
+    })
+}
+
 impl ServiceNode {
     pub(crate) fn run_retention(
         &self,
@@ -353,7 +395,7 @@ impl ServiceNode {
                 )?;
                 wire::render(panel, &measured, &comparison, cid, year, requested, slice)
             });
-        let (data, human) = match run {
+        let (mut data, mut human) = match run {
             Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
             Ok(None) => return unavailable(),
             Ok(Some(Err(error))) => {
@@ -379,6 +421,12 @@ impl ServiceNode {
             }
             Ok(Some(Ok(data))) => data,
         };
+        let term = format!("fuel.{cid}.{year}");
+        human.push_str(&format!(
+            "\nAnnual entitlement · fpline tariff capture show --term {term} --as-of {} --allow-older-cut",
+            cut.anchor_id
+        ));
+        data.insert("tariff_capture_term".into(), text(term));
         if !json::encode_object(&data).is_ok_and(|b| b.len() <= 768 * 1024) {
             return self.filing_reply_at_cut(invalid(), &cut);
         }

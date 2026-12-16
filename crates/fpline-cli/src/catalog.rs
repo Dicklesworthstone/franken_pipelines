@@ -756,6 +756,17 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "tariff.capture.show",
+        "tariff_capture_show",
+        "Show the cited capture rule and holding period. Unattributed fuel stays in system value.",
+        vec![
+            str_arg("term", "Owner-declared value term or fuel.CID.YYYY for a Page 520 filer.", true),
+            str_arg("as_of", "Retained evidence anchor.", false),
+            bool_arg("allow_older_cut", "Permit an explicitly selected older ready cut."),
+        ],
+        None,
+    );
+    add_daemon(
         "prover.fuel.show",
         "prover_fuel_show",
         "Show filed fuel and retained gas by system. Monthly reads preserve the annual evidence.",

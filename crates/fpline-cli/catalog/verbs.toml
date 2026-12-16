@@ -487,6 +487,19 @@ mcp_cluster = "gate"
 tui_view = "gate"
 
 [[verbs]]
+id = "tariff.capture.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.capture.show:input:1"
+output_schema = "urn:fpline:tariff.capture.show:output:1"
+refusals = [108, 180, 201, 208, 222, 270, 286, 305, 306, 704]
+idempotency = "none"
+examples = [{ description = "Show the source of owner or shipper entitlement for a fuel term.", argv = ["fpline", "tariff", "capture", "show", "--term", "fuel.C001060.2025"] }]
+mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "prover.fuel.show"
 class = "read"
 effect = "none"

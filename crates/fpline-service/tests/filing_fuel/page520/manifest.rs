@@ -7,6 +7,8 @@ use std::process::Command;
 const XML: &str =
     include_str!("../../../../../data/fixtures/untrusted_ingest/etariff_m0_four_systems.xml");
 const TOL_ID: &str = "TOL-TRF-03-SYNTHETIC";
+#[path = "capture.rs"]
+mod authority;
 
 fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
     let result = Command::new(env!("CARGO_BIN_EXE_fpline-fuel-manifest"))
@@ -57,7 +59,7 @@ fn export(electric: bool) -> String {
     format!("{}{}{}", &xml[..end], amendment, &xml[end..])
 }
 
-fn selector(record: &JsonValue, electric: bool) -> JsonValue {
+fn selector(record: &JsonValue, electric: bool, single: bool) -> JsonValue {
     let status = record.get("status").unwrap();
     let amended = status.get("version") == Some(&text("5.3.0"));
     let mut value = object([
@@ -72,7 +74,7 @@ fn selector(record: &JsonValue, electric: bool) -> JsonValue {
         ),
         (
             "until",
-            text(if electric || amended {
+            text(if single || amended {
                 "2026-01-01"
             } else {
                 "2025-07-01"
@@ -97,6 +99,7 @@ fn selector(record: &JsonValue, electric: bool) -> JsonValue {
 
 #[derive(Clone, Copy)]
 enum Change {
+    Authority(authority::Case),
     None,
     Header,
     Span,
@@ -123,6 +126,9 @@ fn deploy(scope: &str, disposition: &str, change: Change) -> (Panel, String) {
     row.insert("disposition".into(), text(disposition));
     let electric = disposition == "non_in_kind_clause";
     let mut xml = export(electric);
+    if let Change::Authority(case) = change {
+        xml = case.export();
+    }
     fs::write(dir.join("export.xml"), &xml).unwrap();
     let imported = run(
         dir,
@@ -137,12 +143,13 @@ fn deploy(scope: &str, disposition: &str, change: Change) -> (Panel, String) {
     );
     let missing = disposition == "download_denied";
     if !missing {
+        let single = electric || matches!(change, Change::Authority(_));
         let selectors: Vec<_> = imported
             .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
-            .map(|line| selector(&json::parse(line).unwrap(), electric))
+            .map(|line| selector(&json::parse(line).unwrap(), electric, single))
             .collect();
-        assert_eq!(selectors.len(), if electric { 1 } else { 2 });
+        assert_eq!(selectors.len(), if single { 1 } else { 2 });
         if electric {
             owner::map(row.get_mut("cash").unwrap())
                 .insert("settlement".into(), selectors[0].clone());
@@ -218,6 +225,10 @@ owner = "19"
         .with_fuel_manifest(&materials[0], &materials[1], &exports)
         .unwrap();
     panel.handles = panel.input.capture_handles().unwrap();
+    if let Change::Authority(case) = change {
+        let row = case.admit(&mut panel, &materials[2], &review_sha);
+        return (panel.deploy_with_capture(true, Some(row)), review_sha);
+    }
     let served = call(&mut panel.rig, "doctor.run", Args::new(), None);
     ok(&served);
     panel.old_anchor = panel.anchor;
@@ -227,6 +238,66 @@ owner = "19"
 
 fn share(n: i64) -> JsonValue {
     object([("numerator", number(n)), ("denominator", number(1))])
+}
+
+#[path = "../../tariff_capture/log.rs"]
+mod capture_log;
+
+fn capture(panel: &mut Panel) -> ServiceReply {
+    call(
+        &mut panel.rig,
+        "tariff.capture.show",
+        Args::from([
+            ("term".into(), text("fuel.C001060.2025")),
+            ("as_of".into(), text(&panel.anchor)),
+            ("allow_older_cut".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    )
+}
+
+fn system_only(panel: &mut Panel, review: &JsonValue) {
+    let result = capture(panel);
+    ok(&result);
+    let data = result.envelope.data();
+    assert_eq!(data["disposition"], text("system_value"));
+    assert_eq!(data["cat_id"], JsonValue::Null);
+    assert_eq!(data["capture"], JsonValue::Null);
+    assert_eq!(Some(&data["unknown_reason"]), review.get("unknown_reason"));
+    assert_eq!(Some(&data["review_sha256"]), review.get("review_sha256"));
+    assert!(!data.contains_key("rows") && !data.contains_key("annual_exceptions"));
+}
+
+#[test]
+fn ledger_capture_evidence_keeps_each_unresolved_filer_year_in_system_value() {
+    let mut cases = BTreeMap::new();
+    let mut directory = None;
+    for (scope, case) in [
+        ("synthetic_replay", "captured"),
+        ("synthetic_replay", "non_in_kind_clause"),
+        ("filing_preflight", "download_denied"),
+    ] {
+        let (mut panel, _) = deploy(scope, case, Change::None);
+        let ledger = show(&mut panel, "2025", false);
+        ok(&ledger);
+        let result = capture(&mut panel);
+        ok(&result);
+        cases.insert(
+            case.into(),
+            object([
+                ("data", JsonValue::Object(result.envelope.data().clone())),
+                ("review", ledger.envelope.data()["tariff_review"].clone()),
+            ]),
+        );
+        directory = Some(panel.rig.dir.clone());
+    }
+    capture_log::evidence_log(
+        &directory.unwrap(),
+        &object([
+            ("ledger", JsonValue::Object(cases)),
+            ("supported", authority::frames()),
+        ]),
+    );
 }
 
 pub(super) fn reviewed_frames() -> (JsonValue, JsonValue) {
@@ -240,7 +311,14 @@ pub(super) fn reviewed_frames() -> (JsonValue, JsonValue) {
             .contains("1 in-kind · 0 non-in-kind · 0 classified · 1 unknown")
     );
     let data = first.envelope.data();
+    assert_eq!(data["tariff_capture_term"], text("fuel.C001060.2025"));
+    assert!(
+        first
+            .human
+            .contains("tariff capture show --term fuel.C001060.2025")
+    );
     let review = &data["tariff_review"];
+    system_only(&mut panel, review);
     assert_eq!(review.get("review_sha256"), Some(&text(digest)));
     let clauses = array(review.get("filer_year").unwrap().get("clauses").unwrap());
     assert_eq!(clauses.len(), 2);
@@ -284,6 +362,7 @@ fn cost_references_are_not_recovery_and_access_failures_stay_in_the_denominator(
         assert_eq!(coverage.get("classified"), Some(&share(0)));
         assert_eq!(coverage.get("unknown").unwrap().get(cause), Some(&share(1)));
         let row = data["tariff_review"].get("filer_year").unwrap();
+        system_only(&mut panel, &data["tariff_review"]);
         assert_eq!(
             data["tariff_review"].get("unknown_reason"),
             Some(&text(cause))
@@ -326,6 +405,7 @@ fn altered_or_unbound_materials_never_fall_back_to_an_unreviewed_result() {
             "captured"
         };
         let (mut panel, _) = deploy("synthetic_replay", state, change);
+        withheld(&capture(&mut panel));
         let result = show(&mut panel, "2025", false);
         withheld(&result);
         for key in ["coverage", "tariff_review", "annual_exceptions"] {
@@ -357,6 +437,7 @@ fn revoking_either_form_from_an_export_withholds_the_review() {
             .refresh_disclosure(panel.rig.fixture.disclosure.epoch() + 1);
         let mut panel = panel.deploy(true);
         withheld(&show(&mut panel, "2025", false));
+        withheld(&capture(&mut panel));
     }
 }
 

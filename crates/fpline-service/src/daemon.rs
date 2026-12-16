@@ -1172,6 +1172,8 @@ impl ServiceNode {
             "gate.run" => self.handle_gate_run(&session, &req.args),
             #[cfg(all(feature = "m0", feature = "m1"))]
             "prover.fuel.show" => self.run_retention(&session, &req.args),
+            #[cfg(all(feature = "m0", feature = "m1"))]
+            "tariff.capture.show" => self.run_tariff_capture(&session, &req.args),
             #[cfg(feature = "m1")]
             "books.book.list" | "books.slot.check" | "books.slot.show"
             | "books.trial_balance.show" | "books.trial_balance.explain"

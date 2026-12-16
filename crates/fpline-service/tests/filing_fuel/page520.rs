@@ -168,7 +168,11 @@ fn capture_panel(mut rig: Rig, old_anchor: String, fact_ids: [Option<String>; 4]
 }
 
 impl Panel {
-    fn deploy(mut self, enabled: bool) -> Self {
+    fn deploy(self, enabled: bool) -> Self {
+        self.deploy_with_capture(enabled, None)
+    }
+
+    fn deploy_with_capture(mut self, enabled: bool, capture: Option<JsonValue>) -> Self {
         let rig = &self.rig;
         let mut config = owner::bundle(&world(), rig.fixture.disclosure.epoch(), &Label::public(),
             &rig.fixture.entitlements, &rig.fixture.current_rights, &rig.scope, &rig.fixture.usage);
@@ -179,6 +183,14 @@ impl Panel {
         }
         let entries = if enabled { vec![object([("reader", text("reader")), ("captures", self.handles.clone())])] } else { vec![] };
         fields.insert("page520_panels".into(), JsonValue::Array(entries));
+        if let Some(capture) = capture {
+            fields.insert("schema".into(), text("fpline.filing-deployment/16"));
+            for key in ["rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs",
+                "index_known_answers", "notice_history_known_answers", "forecast_filing_sources"] {
+                fields.insert(key.into(), JsonValue::Array(vec![]));
+            }
+            fields.insert("tariff_captures".into(), JsonValue::Array(vec![capture]));
+        }
         let path = rig.dir.join("page520-owner.json");
         {
             let mut file = fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&path).unwrap();

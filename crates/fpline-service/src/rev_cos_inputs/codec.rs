@@ -116,7 +116,7 @@ fn read_i128(value: &JsonValue) -> Result<i128, FuelInputError> {
 fn read_original_tag(value: &JsonValue) -> Result<String, FuelInputError> {
     value.as_str().filter(|value| value.len() <= MAX_TEXT).map(str::to_owned).ok_or_else(bad)
 }
-fn read_clause(value: &JsonValue) -> Result<EtariffClauseSelector, FuelInputError> {
+pub(crate) fn read_clause(value: &JsonValue) -> Result<EtariffClauseSelector, FuelInputError> {
     fields(value, &["source", "record", "clause", "decoded_text_start", "decoded_text_end", "original_tag"])?;
     let record = get(value, "record")?;
     fields(record, &["company_id", "tariff_id", "record_id", "option_code", "version"])?;

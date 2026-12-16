@@ -452,3 +452,48 @@ population completeness and the all-filer July audit, same-year reset comparison
 and order-driven ceiling recomputation remain separate work.
 The explicit admissions are trusted in-process handoffs; authenticated mapping,
 notice-term storage and source acquisition remain upstream responsibilities.
+
+## 12. Who keeps a saving (BD-124)
+
+With both service features enabled, an operator can ask
+`fpline tariff capture show --term fuel.C001060.2025` for the reviewed annual
+Page 520 term, or use an owner-declared term such as `transport`. The optional
+`--as-of` anchor selects knowledge time. Access still depends on the reader's
+current typed-value and free-text permissions. The output includes the class,
+holding period, principal share, legal fact and locator, evidence hashes and
+the ten false flags. The `cat_` suffix is BLAKE3 of the canonical `capture`
+object. No one can supply an amount, status, fraction or legal text via this read.
+
+Deployment version 16 adds a `tariff_captures` array to version 15. Each entry
+binds one `reader` and `term` to the selected `expected_fact` (`lf_`) and
+`mapping` from `fpline_service::tariff_capture::mapping_handle`. The latter
+identifies a governed JSON source. Its exact fields are
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `fpline.tariff-capture/1` |
+| `term`, `instrument` | Exact term and legal instrument identities |
+| `interval` | Half-open pair of integer Unix seconds |
+| `review_sha256` | Annual manifest hash for fuel, otherwise null |
+| `selector` | Revenue/COS eTariff clause selector with source SHA-256, record key, clause ID, decoded byte offsets and original tag |
+| `rule` | `fixed_retention`, `tracker_with_true_up`, `cos_embedded`, `contract_fixed` or `pass_through` |
+
+The service verifies the mapping, legal selection and retained XML at the
+same cut. A fuel interpretation also needs one full-year, matching plain-text
+record on the reviewed service. A missing interpretation leaves the reviewed
+term in system value. Inaccessible or altered evidence withholds the read.
+An interpretation for one version cannot cover a midyear amendment.
+The original filing view remains a review of source evidence. A filed recovery
+or an unknown mechanism cannot supply the contractual fraction.
+
+`capture::Objective` keeps signed energy, USD minor units and CAD minor units
+separate. The shipper keeps tracker principal. A positive open balance is owed
+to shippers. Signed owner timing and interest use independently supplied,
+preregistered provisional and low/mid/high settlement factors. A sign change
+is visible via `stable_sign`. The basis-linked calculation is a laboratory
+illustration only. A fitted share or unqualified negotiated formula cannot
+establish a claim. KA-TRF-03 authority remains with M2.
+
+The `filing_fuel` and `filing_ceiling` integration tests feed synthetic
+service replies into `tests/e2e/tariff_capture.sh` and retain the validated
+testlogs in CAS. Official panel coverage and independent qualification remain open.

@@ -10,6 +10,8 @@
 #[path = "legal_store/fixture.rs"] #[allow(dead_code)] mod legal_fixture;
 #[path = "filing_pct/sources.rs"] #[allow(dead_code)] mod filing_support;
 #[path = "filing_ceiling/tariff.rs"] mod tariff;
+#[cfg(feature = "m1")]
+#[path = "filing_ceiling/capture.rs"] mod capture;
 #[path = "filing_ceiling/notice.rs"] mod notice;
 #[path = "filing_ceiling/fixture.rs"] mod fixture;
 #[path = "filing_ceiling/resolve.rs"] mod resolve;

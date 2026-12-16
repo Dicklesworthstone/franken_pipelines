@@ -59,6 +59,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["filing", "query", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
+        | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
@@ -151,6 +152,7 @@ fn parse_daemon_command_opt(
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
         ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
@@ -209,7 +211,7 @@ fn parse_daemon_command_opt(
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || verb.starts_with("books.")
-        || verb == "prover.fuel.show"
+        || matches!(verb, "prover.fuel.show" | "tariff.capture.show")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -2167,6 +2169,7 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
         "books.slot.check" => &["fpline", "books", "slot", "check"],
@@ -2729,6 +2732,23 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn capture_show_accepts_only_the_term_and_cut() {
+        let words = ["tariff", "capture", "show", "--term=fuel.C001060.2025", "--as-of", "anc_0000000000000001", "--allow-older-cut"];
+        assert!(needs_catalog_for_parse(&words));
+        assert!(parse_daemon_command_fast(&words).unwrap().is_none());
+        let read = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(read.verb, "tariff.capture.show");
+        assert_eq!(read.args["term"].as_str(), Some("fuel.C001060.2025"));
+        assert_eq!(read.args["allow_older_cut"], JsonValue::Bool(true));
+        assert!(parse_daemon_command(&words[..3]).is_err());
+        for arg in ["--owner-share=1", "--class=contract_fixed", "--clause=TRF-1", "--term=other"] {
+            let mut bad = words.to_vec();
+            bad.push(arg);
+            assert!(parse_daemon_command(&bad).is_err(), "{arg}");
+        }
     }
 
     #[test]

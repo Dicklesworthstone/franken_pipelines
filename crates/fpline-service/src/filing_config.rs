@@ -76,6 +76,7 @@ impl FilingDeploymentConfig {
     /// An explicit null observation preserves an existing version-13 COS policy.
     /// Version 15 adds explicit first-quarter and annual targets. A null
     /// target preserves version 13/14 selectors and their policy digests.
+    /// Version 16 adds per-reader governed capture interpretations (M1).
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
@@ -143,6 +144,11 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources"])?;
+                (true, true, true, true, true)
+            },
+            #[cfg(feature = "m1")]
+            "fpline.filing-deployment/16" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources", "tariff_captures"])?;
                 (true, true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -240,6 +246,23 @@ impl FilingDeploymentConfig {
                     .map_err(|_| bad("PCT declaration exceeds its encoding bound"))?;
                 pct_inputs.push(decode_pct_input(&bytes)
                     .map_err(|_| bad("invalid canonical PCT declaration"))?);
+            }
+        }
+        #[cfg(feature = "m1")]
+        let mut tariff_captures = BTreeMap::new();
+        #[cfg(feature = "m1")]
+        if version >= 16 {
+            for row in array(get(&value, "tariff_captures")?, MAX_ROWS)? {
+                keys(row, &["reader", "term", "expected_fact", "mapping"])?;
+                let principal = id(get(row, "reader")?)?;
+                let term = id(get(row, "term")?)?;
+                let expected = fpline_claim::LegalFactId::parse(text(get(row, "expected_fact")?)?)
+                    .map_err(|_| bad("invalid tariff capture authority"))?;
+                let mapping = crate::harvest_store::decode_source_input(get(row, "mapping")?)
+                    .map_err(|_| bad("invalid tariff capture mapping"))?;
+                if !readers.contains_key(&principal) || mapping.world != world
+                    || tariff_captures.insert((principal, term), crate::tariff_capture::Input { expected, mapping }).is_some()
+                { return Err(bad("duplicate or unbound tariff capture")); }
             }
         }
         let mut census_panels = Vec::new();
@@ -345,6 +368,7 @@ impl FilingDeploymentConfig {
             .chain(has_index_known_answers.then_some("index_known_answers"))
             .chain(has_notice_history.then_some("notice_history_known_answers"))
             .chain(has_forecast_sources.then_some("forecast_filing_sources"))
+            .chain((version >= 16).then_some("tariff_captures"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -363,6 +387,12 @@ impl FilingDeploymentConfig {
             .with_index_known_answers(index_known_answers).map_err(bad)?
             .with_notice_history_known_answers(notice_history_known_answers).map_err(bad)?
             .with_forecast_filing_sources(forecast_filing_sources).map_err(bad)?;
+        #[cfg(feature = "m1")]
+        let reads = {
+            let mut reads = reads;
+            reads.tariff_captures = tariff_captures;
+            reads
+        };
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })

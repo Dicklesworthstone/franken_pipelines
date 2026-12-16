@@ -64,6 +64,8 @@ pub struct FilingReadConfig {
     rev_cos_inputs: Vec<RevCosInput>,
     ceiling_inputs: Vec<CeilingInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
+    #[cfg(feature = "m1")]
+    pub(crate) tariff_captures: BTreeMap<(ScopeId, ScopeId), crate::tariff_capture::Input>,
     workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
     notice_inputs: Vec<crate::notice_inputs::NoticeInput>,
     index_known_answers: Vec<crate::index_capture::IndexKnownAnswer>,
@@ -95,6 +97,8 @@ impl FilingReadConfig {
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
             census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new(),
+            #[cfg(feature = "m1")]
+            tariff_captures: BTreeMap::new(),
             index_known_answers: Vec::new(), notice_history_known_answers: Vec::new(),
             forecast_filing_sources: Vec::new() })
     }
