@@ -501,11 +501,19 @@ fn validate_spec(
             "source key is not an unambiguous idempotency component",
         ));
     }
-    let current = policy
+    let state = policy
         .states
         .get(first.primary().source_key())
-        .and_then(|state| state.current.as_ref())
         .ok_or(SourceRefusal::TermsUnresolved)?;
+    // The queued dataset becomes part of the dispatch and idempotency key.
+    // A route decision for OAC must never authorize a differently named plan.
+    if let crate::SourceRoute::EbbArchive { dataset, .. }
+        | crate::SourceRoute::CustomerIndex { dataset, .. } = &state.route
+        && dataset != &spec.dataset
+    {
+        return Err(SourceRefusal::TermsUnresolved.into());
+    }
+    let current = state.current.as_ref().ok_or(SourceRefusal::TermsUnresolved)?;
     if spec.client != current.capture().client {
         return Err(invalid(
             "client must match the current fixed policy-capture client",

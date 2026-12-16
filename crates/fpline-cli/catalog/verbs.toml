@@ -242,7 +242,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:open.show:input:1"
 output_schema = "urn:fpline:open.show:output:1"
-refusals = [201, 306]
+refusals = [201, 306, 542]
 idempotency = "none"
 examples = [{ description = "Inspect an OPEN item by canonical ID", argv = ["fpline", "open", "show", "OPEN-001"] }, { description = "Inspect an OPEN item by alias at a pinned anchor cut", argv = ["fpline", "open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"] }]
 mcp_cluster = "open"

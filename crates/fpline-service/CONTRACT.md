@@ -201,6 +201,18 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   An active card leaves this list only when `gate.check` selects passing
   GATE-QST-01 evidence for its ID with the current questions registry digest
   among its inputs. A suite-wide result alone cannot establish card coverage.
+- **EBB decision support (BD-067)** `fpline open show OPEN-EBB-HARVEST`
+  includes `ebb_decision_packet` for OPEN-010 and its aliases. The pinned
+  decision history keeps its existing access rules. The packet separately
+  identifies the installed source catalogue by epoch and digest. Each
+  pipeline lists its endpoint template, registered terms and robots reading,
+  and the dataset and action pairs that require review. All pairs share
+  the displayed host and pipeline limits. Every pair defaults to zero
+  requests. The GTN OAC figures use the fixed §47.8 interval. The 30-day
+  scenario requires proof of complete responses after approval.
+  A resolved queue item alone authorizes no requests. The independently
+  admitted `ebb.ioc` customer index cannot be substituted for an archive.
+  OPEN-DATA-8, OPEN-DATA-9 and OPEN-DATA-10 still require separate decisions.
 - **Source questions (BD-048)** `fpline question run Q-DATA-01 --feeds 48.6`
   lists the registered inputs to §48.6 and reads each source's terms at the
   latest anchor. A named feed such as `ferc.552` also works. Matching is exact.

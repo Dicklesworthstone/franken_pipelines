@@ -2126,6 +2126,16 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     });
     assert_eq!(show_alias.exit, ExitCode::Ok);
     assert_eq!(show_alias.envelope.data()["id"], JsonValue::string("OPEN-010"));
+    let packet = &show_alias.envelope.data()["ebb_decision_packet"];
+    assert_eq!(packet.get("grants_access"), Some(&JsonValue::Bool(false)));
+    assert_eq!(packet.get("default_requests"), Some(&JsonValue::unsigned(0)));
+    assert_eq!(packet.get("independent_source"), Some(&JsonValue::string("ebb.ioc")));
+    assert_eq!(packet.get("potential_gates"), show_alias.envelope.data().get("blocks"));
+    assert!(show_alias.human.contains("4197 requests over 70 days at 60/day"));
+    assert!(show_alias.human.contains("140 requests over 4 days at 40/day"));
+    for item in ["Alliance US", "Viking", "NBPL", "GTN", "OPEN-DATA-8", "OPEN-DATA-9", "OPEN-DATA-10"] {
+        assert!(show_alias.human.contains(item), "{item}");
+    }
 
     let explain_alias = node.dispatch(ServiceRequest {
         credential: admin_human.clone(),
@@ -2407,6 +2417,20 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     });
     assert_eq!(pub_show.exit, ExitCode::Ok);
     assert_eq!(pub_show.envelope.data()["history_redacted"], JsonValue::Bool(true));
+    assert!(!pub_show.envelope.data().contains_key("ebb_decision_packet"));
+    let public_ebb = node.dispatch(ServiceRequest {
+        credential: public_only.clone(),
+        peer_uid: 604,
+        audience: "fplined".into(),
+        verb: "open.show".into(),
+        args: BTreeMap::from([("open_id".into(), JsonValue::string("OPEN-DATA-10"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(public_ebb.exit, ExitCode::Ok);
+    let public_data = public_ebb.envelope.data();
+    assert_eq!(public_data.get("ebb_decision_packet"), Some(packet));
+    assert_eq!(public_data["history_redacted"], JsonValue::Bool(true));
+    assert_eq!(public_data["decision_history"], JsonValue::Array(Vec::new()));
     assert_eq!(pub_show.envelope.data()["decision_history"], JsonValue::Array(vec![]));
     let pub_odr = node.dispatch(ServiceRequest {
         credential: public_only,
@@ -2448,6 +2472,11 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     });
     assert_eq!(show_exp_before.exit, ExitCode::Ok);
     assert_eq!(show_exp_before.envelope.data()["effective_status"], JsonValue::string("resolved"));
+    // A historical queue resolution does not confer archive permissions or
+    // change the installed catalogue included for decision support.
+    for read in [&show_exp_before, &show_exp_after] {
+        assert_eq!(read.envelope.data().get("ebb_decision_packet"), Some(packet));
+    }
 
     // 4. Unconditional OPEN-001 resolution moves effective_status -> "resolved", while --as-of anc_partial stays "partial"!
     let uncond_odr = node.dispatch(ServiceRequest {
