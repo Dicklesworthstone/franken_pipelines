@@ -58,6 +58,7 @@ fn main() -> process::ExitCode {
     let mut filing_config_path: Option<PathBuf> = None;
     let mut ratebase_issues = Vec::new();
     let mut archive_monitor = None;
+    let mut archive_history = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -110,13 +111,15 @@ fn main() -> process::ExitCode {
                 print_filing_forecast_policies = true;
                 i += 1;
             }
-            "--archive-monitor" if i + 2 < args.len() => {
+            "--archive-monitor" | "--archive-history" if i + 2 < args.len() => {
+                let option = &args[i];
                 let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
-                    eprintln!("--archive-monitor expects a file and its BLAKE3 digest");
+                    eprintln!("{option} expects a file and its BLAKE3 digest");
                     return process::ExitCode::from(2);
                 };
-                if archive_monitor.replace((PathBuf::from(&args[i + 1]), pin)).is_some() {
-                    eprintln!("--archive-monitor takes one pinned replay");
+                let target = if option == "--archive-history" { &mut archive_history } else { &mut archive_monitor };
+                if target.replace((PathBuf::from(&args[i + 1]), pin)).is_some() {
+                    eprintln!("{option} takes one pinned replay");
                     return process::ExitCode::from(2);
                 }
                 i += 3;
@@ -193,6 +196,7 @@ fn main() -> process::ExitCode {
             "--help" | "-h" => {
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
+                eprintln!("M0 daemon: [--archive-history <offline.json> <blake3>] for KA-DATA-10");
                 eprintln!(
                     "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
@@ -205,8 +209,8 @@ fn main() -> process::ExitCode {
         }
     }
 
-    if archive_monitor.is_some() && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
-        eprintln!("--archive-monitor requires an m0 daemon");
+    if (archive_monitor.is_some() || archive_history.is_some()) && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
+        eprintln!("--archive-monitor and --archive-history require an m0 daemon");
         return process::ExitCode::from(2);
     }
     if !ratebase_issues.is_empty() && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
@@ -342,14 +346,19 @@ fn main() -> process::ExitCode {
         }
     };
     #[cfg(feature = "m0")]
-    if let Some((path, pin)) = archive_monitor {
+    for (kind, archive) in [("monitor", archive_monitor), ("history", archive_history)] {
+        let Some((path, pin)) = archive else { continue };
         let mut raw = Vec::new();
         if File::open(path).and_then(|file| file.take(json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err() {
             eprintln!("cannot read offline archive replay");
             return process::ExitCode::from(5);
         }
-        if let Err(error) = node.install_archive_monitor(&raw, pin) {
-            eprintln!("invalid archive monitor evidence: {error}");
+        let installed = match kind {
+            "history" => node.install_archive_history(&raw, pin),
+            _ => node.install_archive_monitor(&raw, pin),
+        };
+        if let Err(error) = installed {
+            eprintln!("invalid archive {kind} evidence: {error}");
             return process::ExitCode::from(2);
         }
     }

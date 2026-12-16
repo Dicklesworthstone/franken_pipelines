@@ -25,6 +25,7 @@ use fpline_claim::{
 use fpline_core::{Digest, WorldId, hash::{hash, sha256_bytes}};
 use fpline_envelope::JsonValue;
 use fpline_harvest::{
+    archive::{DuePage, ExpiredPage, Selection, scan_due},
     AcquisitionAction, AdmissionView, HarvestError, HarvestPlan, SourceCatalog,
     SourceOperation, SourcePolicy, SourceRequest,
     governor::{BudgetRequest, Governor, GovernorConfig, GovernorError, PipelineDay, TransportOutcome},
@@ -208,6 +209,14 @@ pub enum PrepareOutcome {
     Reconciled(ReconciledCapture),
 }
 
+/// Expiry evidence and deferrals survive even when no new dispatch is due.
+#[derive(Debug)]
+pub struct ArchiveTurn {
+    pub expired: Vec<ExpiredPage>,
+    pub reserved: Vec<Digest>,
+    pub outcome: Option<PrepareOutcome>,
+}
+
 pub struct CapturedBytes {
     bytes: Vec<u8>, metadata: RawMetadata, receipt: CaptureReceipt,
     evidence: CapturedSourceEvidence,
@@ -379,6 +388,36 @@ impl<'a> GovernedCaptureStore<'a> {
     pub fn prepare(&mut self, plan: &HarvestPlan, request: &SourceRequest, slot: u64, attempt: u32,
         pipeline_day: Option<PipelineDay>, catalog: &SourceCatalog, policy: &SourcePolicy,
         context: &ViewContext<'_>, time: TimeEvidence) -> Result<Projected<PrepareOutcome>, CaptureError> {
+        self.prepare_scoped(plan, request, slot, attempt, pipeline_day, catalog, policy, context, time, None)
+    }
+
+    /// BD-068. Under the same policy lock as prepare, select from the owner's
+    /// admitted archive schedule against the recovered, persisted governor.
+    /// No transport or durable reservation exists for skipped pages.
+    pub fn prepare_archive(&mut self, pages: &[DuePage<'_>], catalog: &SourceCatalog,
+        policy: &SourcePolicy, context: &ViewContext<'_>, time: TimeEvidence)
+        -> Result<Projected<ArchiveTurn>, CaptureError> {
+        self.check_mutation(context, time)?;
+        self.check_policy(&PolicyPins::current(catalog, policy, context))?;
+        if !matches!(guard_capture_history(self.ledger, &self.scope.world, &self.scope.principal, context)?,
+            Projected::Visible(())) { return Ok(Projected::NotFound); }
+        let scan = scan_due(pages, &self.state.governor, time.observed_at())?;
+        let outcome = if let Some(selection) = scan.next {
+            let page = selection.page();
+            match self.prepare_scoped(page.plan, page.request, page.slot, page.attempt, Some(page.day.clone()),
+                catalog, policy, context, time, Some(selection))? {
+                Projected::Visible(outcome) => Some(outcome),
+                _ => return Ok(Projected::NotFound),
+            }
+        } else { None };
+        Ok(Projected::Visible(ArchiveTurn { expired: scan.expired, reserved: scan.reserved, outcome }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_scoped(&mut self, plan: &HarvestPlan, request: &SourceRequest, slot: u64, attempt: u32,
+        pipeline_day: Option<PipelineDay>, catalog: &SourceCatalog, policy: &SourcePolicy,
+        context: &ViewContext<'_>, time: TimeEvidence, queued: Option<Selection<'_>>)
+        -> Result<Projected<PrepareOutcome>, CaptureError> {
         self.check_mutation(context, time)?;
         let pins = PolicyPins::current(catalog, policy, context);
         self.check_policy(&pins)?;
@@ -409,8 +448,11 @@ impl<'a> GovernedCaptureStore<'a> {
             return Err(CaptureError::Conflict("a committed plan generation cannot change its content"));
         }
         let mut next = self.state.governor.clone();
-        let Some(dispatch) = visible(plan.dispatch(request, slot, attempt, pipeline_day.clone(), &mut next, catalog, policy, context)?)?
-            else { return Ok(Projected::NotFound); };
+        let selected = match queued {
+            Some(selection) => selection.dispatch(&mut next, catalog, policy, context)?,
+            None => plan.dispatch(request, slot, attempt, pipeline_day.clone(), &mut next, catalog, policy, context)?,
+        };
+        let Some(dispatch) = visible(selected)? else { return Ok(Projected::NotFound); };
         let predecessor = if attempt == 0 { None } else { Some(plan.request_id(slot, attempt - 1)?) };
         let retained = self.state.predecessor_label(predecessor, plan.fingerprint(), plan.idempotency_key(), slot, dispatch.action(), dispatch.endpoint())?;
         let validator_scope = PreparedRequest::storage_scope(&dispatch, context)?;

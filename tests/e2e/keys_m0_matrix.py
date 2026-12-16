@@ -57,6 +57,7 @@ def _start_daemon(
     ratebase_issues: tuple[tuple[str, Path], ...] = (),
     filing_config: Path | None = None,
     archive_monitor: tuple[Path, str] | None = None,
+    archive_history: tuple[Path, str] | None = None,
 ) -> subprocess.Popen[bytes]:
     for p in (sock_path, op_cred, owner_cred, ci_cred):
         if p.exists():
@@ -85,6 +86,7 @@ def _start_daemon(
             "100",
             *(["--filing-config", str(filing_config)] if filing_config else []),
             *(["--archive-monitor", str(archive_monitor[0]), archive_monitor[1]] if archive_monitor else []),
+            *(["--archive-history", str(archive_history[0]), archive_history[1]] if archive_history else []),
             *(arg for commit, path in ratebase_issues
               for arg in ("--ratebase-issues", commit, str(path))),
         ],

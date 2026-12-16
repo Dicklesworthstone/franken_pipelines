@@ -37,6 +37,69 @@ and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
 anchor ID, the Public lane, a stale marker and the projection backend enter
 the export. The publisher refuses to replace an unrecognized file.
 
+## GTN archive replay and collection order (BD-068)
+
+An operator with public and operator read access can run
+`fpline gate run KA-DATA-10` on an M0 daemon. With no evidence, the
+disposition is `unavailable`, both conditional GTN consumers report
+`NOT-RUN` and the request count is zero. The command never contacts a
+publisher, issues a plan, registers a gate or supplies operational input.
+The live probe stays `NOT-RUN` even when a historical replay succeeds.
+
+To examine an export, add `--archive-history <file> <blake3>` to daemon
+startup. Use the independently retained digest of the exact file. The
+daemon checks it, binds the active world and keeps one read-only result
+until restart. Check a repeat with
+`fpline gate run KA-DATA-10 --expected-digest <evaluation_digest>`.
+A changed result returns 614. Live mode refuses this command.
+
+The executable [example](../../tests/e2e/bd068_gtn_backfill.py) creates
+synthetic pages. Version 1 accepts a bounded owner export of GTN Historical
+OAC. The original publisher responses from November 2026 are required for
+the historical golden. An export alone cannot establish their authenticity.
+
+* The UTF-8 JSON file is at most 1 MiB. Use `schema=fpline.archive-history/1`,
+  `world`, `anchor`, `source=ebb.gtn`, `dataset=ebb.oac`, inclusive ISO gas
+  days `first` and `last`, Unix seconds `evaluated_at` and `valid_from`, and
+  the original `terms_digest`. Supply `odr` with `approval_receipt`, and
+  `revoked_at` with `revocation_receipt`. Use null for both members of
+  absent pairs. `previous_probe` is a digest or null. The owner supplies
+  the permission history, request inventory and original anchor.
+* Each `expected` entry names a `gas_day` and independent `locations` and
+  `cycles` arrays. A response cannot define its own denominator. Version 1
+  expects one posting per point and cycle per batch. Distinct singleton
+  batches retain different posting vintages.
+* Each entry in `pages` carries `request` and `batch` digests, `first`,
+  `last`, a zero-based row `offset`, `requested_at`, `observed_at`, HTTP
+  `status`, Boolean `admitted`, and `sha256` of the exact UTF-8 `body` string.
+  A batch covers one or two consecutive gas days. Its JSON body contains
+  `total`, `unit=MMBtu` and `rows`. Each row has GTN `tsp=006912885`,
+  string `location`, `gas_day`, `cycle`, UTC `posted_at` and exact integer
+  `design`, `operating`, `scheduled` and `oac` tokens. Each emitted posting
+  keeps its page hash and JSON pointer. The schedule is a reported quantity.
+* Use `catalogue=[]` or include bounded questions with `gas_day`, `first`,
+  `last`, `witness` digest and `class` of `purchasable`,
+  `independently_archived` or `absent`. Outside the evidenced interval the
+  answer is unknown. No catalogue answer admits purchased bytes.
+
+Append the missing original pages and replay to resume. Repeated delivery
+of the same request has no effect. A distinct retry costs one request and
+its body bytes. A gap retains the first missing offset. A successful two-day
+comparison needs both complete singletons and the same keys, quantities
+and vintages in the range. It establishes at most two days. Request and
+duration estimates are lower bounds before paging, retries, narrower terms
+or further forward demand. The first observed day never proves a floor.
+
+Under the existing source-policy lock, `GovernedCaptureStore::prepare_archive`
+selects from the service owner's admitted queue by proven expiry, then
+Alliance, Viking, GTN and NBPL. The owner supplies the schedule and expiry
+receipts. The store returns expired and budget-deferred IDs alongside any
+durable dispatch. The shared pipeline counter reserves the last 20 of 60
+requests for forward work. Earlier forward requests also count toward
+the first 40. The caller persists original bytes with the ordinary response
+path and reconciles pending requests before retrying. Queue selection gives
+no network authority.
+
 ## Offline EBB archive health (BD-071)
 
 On an M0 daemon, an operator with public and operator read access can run

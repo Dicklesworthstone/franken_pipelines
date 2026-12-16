@@ -65,6 +65,56 @@ fn accept(store: &mut GovernedCaptureStore<'_>, fixture: &Fixture, request: &Dur
 fn replay(fixture: &Fixture) -> Fixture { let mut result = fixture.clone(); result.set_operation(SourceOperation::ReplayOpen); result }
 
 #[test]
+fn archive_selection_spends_once_and_original_bytes_survive_recovery() {
+    use fpline_harvest::{OwnerDecisionScope, archive::{DuePage, Purpose}, governor::PipelineDay};
+    let path = scratch("archive");
+    let mut f = grant_body(Fixture::many(&["ebb.gtn"]));
+    let owner = f.decision("odr_test_068", OwnerDecisionScope::Archive {
+        source_key: "ebb.gtn".into(), operator: id("operator"), dataset: id("archive"),
+        endpoint: f.endpoint(), actions: BTreeSet::from([AcquisitionAction::Fetch]),
+    });
+    f.spec.owner_decisions.push(owner);
+    let governor = GovernorConfig::new(vec![HostConfig { host: "example.invalid".into(), class: HostClass::Ebb,
+        initial_backoff_seconds: 2, maximum_backoff_seconds: 16 }], digest("archive-capture")).unwrap();
+    let request = f.request();
+    let plan = visible(HarvestPlan::prepare(HarvestPlanSpec {
+        dataset: id("archive"), action: AcquisitionAction::Fetch,
+        window: TimeInterval::new(at(0), at(3600)).unwrap(), cadence: HarvestCadence::EverySeconds(10),
+        coordinate: "2026-11-30".into(), generation: 1, client: "fpline-source".into(),
+        governor_config: governor.fingerprint(), conditional_get: ConditionalGet::Disabled, requests: vec![request.clone()],
+    }, &f.catalog, &f.policy(), &f.context()));
+    let day = PipelineDay { pipeline: "operator".into(), calendar: digest("gas"),
+        interval: TimeInterval::new(at(0), at(86400)).unwrap() };
+    let pages = [DuePage { plan: &plan, request: &request, slot: 0, attempt: 0, day: &day,
+        purpose: Purpose::Forward, expires: Some((at(30), digest("notice expiry"))) }];
+    let (mut ledger, mut cas) = stores(&path);
+    let mut store = GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), governor.clone(), at(0)).unwrap();
+    let Projected::Visible(turn) = store.prepare_archive(&pages, &f.catalog, &f.policy(), &f.context(), time(&f)).unwrap()
+        else { panic!("authorized archive turn was hidden") };
+    let Some(PrepareOutcome::Dispatch(reservation)) = turn.outcome else { panic!("missing reservation") };
+    assert_eq!(reservation.request_id(), plan.request_id(0, 0).unwrap());
+    let receipt = accept(&mut store, &f, &reservation);
+    let handle = receipt.raw.clone().unwrap();
+    drop(store);
+    drop(ledger);
+    drop(cas);
+    let (mut ledger, mut cas) = stores(&path);
+    let mut store = GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), governor, at(90)).unwrap();
+    let Projected::Visible(repeated) = store.prepare_archive(&pages, &f.catalog, &f.policy(), &f.context(), time(&f)).unwrap()
+        else { panic!("recovered archive turn was hidden") };
+    assert!(repeated.outcome.is_none());
+    assert!(repeated.expired.is_empty());
+    let read = replay(&f);
+    let Projected::Visible(raw) = store.read_raw(&handle, &read.request(), &read.catalog, &read.policy(), &read.context()).unwrap()
+        else { panic!("original archive bytes hidden") };
+    assert_eq!(raw.bytes(), BODY);
+    assert_eq!(raw.metadata().request_id, reservation.request_id());
+    assert_eq!(raw.metadata().retrieved_at, at(0));
+    drop(store);
+    assert_eq!(ledger.head(ContextId::CellSrc).seq, 2);
+}
+
+#[test]
 fn accepted_capture_reopens_with_exact_bytes_and_committed_conditional_validators() {
     let path = scratch("roundtrip");
     let mut fixture = fixture(); let plan = plan(&fixture);

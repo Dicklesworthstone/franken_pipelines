@@ -760,10 +760,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "gate_run",
         "Verify a pinned CELL-GATE record or run an evaluator offline. Check reproduced for execution and cas_payload_verified for integrity. GATE-DATA-02 checks source tokens and locators for authorized filing history. A complete trace alone leaves the gate NOT-RUN.",
         vec![
-            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12|GATE-DATA-02|GATE-DATA-04).", false),
+            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12|GATE-DATA-02|GATE-DATA-04|KA-DATA-10).", false),
             str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...) when replaying a witness record.", false),
             str_arg("anchor", "Retained input anchor (--cut). Defaults to the latest retained anchor for GATE-DATA-02.", false),
-            str_arg("expected_digest", "Expected 64-hex witness, CAS, measured verdict, GATE-DATA-02 trace_digest or GATE-DATA-04 evaluation_digest.", false),
+            str_arg("expected_digest", "Expected 64-hex witness, CAS, measured verdict, GATE-DATA-02 trace_digest or archive evaluation_digest (GATE-DATA-04 or KA-DATA-10).", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
             str_arg("candidate_commit", "Optional candidate commit SHA (alias for commit).", false),
             str_arg("profile", "Optional pinned BuildProfile assertion.", false),

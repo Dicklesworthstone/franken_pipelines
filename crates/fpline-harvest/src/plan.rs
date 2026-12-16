@@ -247,6 +247,22 @@ impl HarvestPlan {
         policy: &SourcePolicy,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<PlannedDispatch, HarvestError>>, ClaimError> {
+        self.dispatch_scoped(request, slot, attempt, pipeline_day, governor, catalog, policy, context, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_scoped(
+        &self,
+        request: &SourceRequest,
+        slot: u64,
+        attempt: u32,
+        pipeline_day: Option<PipelineDay>,
+        governor: &mut Governor,
+        catalog: &SourceCatalog,
+        policy: &SourcePolicy,
+        context: &ViewContext<'_>,
+        queued: Option<&crate::archive::Selection<'_>>,
+    ) -> Result<Projected<Result<PlannedDispatch, HarvestError>>, ClaimError> {
         let anchor = &self.requests[&self.initial];
         let selected = match catalog.guard_request(
             &anchor.request,
@@ -310,13 +326,14 @@ impl HarvestPlan {
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(_)) => {}
         }
-        let governed = match governor.dispatch(
+        let governed = match governor.dispatch_scoped(
             catalog,
             policy,
             &selected.request,
             request_id,
             pipeline_day,
             context,
+            queued,
         )? {
             Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),

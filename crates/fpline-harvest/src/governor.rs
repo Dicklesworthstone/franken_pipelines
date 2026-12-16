@@ -228,6 +228,10 @@ impl Governor {
     pub fn pending(&self, request_id: Digest) -> Option<&BudgetReservation> { self.pending.get(&request_id) }
     pub fn completed(&self, request_id: Digest) -> bool { self.completed.contains(&request_id) }
 
+    pub(crate) fn archive_spent(&self, day: &PipelineDay) -> u16 {
+        self.days.get(&day.pipeline).filter(|row| row.day == *day).map_or(0, |row| row.used)
+    }
+
     /// Consume budget exactly once. The service persists this transition before
     /// sending bytes and retains an uncertain reservation across a restart.
     pub fn reserve(&mut self, request: BudgetRequest, now: Instant) -> Result<BudgetReservation, GovernorError> {
@@ -354,6 +358,15 @@ impl Governor {
         request: &SourceRequest, request_id: Digest, pipeline_day: Option<PipelineDay>,
         context: &ViewContext<'_>) -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError>
     {
+        self.dispatch_scoped(catalog, policy, request, request_id, pipeline_day, context, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_scoped(&mut self, catalog: &SourceCatalog, policy: &SourcePolicy,
+        request: &SourceRequest, request_id: Digest, pipeline_day: Option<PipelineDay>,
+        context: &ViewContext<'_>, queued: Option<&crate::archive::Selection<'_>>)
+        -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError>
+    {
         self.dispatch_visible(
             catalog.admit(request, policy, context)?,
             |admitted| admitted.project(catalog, policy, context),
@@ -373,6 +386,18 @@ impl Governor {
                         | (_, HostClass::Ebb, _) => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
                     (_, _, None) => {}
                     _ => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
+                }
+                if let (SourceRoute::EbbArchive { .. }, Some(day)) = (&state.route, &pipeline_day) {
+                    // BD-068. Reuse the durable counter. A retry or redirect cannot
+                    // bypass the forward reserve through ordinary dispatch.
+                    let forward = queued.is_some_and(|item| item.forward_for(request_id));
+                    if !forward && governor.archive_spent(day) >= crate::archive::BACKFILL_LIMIT {
+                        return Err(HarvestError::Governor(GovernorError::PipelineBudgetExceeded {
+                            retry_at: day.interval.end(),
+                        }));
+                    }
+                } else if queued.is_some() {
+                    return Err(HarvestError::invalid("archive", "queue requires an approved EBB archive route"));
                 }
                 let reservation = governor.reserve(BudgetRequest { request_id, binding: view.fingerprint,
                     endpoint: view.data.endpoint, feed: view.data.source_key, pipeline_day },

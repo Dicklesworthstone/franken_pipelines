@@ -11,6 +11,9 @@ use fpline_harvest::archive_monitor::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "archive_history.rs"]
+mod history;
+
 type Map = BTreeMap<String, J>;
 type Checked<T> = Result<T, &'static str>;
 const VERB: &str = "gate.run";
@@ -499,7 +502,7 @@ impl ServiceNode {
                 VERB,
                 201,
                 "InvalidArg",
-                "Use gate run GATE-DATA-04 with optional --expected-digest <evaluation digest>.",
+                "Use gate run GATE-DATA-04 or KA-DATA-10 with optional --expected-digest <evaluation digest>.",
                 ExitCode::Usage,
                 vec![],
             )
@@ -518,7 +521,13 @@ impl ServiceNode {
             None => None,
         };
         let empty;
-        let replay = match &self.archive_monitor {
+        let history = args.get("gate_id").and_then(J::as_str).map(str::trim) == Some(history::GATE);
+        let installed = if history {
+            &self.archive_history
+        } else {
+            &self.archive_monitor
+        };
+        let replay = match installed {
             Some(saved) => saved,
             None => {
                 let input = MonitorInput {
@@ -528,8 +537,11 @@ impl ServiceNode {
                     receipts: vec![],
                     retention_probes: vec![],
                 };
-                let Ok(default) = evaluate(session.world.clone(), None, &input, Traffic::default())
-                else {
+                let Ok(default) = (if history {
+                    history::unavailable(session.world.clone())
+                } else {
+                    evaluate(session.world.clone(), None, &input, Traffic::default())
+                }) else {
                     return self.reply_refusal(
                         VERB,
                         542,

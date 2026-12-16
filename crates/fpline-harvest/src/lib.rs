@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+pub mod archive;
 pub mod archive_monitor;
 mod catalog;
 pub mod cer;
