@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:survey.coverage.show:output:1",
+  "title": "D-14 gas boundary coverage at a retained filing cut",
+  "description": "Exact reported energy and receipts. A failed panel accompanies refusal 254. A provisional panel does not meet the independent heat-margin rule. No result authorizes a slot designation.",
+  "type": "object",
+  "required": ["input_anchor", "input_anchor_digest", "case_year", "vintage", "coverage", "source_slots", "provenance", "qualified", "system_slot_promoted", "assured"],
+  "properties": {
+    "input_anchor": { "type": "string", "pattern": "^anc_[0-9]{16,20}$" },
+    "input_anchor_digest": { "$ref": "#/$defs/digest" },
+    "case_year": { "type": "integer", "minimum": 1900, "maximum": 9998 },
+    "vintage": { "const": "latest-at-cut" },
+    "qualified": { "type": "boolean" },
+    "system_slot_promoted": { "const": false },
+    "assured": { "const": false },
+    "coverage": {
+      "type": "object",
+      "required": ["id", "version", "fingerprint", "coverage_rule_state", "company_id", "system", "series_kind", "last_complete_year", "heat_basis", "meter_independence", "conversion", "adverse_heat_bound", "heat_margin", "required_annual_windows", "required_quarter_windows", "windows"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^bcv_[0-9a-f]{64}$" },
+        "version": { "type": "integer", "minimum": 1 },
+        "fingerprint": { "$ref": "#/$defs/digest" },
+        "coverage_rule_state": { "$ref": "#/$defs/state" },
+        "company_id": { "type": "string", "pattern": "^C[0-9]{6}$" },
+        "system": { "type": "string", "minLength": 1 },
+        "series_kind": { "const": "reported_gas_energy" },
+        "last_complete_year": { "type": "integer", "minimum": 1902, "maximum": 9998 },
+        "heat_basis": {
+          "type": "object",
+          "required": ["kind", "source_sha256"],
+          "properties": {
+            "kind": { "enum": ["fixed", "daily"] },
+            "source_sha256": { "$ref": "#/$defs/digest" }
+          },
+          "if": { "properties": { "kind": { "const": "fixed" } } },
+          "then": { "required": ["gigajoules_per_thousand_cubic_metres_exact"] }
+        },
+        "meter_independence": { "enum": ["independent", "same_meter", "unknown"] },
+        "conversion": { "type": "object", "required": ["registry_id", "gigajoules_per_dth_exact", "basis"] },
+        "adverse_heat_bound": { "type": ["object", "null"] },
+        "heat_margin": { "type": ["object", "null"] },
+        "required_annual_windows": { "const": 3 },
+        "required_quarter_windows": { "const": 12 },
+        "windows": {
+          "type": "array", "minItems": 15, "maxItems": 15, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/window" }
+        }
+      }
+    },
+    "source_slots": {
+      "type": "object",
+      "required": ["annual_receipts", "quarterly_receipts"],
+      "properties": {
+        "annual_receipts": { "type": "array", "maxItems": 3 },
+        "quarterly_receipts": { "type": "array", "maxItems": 12 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["input_anchor", "selection_digest", "selected_capture", "captures", "panel_row_locators"]
+    }
+  },
+  "if": { "properties": { "qualified": { "const": true } } },
+  "then": { "properties": { "coverage": { "properties": {
+    "coverage_rule_state": { "const": "qualified" }, "adverse_heat_bound": { "type": "object" }
+  } } } },
+  "else": { "properties": { "coverage": { "properties": {
+    "coverage_rule_state": { "enum": ["provisional", "failed"] }
+  } } } },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "state": { "enum": ["qualified", "provisional", "failed"] },
+    "ratio": { "type": ["string", "null"], "pattern": "^-?[0-9]+/[1-9][0-9]*$" },
+    "window": {
+      "type": "object",
+      "required": ["window", "period", "coverage_rule_state", "numerator_dth_exact", "receipts_dth_exact", "ratio_exact", "lower_ratio_exact", "refusal", "missing_days", "duplicate_days", "unavailable_days"],
+      "properties": {
+        "window": {
+          "type": "object", "required": ["kind", "year", "quarter"],
+          "properties": { "kind": { "enum": ["annual", "quarter"] }, "year": { "type": "integer" } },
+          "if": { "properties": { "kind": { "const": "annual" } } },
+          "then": { "properties": { "quarter": { "type": "null" } } },
+          "else": { "properties": { "quarter": { "type": "integer", "minimum": 1, "maximum": 4 } } }
+        },
+        "coverage_rule_state": { "$ref": "#/$defs/state" },
+        "numerator_dth_exact": { "$ref": "#/$defs/ratio" },
+        "receipts_dth_exact": { "$ref": "#/$defs/ratio" },
+        "ratio_exact": { "$ref": "#/$defs/ratio" },
+        "lower_ratio_exact": { "$ref": "#/$defs/ratio" }
+      }
+    }
+  }
+}

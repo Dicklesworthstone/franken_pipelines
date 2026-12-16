@@ -1384,6 +1384,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
         } else if output.id == "urn:fpline:replay.verify:output:1" {
             output.document = json::parse(include_bytes!("../catalog/replay-verify.schema.json"))?;
+        } else if output.id == "urn:fpline:survey.coverage.show:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/survey-coverage.schema.json"))?;
         } else if output.id == "urn:fpline:anchor.diff:output:1" {
             output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
         } else if output.id == "urn:fpline:log.show:output:1" {

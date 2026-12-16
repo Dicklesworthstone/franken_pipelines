@@ -1019,6 +1019,26 @@ inference. A case with governed CER gas captures can compare its three-year
 reported daily energy panel with the filing receipts. A case without a matched
 series returns `no_matched_series`.
 
+### Gas boundary coverage (BD-059)
+
+Run `fpline survey coverage show main --company-id C001060 --year 2025 --as-of "$CUT"`
+with operator access to a filing deployment. These example selectors refer
+to the synthetic test panel. The system name is the exact case system ID.
+Omit the CID or filing case year only when the remaining selectors identify
+one installed CER comparison. The declaration determines the last complete
+year, which can differ from the filing case year. The service checks source
+and filing rights at read time, including for an older anchor.
+
+The response includes the same `coverage`, `source_slots` and `provenance`
+as the selected cross-schedule CER comparison. Inspect `coverage.windows`
+for the three annual and twelve quarterly receipt and energy ratios, date
+faults and individual refusals. The coverage record identifies the heat
+basis, independent adverse bound when available, meter independence,
+conversion and exact margin. A failed panel returns 254 with its evidence.
+A provisional panel remains readable with `qualified=false`. Missing,
+ambiguous and inaccessible panels return 270 without panel data. The
+numerical result never designates a SYS slot or establishes gate acceptance.
+
 To check freshness for a decision, install the SourceCard registry TOML with
 `FuelCerInput::with_decision_catalog` or the CER declaration's
 `decision_catalog` string. At the requested anchor the service verifies the
