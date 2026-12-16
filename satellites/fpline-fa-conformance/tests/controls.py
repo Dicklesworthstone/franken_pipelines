@@ -2,15 +2,20 @@
 import concurrent.futures
 from copy import deepcopy
 from pathlib import Path
+import os
+import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import (
-    ROWS, admission, close_coverage, detail_coverage, fit_trigger, probe, reason_coverage,
-    recovery_coverage, replay_blocker, scale_trigger, transport_coverage,
+    ROOT, ROWS, SAT, admission, check_recovery_log, check_schedules, close_coverage,
+    detail_coverage, fit_trigger, probe, reason_coverage, recovery_coverage,
+    recovery_fields, replay_blocker, scale_trigger, start_log, transport_coverage,
 )
+import testlog_v1 as tl
 from fa_process import Indeterminate, Refusal, encode, persist, unique, validate_reply
 import basis
 import closing
@@ -278,6 +283,92 @@ class DownstreamReconciliation(unittest.TestCase):
             altered["rules"]["1"*64].update(bad)
             with self.assertRaises(Refusal):
                 downstream.scenario_items(altered, stock, "loss", inputs)
+
+
+class RecoveryLogs(unittest.TestCase):
+    def test_unreachable_matrix_uses_registered_gates_without_claiming_faults(self):
+        work = Path(tempfile.mkdtemp(prefix="fpl-fa-unavailable-"))
+        path = work / "unavailable.ndjson"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FPLINE_FA")}
+        for name in ("FA", "FAD", "FA_VERIFY", "FA_COMPILER"):
+            env["FPLINE_" + name] = str(work / name)
+        env.update(BIG_SCRATCH=str(work), FPLINE_TESTLOG_OUT=str(path))
+        output = subprocess.check_output(
+            [sys.executable, "-B", str(ROOT / "tests/e2e/fa_conformance_harness.py")], env=env)
+        report = json.loads(output)
+        status = json.loads((Path(report["work"]) / "admission.json").read_bytes())
+        raw = path.read_bytes()
+        records = list(map(json.loads, raw.splitlines()))
+        registry = tomllib.loads((ROOT / "registries/gates.toml").read_text())
+        gates = {g["id"] for g in registry["gate"]}
+        self.assertFalse(status["admitted"])
+        self.assertEqual(report["verdict"], "NOT-RUN")
+        self.assertEqual(status["log_digest"], tl.blake3_bytes(raw))
+        self.assertEqual(records[0]["inputs"]["mutation_library"], tl.blake3_file(str(SAT / "recovery.py")))
+        self.assertTrue(all(r["fault"] is None for r in records))
+        self.assertTrue(all(r["gate"] in gates for r in records[1:-1]))
+        rows = [r for r in records if r["step"].startswith("fa_acc_")]
+        self.assertCountEqual([r["step"] for r in rows], [n.lower().replace("-", "_") for n in ROWS])
+        for row in rows:
+            self.assertEqual((row["gate"], row["verdict"], row["reason"]),
+                             ("INT-FA-PL-001", "NOT-RUN", "fa_unreachable"))
+        for name in ("GATE-FA-01", "KILL-FA-SCALE", "KILL-FA-FIT"):
+            self.assertEqual([r["verdict"] for r in records if r["gate"] == name], ["NOT-RUN"])
+
+    def test_recovery_requires_the_same_preflight_schedules(self):
+        runs = [dict(seed=seed, trace=tl.blake3_hex(seed.encode())) for seed in ("42", "43")]
+        cases = [dict(r, entry=i) for i, r in enumerate(runs)]
+        check_schedules(runs, cases)
+        for altered in (cases[::-1], cases[:1], [cases[0], dict(cases[1], trace=cases[0]["trace"])]):
+            with self.assertRaisesRegex(Refusal, "preflight"):
+                check_schedules(runs, altered)
+
+    def test_recovery_records_bind_each_seed_to_its_dispatch(self):
+        # Exercise the real writer and validator on log data only. No FA admission.
+        pins = {}
+        log = start_log(pins)
+        cases = [dict(seed=seed, runtime="LabRuntime", trace=tl.blake3_hex(seed.encode()),
+                      pending_blake3=tl.blake3_hex(("pending-" + seed).encode())) for seed in ("42", "43")]
+        passed = dict(gate="INT-FA-PL-001", verdict="PASS", cmp_op="eq", elapsed_ms=0,
+                      expected=dict(t="bool", v=True, src="spec:BD-196"), observed=dict(t="bool", v=True),
+                      reason=None, refusal=None, exec_rec=None)
+        for case in cases:
+            log.emit(step="recovery." + case["seed"], **passed, **recovery_fields(pins, case))
+        log.emit(step="fa_acc_pl_19", inputs=pins, decision="none", fault=None, **passed)
+        path = Path(tempfile.mkdtemp(prefix="fpl-fa-log-")) / "controls.ndjson"
+        log.finish_and_write(str(path))
+        raw = path.read_bytes()
+        records = list(map(json.loads, raw.splitlines()))
+        check_recovery_log(records, cases)
+        digest = tl.blake3_file(str(SAT / "recovery.py"))
+        classes = {"lost_reply": dict(trials=1, controls=["FA-ACC-PL-19"]),
+                   "late_commit": dict(trials=1, controls=["FA-ACC-PL-19"])}
+        tl.validate_log_bytes(raw, expected_bead="BD-196", expected_bin_digests={},
+                              fault_library=dict(library_digest=digest, classes=classes))
+        self.assertEqual([r["fault"]["class"] for r in records[1:3]], list(classes))
+        for index, field, key, value in (
+            (0, "inputs", "mutation_library", None), (0, "inputs", "mutation_library", tl.blake3_bytes(b"other")),
+            (1, "fault", "library", tl.blake3_bytes(b"other")), (1, "fault", "class", "late_commit"),
+            (1, "fault", "trial", 1), (2, "fault", "control", "FA-ACC-PL-18"),
+            (2, "seed", "value", "42"), (2, "inputs", "lab_trace", records[1]["inputs"]["lab_trace"]),
+            (1, "inputs", "pending", records[2]["inputs"]["pending"]),
+        ):
+            changed = deepcopy(records)
+            if value is None:
+                del changed[index][field][key]
+            else:
+                changed[index][field][key] = value
+            with self.subTest(index=index, key=key, value=value), self.assertRaises((Refusal, AssertionError)):
+                check_recovery_log(changed, cases)
+        for altered in (records[:1] + records[2:], records[:2] + records[1:],
+                        [records[0], records[2], records[1], *records[3:]]):
+            with self.assertRaises(Refusal):
+                check_recovery_log(altered, cases)
+        with self.assertRaises(Refusal):
+            check_recovery_log(records, [])
+        for altered in (dict(cases[0], seed="44"), dict(cases[0], runtime="reference")):
+            with self.assertRaises(Refusal):
+                recovery_fields(pins, altered)
 
 
 class Controls(unittest.TestCase):

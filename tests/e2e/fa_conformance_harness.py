@@ -32,6 +32,7 @@ from fa_process import (
 
 GATE = "INT-FA-PL-001"
 ROWS = [f"FA-ACC-{i:02}" for i in range(1, 14)] + [f"FA-ACC-PL-{i}" for i in range(14, 20)]
+RECOVERY_FAULTS = {"42": "lost_reply", "43": "late_commit"}
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 CLOSE_EXPECTED = dict(original="FA-REF-010", unapproved="FA-REF-012", changed_amount="FA-REF-016",
                       regulatory_operating_income=-123, gaap_pretax=-123, additional_tax_depreciation=31,
@@ -553,6 +554,52 @@ def recovery_coverage(root, result, fa, daemon):
     return cases
 
 
+def check_schedules(runs, cases):
+    require(len(runs) == len(cases) == len(RECOVERY_FAULTS)
+            and all({k: case[k] for k in run} == run
+                    for run, case in zip(runs, cases, strict=True)),
+            "recovered schedule differs from preflight")
+
+
+def recovery_fields(pins, case):
+    seed = case["seed"]
+    require(seed in RECOVERY_FAULTS and case["runtime"] == "LabRuntime", "unregistered recovery case")
+    return dict(inputs=dict(pins, lab_trace="blake3:" + case["trace"],
+                            pending="blake3:" + case["pending_blake3"]),
+                seed=dict(kind="lab", value=seed), decision="caught",
+                fault={"class": RECOVERY_FAULTS[seed], "library": pins["mutation_library"],
+                       "trial": 0, "control": ROWS[18]})
+
+
+def check_recovery_log(records, cases):
+    """Bind PL-19 to both reconciled dispatches. A preflight alone catches nothing."""
+    start = records[0]["inputs"]
+    digest = tl.blake3_file(str(SAT / "recovery.py"))
+    require(start.get("mutation_library") == start.get("recovery") == digest,
+            "V-10 recovery library pin mismatch")
+    faults = [r for r in records if r["fault"] is not None or
+              (r["step"].startswith("recovery.") and r["step"] != "recovery.preflight")]
+    row = [r for r in records if r["step"] == "fa_acc_pl_19"]
+    require(len(row) == 1 and (row[0]["verdict"] == "PASS") == bool(cases)
+            and len(faults) == len(cases), "incomplete PL-19 evidence")
+    if not cases:
+        return
+    require([c["seed"] for c in cases] == list(RECOVERY_FAULTS), "wrong PL-19 schedule pair")
+    library = dict(library_digest=digest, classes={
+        name: dict(trials=1, controls=[ROWS[18]]) for name in RECOVERY_FAULTS.values()})
+    for r, case in zip(faults, cases, strict=True):
+        seed = case["seed"]
+        require(r["fault"] is not None and r["fault"]["class"] == RECOVERY_FAULTS[seed]
+                and r["fault"]["control"] == ROWS[18]
+                and r["step"] == "recovery." + seed and r["seed"] == dict(kind="lab", value=seed)
+                and r["decision"] == "caught" and r["verdict"] == "PASS" and r["gate"] == GATE
+                and r["inputs"].get("mutation_library") == r["inputs"].get("recovery") == digest
+                and r["inputs"].get("lab_trace") == "blake3:" + case["trace"]
+                and r["inputs"].get("pending") == "blake3:" + case["pending_blake3"],
+                "recovery fault does not match reconciled dispatch")
+        tl.validate_fault_against_library(r["fault"], library, start["mutation_library"], r["seq"])
+
+
 def detail_coverage(book, directory, result):
     """Reconcile signed repeated receipts, then isolate the two native bounds."""
     require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
@@ -882,6 +929,17 @@ def retained_input_checks(directory, requests):
             raise Refusal("accepted another signed posting as recovery input")
 
 
+def start_log(pins):
+    pins["registry"] = tl.blake3_file(str(ROOT / "registries/gates.toml"))
+    pins["stack_lock"] = tl.blake3_file(str(ROOT / "franken-stack.lock"))
+    pins["fixtures"] = tl.blake3_file(str(SAT / "monthly.py"))
+    # recovery.exercise implements both interrupted writer scenarios.
+    pins["recovery"] = pins["mutation_library"] = tl.blake3_file(str(SAT / "recovery.py"))
+    label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
+    return tl.TestlogWriter("BD-196", str(ROOT), __file__, "satellite", pins, label,
+                            replay_argv=["bash", "tests/e2e/fa_conformance_harness.sh"])
+
+
 def main():
     log_var = os.environ.get("FPLINE_TESTLOG_OUT")
     base = os.environ.get("BIG_SCRATCH") or (str(Path(log_var).resolve().parent) if log_var else None)
@@ -892,11 +950,7 @@ def main():
     compiler = Path(os.environ.get("FPLINE_FA_COMPILER") or "/nonexistent")
     expected = {k: t[2] for k, t in tools.items()}
     observed = {k: t[1] for k, t in tools.items()}
-    pins = {"registry": tl.blake3_file(str(ROOT / "registries/gates.toml")),
-            "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
-            "fixtures": tl.blake3_file(str(SAT / "monthly.py")),
-            "recovery": tl.blake3_file(str(SAT / "recovery.py")),
-            "basis": tl.blake3_file(str(SAT / "basis.py")),
+    pins = {"basis": tl.blake3_file(str(SAT / "basis.py")),
             "closing": tl.blake3_file(str(SAT / "closing.py")),
             "transport": tl.blake3_file(str(SAT / "transport.py")),
             "revision": tl.blake3_file(str(SAT / "revision.py")),
@@ -916,9 +970,8 @@ def main():
             pins["bin:" + name] = "blake3:" + digest
     if compiler.is_file():
         pins["bin:compiler"] = tl.blake3_file(str(compiler))
-    label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
-    log = tl.TestlogWriter("BD-196", str(ROOT), __file__, "satellite", pins, label,
-                           replay_argv=["bash", "tests/e2e/fa_conformance_harness.sh"])
+    log = start_log(pins)
+    cases = []
     states = {}
     last = time.monotonic_ns()
 
@@ -938,21 +991,15 @@ def main():
             value = {"t": "not_run", "reason": reason}
         if measurement:
             count, p99 = measurement
-            value = {"t": "map", "v": {"posts": {"t": "int", "v": str(count)},
-                                      "p99_ns": {"t": "int", "v": str(p99)}}}
-        inputs, seed, fault = pins, None, None
-        if case:
-            inputs = dict(pins, lab_trace="blake3:" + case["trace"],
-                          pending="blake3:" + case["pending_blake3"])
-            seed = {"kind": "lab", "value": case["seed"]}
-            fault = {"class": "lost_reply" if case["seed"] == "42" else "late_commit",
-                     "library": pins["recovery"], "trial": 0, "control": ROWS[18]}
+            value = tl.capture_typed_value(dict(posts=count, p99_ns=p99))
+        fields = recovery_fields(pins, case) if case else dict(
+            inputs=pins, seed=None, fault=None, decision="none")
+        # FA-ACC rows are steps of INT-FA-PL-001, not gate IDs (V-07).
         log.emit(step=step.lower().replace("-", "_"),
-                 gate=step if step in ROWS or step.startswith(("KILL-", "GATE-")) else GATE,
-                 inputs=inputs, expected=None if measurement else target,
+                 gate=step if step.startswith(("KILL-", "GATE-")) else GATE,
+                 expected=None if measurement else target,
                  observed=value, cmp_op="none" if measurement else "eq", verdict=state,
-                 decision="caught" if case else "none", reason=reason,
-                 refusal=None, fault=fault, seed=seed, exec_rec=None, elapsed_ms=(t-last)/1e6)
+                 reason=reason, refusal=None, exec_rec=None, elapsed_ms=(t-last)/1e6, **fields)
         last = t
         states[step] = dict(verdict=state, reason=reason)
 
@@ -1015,7 +1062,7 @@ def main():
             pins["transport_outbox"] = tl.blake3_file(str(directory / "packet.json"))
             emit("outbox.preflight", "PASS")
             phase = "recovery.preflight"
-            runs = [recovery.schedule(comp, seed) for seed in (42, 43)]
+            runs = [recovery.schedule(comp, int(seed)) for seed in RECOVERY_FAULTS]
             require(runs[0]["trace"] != runs[1]["trace"], "identical recovery traces")
             pins["recovery_schedules"] = tl.blake3_bytes(encode(runs))
             emit("recovery.preflight", "PASS")
@@ -1061,7 +1108,10 @@ def main():
             save(dest / "result.json", recovered)
             pins["recovery_outbox"] = tl.blake3_file(str(dest / "episode-00/regulatory/packet.json"))
             pins["recovery_result"] = tl.blake3_bytes(encode(recovered))
-            for case in recovery_coverage(dest, recovered, fa, binaries["fad"]):
+            reconciled = recovery_coverage(dest, recovered, fa, binaries["fad"])
+            check_schedules(runs, reconciled)
+            cases = reconciled
+            for case in cases:
                 emit("recovery." + case["seed"], "PASS", case=case)
             done(19)
             phase = "detail"
@@ -1169,6 +1219,9 @@ def main():
     if "KILL-FA-SCALE" not in states:
         emit("KILL-FA-SCALE", "NOT-RUN", reason or "no_eligible_release_sample")
     report = log.finish_and_write(log_path)
+    raw = Path(log_path).read_bytes()
+    require(tl.blake3_bytes(raw) == report["log_digest"], "changed FA test log")
+    check_recovery_log([json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()], cases)
     save(work / "admission.json", dict(fa_revision=revision, expected=expected, observed=observed,
          log_digest=report["log_digest"], rows=states, admitted=state == "PASS",
          skipped=[k for k, v in states.items() if v["verdict"] == "NOT-RUN"]))

@@ -1302,6 +1302,25 @@ fn default_stage_spec(
         AcceptanceClass::Kill { .. } => { permitted_outcomes.insert(OutcomeKind::KillTriggered); }
         _ => {}
     }
+    // BD-196 logs diagnostic skips under the gate that owns each step (V-22).
+    // These reasons confer no admission, recorded outcome or kill disposition.
+    if matches!(gate_id, "INT-FA-PL-001" | "GATE-FA-01" | "KILL-FA-FIT" | "KILL-FA-SCALE") {
+        let probe = ["fa_unreachable", "pin_mismatch", "missing_source_revision", "compiler_unreachable"];
+        let specific: &[&str] = match gate_id {
+            "INT-FA-PL-001" => &[
+                "missing_replay_pins", "prerequisite_failed", "incomplete_matrix",
+                "full_exit_dictionary_required", "generated_trunk_control_required",
+                "generated_grade_refused_at_intake_FA_REF_084", "physical_units_deferred_F1",
+                "lab_runtime_1000_seeds_required", "release_100000_required",
+                "release_1000_10000_100000_required",
+            ],
+            "GATE-FA-01" => &["incomplete_matrix"],
+            "KILL-FA-FIT" => &["no_eligible_chart_result"],
+            "KILL-FA-SCALE" => &["no_eligible_release_sample"],
+            _ => &[],
+        };
+        permitted_not_run_reasons.extend(probe.into_iter().chain(specific.iter().copied()).map(str::to_owned));
+    }
     // The gate's cadence covers many milestones. The declared admission
     // stage itself carries its exact milestone and per-build scope.
     let (milestone, scope) = if gate_id == "INT-AS-001" {
