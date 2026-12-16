@@ -1,0 +1,41 @@
+{
+  "schema": "fpline.billing-examples/1",
+  "evidence": "Synthetic preparation only. No issued invoice, payment or journal entry.",
+  "world": "sim.w7kq2ma.3e81c0d9",
+  "month": "PM2027-03",
+  "daily_dth": [480000, 460000, 15000, 5000],
+  "signed_adjustments": [
+    {"source": "clm_mar_v1", "reading": 428102, "dth": -51898, "usage_cents": -51898, "fuel": -623},
+    {"source": "clm_mar_v2", "reading": 430000, "dth": 1898, "usage_cents": 1898, "fuel": 23}
+  ],
+  "bills": {
+    "sa_A": {"reservation_cents": "620000000", "usage_cents": "14880000", "revenue_cents": "634880000", "fuel_dth": "178560", "cash_fuel_cents": "0"},
+    "sa_B": {"reservation_cents": "310000000", "usage_cents": "14260000", "revenue_cents": "331390000", "fuel_dth": "0", "cash_fuel_cents": "7130000"}
+  },
+  "tracker": {
+    "trk": "trk_fuel", "system": "SYS-A", "clause": "fuel-reset-1", "period": "PM2027-03",
+    "opening": "10", "forecast_cost": "100", "forecast_basis": "10000",
+    "actual_cost": "100", "actual_basis": "10000", "settled": "0",
+    "floor": "0", "cap": "1", "filed": "9/1000", "due": "2027-04-20", "evaluated": "2027-04-10"
+  },
+  "schedule": {
+    "filing": "TRF-FT-1", "vintage": 1, "rule": "refund-v1", "order": "order-1", "docket": "RC-GYM-1",
+    "notice": "2027-01-02", "effective": "2027-03-01", "status": "remand",
+    "usd_mantissa": 100, "scale": 4, "anchor": "anc_0000000000000001", "sequence": 1
+  },
+  "refund_order": {
+    "start": "2027-08-01", "days": 366, "excess_cents_per_day": "1500000",
+    "final_order": "2028-07-31", "payment": "2028-09-29", "due": null, "report_due": null,
+    "prime": [
+      {"year": 2027, "quarter": 3, "rate": "7/100"},
+      {"year": 2027, "quarter": 4, "rate": "7/100"},
+      {"year": 2028, "quarter": 1, "rate": "7/100"},
+      {"year": 2028, "quarter": 2, "rate": "7/100"},
+      {"year": 2028, "quarter": 3, "rate": "7/100"}
+    ]
+  },
+  "refund_expected": {
+    "principal_cents": "549000000", "interest_cents": "26144117", "total_cents": "575144117",
+    "due": "2028-09-29", "report_due": "2028-10-29", "method": "synthetic_act_365_inclusive"
+  }
+}

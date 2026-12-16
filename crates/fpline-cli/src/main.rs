@@ -186,6 +186,7 @@ fn invoke(
             let human = format!("{human}\n\nForm 2 fuel (m0 + m1)\n  fpline prover fuel show --system C001060 --period 2025 [--as-of ANCHOR]\n  A YYYY-MM period shows the annual evidence without a monthly estimate.");
             let human = format!("{human}\n\nSynthetic meters (m1)\n  fpline prover fuel show --system sys_demo --period 2025-03\n  fpline prover lauf-posterior run --system sys_demo --period 2025-03 --level E1 [--as-of ANCHOR]");
             let human = format!("{human}\n  fpline prover ppa check|prepare --point-or-meter ID --production-month PMyyyy-mm --source-vintage CLAIM --expect-predecessor CLAIM [--key KEY]\n  Prepare requires a ppa key. Adoption is a separate meas.vintage.commit with ppa_ref.");
+            let human = format!("{human}\n\nSimulated billing (m1)\n  fpline tariff true-up check|prepare --trk ID --period PMyyyy-mm [--key KEY]\n  fpline tariff bill check|prepare --system SYS --shipper ID --agreement sa_ID --month PMyyyy-mm [--adjustment-of bil_ID --source-vintage CLAIM] [--key KEY]\n  Prepare requires a key. Receipts do not issue an invoice or post money.");
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
         }

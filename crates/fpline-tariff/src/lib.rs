@@ -6,6 +6,7 @@
 //! tariff effectiveness, or qualify an independent oracle.
 #![forbid(unsafe_code)]
 
+pub mod billing;
 pub mod capture;
 pub mod correction;
 pub mod ceiling;

@@ -503,6 +503,72 @@ mcp_cluster = "ratebase"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "tariff.bill.prepare"
+class = "prepare"
+effect = "record"
+key_family = "bill"
+modes = ["G"]
+input_schema = "urn:fpline:tariff.bill.prepare:input:1"
+output_schema = "urn:fpline:tariff.bill.prepare:output:1"
+refusals = [103, 201, 221, 222, 305, 306, 505, 542, 560, 561, 700, 705, 708, 709, 710]
+idempotency = "required"
+examples = [
+  { description = "Prepare the March bill for agreement A.", argv = ["fpline", "tariff", "bill", "prepare", "--system", "SYS-A", "--shipper", "ship_one", "--agreement", "sa_A", "--month", "PM2027-03", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:bill:SYS-A:sa_A:PM2027-03:g0"] },
+  { description = "Prepare the March bill for agreement B.", argv = ["fpline", "tariff", "bill", "prepare", "--system", "SYS-A", "--shipper", "ship_one", "--agreement", "sa_B", "--month", "PM2027-03", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:bill:SYS-A:sa_B:PM2027-03:g0"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "tariff.bill.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:tariff.bill.check:input:1"
+output_schema = "urn:fpline:tariff.bill.check:output:1"
+refusals = [103, 201, 221, 222, 305, 306, 505, 542, 560, 561, 700, 705, 708, 709, 710]
+idempotency = "none"
+examples = [
+  { description = "Check the March bill for agreement A.", argv = ["fpline", "tariff", "bill", "check", "--system", "SYS-A", "--shipper", "ship_one", "--agreement", "sa_A", "--month", "PM2027-03"] },
+  { description = "Check the March bill for agreement B.", argv = ["fpline", "tariff", "bill", "check", "--system", "SYS-A", "--shipper", "ship_one", "--agreement", "sa_B", "--month", "PM2027-03"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "tariff.true-up.prepare"
+class = "prepare"
+effect = "record"
+key_family = "trueup"
+modes = ["G"]
+input_schema = "urn:fpline:tariff.true-up.prepare:input:1"
+output_schema = "urn:fpline:tariff.true-up.prepare:output:1"
+refusals = [103, 201, 221, 222, 305, 306, 505, 542, 560, 561, 700, 705, 708, 709, 710]
+idempotency = "required"
+examples = [
+  { description = "Prepare the March true-up for trk_fuel.", argv = ["fpline", "tariff", "true-up", "prepare", "--trk", "trk_fuel", "--period", "PM2027-03", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:trueup:SYS-A:trk_fuel:PM2027-03:g0"] },
+  { description = "Prepare the March true-up for trk_cap.", argv = ["fpline", "tariff", "true-up", "prepare", "--trk", "trk_cap", "--period", "PM2027-03", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:trueup:SYS-A:trk_cap:PM2027-03:g0"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "tariff.true-up.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:tariff.true-up.check:input:1"
+output_schema = "urn:fpline:tariff.true-up.check:output:1"
+refusals = [103, 201, 221, 222, 305, 306, 505, 542, 560, 561, 700, 705, 708, 709, 710]
+idempotency = "none"
+examples = [
+  { description = "Check the March true-up for trk_fuel.", argv = ["fpline", "tariff", "true-up", "check", "--trk", "trk_fuel", "--period", "PM2027-03"] },
+  { description = "Check the March true-up for trk_cap.", argv = ["fpline", "tariff", "true-up", "check", "--trk", "trk_cap", "--period", "PM2027-03"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "prover.ppa.prepare"
 class = "prepare"
 effect = "record"

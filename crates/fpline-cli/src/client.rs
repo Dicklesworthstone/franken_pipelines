@@ -154,6 +154,10 @@ fn parse_daemon_command_opt(
         ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["tariff", "bill", "prepare", rest @ ..] => ("tariff.bill.prepare", rest),
+        ["tariff", "bill", "check", rest @ ..] => ("tariff.bill.check", rest),
+        ["tariff", "true-up", "prepare", rest @ ..] => ("tariff.true_up.prepare", rest),
+        ["tariff", "true-up", "check", rest @ ..] => ("tariff.true_up.check", rest),
         ["prover", "ppa", "prepare", rest @ ..] => ("prover.ppa.prepare", rest),
         ["prover", "ppa", "check", rest @ ..] => ("prover.ppa.check", rest),
         ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf_posterior.run", rest),
@@ -217,6 +221,7 @@ fn parse_daemon_command_opt(
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || verb.starts_with("books.")
         || verb.starts_with("prover.ppa.")
+        || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
         || matches!(verb, "prover.fuel.show" | "prover.lauf_posterior.run" | "tariff.capture.show")
         || tariff_source_mode
     {
@@ -2175,6 +2180,10 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "tariff.bill.prepare" => &["fpline", "tariff", "bill", "prepare"],
+        "tariff.bill.check" => &["fpline", "tariff", "bill", "check"],
+        "tariff.true_up.prepare" => &["fpline", "tariff", "true-up", "prepare"],
+        "tariff.true_up.check" => &["fpline", "tariff", "true-up", "check"],
         "prover.ppa.prepare" => &["fpline", "prover", "ppa", "prepare"],
         "prover.ppa.check" => &["fpline", "prover", "ppa", "check"],
         "prover.lauf_posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
@@ -2227,7 +2236,7 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
-        if verb == "prover.ppa.prepare" && name == "--idempotency-key" {
+        if verb.ends_with(".prepare") && name == "--idempotency-key" {
             domain.push(format!("--key={value}"));
             transport.push(name.to_owned());
             transport.push(value.to_owned());
@@ -2267,7 +2276,7 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let mut args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog arguments")?.into_arguments();
-    if verb == "prover.ppa.prepare" { args.remove("key"); }
+    if verb.ends_with(".prepare") { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
             return Err("coverage requires a canonical --as-of anchor");
@@ -2441,6 +2450,8 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "open.resolve"
             | "packet.prepare"
             | "prover.ppa.prepare"
+            | "tariff.bill.prepare"
+            | "tariff.true_up.prepare"
             | "ratebase.screen.register"
             | "forecast.register"
             | "forecast.receipt.record"

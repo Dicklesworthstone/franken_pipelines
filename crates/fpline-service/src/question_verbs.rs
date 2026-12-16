@@ -271,6 +271,11 @@ impl ServiceNode {
         for batch in self.ledger.batches_for(ContextId::CellPost) {
             if max_seq.is_some_and(|m| batch.seq > m) { continue; }
             for delta in &batch.deltas {
+                // A tariff preparation is not a legacy obligation. In particular
+                // its scoped key and commercial terms must stay out of public reads.
+                if matches!(delta.kind.as_str(), "tariff.bill.prepared.v1" | "tariff.trueup.prepared.v1") {
+                    continue;
+                }
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
                     all_valid = false;
                     continue;

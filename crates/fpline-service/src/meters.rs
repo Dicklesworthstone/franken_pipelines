@@ -21,6 +21,7 @@ use fpline_units::{
 use std::collections::{BTreeMap, BTreeSet};
 
 type Map = BTreeMap<String, J>;
+mod billing;
 mod neutral;
 mod plan;
 mod ppa;

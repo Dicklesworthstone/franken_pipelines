@@ -311,6 +311,7 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
     assert_eq!(prepares, BTreeSet::from([
         "packet.prepare", "prover.ppa.prepare", "repair.prepare",
         "replay.bundle.prepare", "stamp.draft.prepare",
+        "tariff.bill.prepare", "tariff.true-up.prepare",
     ]));
     assert_eq!(covered_twins, prepares.len(), "every installed prepare must have a verified check twin");
     let mut expected_mcp = BTreeSet::new();

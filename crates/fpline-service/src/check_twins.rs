@@ -290,6 +290,22 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m1")]
+    pub(crate) fn finish_billing_check(
+        &self, verb: &str, owner: &str, result: Result<BTreeMap<String, JsonValue>,
+        (u16, &'static str, &'static str, ExitCode)>,
+    ) -> ServiceReply {
+        let (data, guard) = match result {
+            Ok(mut data) => {
+                data.insert("status".into(), JsonValue::string("checked"));
+                (data, DaemonPrecond::pass("G-BILL", "Verified agreement or tracker and pinned receipt inputs."))
+            }
+            Err((code,title,reason,exit)) => (BTreeMap::new(),
+                DaemonPrecond::fail("G-BILL", code, title, reason, exit, Vec::new())),
+        };
+        self.finish_check_with_data(verb, owner, self.check_anchor_id(), vec![guard], Vec::new(), data)
+    }
+
+    #[cfg(feature = "m1")]
     pub(crate) fn finish_ppa_check(
         &self, session: &VerifiedSession, verb: &str,
         args: &BTreeMap<String, JsonValue>, key: Option<&str>,
@@ -897,7 +913,7 @@ impl ServiceNode {
     }
 
     pub(crate) fn handle_effect_check(
-        &self,
+        &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
@@ -943,6 +959,10 @@ impl ServiceNode {
             _ => BTreeMap::new(),
         };
 
+        #[cfg(feature = "m1")]
+        if matches!(family, "bill" | "trueup") {
+            return self.tariff_preparation(session, "effect.check", family, &body_map, idem_key);
+        }
         #[cfg(feature = "m1")]
         if family == "ppa" {
             return self.check_ppa(session, "effect.check", &body_map, idem_key);

@@ -17,9 +17,9 @@ const PREP: &str = "prover.ppa.prepare";
 const COMMIT: &str = "meas.vintage.commit";
 const CANDIDATE: &str = "meas.candidate.v1";
 const RESERVE: &str = "meas.ppa.reserved.v1";
-const PREPARED: &str = "meas.ppa.prepared.v1";
+pub(super) const PREPARED: &str = "meas.ppa.prepared.v1";
 const DISPUTED: &str = "meas.ppa.dispute.v1";
-const ADOPTED: &str = "meas.ppa.adopted.v1";
+pub(super) const ADOPTED: &str = "meas.ppa.adopted.v1";
 const BIND: &str = "meas.window.v1";
 const ACTIVE: &str = "meas.vintage.v2";
 

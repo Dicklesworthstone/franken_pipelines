@@ -1175,6 +1175,12 @@ impl ServiceNode {
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
             #[cfg(feature = "m1")]
+            "tariff.bill.prepare" | "tariff.bill.check" =>
+                self.tariff_preparation(&session, &req.verb, "bill", &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
+            "tariff.true_up.prepare" | "tariff.true_up.check" =>
+                self.tariff_preparation(&session, &req.verb, "trueup", &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
             "prover.ppa.prepare" => self.prepare_ppa(&session, &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m1")]
             "prover.ppa.check" => self.check_ppa(&session, &req.verb, &req.args, req.idempotency_key.as_deref()),

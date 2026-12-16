@@ -496,6 +496,8 @@ fn main() -> process::ExitCode {
         return process::ExitCode::from(5);
     }
 
+    #[cfg(feature = "m1")]
+    let simulated_billing = simulated && node.has_simulated_billing();
     let mut issue_cred = |principal: &str, roles: &[ServiceRoleCap], surface: CallerSurface, path: &Path, label: Option<&str>| -> Result<String, process::ExitCode> {
         let cred = node.sessions_mut().issue(principal, roles.iter().copied().collect(), surface, "fplined", effective_uid);
         if let Err(e) = write_0600_credential(path, &cred.credential_id, &cred.token, effective_uid, &socket_path, label) {
@@ -509,7 +511,12 @@ fn main() -> process::ExitCode {
     #[cfg(feature = "m1")]
     let roles = {
         let mut roles = roles;
-        if simulated { roles.push(ServiceRoleCap::MeasurementAuthority); }
+        if simulated {
+            roles.push(ServiceRoleCap::MeasurementAuthority);
+            if simulated_billing {
+                roles.extend([ServiceRoleCap::BillingIssuer, ServiceRoleCap::TrackerFiler]);
+            }
+        }
         roles
     };
     let Ok(bootstrap_id) = issue_cred("operator-local", &roles, CallerSurface::InteractiveHuman, &cred_path, None) else { return process::ExitCode::from(5); };

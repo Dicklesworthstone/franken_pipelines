@@ -558,3 +558,58 @@ The frozen producer covers all twelve complete monthly closes, with
 the March case also exercising corrections across a daemon restart.
 Independent source review, integrated close qualification and any
 compensating bill or accounting entry require separate evidence.
+
+## Preparing a simulated bill
+
+An M1 daemon started with a pinned simulation and a meter plan containing
+`billing` enables two additional roles for its local operator. The
+`plan` function in `tests/e2e/bd126_billing_trueup_refund.py` builds the
+input from the frozen March examples. Agreement rows bind the commercial
+system, shipper, point, service dates, meter boundary, share, tariff
+schedule and determinant policy. Tracker rows specify the filed fraction,
+permitted range, deadline and opening balance. Amounts in the plan use
+reduced rational strings. A tracker linked to agreements must reconcile
+its actual basis to their closed volumes. The tracker records each
+close root. Each linked bill cites that same tracker receipt. A recorded
+preparation pins the whole plan across restarts.
+
+After committing the provisional measurement close, use the matching
+tracker and agreement. The corresponding `check` commands omit the key
+and leave the ledger unchanged.
+
+```sh
+fpline tariff true-up prepare --trk trk_billing --period PM2027-03 \
+  --key fpline1:sim.w7kq2ma.3e81c0d9:trueup:SYS-A:trk_billing:PM2027-03:g0
+fpline tariff bill prepare --system SYS-A --shipper ship_one --agreement sa_A --month PM2027-03 \
+  --key fpline1:sim.w7kq2ma.3e81c0d9:bill:SYS-A:sa_A:PM2027-03:g0
+```
+
+Keep the returned `bil_` reference as `ORIGINAL`. After adopting a
+correction with `meas.vintage.commit`, prepare the signed adjustment.
+
+```sh
+fpline tariff bill prepare --system SYS-A --shipper ship_one --agreement sa_A --month PM2027-03 \
+  --adjustment-of "$ORIGINAL" --source-vintage clm_mar_v1 \
+  --key fpline1:sim.w7kq2ma.3e81c0d9:bill:SYS-A:sa_A.ppa.clm_mar_v1:PM2027-03:g0
+```
+
+Each adjustment cites the original bill, the preceding bill, and the
+separate PPA preparation and adoption receipts. Its measured change must
+equal the adopted difference times the agreement share. The signed lines
+are the difference between rounded
+cumulative totals. The billing example yields −51,898 cents and −623 Dth,
+then +1,898 cents and +23 Dth. The reservation line stays unchanged.
+The money summary carries USD minor units and input references only.
+
+These are preparation receipts. They grant no authority to issue a bill,
+file a rate or post to the books. The separately labelled refund example
+uses the fixture's inclusive payment date, /365 convention and quarterly
+compounding. Its amount never enters the monthly invoice. The simulation
+adapter accepts single-version USD usage schedules, daily or monthly
+reservation, a surcharge, cash or in-kind fuel and LAUF. An optional
+`service_credit` row carries `contract`, `rate_cents`, and the hex frames
+`event`, `schedules` (an array), `allocation` and `credit` from BD-816.
+The row must cite a public outage on a service day and a binding
+allocation to the same shipper and contract. Each right draws once from
+the shared shortfall. An adjustment carries the citation forward and
+charges only the difference. Overrun and release inputs remain library-only.

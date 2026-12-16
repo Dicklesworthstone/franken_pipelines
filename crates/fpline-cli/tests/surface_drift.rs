@@ -51,6 +51,8 @@ fn normalize_daemon_id(catalog_id: &str) -> &str {
         "world.explain" => "explain.id",
         "tariff.ceiling.run" => "tariff.ceiling",
         "tariff.cos.run" => "tariff.cos",
+        "tariff.true-up.prepare" => "tariff.true_up.prepare",
+        "tariff.true-up.check" => "tariff.true_up.check",
         "ratebase.screen.run" => "ratebase.screen",
         "ratebase.known-answer.run" => "ratebase.known_answer",
         "prover.lauf-posterior.run" => "prover.lauf_posterior.run",

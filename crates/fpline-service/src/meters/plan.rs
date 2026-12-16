@@ -28,6 +28,7 @@ pub(crate) struct Plan {
     pub(super) digest: Digest,
     pub(super) periods: BTreeMap<(String, String), Period>,
     pub(super) corrections: ppa::Windows,
+    pub(super) billing: billing::Book,
 }
 
 pub(super) fn fields<'a>(j: &'a J, names: &[&str]) -> Option<&'a Map> {
@@ -35,7 +36,7 @@ pub(super) fn fields<'a>(j: &'a J, names: &[&str]) -> Option<&'a Map> {
     (m.len() == names.len() && names.iter().all(|n| m.contains_key(*n))).then_some(m)
 }
 
-fn token(j: &J) -> Option<&str> {
+pub(super) fn token(j: &J) -> Option<&str> {
     j.as_str().filter(|s| {
         !s.is_empty()
             && s.len() <= 96
@@ -158,7 +159,8 @@ fn scenario(j: &J) -> Option<Scenario> {
 fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
     let root = json::parse(raw).ok()?;
     let m = fields(&root, &["schema", "world", "periods"])
-        .or_else(|| fields(&root, &["schema", "world", "periods", "correction_windows"]))?;
+        .or_else(|| fields(&root, &["schema", "world", "periods", "correction_windows"]))
+        .or_else(|| fields(&root, &["schema", "world", "periods", "correction_windows", "billing"]))?;
     if m["schema"].as_str()? != "fpline.synthetic-meters/1"
         || m["world"].as_str()? != world.to_string()
     {
@@ -243,6 +245,7 @@ fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
     }
     Some(Plan {
         corrections: ppa::windows(m.get("correction_windows"), &world, &periods)?,
+        billing: billing::read(m.get("billing"), &world)?,
         world,
         digest,
         periods,
@@ -264,6 +267,9 @@ impl ServiceNode {
         let plan = read(raw, world, pin).ok_or("invalid meter boundary, world or scenario")?;
         if !plan.matches_history(self) {
             return Err("correction rules disagree with retained meter evidence");
+        }
+        if !plan.matches_billing(self) {
+            return Err("meter plan disagrees with retained tariff preparations");
         }
         self.meter_plan = Some(plan);
         Ok(())

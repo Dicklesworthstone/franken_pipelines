@@ -767,6 +767,28 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     for (verb, handler, stage, description) in [
+        ("tariff.bill.prepare", "tariff_bill_prepare", Some("prepare"), "Prepare a simulated agreement bill or an adjustment from an adopted correction."),
+        ("tariff.bill.check", "tariff_bill_check", None, "Check agreement, service period, prior receipts and rate authority."),
+    ] {
+        add_daemon(verb, handler, description, vec![
+            str_arg("system", "Commercial system SYS- identifier.", true),
+            str_arg("shipper", "Shipper on the agreement.", true),
+            str_arg("agreement", "Service agreement sa_ identifier.", true),
+            str_arg("month", "Original production month PMyyyy-mm.", true),
+            str_arg("adjustment_of", "Immutable original bil_ receipt, paired with source vintage.", false),
+            str_arg("source_vintage", "Adopted correction claim, paired with adjustment-of.", false),
+        ], stage);
+    }
+    for (verb, handler, stage, description) in [
+        ("tariff.true-up.prepare", "tariff_true_up_prepare", Some("prepare"), "Prepare a simulated tracker roll-forward under a pinned clause."),
+        ("tariff.true-up.check", "tariff_true_up_check", None, "Check tracker deadlines, rate bounds and retained credits."),
+    ] {
+        add_daemon(verb, handler, description, vec![
+            str_arg("trk", "Tracker trk_ identifier.", true),
+            str_arg("period", "Tracker period PMyyyy-mm.", true),
+        ], stage);
+    }
+    for (verb, handler, stage, description) in [
         ("prover.ppa.prepare", "prover_ppa_prepare", Some("prepare"), "Prepare a staged simulated correction. Adopt its ppa_ref separately in CELL-MEAS."),
         ("prover.ppa.check", "prover_ppa_check", None, "Check the meter, tariff clock and predecessor without reserving a key."),
     ] {
@@ -1540,6 +1562,7 @@ mod tests {
         let fpline_verbs::Rows::Verbs(rows) = registry.rows() else { panic!("verb rows") };
         let mut seen = BTreeSet::new();
         for row in rows.iter().filter(|v| v.id.starts_with("prover.") || v.id.starts_with("books.")
+            || v.id.starts_with("tariff.bill.") || v.id.starts_with("tariff.true-up.")
             || matches!(v.id.as_str(), "survey.coverage.show" | "tariff.capture.show")) {
             let mut distinct = BTreeSet::new();
             for example in &row.examples {
@@ -1557,6 +1580,7 @@ mod tests {
             seen.insert(row.id.as_str());
         }
         for id in ["prover.ppa.prepare", "prover.ppa.check", "prover.lauf-posterior.run",
+                   "tariff.bill.prepare", "tariff.bill.check", "tariff.true-up.prepare", "tariff.true-up.check",
                    "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show"] {
             assert!(seen.contains(id), "missing {id}");
         }
