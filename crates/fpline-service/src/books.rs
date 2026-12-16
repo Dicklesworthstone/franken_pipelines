@@ -36,7 +36,14 @@ pub(crate) struct TransportInputs {
     pub(crate) digest: Digest,
     pub(crate) data: Map,
     pub(crate) prover: Option<Digest>,
+    pub(crate) fuel: Checked<BTreeMap<String, FuelPosition>>,
     pub(crate) charges: Option<Vec<fpline_books::transport::Charge>>,
+}
+pub(crate) struct FuelPosition {
+    pub(crate) boundary: String,
+    pub(crate) clause: String,
+    pub(crate) root: String,
+    pub(crate) closing: fpline_money::Rational,
 }
 struct Financials {
     drivers: metrics::Drivers,
@@ -161,6 +168,7 @@ impl ServiceNode {
         let f = &p.fold;
         let current = &p.current;
         let mut prover = None;
+        let mut tracker = None;
         let mut billing = None;
         let mut stale = false;
         let mut transport_progress = None;
@@ -176,6 +184,9 @@ impl ServiceNode {
                     ExitCode::Conflict,vec![]);
             }
             prover = inputs.prover;
+            if !stale {
+                tracker = link.tracker_evidence();
+            }
             transport_progress = Some(inputs.progress);
             if !stale && link.approved() {
                 billing = Some(inputs.digest);
@@ -184,7 +195,7 @@ impl ServiceNode {
                 verb,
                 "books.close.status" | "books.slot.check" | "books.slot.show"
             ) || (verb == "books.trial_balance.explain"
-                && matches!(get("account"), "131" | "489.2"))
+                && matches!(get("account"), "131" | "489.2" | "182.3" | "254" | "854"))
             {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
@@ -253,7 +264,11 @@ impl ServiceNode {
                 data.insert("accounts".into(), J::Array(rows));
                 format!(
                     "{} · net debit in USD cents · {}",
-                    if billing.is_some() {
+                    if tracker.is_some() && billing.is_some() {
+                        "tax, fuel deferrals and transportation collections"
+                    } else if tracker.is_some() {
+                        "tax and fuel deferrals"
+                    } else if billing.is_some() {
                         "tax and transportation collections"
                     } else {
                         "tax entries only"
@@ -414,7 +429,11 @@ impl ServiceNode {
                         evidence: current.source_digest,
                     },
                 )]);
-                for (task, witness) in [(Task::Prover, prover), (Task::Billing, billing)] {
+                for (task, witness) in [
+                    (Task::Prover, prover),
+                    (Task::Tracker, tracker),
+                    (Task::Billing, billing),
+                ] {
                     if let Some(evidence) = witness {
                         receipts.insert(
                             task,

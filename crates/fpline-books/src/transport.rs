@@ -1,7 +1,32 @@
-//! Reconcile final, already priced transport charges to explicit collections.
-//! Neither a price calculator nor a source of account balances.
+//! Reconcile priced transport charges and value measured monthly fuel credits.
 use super::{Error, Result, ScopeId, UsdMoney};
+use fpline_money::{Rational, RoundingMode};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A positive true-up is gas owed back to shippers. Price each distinct
+/// tracker once, preserving the direction even when several share a book.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FuelDeferral {
+    Under(UsdMoney),
+    Over(UsdMoney),
+    Zero,
+}
+
+pub fn value_fuel(closing_dth: Rational, cents_per_dth: Rational) -> Result<FuelDeferral> {
+    if !cents_per_dth.is_positive() {
+        return Err(Error::Invalid("nonpositive fuel index"));
+    }
+    let cents = closing_dth
+        .checked_mul(cents_per_dth)
+        .and_then(|v| v.round(RoundingMode::HalfEven))
+        .map_err(|_| Error::Arithmetic)?
+        .value;
+    Ok(match cents {
+        0 => FuelDeferral::Zero,
+        1.. => FuelDeferral::Over(UsdMoney::new(cents)),
+        n => FuelDeferral::Under(UsdMoney::new(n.checked_neg().ok_or(Error::Arithmetic)?)),
+    })
+}
 
 #[derive(Clone, Debug)]
 pub struct Charge {

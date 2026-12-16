@@ -1,9 +1,34 @@
 use fpline_books::{
     Error,
-    transport::{Charge, Collection, Revenue, reconcile},
+    transport::{Charge, Collection, FuelDeferral, Revenue, reconcile, value_fuel},
 };
 use fpline_claim::ScopeId;
-use fpline_money::UsdMoney;
+use fpline_money::{Rational as Q, UsdMoney};
+
+#[test]
+fn price_each_true_up_once_at_exact_precision_before_deferring() {
+    use FuelDeferral::{Over, Under, Zero};
+    let price = Q::new(15, 4).unwrap();
+    for (n, expected) in [
+        (-6, Under(UsdMoney::new(8))),
+        (-2, Under(UsdMoney::new(2))),
+        (0, Zero),
+        (2, Over(UsdMoney::new(2))),
+        (6, Over(UsdMoney::new(8))),
+    ] {
+        assert_eq!(value_fuel(Q::new(n, 3).unwrap(), price), Ok(expected));
+    }
+    assert_eq!(value_fuel(Q::new(-1, 10).unwrap(), price), Ok(Zero));
+    for n in [0, -1] {
+        assert!(value_fuel(Q::ZERO, Q::from_integer(n)).is_err());
+    }
+    for (n, rate) in [(i128::MIN, 1), (i128::MAX, 2)] {
+        assert_eq!(
+            value_fuel(Q::from_integer(n), Q::from_integer(rate)),
+            Err(Error::Arithmetic)
+        );
+    }
+}
 
 fn bill(id: &str, firm: i128, usage: i128, total: i128) -> Charge {
     Charge {

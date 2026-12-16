@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Compute exact synthetic deferred-tax workpapers, transport collections, named metrics and
+Compute exact synthetic deferred-tax workpapers, fuel deferrals, transport collections, named metrics and
 period-close readiness. The M1 service passes neutral USD transfers through
 the existing BD-090 outbox and shadow executor. Neither Books nor the bridge
 depends on the other. The default service and M0 do not enable this adapter.
@@ -228,6 +228,74 @@ then returns the refreshed inputs and withholds the old fold digest.
 Other period reads refuse with 561 until the correction is approved.
 The corrected amount can reconcile while a fresh balanced physical close
 and tracker valuation are still outstanding.
+
+## Value compressor fuel before or alongside collections
+
+Inspect `data.transport.tracker_state` in close status. When the state is
+`ineligible`, `tracker_gap` explains which evidence is missing or inconsistent.
+Compare `metered_fuel_dth` by boundary with `fuel_true_ups` by tracker.
+The latter shows the retained quantity, eligible cost and settlements once
+per tracker, even if multiple agreements cite it.
+Each meter boundary needs a balanced current close, one in-kind tracker
+and a full allocation of its receipt or delivery measurement. Agreements
+sharing the tracker must cite the same original close. Prover applies the
+filed fraction to each share, totals retention and subtracts measured fuel
+and separately settled quantities from retention plus the opening credit.
+Books requires agreement with the tariff true-up and its clause. This path
+excludes LAUF, amended measurement bases and unallocated trackers.
+
+When the state is `unpriced`, add `tracker_valuation` inside `transport` in
+the next approved workpaper. Use the same retained anchor and input digest
+as any settlement. Leave `settlement` null if no collections have been
+approved. Supply one document per tracker, even for a zero balance.
+The following example uses a synthetic March index of 325.25 cents per Dth.
+
+```json
+{
+  "anchor": "<retained anchor>",
+  "input_digest": "<transport input digest>",
+  "prices": [{
+    "document": {
+      "source": "idx_march",
+      "kind": "compressor_fuel",
+      "period": "2027-03",
+      "system": "SYS-A",
+      "tracker": "trk_billing",
+      "clause": "fuel-reset-1",
+      "true_up_root": "<true_up.cas_root from the agreement>",
+      "cents_per_dth": "1301/4",
+      "accounts": ["18 CFR Part 201 Account 182.3", "18 CFR Part 201 Account 854"]
+    },
+    "digest": "<BLAKE3 of the canonical document>"
+  }]
+}
+```
+
+Replace the bracketed values. Hash the document alone as compact JSON
+with sorted keys and no trailing newline. Use lowercase hex. Include the
+whole valuation in the workpaper before approving and pinning the package.
+The [example generator](../../tests/e2e/bd142_transport.py) shows the order.
+
+The index must be a positive integer or reduced fraction in cents per Dth.
+Multiply once per tracker and round once to the nearest cent, ties to even.
+For 178,560 Dth retained and 465,000 Dth used, the shortfall is 286,440 Dth.
+At the example price the shadow debits 182.3 and credits 854 for 93,164,610
+cents. For excess retention supply citations in debit and credit order for
+854 and 254. For a rounded zero supply an empty `accounts` array. No zero
+entry posts. An existing deferral reverses in full.
+
+Inspect `books slot check` for each boundary's `close-tracker` generations.
+Repricing supersedes the prior generation. The account explanation retains
+the original, reversal and replacement. Current approval completes the
+tracker task even when the rest of the month remains incomplete.
+
+After a correction or withdrawal invalidates the original true-up, close
+status withholds the stale valuation and fold. To retire the prior deferral
+in an approved correction, replace `tracker_valuation` with an object
+containing the new `anchor`, new `input_digest` and `"withdraw": true`.
+Omitting an approved valuation or withdrawing one that still reconciles
+is refused. Retirement leaves the tracker task missing. It requires no
+payment and supplies no corrected tariff true-up.
 
 ## Known gaps
 

@@ -1,10 +1,11 @@
 //! Replay a complete system/month from the two retained context heads.
 //! Prices, rounded lines and compensations come from the bill writer alone.
 use super::*;
-use crate::books::TransportInputs;
+use crate::books::{FuelPosition, TransportInputs};
 use fpline_books::transport::Charge;
 use fpline_claim::ScopeId;
 use fpline_money::UsdMoney;
+use fpline_prover::meters::ZoneShare;
 
 fn nested<'a>(m: &'a Map, key: &str) -> Result<&'a Map> {
     match m.get(key) {
@@ -73,6 +74,123 @@ fn check_record(m: &Map, plan: &Plan, system: &str) -> Result<()> {
     Ok(())
 }
 
+// A boundary's fuel observation can back exactly one tracker. Its agreements
+// must allocate the entire same-side determinant, even when billing is partial.
+fn fuel_positions(
+    p: &Plan,
+    system: &str,
+    month: &str,
+    physical: &BTreeMap<String, Parity>,
+    receipts: &BTreeMap<&str, &Map>,
+) -> std::result::Result<BTreeMap<String, FuelPosition>, &'static str> {
+    let period = month.strip_prefix("PM").ok_or("invalid fuel period")?;
+    let mut groups = BTreeMap::new();
+    for ((agreement, pm), a) in &p.billing.agreements {
+        if pm != month || !physical.contains_key(&a.boundary) {
+            continue;
+        }
+        let (scope, share, _) = a.determinant.as_ref().ok_or("missing fuel determinant")?;
+        let name = a.tracker.as_ref().ok_or("agreement has no fuel tracker")?;
+        let Fuel::InKind(rate) = a.terms.fuel else {
+            return Err("fuel needs in-kind retention");
+        };
+        if scope != &a.terms.scope
+            || scope.system != system
+            || !share.is_positive()
+            || a.terms.lauf != Q::ZERO
+        {
+            return Err("fuel needs a dedicated system boundary without LAUF");
+        }
+        let (tracker, point, shares) = groups
+            .entry(&a.boundary)
+            .or_insert_with(|| (name, &scope.point, Vec::new()));
+        if *tracker != name || *point != &scope.point {
+            return Err("mixed fuel trackers or determinants at one boundary");
+        }
+        shares.push(ZoneShare {
+            id: agreement.clone(),
+            share: *share,
+            rate,
+        });
+    }
+    let mut positions = BTreeMap::new();
+    for (boundary, (name, point, shares)) in groups {
+        let b = p
+            .periods
+            .get(&(boundary.clone(), period.into()))
+            .ok_or("unknown fuel boundary")?;
+        let point = format!("pt_syn_{point}");
+        if !b.points[..2].contains(&point) {
+            return Err("invalid fuel point");
+        }
+        let track = p
+            .billing
+            .trackers
+            .get(&(name.clone(), month.into()))
+            .filter(|t| t.system == system)
+            .ok_or("missing system fuel terms")?;
+        let terms = &track.terms;
+        let expected = terms.reconcile().map_err(|_| "invalid fuel terms")?;
+        let parity = physical.get(boundary).ok_or("missing fuel measurements")?;
+        let measured = parity
+            .assess(b.points[0] == point, &shares, None)
+            .map_err(|_| "fuel shares must cover the whole boundary")?;
+        let closing = fpline_prover::Tracker {
+            opening_credit: terms.opening,
+            separately_settled: terms.separately_settled,
+            true_up_posted: None,
+        }
+        .close(measured.retained, parity.actual)
+        .map_err(|_| "invalid measured fuel balance")?;
+        if measured.determinant != terms.actual_basis
+            || parity.actual != terms.actual_cost
+            || measured.retained != expected.recovery
+            || closing != expected.balance
+            || shares.iter().any(|s| s.rate != expected.fraction)
+        {
+            return Err("true-up does not reconcile to metered fuel and retention");
+        }
+        let t = receipts
+            .get(name.as_str())
+            .ok_or("missing prepared fuel true-up")?;
+        let closes = nested(t, "agreement_closes").map_err(|_| "missing fuel closes")?;
+        // Each agreement's original close root was checked during replay.
+        if closes.len() != shares.len()
+            || t.get("clause") != Some(&J::string(&track.clause))
+            || t.get("actual_basis_dth") != Some(&quantity(measured.determinant))
+            || t.get("recovery_dth") != Some(&quantity(measured.retained))
+            || t.get("eligible_cost_dth") != Some(&quantity(parity.actual))
+            || t.get("opening_dth") != Some(&quantity(terms.opening))
+            || t.get("settled_dth") != Some(&quantity(terms.separately_settled))
+            || t.get("filed_fraction") != Some(&quantity(expected.fraction))
+            || t.get("closing_dth") != Some(&quantity(closing))
+        {
+            return Err("inconsistent fuel true-up evidence");
+        }
+        let position = FuelPosition {
+            boundary: boundary.clone(),
+            clause: track.clause.clone(),
+            root: field(t, "cas_root")
+                .map_err(|_| "missing fuel evidence")?
+                .into(),
+            closing,
+        };
+        if positions.insert(name.clone(), position).is_some() {
+            return Err("fuel tracker spans multiple boundaries");
+        }
+    }
+    let expected = p
+        .billing
+        .trackers
+        .iter()
+        .filter(|((_, pm), t)| pm == month && t.system == system)
+        .count();
+    if positions.len() != expected || positions.is_empty() {
+        return Err("fuel trackers must cover this system and period exactly");
+    }
+    Ok(positions)
+}
+
 impl ServiceNode {
     fn transport_boundary(
         &self,
@@ -81,7 +199,7 @@ impl ServiceNode {
         period: &str,
         close: &Close,
         cap: u64,
-    ) -> Result<(bool, J)> {
+    ) -> Result<(bool, J, Parity)> {
         let b = p
             .periods
             .get(&(a.boundary.clone(), period.into()))
@@ -125,6 +243,7 @@ impl ServiceNode {
                 ("residual_dth".into(), quantity(current.residual)),
                 ("balanced_current_close".into(), J::Bool(balanced)),
             ])),
+            current,
         ))
     }
 
@@ -157,11 +276,23 @@ impl ServiceNode {
         };
         let journal = self.effect_journal_at(cap(POST))?;
         journal.check_owner(system, &month, principal)?;
+        let mut receipts = BTreeMap::new();
+        for record in journal.pending(TRACK) {
+            if field(record, "production_month")? == month && field(record, "system")? == system {
+                check_record(record, p, system)?;
+                if receipts.insert(field(record, "tracker")?, record).is_some() {
+                    return Err(Refusal(542));
+                }
+            }
+        }
+        let mut true_ups = Map::new();
         let mut rows = Vec::new();
         let mut charges = Vec::new();
         let mut first_gap = None;
         let mut measured = true;
         let mut boundaries = Map::new();
+        let mut physical = BTreeMap::new();
+        let mut revised = false;
         for ((id, pm), a) in &p.billing.agreements {
             if pm != &month || a.terms.scope.system != system {
                 continue;
@@ -181,25 +312,45 @@ impl ServiceNode {
                 }
                 Err(e) => return Err(e),
             };
+            // A different point on the same boundary can also have been
+            // corrected. A fresh balance alone cannot rebase the true-up.
+            revised |= !changes.is_empty() || close.tickets != close.latest.tickets;
             if !boundaries.contains_key(&a.boundary) {
-                let (balanced, boundary) =
+                let (balanced, boundary, parity) =
                     self.transport_boundary(p, a, period, &close, cap(MEAS))?;
                 measured &= balanced;
+                physical.insert(a.boundary.clone(), parity);
                 boundaries.insert(a.boundary.clone(), boundary);
             }
-            let track = a.tracker.as_ref().and_then(|name| {
-                journal.pending(TRACK).find(|m| {
-                    m.get("production_month") == Some(&J::string(pm))
-                        && m.get("tracker") == Some(&J::string(name))
-                })
-            });
+            let track = a
+                .tracker
+                .as_deref()
+                .and_then(|name| receipts.get(name).copied());
             if let Some(t) = track {
-                check_record(t, p, system)?;
                 if nested(t, "agreement_closes")?.get(id) != Some(&J::string(close.root.to_hex()))
                     || t.get("filed") != Some(&J::Bool(false))
                 {
                     return Err(Refusal(542));
                 }
+                true_ups
+                    .entry(field(t, "tracker")?.to_owned())
+                    .or_insert_with(|| {
+                        J::Object(
+                            [
+                                "cas_root",
+                                "opening_dth",
+                                "actual_basis_dth",
+                                "filed_fraction",
+                                "recovery_dth",
+                                "eligible_cost_dth",
+                                "settled_dth",
+                                "closing_dth",
+                            ]
+                            .into_iter()
+                            .filter_map(|k| t.get(k).map(|v| (k.to_owned(), v.clone())))
+                            .collect(),
+                        )
+                    });
                 row.insert(
                     "true_up".into(),
                     J::Object(Map::from([
@@ -336,7 +487,16 @@ impl ServiceNode {
         let prover = measured
             .then(|| encode(&boundaries).map(|raw| hash(&raw)))
             .transpose()?;
-        let data = Map::from([
+        // Keep the original transport digest stable. These are derived
+        // witnesses from the same pinned plan, ticket cuts and true-up roots.
+        let fuel = if revised {
+            Err("corrected measurements need a revised fuel true-up")
+        } else if !measured {
+            Err("fuel needs a balanced current meter close")
+        } else {
+            fuel_positions(p, system, &month, &physical, &receipts)
+        };
+        let mut data = Map::from([
             ("world".into(), J::string(p.world.to_string())),
             ("system".into(), J::string(system)),
             ("production_month".into(), J::string(month)),
@@ -345,11 +505,25 @@ impl ServiceNode {
             ("boundaries".into(), J::Object(boundaries)),
             ("eligible".into(), J::Bool(eligible)),
         ]);
+        let digest = hash(&encode(&data)?);
+        // Explain discrepancies without changing the digest older approvals
+        // signed over the ticket and true-up roots. Never add residual to fuel.
+        data.insert(
+            "metered_fuel_dth".into(),
+            J::Object(
+                physical
+                    .into_iter()
+                    .map(|(id, parity)| (id, quantity(parity.observed()[2])))
+                    .collect(),
+            ),
+        );
+        data.insert("fuel_true_ups".into(), J::Object(true_ups));
         Ok(TransportInputs {
             progress,
-            digest: hash(&encode(&data)?),
+            digest,
             data,
             prover,
+            fuel,
             charges: eligible.then_some(charges),
         })
     }

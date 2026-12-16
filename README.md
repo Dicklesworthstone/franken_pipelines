@@ -376,6 +376,7 @@ fpline books close status --book bk_gas --period 2027-03
 fpline books slot check --book bk_gas --period 2027-03
 fpline books trial-balance show --book bk_gas --period 2027-03
 fpline books trial-balance explain --book bk_gas --period 2027-03 --account 489.2
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 182.3
 ```
 
 Close status shows missing bills and corrections before any collections are approved.
@@ -383,6 +384,13 @@ Only a separately pinned workpaper with matching receipts can add firm and usage
 entries. After a correction, inspect close status again to see what changed before
 approving the next vintage. The balance and account views stay blocked while the
 approval is stale. These are synthetic, uncertified monthly balances.
+
+For in-kind compressor fuel, check `data.transport.tracker_state` in close status.
+An `ineligible` result includes the reason in `tracker_gap`. For `unpriced`, add
+an [approved index document](crates/fpline-books/CONTRACT.md#value-compressor-fuel-before-or-alongside-collections)
+per tracker. The shadow records a shortfall in 182.3 or an excess in 254.
+Agreements sharing a meter boundary contribute to one deferral. This step can
+precede cash collection.
 
 ## Reconcile a synthetic pipeline month
 

@@ -351,23 +351,36 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
         ecfr_citation: Some(citation.into()),
         memo: None,
     };
-    let lines = vec![
-        line(Side::Debit, &t.debit, &t.debit_citation),
-        line(Side::Credit, &t.credit, &t.credit_citation),
-    ];
-    let entry = compile_workflow_intent(match key.slot_kind() {
-        "close-adit" => WorkflowIntent::Reclass {
-            description: "Synthetic deferred tax workpaper".into(),
-            lines,
-        },
-        "rev-firm" | "rev-usage" => WorkflowIntent::PostEntry(fpline_fa_bridge::PostEntry {
-            description: "Synthetic transportation collections".into(),
-            source_workflow: None,
-            lines,
-        }),
-        _ => return Err("unsupported Books slot"),
-    })
-    .map_err(|_| "invalid money intent")?;
+    let withdrawal = key.slot_kind() == "close-tracker" && t.cents == 0;
+    let entry = if withdrawal {
+        None
+    } else {
+        let lines = vec![
+            line(Side::Debit, &t.debit, &t.debit_citation),
+            line(Side::Credit, &t.credit, &t.credit_citation),
+        ];
+        Some(
+            compile_workflow_intent(match key.slot_kind() {
+                "close-tracker" => WorkflowIntent::Accrue {
+                    description: "Synthetic compressor fuel deferral".into(),
+                    lines,
+                },
+                "close-adit" => WorkflowIntent::Reclass {
+                    description: "Synthetic deferred tax workpaper".into(),
+                    lines,
+                },
+                "rev-firm" | "rev-usage" => {
+                    WorkflowIntent::PostEntry(fpline_fa_bridge::PostEntry {
+                        description: "Synthetic transportation collections".into(),
+                        source_workflow: None,
+                        lines,
+                    })
+                }
+                _ => return Err("unsupported Books slot"),
+            })
+            .map_err(|_| "invalid money intent")?,
+        )
+    };
     let body = OutboxBody {
         key,
         principal_scope: "synthetic-books".into(),
@@ -375,6 +388,11 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
         effective_date: parse_civil_date_strict(&t.effective_date)
             .map_err(|_| "invalid month end")?,
         entry_class: match &t.supersedes {
+            Some(k) if withdrawal => EntryClass::Withdrawal {
+                target_key: k.clone(),
+                reason: "Approved fuel deferral removed".into(),
+            },
+            None if withdrawal => return Err("missing fuel withdrawal target"),
             None => EntryClass::Original,
             Some(k) => EntryClass::Supersession {
                 supersedes_key: k.clone(),
@@ -392,7 +410,7 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
             expected_predecessor: t.predecessor.clone(),
             compat_version: SCHEMA.into(),
         }),
-        entry: Some(entry),
+        entry,
     };
     OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")
 }
@@ -421,10 +439,17 @@ pub(super) fn append(
         ("policy".into(), J::string(t.policy)),
         ("effective_date".into(), J::string(t.effective_date)),
         ("predecessor".into(), J::string(predecessor)),
-        ("debit".into(), J::string(t.debit)),
-        ("credit".into(), J::string(t.credit)),
         ("amount_cents".into(), money(t.cents)),
     ]);
+    if t.cents == 0 {
+        receipt.insert(
+            "withdraws".into(),
+            J::string(t.supersedes.ok_or("missing withdrawal target")?),
+        );
+    } else {
+        receipt.insert("debit".into(), J::string(t.debit));
+        receipt.insert("credit".into(), J::string(t.credit));
+    }
     Ok((key, J::Object(receipt)))
 }
 
