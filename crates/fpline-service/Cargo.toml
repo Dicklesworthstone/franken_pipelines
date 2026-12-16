@@ -1,5 +1,6 @@
 [package]
 name = "fpline-service"
+default-run = "fplined"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,6 +11,11 @@ description = "fplined local Unix-socket daemon and harvester service wiring Lay
 [[bin]]
 name = "fplined"
 path = "src/main.rs"
+
+[[bin]]
+name = "fpline-fuel-manifest"
+path = "src/bin/fpline-fuel-manifest.rs"
+required-features = ["m0", "m1"]
 
 [features]
 m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover"]

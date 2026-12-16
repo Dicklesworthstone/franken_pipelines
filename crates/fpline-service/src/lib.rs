@@ -55,6 +55,8 @@ mod census_wire;
 mod census_compute;
 #[cfg(all(feature = "m0", feature = "m1"))]
 mod retention;
+#[cfg(all(feature = "m0", feature = "m1"))]
+pub mod fuel_manifest;
 #[cfg(feature = "m0")]
 pub mod workpaper_capture;
 #[cfg(feature = "m0")]

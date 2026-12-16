@@ -206,7 +206,7 @@ fn read_releases(value: &JsonValue, known: &BTreeSet<FilingDimensionValue>) -> P
     Ok(releases)
 }
 
-fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {
+fn snapshot_header(value: &JsonValue) -> Parsed<Page520Taxonomy> {
     let mut keys = vec!["schema", "cut_unix_secs", "minutes_east_of_utc", "basis", "extraction", "system_axis",
         "members", "totals", "concepts", "calculation_role", "locators", "roster"];
     match field(value, "schema")? {
@@ -220,8 +220,24 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
         _ => return Err(invalid()),
     }
     fields(value, &keys)?;
+    read_taxonomy(value)
+}
+
+/// BD-314 needs the original filing identities, never the oracle's arithmetic,
+/// the XBRL objects or the retention measurements. Use the same roster decoder.
+#[cfg(feature = "m1")]
+pub(crate) fn fuel_inventory(value: &JsonValue) -> Parsed<(Instant, Vec<CensusFiling>)> {
+    let taxonomy = snapshot_header(value)?;
+    let known = taxonomy.members.into_values().collect();
+    let extraction = read_extraction(get(value, "extraction")?)?;
+    let releases = value.get("releases").map(|rows| read_releases(rows, &known)).transpose()?.unwrap_or_default();
+    let roster = read_roster(get(value, "roster")?, &known, &extraction, &releases)?;
+    Ok((instant(value, "cut_unix_secs")?, roster))
+}
+
+fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {
     if instant(value, "cut_unix_secs")? != panel.cut { return Err(invalid()); }
-    let Page520Taxonomy { concepts, system_axis, members } = read_taxonomy(value)?;
+    let Page520Taxonomy { concepts, system_axis, members } = snapshot_header(value)?;
     let line_names = [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34];
     let mapped = get(value, "locators")?;
     fields(mapped, &LINES)?;

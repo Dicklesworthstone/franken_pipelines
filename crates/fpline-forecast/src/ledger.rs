@@ -513,8 +513,20 @@ pub struct BlindedCommitment {
 impl BlindedCommitment {
     #[must_use]
     pub fn commit(registration: &ForecastRegistration, nonce: BlindingNonce) -> Self {
-        let canonical = registration.canonical_record_bytes();
-        let commitment_digest = compute_blinded_digest(nonce, &canonical);
+        Self::commit_bytes(&registration.canonical_record_bytes(), nonce)
+    }
+
+    /// Commit a prospective GATE-TRF-03 declaration without manufacturing a
+    /// forecast distribution. Keep this namespace disjoint from registrations.
+    #[must_use]
+    pub fn commit_fuel_panel(declaration: Digest, nonce: BlindingNonce) -> Self {
+        let mut bytes = b"fpline.fuel-panel/1\0".to_vec();
+        bytes.extend_from_slice(declaration.as_bytes());
+        Self::commit_bytes(&bytes, nonce)
+    }
+
+    fn commit_bytes(canonical: &[u8], nonce: BlindingNonce) -> Self {
+        let commitment_digest = compute_blinded_digest(nonce, canonical);
         let registration_id = format!("fc_{}", &commitment_digest.to_hex()[..16]);
         Self {
             registration_id,
