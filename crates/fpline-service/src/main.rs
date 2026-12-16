@@ -57,6 +57,7 @@ fn main() -> process::ExitCode {
     let mut receipt_trust_anchors: Option<PathBuf> = None;
     let mut filing_config_path: Option<PathBuf> = None;
     let mut ratebase_issues = Vec::new();
+    let mut archive_monitor = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -108,6 +109,17 @@ fn main() -> process::ExitCode {
             "--print-filing-forecast-policies" => {
                 print_filing_forecast_policies = true;
                 i += 1;
+            }
+            "--archive-monitor" if i + 2 < args.len() => {
+                let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
+                    eprintln!("--archive-monitor expects a file and its BLAKE3 digest");
+                    return process::ExitCode::from(2);
+                };
+                if archive_monitor.replace((PathBuf::from(&args[i + 1]), pin)).is_some() {
+                    eprintln!("--archive-monitor takes one pinned replay");
+                    return process::ExitCode::from(2);
+                }
+                i += 3;
             }
             "--ratebase-issues" if i + 2 < args.len() => {
                 ratebase_issues.push((args[i + 1].clone(), PathBuf::from(&args[i + 2])));
@@ -180,6 +192,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
+                eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
                 eprintln!(
                     "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
@@ -192,6 +205,10 @@ fn main() -> process::ExitCode {
         }
     }
 
+    if archive_monitor.is_some() && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
+        eprintln!("--archive-monitor requires an m0 daemon");
+        return process::ExitCode::from(2);
+    }
     if !ratebase_issues.is_empty() && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
         eprintln!("--ratebase-issues requires an m0 daemon");
         return process::ExitCode::from(2);
@@ -309,7 +326,7 @@ fn main() -> process::ExitCode {
     let mut node = match ServiceNode::open(
         role,
         &data_dir,
-        world,
+        world.clone(),
         secret,
         Some(DEFAULT_WORDING_TOML),
     ) {
@@ -324,6 +341,18 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(exit as u8);
         }
     };
+    #[cfg(feature = "m0")]
+    if let Some((path, pin)) = archive_monitor {
+        let mut raw = Vec::new();
+        if File::open(path).and_then(|file| file.take(json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err() {
+            eprintln!("cannot read offline archive replay");
+            return process::ExitCode::from(5);
+        }
+        if let Err(error) = node.install_archive_monitor(&raw, pin, &world) {
+            eprintln!("invalid archive monitor evidence: {error}");
+            return process::ExitCode::from(2);
+        }
+    }
     #[cfg(feature = "m0")]
     for (candidate, path) in ratebase_issues {
         const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;

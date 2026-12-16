@@ -18,6 +18,7 @@ fpline-claim = { path = "../fpline-claim", optional = true }
 fpline-core = { path = "../fpline-core" }
 fpline-envelope = { path = "../fpline-envelope" }
 fpline-formats = { path = "../fpline-formats" }
+fpline-harvest = { path = "../fpline-harvest" }
 fpline-object = { path = "../fpline-object" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-filing = { path = "../fpline-filing", optional = true }

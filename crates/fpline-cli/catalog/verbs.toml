@@ -495,7 +495,7 @@ input_schema = "urn:fpline:gate.run:input:1"
 output_schema = "urn:fpline:gate.run:output:1"
 refusals = [201, 208, 246, 247, 255, 270, 305, 306, 505, 542, 560, 561, 608, 614]
 idempotency = "none"
-examples = [{ description = "Trace every admitted filing observation at a retained cut without registering a gate verdict", argv = ["fpline", "gate", "run", "GATE-DATA-02", "--cut", "anc_0000000000000001"] }, { description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+examples = [{ description = "Trace every admitted filing observation at a retained cut without registering a gate verdict", argv = ["fpline", "gate", "run", "GATE-DATA-02", "--cut", "anc_0000000000000001"] }, { description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }, { description = "Check the offline EBB archive window, retention probes and alarms", argv = ["fpline", "gate", "run", "GATE-DATA-04"] }]
 mcp_cluster = "gate"
 tui_view = "gate"
 

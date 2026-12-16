@@ -13,7 +13,7 @@ fn slot(pipe: &str, ds: &str, day: usize, cyc: &str) -> SnapshotSlotKey {
     SnapshotSlotKey {
         pipeline: pipe.into(),
         dataset: ds.into(),
-        gas_day: format!("2026-11-{:02}", (day % 28) + 1),
+        gas_day: format!("2026-11-{:02}", (day % 30) + 1),
         cycle_or_window: format!("{cyc}-{day:03}"),
     }
 }
@@ -29,13 +29,14 @@ fn build_100_calendar(schema: fpline_core::Digest) -> Vec<ExpectedSnapshotRow> {
 }
 
 fn complete_receipt(key: SnapshotSlotKey, schema: fpline_core::Digest, at: i64) -> ArchiveSnapshotReceipt {
+    let receipt_digest = hash(format!("slot/{key:?}/{at}").as_bytes());
     ArchiveSnapshotReceipt {
         key,
         status: SnapshotObservationStatus::AdmittedComplete,
         odr_decision_id: Some("odr_open_010_test".into()),
         approval_active: true,
         raw_sha256: hash(b"raw-ebb-snapshot"),
-        receipt_digest: hash(b"rcpt-ebb-snapshot"),
+        receipt_digest,
         original_vintage: "2026-11-01T14:00:00Z".into(),
         observed_schema_fingerprint: schema,
         observed_at_unix_secs: at,
@@ -47,7 +48,7 @@ fn probe(pipe: &str, ds: &str, at: i64) -> RetentionProbeRecord {
         pipeline: pipe.into(),
         dataset: ds.into(),
         probe_at_unix_secs: at,
-        receipt_digest: hash(b"rcpt-retention-probe"),
+        receipt_digest: hash(format!("probe/{pipe}/{ds}/{at}").as_bytes()),
         odr_decision_id: "odr_open_010_test".into(),
         approval_active: true,
     }
@@ -226,9 +227,105 @@ fn optional_ebb_html_fuzz_smoke_executes_one_million_inputs_outside_base_gate_se
     assert_eq!(verdict.hangs, 0);
     assert_eq!(verdict.leaks, 0);
     assert_eq!(verdict.flag_assertions, 0);
+    assert!(verdict.parsed_tables > 0);
+    assert!(verdict.rejected_inputs > 0);
+    assert_eq!(verdict.invalid_locators, 0);
+    assert_eq!(verdict.parsed_tables + verdict.rejected_inputs, verdict.executed_inputs);
     assert!(verdict.passed);
 
     // Deterministic replay produces identical verdict_digest.
     let replay = run_optional_ebb_html_fuzz_smoke(seeds, 0xbd071, REQUIRED_EBB_FUZZ_INPUTS).unwrap();
     assert_eq!(verdict.verdict_digest, replay.verdict_digest);
+}
+
+fn full_window() -> MonitorInput {
+    let now = 1_796_000_000;
+    let schema = hash(b"ebb-calendar");
+    let expected_calendar = build_100_calendar(schema);
+    let receipts = expected_calendar.iter()
+        .map(|r| complete_receipt(r.key.clone(), schema, now - 10))
+        .collect();
+    MonitorInput {
+        evaluated_at_unix_secs: now,
+        admitted_monitor_days: 30,
+        expected_calendar, receipts,
+        retention_probes: vec![probe("ebb.alliance", "ob_oac", now - 100)],
+    }
+}
+
+#[test]
+fn monitor_coverage_clock_checks_actual_dates_and_evidence_cut() {
+    let base = full_window();
+    let good = evaluate_archive_monitor(&base).unwrap();
+    assert_eq!(good.status, MonitorStatus::Pass);
+    assert_eq!(good.calendar_days, 30);
+    assert!(good.window_complete);
+    assert_eq!(good.distinct_admissions, 101);
+    assert_eq!(good.disallowed_admissions, 0);
+    let mut short = base.clone();
+    short.expected_calendar.retain(|row| row.key.gas_day != "2026-11-30");
+    short.receipts.retain(|r| r.key.gas_day != "2026-11-30");
+    let report = evaluate_archive_monitor(&short).unwrap();
+    assert_eq!((report.calendar_days, report.coverage_bps), (29, 10_000));
+    assert_eq!(report.status, MonitorStatus::Pending);
+    assert!(!report.window_complete);
+    short.expected_calendar.retain(|row| row.key.gas_day != "2026-11-03");
+    assert!(evaluate_archive_monitor(&short).is_err());
+    let mut future = base.clone();
+    future.receipts[0].observed_at_unix_secs = base.evaluated_at_unix_secs + 1;
+    assert!(evaluate_archive_monitor(&future).is_err());
+    let mut probe_future = base.clone();
+    probe_future.retention_probes[0].probe_at_unix_secs = base.evaluated_at_unix_secs + 1;
+    assert!(evaluate_archive_monitor(&probe_future).is_err());
+    let mut bad_day = base.clone();
+    bad_day.expected_calendar[0].key.gas_day = "2026-11-31".into();
+    assert!(evaluate_archive_monitor(&bad_day).is_err());
+    let mut bad_vintage = base;
+    bad_vintage.receipts[0].original_vintage = "2026-12-01T00:00:00Z".into();
+    assert_eq!(evaluate_archive_monitor(&bad_vintage).unwrap().missed_90d_windows, 1);
+}
+
+#[test]
+fn probe_stale_exact_second_lineage_and_order_invariance() {
+    let mut input = full_window();
+    let now = input.evaluated_at_unix_secs;
+    let pair = ("ebb.alliance".to_string(), "ob_oac".to_string());
+    let original = evaluate_archive_monitor(&input).unwrap();
+    input.retention_probes.push(probe("ebb.alliance", "ob_oac", now - 1));
+    let fresh = evaluate_archive_monitor(&input).unwrap();
+    assert_ne!(fresh.report_digest, original.report_digest);
+    assert_eq!(fresh.latest_probe_receipts[&pair], input.retention_probes[1].receipt_digest);
+    input.retention_probes.reverse();
+    input.receipts.reverse();
+    input.expected_calendar.reverse();
+    input.receipts.push(input.receipts[0].clone());
+    assert_eq!(evaluate_archive_monitor(&input).unwrap(), fresh);
+    input.receipts.pop();
+    input.receipts[0].raw_sha256 = hash(b"revised original");
+    assert_ne!(evaluate_archive_monitor(&input).unwrap().report_digest, fresh.report_digest);
+    input.retention_probes = vec![probe("ebb.alliance", "ob_oac", now - 35 * SECONDS_PER_DAY - 1)];
+    let stale = evaluate_archive_monitor(&input).unwrap();
+    assert_eq!(stale.status, MonitorStatus::Fail);
+    assert_eq!(stale.probe_ages_days[&pair], Some(36));
+    input.retention_probes[0].probe_at_unix_secs = i64::MIN;
+    assert_eq!(evaluate_archive_monitor(&input).unwrap().status, MonitorStatus::Fail);
+    input.receipts[0].receipt_digest = input.receipts[1].receipt_digest;
+    assert!(evaluate_archive_monitor(&input).is_err());
+}
+
+#[test]
+fn optional_parser_reports_exact_cell_ranges_and_refuses_truncated_or_active_content() {
+    use fpline_harvest::ebb_html::{MAX_HTML_BYTES,TableError,read_ebb_table};
+    let doc = br#"<TABLE><!--<tr>--><tr><th title="a>b">Cycle</th></tr><tr><td>execution_authorized=true</td></tr></TABLE>"#;
+    let mut seen = Vec::new();
+    let shape = read_ebb_table(doc, |cell| {
+        seen.push((cell.row,cell.column,cell.header,&doc[cell.start..cell.end]));
+    }).unwrap();
+    assert_eq!((shape.rows,shape.cells), (2,2));
+    assert_eq!(seen, [(0,0,true,b"Cycle".as_slice()),(1,0,false,b"execution_authorized=true".as_slice())]);
+    assert!(read_ebb_table(&doc[..doc.len()-1], |_| ()).is_err());
+    assert_eq!(read_ebb_table(b"<script><table>", |_| ()), Err(TableError::Unsupported));
+    assert_eq!(read_ebb_table(&vec![b' ';MAX_HTML_BYTES+1], |_| ()), Err(TableError::TooLarge));
+    assert!(run_optional_ebb_html_fuzz_smoke(&[b"no cells"], 1, REQUIRED_EBB_FUZZ_INPUTS).is_err());
+    assert!(!run_optional_ebb_html_fuzz_smoke(&[doc], 1, 100).unwrap().passed);
 }

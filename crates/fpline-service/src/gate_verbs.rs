@@ -830,6 +830,7 @@ impl ServiceNode {
             if matches!(gid, "GATE-RB-01" | "GATE-RB-KA") { return self.handle_gate_run_rb01(args); }
             if gid == "GATE-RB-05" { return self.handle_gate_run_rb05(args); }
             if gid == "GATE-DATA-02" { return self.handle_gate_run_data02(session, args); }
+            if gid == "GATE-DATA-04" { return self.handle_archive_monitor(session, args); }
             if matches!(gid, "GATE-SYS-01" | "GATE-SYS-01/M0/coverage") {
                 return self.handle_gate_run_sys01(session, args);
             }
@@ -837,7 +838,7 @@ impl ServiceNode {
                 return self.handle_gate_run_core12(session, args);
             }
         }
-        let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>, GATE-DATA-02, GATE-RB-01, GATE-RB-05, GATE-SYS-01, or GATE-CORE-12.", ExitCode::Usage, vec![]); };
+        let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>, GATE-DATA-02, GATE-DATA-04, GATE-RB-01, GATE-RB-05, GATE-SYS-01, or GATE-CORE-12.", ExitCode::Usage, vec![]); };
         let head_before = self.ledger.head(ContextId::CellGate);
         let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else { return self.reply_refusal("gate.run", 201, "RecordNotFound", &format!("Gate record '{from_record}' not found in CELL-GATE."), ExitCode::DomainLaw, vec![]); };
         let mismatch = |msg: &str| self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.run", 614,

@@ -716,6 +716,7 @@ dependencies = [
  "fpline-filing",
  "fpline-forecast",
  "fpline-formats",
+ "fpline-harvest",
  "fpline-lab",
  "fpline-ledger",
  "fpline-money",

@@ -299,6 +299,8 @@ pub struct ServiceNode {
     pub(crate) anchors: BTreeMap<String, StoredAnchor>,
     pub(crate) latest_anchor_id: Option<String>,
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
+    #[cfg(feature = "m0")]
+    pub(crate) archive_monitor: Option<crate::archive_monitor::ArchiveReplay>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     log_pages: Continuations<LogPosition>,
@@ -513,6 +515,8 @@ impl ServiceNode {
             anchors,
             latest_anchor_id: None,
             prepared_repairs: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            archive_monitor: None,
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             log_pages: Continuations::new(),

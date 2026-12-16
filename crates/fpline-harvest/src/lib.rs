@@ -8,9 +8,11 @@
 #![forbid(unsafe_code)]
 
 mod admission;
+pub mod archive_monitor;
 mod catalog;
 pub mod cer;
 pub mod data_api;
+pub mod ebb_html;
 pub mod ecollection;
 pub mod eia;
 pub mod governor;

@@ -10,6 +10,8 @@ pub mod cos_store;
 pub mod daemon;
 mod domain_verbs;
 mod ebb_posture;
+#[cfg(feature = "m0")]
+mod archive_monitor;
 mod gate_verbs;
 #[cfg(feature = "m0")]
 mod ratebase_closure;
