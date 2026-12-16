@@ -218,20 +218,25 @@ impl Credits {
         let key = citation.curtailment_id.as_str().to_owned();
         let (digest, used) = self
             .totals
-            .entry(key.clone())
-            .or_insert((citation.event_digest, Q::ZERO));
-        *used = used.checked_add(value.dth).ok()?;
-        if *digest != citation.event_digest
-            || cmp_rational(*used, value.pool).is_gt()
-            || !self.rights.insert((key.clone(), contract.clone()))
-            || !self.bills.insert(credit.billing_id.as_str().to_owned())
+            .get(&key)
+            .copied()
+            .unwrap_or((citation.event_digest, Q::ZERO));
+        let total = used.checked_add(value.dth).ok()?;
+        let right = (key.clone(), contract.clone());
+        if digest != citation.event_digest
+            || cmp_rational(total, value.pool).is_gt()
+            || self.rights.contains(&right)
+            || self.bills.contains(credit.billing_id.as_str())
         {
             return None;
         }
+        self.totals.insert(key.clone(), (digest, total));
+        self.rights.insert(right);
+        self.bills.insert(credit.billing_id.as_str().to_owned());
         terms.service_credit = value.amount;
         Some(J::Object(Map::from([
             ("event".into(), J::string(key)),
-            ("event_digest".into(), J::string(hex::encode(digest))),
+            ("event_digest".into(), J::string(hex::encode(&digest))),
             (
                 "receipt".into(),
                 J::string(citation.originating_receipt.receipt_id.as_str()),
@@ -498,4 +503,87 @@ pub(in crate::meters) fn read(j: Option<&J>, world: &WorldId) -> Option<Book> {
         }
     }
     Some(book)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_contracts_share_one_firm_shortfall() {
+        let event =
+            include_bytes!("../../../../../fixtures/formats/allocation/v1/curt_event_001.bin");
+        let sch = include_bytes!("../../../../../fixtures/formats/allocation/v2/sch_curt_2.bin");
+        let mut a = wire::decode_allocation(include_bytes!(
+            "../../../../../fixtures/formats/allocation/v1/alc_curt_covered.bin"
+        ))
+        .unwrap();
+        let mut c = wire::decode_service_credit_citation(include_bytes!(
+            "../../../../../fixtures/formats/allocation/v1/bil_curt_credit_1.bin"
+        ))
+        .unwrap();
+        let month = fpline_time::Month::new(2025, 2).unwrap();
+        let mut t = Terms {
+            scope: Scope {
+                system: "SYS-GAS-1".into(),
+                shipper: "SHP-ALPHA".into(),
+                agreement: "sa_A".into(),
+                point: "PT-100".into(),
+                month,
+            },
+            first: month.start(),
+            last: month.end_inclusive(),
+            mdq: Q::from_integer(100),
+            reservation: Reservation::Daily(Q::from_integer(40)),
+            fuel: Fuel::InKind(Q::ZERO),
+            lauf: Q::ZERO,
+            surcharge_cents_per_dth: Q::ZERO,
+            overrun_cents_per_dth: Q::ZERO,
+            release_credit: Money::new(Ccy::Usd, 0),
+            service_credit: Money::new(Ccy::Usd, 0),
+        };
+        let row = |a: &wire::Allocation, c: &wire::ServiceCreditCitation| {
+            J::Object(Map::from([
+                ("contract".into(), J::string(c.contract_id.as_str())),
+                ("rate_cents".into(), J::string("40")),
+                ("event".into(), J::string(hex::encode(event))),
+                (
+                    "schedules".into(),
+                    J::Array(vec![J::string(hex::encode(sch))]),
+                ),
+                (
+                    "allocation".into(),
+                    J::string(hex::encode(&a.encode().unwrap())),
+                ),
+                (
+                    "credit".into(),
+                    J::string(hex::encode(&c.encode().unwrap())),
+                ),
+            ]))
+        };
+        let mut credits = Credits::default();
+        let receipt = credits.bind(&row(&a, &c), &mut t).unwrap();
+        assert_eq!(
+            receipt.get("receipt").and_then(J::as_str),
+            Some("rcpt_curt_orig_1")
+        );
+        assert_eq!(t.service_credit.minor(), 600);
+        t.scope.agreement = "sa_B".into();
+        t.scope.shipper = "SHP-BETA".into();
+        c.contract_id = "CTR-FT-002".parse().unwrap();
+        c.billing_id = "bil_other".parse().unwrap();
+        c.allocation_id = "alc_other".parse().unwrap();
+        a.id = c.allocation_id.clone();
+        a.party = wire::AllocationParty::ShipperContract {
+            contract_id: c.contract_id.clone(),
+            shipper_id: t.scope.shipper.clone(),
+        };
+        c.credited_qty.mantissa = 5;
+        let second = row(&a, &c);
+        c.credited_qty.mantissa = 6;
+        assert!(credits.bind(&row(&a, &c), &mut t).is_none());
+        assert!(credits.bind(&second, &mut t).is_some());
+        assert_eq!(t.service_credit.minor(), 200);
+        assert!(credits.bind(&second, &mut t).is_none());
+    }
 }
