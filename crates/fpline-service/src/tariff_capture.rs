@@ -88,12 +88,12 @@ fn midnight(item: &JsonValue, name: &str) -> Option<i64> {
         .checked_mul(86400)
 }
 
-fn reviewed_clauses(
-    review: &JsonValue,
+fn reviewed_clauses<'a>(
+    review: &'a JsonValue,
     key: (&str, i32),
     period: TimeInterval,
     count: usize,
-) -> Option<(&JsonValue, BTreeMap<i64, &JsonValue>)> {
+) -> Option<(&'a JsonValue, BTreeMap<i64, &'a JsonValue>)> {
     let (cid, year) = key;
     let row = review.get("filer_year")?;
     let start = |y| Some(CivilDate::new(y, 1, 1).ok()?.unix_days() * 86400);
