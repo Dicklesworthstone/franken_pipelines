@@ -106,6 +106,13 @@ impl SourcePolicy {
                 || state.key.as_ref().is_some_and(|key| !crate::nonzero(key.receipt))
                 || state.contact.as_ref().is_some_and(|contact| !crate::nonzero(contact.receipt))
             { return Err(HarvestError::invalid("policy", "observations must retain their nonzero evidence records")); }
+            // A shared host or an ebb.ioc entry in a pipeline's feeds does
+            // not make an archive route the independently admitted D-11 index.
+            if let SourceRoute::CustomerIndex { dataset, .. } = &state.route
+                && (state.source_key != "ebb.ioc" || dataset.as_str() != "ioc")
+            {
+                return Err(HarvestError::invalid("route", "customer-index scope requires ebb.ioc and dataset ioc"));
+            }
             if state.source_key.starts_with("ebb.")
                 && !matches!(state.route, SourceRoute::EbbArchive { .. } | SourceRoute::CustomerIndex { .. })
             { return Err(HarvestError::invalid("route", "EBB sources need an explicit archive or customer-index classification")); }

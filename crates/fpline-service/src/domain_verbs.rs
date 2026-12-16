@@ -350,7 +350,19 @@ impl ServiceNode {
             ("history_redacted".into(), JsonValue::Bool(!can_view_history)),
             ("decision_history".into(), JsonValue::Array(if can_view_history { history } else { Vec::new() })),
         ]);
-        self.reply_ok("open.show", served_anchor, data, format!("open {} ({})", row.id, eval.effective_status.as_str()))
+        let mut human = format!("open {} ({})", row.id, eval.effective_status.as_str());
+        if row.id == "OPEN-010" {
+            // The packet reads the installed catalogue. The decision history
+            // above is still cut- and role-filtered, and cannot grant access.
+            let Some((packet, summary)) = crate::ebb_posture::decision_packet(row) else {
+                return self.reply_refusal("open.show", 542, "IncompleteEbbCatalogue",
+                    "The installed archive source cards and terms could not be matched.", ExitCode::Degraded, vec![]);
+            };
+            data.insert("ebb_decision_packet".into(), packet);
+            human.push('\n');
+            human.push_str(&summary);
+        }
+        self.reply_ok("open.show", served_anchor, data, human)
     }
 
     /// `fpline open resolve <id>` (`BD-047`, §54.5, ADR-LEAD-07): owner-only, interactive-human,

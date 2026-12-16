@@ -9,6 +9,7 @@ mod check_twins;
 pub mod cos_store;
 pub mod daemon;
 mod domain_verbs;
+mod ebb_posture;
 mod gate_verbs;
 #[cfg(feature = "m0")]
 mod ratebase_closure;

@@ -179,11 +179,23 @@ fn all_archive_acquisition_actions_need_exact_owner_scope() {
 
 #[test]
 fn customer_index_has_independent_scope_even_on_the_archive_host() {
-    let mut fixture = Fixture::many(&["ebb.customer.index"]);
-    fixture.spec.states[0].route = SourceRoute::CustomerIndex { operator: id("operator"), dataset: id("customer-index") };
+    let mut fixture = Fixture::many(&["ebb.ioc"]);
+    fixture.spec.states[0].route = SourceRoute::CustomerIndex { operator: id("operator"), dataset: id("ioc") };
     assert!(fixture.view().data.owner_decisions.is_empty());
     fixture.spec.states[0].route = SourceRoute::EbbArchive { operator: id("operator"), dataset: id("archive") };
     assert_eq!(fixture.refusal(), 340);
+}
+
+#[test]
+fn archive_cannot_be_reclassified_as_the_independent_customer_index() {
+    for (key, dataset) in [
+        ("ebb.alliance", "ioc"), ("ebb.viking", "ioc"), ("ebb.gtn", "ioc"), ("ebb.nbpl", "ioc"),
+        ("ebb.ioc", "oac"), ("ebb.archive", "ioc"), ("ebb.customer.index", "customer-index"),
+    ] {
+        let mut fixture = Fixture::many(&[key]);
+        fixture.spec.states[0].route = SourceRoute::CustomerIndex { operator: id("operator"), dataset: id(dataset) };
+        assert!(SourcePolicy::from_admitted(&fixture.catalog, fixture.spec).is_err(), "{key}/{dataset}");
+    }
 }
 
 #[test]

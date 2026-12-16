@@ -1,0 +1,183 @@
+//! OPEN-010's read-only decision support. This module has no transport or
+//! grant constructor. A decision about the queue item is not a route grant.
+use fpline_envelope::JsonValue as J;
+use fpline_registry::{
+    AccessTerms, EBB_BURST, EBB_INTERVAL_SECONDS, EBB_PIPELINE_GAS_DAY_CAP, Registry, Rows,
+    SourceCard, open_queue::OpenRow,
+};
+use fpline_time::CivilDate;
+use std::{fmt::Write, sync::OnceLock};
+
+const SOURCES: &[(&str, &str)] = &[
+    ("ebb.alliance", "Alliance US"),
+    ("ebb.viking", "Viking"),
+    ("ebb.gtn", "GTN"),
+    ("ebb.nbpl", "NBPL"),
+];
+const SEPARATE: &[(&str, &str)] = &[
+    ("OPEN-DATA-8", "NAESB registration"),
+    ("OPEN-DATA-9", "NBPL browser test"),
+    ("OPEN-DATA-10", "Archive purchase"),
+];
+
+fn object<const N: usize>(fields: [(&str, J); N]) -> J {
+    J::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn strings(values: &[String]) -> J {
+    J::Array(values.iter().map(J::string).collect())
+}
+
+fn gtn_budget(summary: &mut String) -> Option<J> {
+    // §47.8 freezes the inclusive comparison period. Today's date cannot
+    // change the estimate or turn it into evidence of continuous retention.
+    let start = CivilDate::new(2015, 6, 1).ok()?;
+    let end = CivilDate::new(2026, 11, 26).ok()?;
+    let days = u64::try_from(end.unix_days() - start.unix_days() + 1).ok()?;
+    let cap = u64::from(EBB_PIPELINE_GAS_DAY_CAP);
+    let mut models = Vec::new();
+    writeln!(summary, "GTN OAC planning interval {start} through {end} inclusive. Served history is unverified.").ok()?;
+    for (width, daily) in [(1, cap), (30, 40_u64.min(cap))] {
+        let requests = days.div_ceil(width);
+        let elapsed = requests.div_ceil(daily);
+        let qualifier = if width > 1 {
+            "Conditional on proving full ranges after approval"
+        } else {
+            "Single-day estimate"
+        };
+        writeln!(summary, "{qualifier} at {width} gas days per response, {requests} requests over {elapsed} days at {daily}/day.").ok()?;
+        models.push(object([
+            ("days_per_response", J::unsigned(width)),
+            ("requests", J::unsigned(requests)),
+            ("backfill_per_day", J::unsigned(daily)),
+            ("minimum_days", J::unsigned(elapsed)),
+            ("reserved_per_day", J::unsigned(cap - daily)),
+            ("requires_range_proof", J::Bool(width > 1)),
+        ]));
+    }
+    Some(object([
+        ("start", J::string(start.to_string())), ("end_inclusive", J::string(end.to_string())),
+        ("gas_days", J::unsigned(days)), ("scenarios", J::Array(models)),
+    ]))
+}
+
+fn terms_reading(terms: &AccessTerms) -> J {
+    object([
+        ("id", J::string(&terms.id)),
+        ("artifact_scope", J::string(&terms.artifact_scope)),
+        ("valid", J::Bool(terms.valid)),
+        ("rights_holder", J::string(&terms.rights_holder)),
+        ("licence_class", J::string(terms.licence_class.as_str())),
+        ("licence_sha256", J::string(&terms.licence_sha256)),
+        ("attribution", J::string(&terms.attribution)),
+        ("terms_url", J::string(&terms.terms_url)),
+        ("terms_sha256", J::string(&terms.terms_sha256)),
+        ("access_method", J::string(terms.access_method.as_str())),
+        ("automated_access", J::string(terms.automated_access.as_str())),
+        ("key_requirement", J::string(terms.key_requirement.as_str())),
+        ("owner_ruling_refs", strings(&terms.owner_ruling_refs)),
+        ("robots", object([
+            ("agent", J::string(&terms.robots.agent)),
+            ("fetched_at", J::string(terms.robots.fetched_at.as_str())),
+            ("sha256", J::string(&terms.robots.sha256)),
+            ("disallow", strings(&terms.robots.disallow)),
+        ])),
+    ])
+}
+
+fn dossier(card: &SourceCard, terms: &AccessTerms, name: &str, summary: &mut String) -> Option<J> {
+    let operator = card.source_key.strip_prefix("ebb.")?;
+    if terms.artifact_scope != format!("ebb/{operator}")
+        || !terms.owner_ruling_refs.iter().any(|v| v == "OPEN-010")
+    {
+        return None;
+    }
+    let host = card.url_template.strip_prefix("https://")?.split_once('/')?.0;
+    if host.is_empty() || !card.url_template.contains("{dataset}") {
+        return None;
+    }
+    let mut scopes = Vec::new();
+    writeln!(summary, "{name} ({host}) under {}. Access {}, terms valid {}, automated access {}, robots disallow {:?}.",
+        terms.id, card.access.as_str(), terms.valid, terms.automated_access.as_str(), terms.robots.disallow).ok()?;
+    // Only archive datasets on this card. A service feed (sys.gas.*)
+    // or the independent current customer index is never an archive request.
+    for dataset in card.feeds.iter().filter(|v| v.starts_with("ebb.") && v.as_str() != "ebb.ioc") {
+        let mut actions = vec![
+            ("retention_probe", None), ("backfill", None), ("forward_poll", None),
+            ("purchase_catalogue_inspection", Some("OPEN-DATA-10")),
+        ];
+        if operator == "nbpl" {
+            actions.push(("browser_test", Some("OPEN-DATA-9")));
+        }
+        writeln!(summary, "  {dataset} · {}", actions.iter().map(|(a, _)| *a).collect::<Vec<_>>().join(", ")).ok()?;
+        for (action, additional) in actions {
+            let gtn = operator == "gtn" && dataset == "ebb.oac" && action == "backfill";
+            scopes.push(object([
+                ("dataset", J::string(dataset)),
+                ("action", J::string(action)),
+                ("additional_decision", additional.map_or(J::Null, J::string)),
+                ("default_requests", J::unsigned(0)),
+                ("gtn_oac_budget", if gtn { gtn_budget(summary)? } else { J::Null }),
+            ]));
+        }
+    }
+    if scopes.is_empty() { return None; }
+    Some(object([
+        ("pipeline", J::string(name)), ("source_key", J::string(&card.source_key)),
+        ("publisher", J::string(&card.publisher)), ("host", J::string(host)),
+        ("endpoint_template", J::string(&card.url_template)), ("access", J::string(card.access.as_str())),
+        ("catalog_last_verified", J::string(card.last_verified.as_str())),
+        ("terms", terms_reading(terms)), ("scopes", J::Array(scopes)),
+    ]))
+}
+
+pub(crate) fn decision_packet(row: &OpenRow) -> Option<(J, String)> {
+    static CATALOG: OnceLock<Option<Registry>> = OnceLock::new();
+    let catalog = CATALOG.get_or_init(|| {
+        Registry::load("sources", include_str!("../../../registries/sources.toml")).ok()
+    }).as_ref()?;
+    let Rows::SourceSchema { sources, access_terms } = catalog.rows() else { return None };
+    let mut summary = format!(
+        "OPEN-EBB-HARVEST · {}\nArchive only. Default off, including probes. No access granted by this packet.\n\
+         Installed catalogue only. Endpoint checks not attempted. Decide each pipeline, endpoint, dataset and action separately.\n\
+         Shared ceilings after approval and terms clearance: one request per {EBB_INTERVAL_SECONDS}s per host, burst {EBB_BURST}, \
+         {EBB_PIPELINE_GAS_DAY_CAP} per pipeline per gas day across all actions.\n",
+        row.needed_by_display);
+    let mut dossiers = Vec::new();
+    for &(key, name) in SOURCES {
+        let card = sources.iter().find(|v| v.source_key == key)?;
+        let terms = access_terms.iter().find(|v| v.id == card.access_terms)?;
+        dossiers.push(dossier(card, terms, name, &mut summary)?);
+    }
+    let mut separate = Vec::new();
+    for &(id, action) in SEPARATE {
+        if !row.aliases.iter().any(|alias| alias == id) { return None; }
+        writeln!(summary, "{id} · {action} requires a separate decision. Default off.").ok()?;
+        separate.push(object([
+            ("decision", J::string(id)), ("action", J::string(action)), ("default", J::Bool(false)),
+        ]));
+    }
+    writeln!(summary, "Potential archive checks · {}. M0–M2 remain independent.", row.blocks.join(", ")).ok()?;
+    summary.push_str("Each day of delay puts one more day of the 90-day transactional window at risk. \
+        This is not an observed deletion date. The current ebb.ioc snapshot has separate access rules.");
+    let packet = object([
+        ("version", J::unsigned(1)),
+        ("catalog_digest", J::string(catalog.digest().to_hex())),
+        ("catalog_epoch", J::unsigned(catalog.epoch())),
+        ("catalog_basis", J::string("installed")),
+        ("endpoint_verification", J::string("unattempted")),
+        ("grants_access", J::Bool(false)),
+        ("default_requests", J::unsigned(0)),
+        ("shared_limits", object([
+            ("host_interval_seconds", J::unsigned(EBB_INTERVAL_SECONDS)),
+            ("host_burst", J::unsigned(EBB_BURST)),
+            ("requests_per_pipeline_gas_day", J::unsigned(EBB_PIPELINE_GAS_DAY_CAP.into())),
+        ])),
+        ("transactional_window_days", J::unsigned(90)),
+        ("days_at_risk_per_day_waiting", J::unsigned(1)),
+        ("potential_gates", strings(&row.blocks)), ("pipelines", J::Array(dossiers)),
+        ("separate_decisions", J::Array(separate)),
+        ("independent_source", J::string("ebb.ioc")),
+    ]);
+    Some((packet, summary))
+}

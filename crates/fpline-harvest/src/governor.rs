@@ -29,11 +29,11 @@ pub enum HostClass { Ebb, SecEdgar, EiaApi, FederalBulk, ELibrary }
 impl HostClass {
     /// One request costs this many integer credits; one credit accrues per second.
     pub const fn interval_seconds(self) -> u64 {
-        match self { Self::Ebb => 10, Self::SecEdgar | Self::EiaApi => 1,
+        match self { Self::Ebb => fpline_registry::EBB_INTERVAL_SECONDS, Self::SecEdgar | Self::EiaApi => 1,
             Self::FederalBulk => 2, Self::ELibrary => 5 }
     }
     pub const fn burst(self) -> u64 {
-        match self { Self::Ebb => 3, Self::SecEdgar | Self::EiaApi => 5,
+        match self { Self::Ebb => fpline_registry::EBB_BURST, Self::SecEdgar | Self::EiaApi => 5,
             Self::FederalBulk | Self::ELibrary => 2 }
     }
     fn capacity(self) -> u64 { self.interval_seconds() * self.burst() }
@@ -267,7 +267,9 @@ impl Governor {
                         0
                     }
                 };
-                if used >= 60 { return Err(GovernorError::PipelineBudgetExceeded { retry_at: day.interval.end() }); }
+                if used >= fpline_registry::EBB_PIPELINE_GAS_DAY_CAP {
+                    return Err(GovernorError::PipelineBudgetExceeded { retry_at: day.interval.end() });
+                }
                 Some(DayState { day: day.clone(), used: used + 1 })
             }
             (None, HostClass::Ebb) | (Some(_), _) => return Err(GovernorError::InvalidDay),

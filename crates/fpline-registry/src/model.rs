@@ -236,6 +236,12 @@ impl ToleranceRow {
         self.content_digest
     }
 }
+/// Shared by the EBB host governor and OPEN-010's capacity calculations.
+/// These are ceilings across requests, never a grant or a per-dataset quota.
+pub const EBB_INTERVAL_SECONDS: u64 = 10;
+pub const EBB_BURST: u64 = 3;
+pub const EBB_PIPELINE_GAS_DAY_CAP: u16 = 60;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Latency {
     pub expected_seconds: u64,
