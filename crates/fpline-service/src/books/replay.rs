@@ -46,7 +46,7 @@ pub(super) fn text(v: &J) -> Checked<&str> {
 pub(super) fn id(v: &J) -> Checked<ScopeId> {
     ScopeId::parse(text(v)?).map_err(|_| "invalid identifier")
 }
-fn digest(v: &J) -> Checked<Digest> {
+pub(super) fn digest(v: &J) -> Checked<Digest> {
     let s = text(v)?;
     Digest::parse_hex(s)
         .ok()
@@ -62,7 +62,7 @@ fn number(v: &J) -> Checked<u16> {
         .filter(|x| x.to_string() == *n)
         .ok_or("invalid integer")
 }
-fn cents(v: &J) -> Checked<UsdMoney> {
+pub(super) fn cents(v: &J) -> Checked<UsdMoney> {
     let s = text(v)?;
     s.parse::<i128>()
         .ok()
@@ -351,12 +351,21 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
         ecfr_citation: Some(citation.into()),
         memo: None,
     };
-    let entry = compile_workflow_intent(WorkflowIntent::Reclass {
-        description: "Synthetic deferred tax workpaper".into(),
-        lines: vec![
-            line(Side::Debit, &t.debit, &t.debit_citation),
-            line(Side::Credit, &t.credit, &t.credit_citation),
-        ],
+    let lines = vec![
+        line(Side::Debit, &t.debit, &t.debit_citation),
+        line(Side::Credit, &t.credit, &t.credit_citation),
+    ];
+    let entry = compile_workflow_intent(match key.slot_kind() {
+        "close-adit" => WorkflowIntent::Reclass {
+            description: "Synthetic deferred tax workpaper".into(),
+            lines,
+        },
+        "rev-firm" | "rev-usage" => WorkflowIntent::PostEntry(fpline_fa_bridge::PostEntry {
+            description: "Synthetic transportation collections".into(),
+            source_workflow: None,
+            lines,
+        }),
+        _ => return Err("unsupported Books slot"),
     })
     .map_err(|_| "invalid money intent")?;
     let body = OutboxBody {
@@ -388,6 +397,43 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
     OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")
 }
 
+pub(super) fn append(
+    log: &mut OutboxLog,
+    secret: &str,
+    t: UsdTransfer,
+    mut receipt: Map,
+) -> Checked<(String, J)> {
+    let current = t.workpaper;
+    let doc = document(&t, secret)?;
+    let predecessor = log.head_digest().to_owned();
+    let outcome = log
+        .append_bound(doc, &format!("blake3:{}", current.to_hex()), &predecessor)
+        .map_err(|_| "outbox rejected workpaper")?;
+    let saved = outcome.receipt();
+    let key = saved.key.clone();
+    receipt.extend([
+        ("key".into(), J::string(&saved.key)),
+        ("body_digest".into(), J::string(&saved.body_digest)),
+        ("workpaper_digest".into(), J::string(current.to_hex())),
+        ("workpaper".into(), J::string(t.locator)),
+        ("approval".into(), J::string(t.approval)),
+        ("ledger".into(), J::string(t.ledger_vintage.to_hex())),
+        ("policy".into(), J::string(t.policy)),
+        ("effective_date".into(), J::string(t.effective_date)),
+        ("predecessor".into(), J::string(predecessor)),
+        ("debit".into(), J::string(t.debit)),
+        ("credit".into(), J::string(t.credit)),
+        ("amount_cents".into(), money(t.cents)),
+    ]);
+    Ok((key, J::Object(receipt)))
+}
+
+struct Intake<'a> {
+    node: &'a ServiceNode,
+    seen: BTreeSet<ScopeId>,
+    collections: transport::Collections,
+}
+
 fn replay_month(
     book: Book,
     period: Month,
@@ -395,7 +441,7 @@ fn replay_month(
     world: &WorldId,
     secret: &str,
     chart: &ChartOfAccounts,
-    seen: &mut BTreeSet<ScopeId>,
+    intake: &mut Intake<'_>,
 ) -> Checked<Period> {
     check_budget(vintages.len()).map_err(|_| "516 EntryBudgetExceeded")?;
     let mut log = OutboxLog::new(secret)
@@ -404,6 +450,7 @@ fn replay_month(
     let mut receipts = vec![];
     let mut latest = None;
     let mut previous_key = None;
+    let mut transport = None;
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
     for v in vintages {
@@ -426,6 +473,9 @@ fn replay_month(
         }
         if source.get("revenue_bridge").is_some() {
             names.push("revenue_bridge");
+        }
+        if source.get("transport").is_some() {
+            names.push("transport");
         }
         let r = fields(source, &names)?;
         let raw = json::encode(source).map_err(|_| "invalid workpaper")?;
@@ -452,7 +502,7 @@ fn replay_month(
                 Some(digest(&r["replaces"])?)
             },
         };
-        if !seen.insert(paper.locator.clone())
+        if !intake.seen.insert(paper.locator.clone())
             || !approvals.insert(paper.approval.clone())
             || !ledgers.insert(paper.ledger)
         {
@@ -468,38 +518,37 @@ fn replay_month(
             .get("financials")
             .map(|v| parse_financials(v, returns))
             .transpose()?;
-        let (t, mut receipt) = compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
-        let doc = document(&t, secret)?;
-        let predecessor = log.head_digest().to_owned();
-        let outcome = log
-            .append_bound(doc, &format!("blake3:{}", current.to_hex()), &predecessor)
-            .map_err(|_| "outbox rejected workpaper")?;
-        let saved = outcome.receipt();
-        previous_key = Some(saved.key.clone());
-        receipt.extend([
-            ("key".into(), J::string(&saved.key)),
-            ("body_digest".into(), J::string(&saved.body_digest)),
-            ("workpaper_digest".into(), J::string(current.to_hex())),
-            ("workpaper".into(), J::string(t.locator)),
-            ("approval".into(), J::string(t.approval)),
-            ("ledger".into(), J::string(t.ledger_vintage.to_hex())),
-            ("policy".into(), J::string(t.policy)),
-            ("effective_date".into(), J::string(t.effective_date)),
-            ("predecessor".into(), J::string(predecessor)),
-            ("debit".into(), J::string(t.debit)),
-            ("credit".into(), J::string(t.credit)),
-            ("amount_cents".into(), money(t.cents)),
-        ]);
-        receipts.push(J::Object(receipt));
+        let (t, detail) = compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
+        let (key, receipt) = append(&mut log, secret, t, detail)?;
+        previous_key = Some(key);
+        receipts.push(receipt);
+        if let Some(value) = r.get("transport") {
+            let mut link = transport::Binding::parse(
+                intake.node,
+                value,
+                &paper,
+                transport.as_ref(),
+                &mut intake.collections,
+            )?;
+            link.append(&paper, world, &mut log, secret, &mut receipts)?;
+            transport = Some(link);
+        } else if transport.is_some() {
+            return Err("cannot drop transport evidence on correction");
+        }
+        check_budget(receipts.len()).map_err(|_| "516 EntryBudgetExceeded")?;
         latest = Some((paper, returns, financials, bridge));
     }
     let (current, returns, financials, bridge) = latest.ok_or("no approved workpapers")?;
     let fold = ShadowExecutor::new(chart, BTreeMap::new())
         .fold(log.documents(), secret)
         .map_err(|_| "invalid shadow fold")?;
+    let mut expected = vec![previous_key.ok_or("missing tax receipt")?];
+    if let Some(link) = &transport {
+        expected.extend(link.active_keys());
+    }
     if fold.basis_state().as_str() != BASIS
-        || fold.active_keys.len() != 1
-        || !previous_key.is_some_and(|k| fold.active_keys.contains(&k))
+        || fold.active_keys.len() != expected.len()
+        || !expected.iter().all(|k| fold.active_keys.contains(k))
     {
         return Err("inconsistent shadow receipt");
     }
@@ -510,6 +559,7 @@ fn replay_month(
         returns,
         financials,
         bridge,
+        transport,
     })
 }
 
@@ -543,7 +593,11 @@ impl ServiceNode {
         let registry = books().map_err(|_| "book registry")?;
         let secret = Digest::from_bytes(signing_key).to_hex();
         let mut periods = BTreeMap::new();
-        let mut seen = BTreeSet::new();
+        let mut intake = Intake {
+            node: self,
+            seen: BTreeSet::new(),
+            collections: BTreeMap::new(),
+        };
         for month in months {
             let m = fields(month, &["book", "period", "vintages"])?;
             let name = text(&m["book"])?;
@@ -564,7 +618,7 @@ impl ServiceNode {
                 &world,
                 &secret,
                 chart,
-                &mut seen,
+                &mut intake,
             )?;
             if periods
                 .insert((book.id.to_owned(), period.to_owned()), result)

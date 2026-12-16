@@ -656,10 +656,10 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.slot.show:input:1"
 output_schema = "urn:fpline:books.slot.show:output:1"
-refusals = [201, 305, 306]
+refusals = [201, 305, 306, 542, 561]
 idempotency = "none"
 examples = [
-  { description = "Show approved tax workpaper vintages and the active shadow key.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Show approved workpapers and active shadow keys.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-02"] },
   { description = "Show the prior month’s approved tax workpaper.", argv = ["fpline", "books", "slot", "show", "--book", "bk_gas", "--period", "2024-01"] },
 ]
 mcp_cluster = "books"
@@ -672,10 +672,10 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.slot.check:input:1"
 output_schema = "urn:fpline:books.slot.check:output:1"
-refusals = [201, 305, 306]
+refusals = [201, 305, 306, 542, 561]
 idempotency = "none"
 examples = [
-  { description = "Check the pinned tax slot against its approved workpaper and shadow fold.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Check the approved tax and collection slots against the shadow fold.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-02"] },
   { description = "Check the opening month of the synthetic gas book.", argv = ["fpline", "books", "slot", "check", "--book", "bk_gas", "--period", "2024-01"] },
 ]
 mcp_cluster = "books"
@@ -688,10 +688,10 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.trial-balance.show:input:1"
 output_schema = "urn:fpline:books.trial-balance.show:output:1"
-refusals = [201, 305, 306]
+refusals = [201, 305, 306, 542, 561]
 idempotency = "none"
 examples = [
-  { description = "Show the monthly tax trial balance in USD cents, including prior reversals.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Show the monthly shadow trial balance in USD cents, including prior reversals.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-02"] },
   { description = "Inspect opening debits and credits in January.", argv = ["fpline", "books", "trial-balance", "show", "--book", "bk_gas", "--period", "2024-01"] },
 ]
 mcp_cluster = "books"
@@ -704,10 +704,10 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.trial-balance.explain:input:1"
 output_schema = "urn:fpline:books.trial-balance.explain:output:1"
-refusals = [201, 305, 306]
+refusals = [201, 305, 306, 542, 561]
 idempotency = "none"
 examples = [
-  { description = "Explain a tax account through the ordered shadow register and approval references.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-02", "--account", "254"] },
+  { description = "Explain an account through the shadow register and approval references.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-02", "--account", "254"] },
   { description = "Trace account 254 in the opening period.", argv = ["fpline", "books", "trial-balance", "explain", "--book", "bk_gas", "--period", "2024-01", "--account", "254"] },
 ]
 mcp_cluster = "books"
@@ -720,10 +720,10 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.close.status:input:1"
 output_schema = "urn:fpline:books.close.status:output:1"
-refusals = [201, 305, 306]
+refusals = [201, 305, 306, 542]
 idempotency = "none"
 examples = [
-  { description = "Check the synthetic period close and identify missing inputs.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-02"] },
+  { description = "Check the synthetic close, linked billing evidence and missing inputs.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-02"] },
   { description = "Inspect January close readiness for the gas book.", argv = ["fpline", "books", "close", "status", "--book", "bk_gas", "--period", "2024-01"] },
 ]
 mcp_cluster = "books"
@@ -736,7 +736,7 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.metric-bridge.run:input:1"
 output_schema = "urn:fpline:books.metric-bridge.run:output:1"
-refusals = [201, 305, 306, 520]
+refusals = [201, 305, 306, 520, 542, 561]
 idempotency = "none"
 examples = [
   { description = "Explain a revenue change using the matched contract cuts.", argv = ["fpline", "books", "metric-bridge", "run", "--book", "bk_gas", "--period", "2024-08"] },
@@ -752,7 +752,7 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:books.metric.run:input:1"
 output_schema = "urn:fpline:books.metric.run:output:1"
-refusals = [201, 305, 306, 520, 521]
+refusals = [201, 305, 306, 520, 521, 542, 561]
 idempotency = "none"
 examples = [
     { description = "Compute a named metric from approved workpaper inputs. Use the matching metrics@1 definition for EBITDA, AdjustedEBITDA, DCF, Coverage, Leverage, ROIC, ReturnOnRateBase or EarnedEquityReturn.", argv = ["fpline", "books", "metric", "run", "--book", "bk_gas", "--period", "2024-02", "--metric", "EarnedEquityReturn", "--definition", "ferc-after-tax-ending-equity-net-of-debt"] },

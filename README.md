@@ -366,6 +366,24 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Trace a bill into the shadow books
+
+In a simulation with a pinned meter plan and [linked gas workpaper](crates/fpline-books/CONTRACT.md#link-a-gas-month-to-transportation-receipts),
+use the billing operator's credentials to inspect the month.
+
+```bash
+fpline books close status --book bk_gas --period 2027-03
+fpline books slot check --book bk_gas --period 2027-03
+fpline books trial-balance show --book bk_gas --period 2027-03
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 489.2
+```
+
+Close status shows missing bills and corrections before any collections are approved.
+Only a separately pinned workpaper with matching receipts can add firm and usage
+entries. After a correction, inspect close status again to see what changed before
+approving the next vintage. The balance and account views stay blocked while the
+approval is stale. These are synthetic, uncertified monthly balances.
+
 ## Reconcile a synthetic pipeline month
 
 [BD-196](satellites/fpline-fa-conformance/) exercises a synthetic gas company's March 2026 transportation

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 mod bridge;
 mod replay;
+mod transport;
 type Checked<T> = Result<T, &'static str>;
 type Map = BTreeMap<String, J>;
 
@@ -22,12 +23,20 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    transport: Option<transport::Binding>,
     current: Workpaper,
     receipts: Vec<J>,
     fold: ShadowFold,
     returns: ReturnInputs,
     financials: Option<Financials>,
     bridge: Option<bridge::Inputs>,
+}
+pub(crate) struct TransportInputs {
+    pub(crate) progress: String,
+    pub(crate) digest: Digest,
+    pub(crate) data: Map,
+    pub(crate) prover: Option<Digest>,
+    pub(crate) charges: Option<Vec<fpline_books::transport::Charge>>,
 }
 struct Financials {
     drivers: metrics::Drivers,
@@ -151,6 +160,35 @@ impl ServiceNode {
         };
         let f = &p.fold;
         let current = &p.current;
+        let mut prover = None;
+        let mut billing = None;
+        let mut stale = false;
+        let mut transport_progress = None;
+        if let Some(link) = &p.transport {
+            let (inputs, changed) = match link.current(self, session, verb, get("period")) {
+                Ok(result) => result,
+                Err(reply) => return reply,
+            };
+            stale = changed;
+            if stale && verb != "books.close.status" {
+                return self.reply_refusal(verb,561,"StaleAnchor",
+                    "Transport inputs changed. Inspect books close status and approve a correction.",
+                    ExitCode::Conflict,vec![]);
+            }
+            prover = inputs.prover;
+            transport_progress = Some(inputs.progress);
+            if !stale && link.approved() {
+                billing = Some(inputs.digest);
+            }
+            if matches!(
+                verb,
+                "books.close.status" | "books.slot.check" | "books.slot.show"
+            ) || (verb == "books.trial_balance.explain"
+                && matches!(get("account"), "131" | "489.2"))
+            {
+                data.insert("transport".into(), J::Object(inputs.data));
+            }
+        }
         data.extend([
             ("scope".into(), overview(&current.book)),
             ("period".into(), J::string(current.period.to_string())),
@@ -164,8 +202,18 @@ impl ServiceNode {
             ("approval".into(), J::string(current.approval.to_string())),
             ("chart_digest".into(), J::string(&f.chart_digest)),
             ("fold_digest".into(), J::string(&f.fold_digest)),
-            ("scope_kind".into(), J::string("close-adit")),
+            (
+                "scope_kind".into(),
+                J::string(if p.transport.is_some() {
+                    "close-adit+transport"
+                } else {
+                    "close-adit"
+                }),
+            ),
         ]);
+        if stale {
+            data.remove("fold_digest");
+        }
         let summary = match verb {
             "books.slot.check" | "books.slot.show" => {
                 data.insert("receipts".into(), J::Array(p.receipts.clone()));
@@ -173,11 +221,19 @@ impl ServiceNode {
                     "active_keys".into(),
                     J::Array(f.active_keys.iter().map(J::string).collect()),
                 );
-                format!(
-                    "{} approved tax workpaper vintages, {} active",
-                    p.receipts.len(),
-                    f.active_keys.len()
-                )
+                if p.transport.is_some() {
+                    format!(
+                        "{} shadow receipts, {} active",
+                        p.receipts.len(),
+                        f.active_keys.len()
+                    )
+                } else {
+                    format!(
+                        "{} approved tax workpaper vintages, {} active",
+                        p.receipts.len(),
+                        f.active_keys.len()
+                    )
+                }
             }
             "books.trial_balance.show" => {
                 let mut rows = vec![];
@@ -196,7 +252,12 @@ impl ServiceNode {
                 }
                 data.insert("accounts".into(), J::Array(rows));
                 format!(
-                    "tax entries only · net debit in USD cents · {}",
+                    "{} · net debit in USD cents · {}",
+                    if billing.is_some() {
+                        "tax and transportation collections"
+                    } else {
+                        "tax entries only"
+                    },
                     labels.join(", ")
                 )
             }
@@ -344,7 +405,7 @@ impl ServiceNode {
                 // A partial tax fold is not a close. In particular, a zero
                 // trial balance cannot stand in for the Prover or billing.
                 use fpline_books::close::{self, Receipt, Stage, State, Task};
-                let receipts = BTreeMap::from([(
+                let mut receipts = BTreeMap::from([(
                     Task::Tax,
                     Receipt {
                         book: current.book.id.into(),
@@ -353,6 +414,19 @@ impl ServiceNode {
                         evidence: current.source_digest,
                     },
                 )]);
+                for (task, witness) in [(Task::Prover, prover), (Task::Billing, billing)] {
+                    if let Some(evidence) = witness {
+                        receipts.insert(
+                            task,
+                            Receipt {
+                                book: current.book.id.into(),
+                                period: current.period,
+                                ledger: current.ledger,
+                                evidence,
+                            },
+                        );
+                    }
+                }
                 let Ok(run) = close::evaluate(current, Stage::Provisional, &receipts) else {
                     return missing();
                 };
@@ -384,13 +458,30 @@ impl ServiceNode {
                     "tax_workpaper_replayed".into(),
                     J::Bool(receipts.contains_key(&Task::Tax)),
                 );
-                format!("period close {status} · tax workpaper replayed")
+                if let Some(progress) = transport_progress {
+                    let state = if stale {
+                        "stale, review the new evidence before approving a correction"
+                    } else if billing.is_some() {
+                        "approved"
+                    } else {
+                        "unapproved"
+                    };
+                    format!(
+                        "period close {status} · {progress} · transportation collections {state}"
+                    )
+                } else {
+                    format!("period close {status} · tax workpaper replayed")
+                }
             }
             _ => return usage(),
         };
         self.reply_ok(
             verb,
-            None,
+            if p.transport.is_some() {
+                self.latest_anchor_id.clone()
+            } else {
+                None
+            },
             data,
             format!(
                 "{BASIS} · synthetic {} {} · {summary}",

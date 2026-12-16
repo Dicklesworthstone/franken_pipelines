@@ -834,7 +834,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.slot.show",
         "books_slot_show",
-        "Show approved tax workpaper vintages and the active shadow key.",
+        "Show approved workpapers and active shadow keys.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),
@@ -844,7 +844,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.slot.check",
         "books_slot_check",
-        "Check the pinned tax slot against its approved workpaper and shadow fold.",
+        "Check the approved tax and collection slots against the shadow fold.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),
@@ -854,7 +854,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.trial-balance.show",
         "books_trial_balance_show",
-        "Show the monthly tax trial balance in USD cents, including prior reversals.",
+        "Show the monthly shadow trial balance in USD cents, including prior reversals.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),
@@ -864,7 +864,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.trial-balance.explain",
         "books_trial_balance_explain",
-        "Explain a tax account through the ordered shadow register and approval references.",
+        "Explain an account through the shadow register and approval references.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),
@@ -875,7 +875,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.close.status",
         "books_close_status",
-        "Check the synthetic period close and identify missing inputs.",
+        "Check the synthetic close, linked billing evidence and missing inputs.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),

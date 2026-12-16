@@ -90,6 +90,20 @@ pub(super) struct Journal {
 }
 
 impl Journal {
+    // A Books projection must cover the entire selected population. Reject
+    // mixed principals instead of silently dropping another operator's bills.
+    pub(super) fn check_owner(&self, system: &str, month: &str, principal: &str) -> Result<()> {
+        if self.entries.iter().any(|e| {
+            e.effect.phase().pending()
+                && e.key.scope() == system
+                && e.key.time_coordinate() == month
+                && e.principal != principal
+        }) {
+            return Err(Refusal(305));
+        }
+        Ok(())
+    }
+
     pub(super) fn pending<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Map> {
         self.entries
             .iter()
@@ -339,13 +353,20 @@ type Witnesses = BTreeMap<(String, String), Witness>;
 
 impl ServiceNode {
     pub(super) fn effect_journal(&self) -> Result<Journal> {
-        self.read_journal().map_err(|_| Refusal(542))
+        self.effect_journal_at(u64::MAX)
     }
 
-    fn read_journal(&self) -> Result<Journal> {
+    pub(super) fn effect_journal_at(&self, cap: u64) -> Result<Journal> {
+        self.read_journal(cap).map_err(|_| Refusal(542))
+    }
+
+    fn read_journal(&self, cap: u64) -> Result<Journal> {
         let world = self.sessions.active_world();
         let mut journal = Journal::default();
         for batch in self.ledger.batches_for(POST) {
+            if batch.seq > cap {
+                break;
+            }
             for d in &batch.deltas {
                 if !matches!(d.kind.as_str(), BILL | TRACK | WITHDRAW) {
                     continue;

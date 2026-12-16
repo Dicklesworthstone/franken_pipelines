@@ -13,6 +13,7 @@ use fpline_time::CivilDate;
 #[path = "billing/plan.rs"]
 mod config;
 mod docket;
+mod transport;
 use config::Agreement;
 pub(super) use config::{Book, read};
 
@@ -135,7 +136,21 @@ impl Plan {
     }
 }
 
+struct Statement {
+    vintage: u32,
+    deadline: String,
+    policy: String,
+    balanced: bool,
+    seq: u64,
+    root: Digest,
+    tickets: String,
+}
+
 struct Close {
+    // Billing and its adjustments always start from the original cut.
+    // Books must also verify the newest statement for the physical close.
+    latest: Statement,
+    ordered: bool,
     seq: u64,
     root: Digest,
     cut: u64,
@@ -165,10 +180,22 @@ impl ServiceNode {
     }
 
     fn closed_input(&self, a: &Agreement, month: &str) -> Result<(Close, Vec<Adoption>)> {
-        let mut close = None;
+        self.closed_input_at(a, month, u64::MAX)
+    }
+
+    fn closed_input_at(
+        &self,
+        a: &Agreement,
+        month: &str,
+        cap: u64,
+    ) -> Result<(Close, Vec<Adoption>)> {
+        let mut close: Option<Close> = None;
         let mut corrections = Vec::new();
         let mut proposals = BTreeMap::new();
         for batch in self.ledger.batches_for(MEAS) {
+            if batch.seq > cap {
+                break;
+            }
             for d in &batch.deltas {
                 if d.kind == "meas.close.v2" {
                     let (record, _) =
@@ -204,8 +231,26 @@ impl ServiceNode {
                     {
                         return Err(Refusal(542));
                     }
-                    if close.is_none() {
+                    let statement = Statement {
+                        vintage: record.vintage,
+                        deadline: field(&m, "correction_deadline")?.to_owned(),
+                        policy: record.close_policy_id,
+                        balanced: record.physical_status == CloseComponentStatus::Provisional
+                            && record.evidence_status == CloseComponentStatus::Closed
+                            && record.title_status == CloseComponentStatus::Closed
+                            && record.net_imbalance.mantissa == 0,
+                        seq: batch.seq,
+                        root,
+                        tickets: field(&m, "tickets_digest")?.into(),
+                    };
+                    if let Some(previous) = &mut close {
+                        previous.ordered &= statement.vintage > previous.latest.vintage
+                            && statement.policy == previous.latest.policy;
+                        previous.latest = statement;
+                    } else {
                         close = Some(Close {
+                            ordered: statement.balanced,
+                            latest: statement,
                             seq: batch.seq,
                             root,
                             cut: integer(&m, "ticket_cut")?,

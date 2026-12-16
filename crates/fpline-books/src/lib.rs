@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 pub mod close;
 pub mod metrics;
 pub mod tax;
+pub mod transport;
 pub const BOOKS: &str = include_str!("../../../registries/books.toml");
 pub const BASIS: &str = "ShadowUncertified";
 pub const MAX_SLOTS: usize = 20;

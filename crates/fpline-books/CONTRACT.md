@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Compute exact synthetic deferred-tax workpapers, named metrics and
+Compute exact synthetic deferred-tax workpapers, transport collections, named metrics and
 period-close readiness. The M1 service passes neutral USD transfers through
 the existing BD-090 outbox and shadow executor. Neither Books nor the bridge
 depends on the other. The default service and M0 do not enable this adapter.
@@ -88,7 +88,7 @@ fpline books metric run --book bk_gas --period 2024-05 --metric Coverage --defin
 fpline books close status --book bk_gas --period 2024-02
 ```
 
-Balances cover only the month's `close-adit` postings. The register retains
+In this example balances cover the month's `close-adit` postings. The register retains
 the superseded entry, reversal and replacement. Net debit is debit less
 credit. The two return calculations use the current workpaper's explicit
 after-tax operating income, ending rate base, equity share and applicable
@@ -174,12 +174,69 @@ BD-142 uses KA-FA-03 and KA-FA-08 hand values. The two-binary harness
 reconstructs BD-090 body and fold digests separately from Rust, checks
 48 book-months and a February correction, and verifies the log in CAS.
 
+## Link a gas month to transportation receipts
+
+Use the M1 daemon with `--simulation-world`, `--meter-plan FILE PIN` and
+`--books-replay FILE PIN` in the same data directory. The simulation operator
+needs operator read, measurement, tracker and billing roles. The plan selects
+every agreement in the named tariff system and production month. The
+workpaper still names the accounting book `bk_gas` and period `2027-03`.
+
+1. Add a `transport` object to the workpaper before calculating its approved
+   digest. Set `system` to the tariff system, `meter_plan_digest` to the
+   lowercase hex plan pin and `settlement` to JSON null. Approve and pin
+   the package as above. This preview only replays the tax entries.
+2. Read `fpline books close status --book bk_gas --period 2027-03`.
+   Inspect `data.transport.agreements` for missing closes, true-ups, bills
+   and adopted corrections. The `bills` array contains signed increments.
+   The `cumulative` object already includes those increments. A true-up
+   reports the original physical basis and carries no USD valuation.
+   The boundary shows the latest close and the original billing close
+   separately. A later statement must advance the vintage under the same
+   policy. The physical task needs current tickets and a zero residual.
+3. When `eligible` is true, compare the full population with independently
+   supplied synthetic collection receipts. In the next approved vintage,
+   replace null with an object like the following. Use the envelope anchor
+   and `data.transport.input_digest` from the same response. Replace both
+   bracketed values and supply the actual receipt rows.
+
+```json
+{
+  "anchor": "<retained anchor>",
+  "input_digest": "<64 lowercase hex digits>",
+  "credit_citation": "18 CFR Part 201 Account 489.2",
+  "collections": [
+    {"agreement": "sa_A", "receipt": "cash_1", "amount_cents": "634880000"}
+  ]
+}
+```
+
+4. Restart with the newly pinned package, retaining earlier vintages.
+   `books slot check` reports the active keys and their source digests.
+   The shadow register debits 131 and credits 489.2 once per nonzero
+   `rev-firm` or `rev-usage` summary. Use `books trial-balance explain`
+   on 131 or 489.2 to see reversals and the current receipt IDs in
+   `data.transport.collections`. The approval covers full payments by agreement. Split
+   receipts are allowed. Other line types, overpayment, short payment,
+   duplicate receipts and reassigned receipt IDs fail closed.
+
+The [linked replay case](../../tests/e2e/bd142_transport.py) starts with
+634,880,000 cents. Two compensations of −51,898 and +1,898 produce a
+replacement total of 634,830,000 cents. A proposal leaves the prior
+approval intact. Adoption or withdrawal changes the evidence. Close status
+then returns the refreshed inputs and withholds the old fold digest.
+Other period reads refuse with 561 until the correction is approved.
+The corrected amount can reconcile while a fresh balanced physical close
+and tracker valuation are still outstanding.
+
 ## Known gaps
 
-The file describes independent monthly tax workpapers. It does not
+The file describes monthly workpapers. It does not
 represent a closed company, a cumulative balance sheet, an independently
 admitted FIX-SIM-1 episode or production billing. A full close needs
-the current Prover claim, billing and the other task receipts. Live
+current evidence for every task, including an independently priced
+tracker, any cashouts and refund provisions. The collection path does
+not issue invoices, move cash, infer payment or certify a close. Live
 preparation and the Q-FA recipes remain outside this read-only path.
 The revenue bridge explains synthetic observations, independent of
 the tax account balances.
