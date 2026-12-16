@@ -201,6 +201,8 @@ fn fuel(boundary: &plan::Period, physical: &Parity, pin: Digest) -> Option<J> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReadError {
     Allocation,
+    Method,
+    Tolerance,
     Support,
     GasDay,
     Superseded,
@@ -213,9 +215,32 @@ enum ReadError {
 use ReadError::*;
 
 impl ServiceNode {
+    fn verify_meter_source(&self, v: &MeasVintageDelta) -> Result<(), ReadError> {
+        let (manifest, raw) = self
+            .cas
+            .get_verified(v.source_cas_digest)
+            .map_err(|_| Evidence)?;
+        let prov = manifest.provenance.ok_or(Evidence)?;
+        if prov.source_key != format!("meas:{}", v.point_id)
+            || prov.parser_id != "fpline-meas-writer"
+            || raw
+                != crate::meas_ep::meter_evidence(
+                    &v.claim_id,
+                    &v.point_id,
+                    &v.gas_day,
+                    v.vintage,
+                    &v.quantity,
+                )
+        {
+            return Err(Evidence);
+        }
+        Ok(())
+    }
+
     fn read_tickets(&self, period: &plan::Period, cap: u64) -> Result<(Parity, J), ReadError> {
         let links = period.links.as_ref().map_err(|e| *e)?;
         let mut active = BTreeMap::<(usize, usize), (MeasVintageDelta, Digest)>::new();
+        let mut history = BTreeMap::<(usize, usize), Vec<MeasVintageDelta>>::new();
         let mut claims = BTreeSet::new();
         for batch in self
             .ledger
@@ -247,7 +272,12 @@ impl ServiceNode {
                 if delta.cas_root != Some(v.source_cas_digest) {
                     return Err(Evidence);
                 }
-                active.insert(key, (v, hash(&delta.payload)));
+                if let Some((prior, _)) = active.insert(key, (v, hash(&delta.payload)))
+                    && links.contains_key(&key)
+                {
+                    self.verify_meter_source(&prior)?;
+                    history.entry(key).or_default().push(prior);
+                }
             }
         }
         if active.len() != period.days.len() * AXES.len() {
@@ -258,7 +288,9 @@ impl ServiceNode {
         for ((day, axis), (v, record)) in active {
             let neutral = match links.get(&(day, axis)) {
                 None => J::Null,
-                Some(link) => link.citation(&v)?,
+                Some(link) => {
+                    link.replay(history.get(&(day, axis)).map_or(&[], Vec::as_slice), &v)?
+                }
             };
             let q = &v.quantity;
             if q.kind != "Dth"
@@ -268,24 +300,7 @@ impl ServiceNode {
             {
                 return Err(Basis);
             }
-            let (manifest, raw) = self
-                .cas
-                .get_verified(v.source_cas_digest)
-                .map_err(|_| Evidence)?;
-            let prov = manifest.provenance.ok_or(Evidence)?;
-            if prov.source_key != format!("meas:{}", v.point_id)
-                || prov.parser_id != "fpline-meas-writer"
-                || raw
-                    != crate::meas_ep::meter_evidence(
-                        &v.claim_id,
-                        &v.point_id,
-                        &v.gas_day,
-                        v.vintage,
-                        q,
-                    )
-            {
-                return Err(Evidence);
-            }
+            self.verify_meter_source(&v)?;
             let amount = Q::from_decimal(q.mantissa, q.scale).map_err(|_| Arithmetic)?;
             observed[axis] = observed[axis].checked_add(amount).map_err(|_| Arithmetic)?;
             tickets.push(J::Object(Map::from([
@@ -477,6 +492,22 @@ impl ServiceNode {
                     186,
                     "GasDayBoundaryMismatch",
                     "The cited records cross a gas-day boundary.",
+                    ExitCode::DomainLaw,
+                );
+            }
+            Err(Method) => {
+                return deny(
+                    145,
+                    "MethodNotInPda",
+                    "Check the rule, determinants and authorized ranks of the synthetic allocation.",
+                    ExitCode::DomainLaw,
+                );
+            }
+            Err(Tolerance) => {
+                return deny(
+                    187,
+                    "ToleranceUnregistered",
+                    "The allocation identity requires its registered exact comparison.",
                     ExitCode::DomainLaw,
                 );
             }

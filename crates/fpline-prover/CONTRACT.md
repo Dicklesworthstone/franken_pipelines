@@ -234,8 +234,54 @@ The plan prefixes S0 identifiers with `pt_syn_` and `sys_`. The first
 the selected ticket, binding quantities, current schedule format and
 public curtailment citations. It rejects provisional and superseding
 allocation inputs. A null ticket citation means that no allocation was
-checked. These checks do not establish contractual PDA weights or
-authorize a title close.
+checked. Without a `pda` member the reader checks identity and total
+quantity only.
+
+## Point-day settlement (BD-338)
+
+Supply `pda` in the neutral entry to check every party against an
+independently declared synthetic rule. For the PT-100 example use
+
+```json
+{
+  "method": "percentage", "remainder": null, "zero_weight_rank": null,
+  "members": [
+    {"rank": 10, "shipper": "SHP-ALPHA", "contract": "CTR-FT-001", "schedule": "sch_20250201_001", "weight": "3/5"},
+    {"rank": 20, "shipper": "SHP-BETA", "contract": "CTR-FT-002", "schedule": "sch_20250201_002", "weight": "2/5"}
+  ],
+  "correction_roots": []
+}
+```
+
+Ranks are unique and ascending for priority. Use reduced fractions for
+percentage shares totalling one. The `confirmed`, `theoretical` and
+`well-test` methods take a weight object with an exact string `value`,
+a `receipt` id and a hex `digest`. Other methods take null weights.
+For `scheduled` and `confirmed`, choose `"largest"` or a rank as the
+remainder. For `oba` give the operator account, for `swing` give the
+receiving rank, and for the remaining methods use null. The `ranked`
+method sends the difference to the last rank. A named `zero_weight_rank`
+can take nonzero volume with no weights in pro rata, theoretical or
+well-test scenarios. The settlement quantum is one mantissa unit at
+the measured Dth scale. The scheduled Dth per day uses that scale.
+
+The example yields 60 and 40 Dth. Using the final scheduled 45 and
+35 Dth as weights would yield 56 and 44 Dth. Both total 100. The
+reader refuses a mismatched split and returns a witness under
+`tickets[].neutral.pda` on success. It keeps the original schedule
+and curtailment references. To replay replacements, pin each subsequent
+CELL-MEAS source root in vintage order in `correction_roots`. The
+reader verifies each source at the requested ledger cut and reports
+signed changes at the original production month. Adding future pins
+leaves the original allocation identity unchanged.
+
+This simulation assumes an open correction window. For an admitted
+point-day, the integration layer supplies a resolved LegalView whose
+Right binds the point and `Policy::commitment()`, checks the applicable
+world, time, tariff and access, and passes the resolved window to
+`Settlement::correct`. BD-160 owns predecessor comparison at commit,
+posting each source once, and closing title. The reader makes no
+postings and grants no billing authority.
 
 ## Known gaps
 

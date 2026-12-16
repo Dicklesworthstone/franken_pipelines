@@ -16,6 +16,8 @@ import testlog_v1 as tl
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "fixtures/prover/ka_meas_01.json"
+ALLOCATION = ROOT / "fixtures/prover/ka_allocation_01.json"
+ORIGIN = "0470839cefc422fd3c1d6181ae4020d14c2b617b802eab6232a398f011b2f857"
 MONTH = "2025-02"
 DAY = MONTH + "-01"
 BASIS = "dry_60F_14.73psia"
@@ -28,12 +30,63 @@ def neutral_period(root):
     def frame(path):
         return (ROOT / "fixtures/formats/allocation" / (path + ".bin")).read_bytes().hex()
 
+    # The independent scenario explicitly assigns the schedule and share of
+    # each shipper. Reverse the declared order to exercise rank ordering.
+    pda = dict(method="percentage", remainder=None, zero_weight_rank=None, correction_roots=[], members=[
+        dict(rank=20, shipper="SHP-BETA", contract="CTR-FT-002", schedule="sch_20250201_002", weight="2/5"),
+        dict(rank=10, shipper="SHP-ALPHA", contract="CTR-FT-001", schedule="sch_20250201_001", weight="3/5")])
     return dict(system="sys_SYS-GAS-1", period=DAY, basis="BTU-IT", points=NEUTRAL,
                 assumed_tariff=None, sigma_dth=None, neutral=[dict(
-                    source_root=root, measurement=frame("v1/ms_pt100_100dth"),
+                    source_root=root, measurement=frame("v1/ms_pt100_100dth"), pda=pda,
                     allocations=[frame("v1/alc_shipper_a_60dth"), frame("v1/alc_shipper_b_40dth")],
                     schedules=[frame("v2/sch_bumped_epsq_curt_1"), frame("v2/sch_curt_2")],
                     curtailments=[frame("v1/curt_event_001")])])
+
+
+def verify_pda(citation, golden, roots, initial=None):
+    """Check each allocation and PPA against independently fixed party amounts."""
+    pda = citation["pda"]
+    first, second, third = golden["vintages"]
+    if (pda["authority"] != "synthetic" or pda["method"] != "percentage"
+            or pda["production_month"] != "PM2025-02" or pda["preview"] == pda["original"]
+            or pda["tolerance_id"] != "TOL-ALLOCATION-IDENTITY"
+            or any(len(pda[k]) != 64 for k in ("original", "preview", "book", "tolerance_digest", "effective"))
+            or len(pda["corrections"]) != len(roots)
+            or citation["curtailment_receipts"] != {"curt_20250201_001": ORIGIN}):
+        return False
+
+    def matches(rows, vector):
+        parties = [(10, "SHP-ALPHA", "CTR-FT-001", "sch_20250201_001"),
+                   (20, "SHP-BETA", "CTR-FT-002", "sch_20250201_002")]
+        return ([(r["rank"], r["party"], r["contract"], r["schedule"]) for r in rows] == parties
+                and [int(r["quanta"]) for r in rows] == vector["by_confirmed"]
+                and sum(int(r["quanta"]) for r in rows) == vector["measured"]
+                and [int(r["residue"]) for r in rows] == [
+                    n - vector["measured"] * w // 100 for n, w in zip(vector["by_confirmed"], golden["confirmed"])]
+                and all(r["origin"] == ORIGIN and r["allocation"].startswith("alc_") for r in rows)
+                and len({r["allocation"] for r in rows}) == len(parties))
+
+    if initial is None:
+        return (not roots and pda["original"] == pda["effective"] and matches(pda["rows"], first)
+                and all(r["delta"] is None and r["supersedes"] is None for r in pda["rows"]))
+    if (any(initial[k] != pda[k] for k in ("original", "preview", "book", "tolerance_digest"))
+            or len(roots) != 3 or citation["measurement"] != "ms_" + roots[-1]):
+        return False
+    prior, rows = pda["original"], initial["rows"]
+    seen = {prior}
+    for item, root, expected in zip(pda["corrections"], roots, (first, second, third)):
+        if (item["predecessor"] != prior or item["result"] in seen or item["source_root"] != root
+                or item["subject"] != "PT-100.ppa.ms_" + root or len(item["deltas"]) != len(rows)
+                or not matches(item["rows"], expected)):
+            return False
+        seen.add(item["result"])
+        for old, new in zip(rows, item["rows"]):
+            if (new["supersedes"] != old["allocation"] or new["allocation"] == old["allocation"]
+                    or int(new["delta"]) != int(new["quanta"]) - int(old["quanta"])):
+                return False
+        prior, rows = item["result"], item["rows"]
+    return (pda["effective"] == prior and pda["rows"] == rows
+            and set(citation["allocations"]) == {r["allocation"] for r in rows})
 
 
 def encode(value):
@@ -123,14 +176,15 @@ def daemon(scratch, bins, name, plan, evidence):
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
-    inputs.update(fixtures=tl.blake3_file(str(FIXTURE)), mutation_library=tl.blake3_file(__file__),
+    inputs.update(fixtures=tl.blake3_file(str(FIXTURE)), allocation=tl.blake3_file(str(ALLOCATION)),
+                  mutation_library=tl.blake3_file(__file__),
                   registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                   tolerances=tl.blake3_file(str(ROOT / "registries/tolerances.toml")))
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
     log = tl.TestlogWriter(bead="BD-162", repo_root=str(ROOT), script_path=__file__, build_profile="m0,m1",
                            start_inputs=inputs, git_label=label, replay_argv=["bash", "tests/e2e/m1_fuel_retention.sh"])
-    evidence = {k: inputs[k] for k in ("fixtures", "tolerances")}
+    evidence = {k: inputs[k] for k in ("fixtures", "allocation", "tolerances")}
     trial = 0
 
     def emit(step, ok, execution=None, ms=0, refusal=None, fault=False):
@@ -211,6 +265,7 @@ def main():
             if any(Path(path).name != name or not os.access(path, os.X_OK) for name, path in bins.items()):
                 raise ValueError("expected executable fpline and fplined candidates")
             case = json.loads(FIXTURE.read_bytes())
+            golden = json.loads(ALLOCATION.read_bytes())
             scratch = Path(tempfile.mkdtemp(prefix="fpl162-", dir="/tmp"))
             (scratch / "data").mkdir(mode=0o700)
             values = dict(zip(AXES, case["observed_dth"]))
@@ -264,6 +319,15 @@ def main():
                 check("same.close.stale", lambda d: d["tickets_digest"] == tracker["tickets_digest"]
                       and d["residual_dth"] == "20000" and d["fuel_retention"]["assumed_position_status"] == "stale"
                       and d["fuel_retention"]["assumed_closing_credit_dth"] is None, system="sys_tracker")
+            neutral_args = dict(system="sys_SYS-GAS-1", basis="BTU-IT")
+            wrong = json.loads(encode(pinned))
+            b, a = wrong["periods"][-1]["neutral"][0]["pda"]["members"]
+            b["weight"], a["weight"] = a["weight"], b["weight"]
+            with daemon(scratch, bins, "wrong", wrong, evidence) as (sock, op):
+                check("neutral.wrong_split", error=(3, 101), **neutral_args)
+            a["weight"] = "1/5"
+            with daemon(scratch, bins, "shares", wrong, evidence) as (sock, op):
+                check("neutral.invalid_shares", error=(3, 145), **neutral_args)
             with daemon(scratch, bins, "pinned", pinned, evidence) as (sock, op):
                 credential = json.loads(op.read_bytes())
 
@@ -272,12 +336,11 @@ def main():
                     return (data["residual_dth"] == "0" and citation["measurement"] == "ms_pt100_20250201_v1"
                             and sorted(citation["allocations"]) == ["alc_pt100_shipa_60", "alc_pt100_shipb_40"]
                             and len(citation["schedules"]) == 2
-                            and citation["curtailment_receipts"] == {
-                                "curt_20250201_001": "0470839cefc422fd3c1d6181ae4020d14c2b617b802eab6232a398f011b2f857"})
+                            and verify_pda(citation, golden, []))
 
-                neutral_args = dict(system="sys_SYS-GAS-1", basis="BTU-IT")
-                _, initial = check("neutral", bound, **neutral_args)
-                commit("neutral.correction", [("receipts", DAY, 100, 1)], points=NEUTRAL, basis="BTU-IT")
+                baseline, initial = check("neutral", bound, **neutral_args)
+                initial_pda = baseline["tickets"][0]["neutral"]["pda"]
+                same = commit("neutral.correction", [("receipts", DAY, 100, 1)], points=NEUTRAL, basis="BTU-IT")
                 check("neutral.stale", error=(6, 561), **neutral_args)
                 check("neutral.asof", bound, anchor=initial, **neutral_args)
                 original, cut = check("present", lambda d: d["fuel_retention"]["assumed_position_status"] == "present"
@@ -297,6 +360,21 @@ def main():
                 check("asof", lambda d: encode(original) == encode(d), system="sys_tracker", anchor=cut)
             with daemon(scratch, bins, "replay", pinned, evidence) as (sock, op):
                 check("restart", lambda d: encode(corrected) == encode(d), system="sys_tracker")
+                credential = json.loads(op.read_bytes())
+                later = commit("neutral.vintages", [("receipts", DAY, 96, 2), ("receipts", DAY, 104, 3)],
+                               points=NEUTRAL, basis="BTU-IT")
+            roots = [c["cas_root"] for c in same + later]
+            pinned["periods"][-1]["neutral"][0]["pda"]["correction_roots"] = roots[::-1]
+            with daemon(scratch, bins, "order", pinned, evidence) as (sock, op):
+                check("neutral.stale_chain", error=(6, 561), **neutral_args)
+            pinned["periods"][-1]["neutral"][0]["pda"]["correction_roots"] = roots
+            evidence["neutral"] = tl.blake3_bytes(encode(pinned["periods"][-1]["neutral"]))
+            with daemon(scratch, bins, "ppa", pinned, evidence) as (sock, op):
+                result, _ = check("neutral.ppa", lambda d: d["residual_dth"] == "4"
+                                  and verify_pda(d["tickets"][0]["neutral"], golden, roots, initial_pda), **neutral_args)
+                check("neutral.original", bound, anchor=initial, **neutral_args)
+            with daemon(scratch, bins, "recover", pinned, evidence) as (sock, op):
+                check("neutral.restart", lambda d: encode(result) == encode(d), **neutral_args)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError,
             ZeroDivisionError, subprocess.SubprocessError) as error:
         print(f"meter replay failed ({type(error).__name__}) after {len(log.records)} records", file=sys.stderr)

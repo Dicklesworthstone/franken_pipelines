@@ -9,7 +9,13 @@ description = "Filed Page 520 fuel, retention assessments and tracker balances (
 
 [dependencies]
 fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-registry = { path = "../fpline-registry" }
 fpline-units = { path = "../fpline-units" }
+
+[dev-dependencies]
+fpline-time = { path = "../fpline-time" }
 
 [lints]
 workspace = true

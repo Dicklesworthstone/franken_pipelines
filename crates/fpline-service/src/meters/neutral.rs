@@ -1,17 +1,31 @@
-//! Consume neutral S0 records without redoing the allocation calculation.
-//! A bundle is one binding point/day snapshot. The plan pins the source
-//! root and the binary frames. The projection exposes only their citations.
+//! A bundle pins neutral S0 frames and a source root. An optional synthetic
+//! PDA independently verifies the split and pins authorized correction roots.
 use super::*;
 use fpline_formats::allocation::{self as wire, AllocationState, MeasurementVintage};
 use fpline_formats::hex::{decode, encode};
+mod pda;
 
 pub(super) struct Link {
     root: Digest,
     ms: MeasurementVintage,
     evidence: J,
+    scenario: Option<pda::Scenario>,
 }
 
 impl Link {
+    pub fn replay(
+        &self,
+        earlier: &[MeasVintageDelta],
+        latest: &MeasVintageDelta,
+    ) -> Result<J, ReadError> {
+        let Some(scenario) = &self.scenario else {
+            return self.citation(latest);
+        };
+        let first = earlier.first().unwrap_or(latest);
+        let initial = self.citation(first)?;
+        scenario.replay(initial, earlier.iter().chain([latest]).skip(1))
+    }
+
     pub fn citation(&self, ticket: &MeasVintageDelta) -> Result<J, ReadError> {
         // The S0 ms_ codec numbers the original observation 1, CELL-MEAS
         // numbers it 0. Never align by quantity or by "latest" alone.
@@ -56,17 +70,17 @@ pub(super) fn read(
     let mut links = Links::new();
     let mut ids = BTreeSet::new();
     for bundle in rows(input)? {
-        let fields = plan::fields(
-            bundle,
-            &[
-                "source_root",
-                "measurement",
-                "allocations",
-                "schedules",
-                "curtailments",
-            ],
-        )
-        .ok_or(Allocation)?;
+        let mut keys = vec![
+            "source_root",
+            "measurement",
+            "allocations",
+            "schedules",
+            "curtailments",
+        ];
+        if bundle.get("pda").is_some() {
+            keys.push("pda");
+        }
+        let fields = plan::fields(bundle, &keys).ok_or(Allocation)?;
         let root = Digest::parse_hex(fields["source_root"].as_str().ok_or(Allocation)?)
             .map_err(|_| Allocation)?;
         let ms = wire::decode_measurement_vintage(&bytes(&fields["measurement"])?)
@@ -112,6 +126,7 @@ pub(super) fn read(
             }
         }
         let mut schedules = BTreeMap::new();
+        let mut posted = BTreeMap::new();
         for frame in rows(&fields["schedules"])? {
             let decoded =
                 wire::decode_scheduled_quantity(&bytes(frame)?).map_err(|_| Allocation)?;
@@ -142,11 +157,13 @@ pub(super) fn read(
                 sch.id.as_str().to_owned(),
                 J::string(decoded.original_bytes_digest.to_hex()),
             );
+            posted.insert(sch.id.as_str().to_owned(), sch);
         }
         if cited.len() != citations.len() {
             return Err(Allocation);
         }
         let mut allocations = BTreeMap::new();
+        let mut binding = Vec::new();
         let mut parties = BTreeSet::new();
         let mut sum = 0_i128;
         for frame in rows(&fields["allocations"])? {
@@ -193,6 +210,7 @@ pub(super) fn read(
             }
             sum = sum.checked_add(a.qty.mantissa).ok_or(Arithmetic)?;
             allocations.insert(a.id.as_str().to_owned(), J::string(hash(&raw).to_hex()));
+            binding.push(a);
         }
         if sum != q.mantissa {
             return Err(Allocation);
@@ -209,6 +227,10 @@ pub(super) fn read(
                 return Err(Allocation);
             }
         }
+        let scenario = fields
+            .get("pda")
+            .map(|input| pda::prepare(input, &ms, posted, &binding))
+            .transpose()?;
         let evidence = J::Object(Map::from([
             ("measurement".into(), J::string(ms.id.as_str())),
             (
@@ -220,7 +242,15 @@ pub(super) fn read(
             ("curtailment_receipts".into(), J::Object(events)),
         ]));
         if links
-            .insert((day, axis), Link { root, ms, evidence })
+            .insert(
+                (day, axis),
+                Link {
+                    root,
+                    ms,
+                    evidence,
+                    scenario,
+                },
+            )
             .is_some()
         {
             return Err(Allocation);

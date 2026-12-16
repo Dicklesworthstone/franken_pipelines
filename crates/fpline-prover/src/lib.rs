@@ -6,6 +6,7 @@ use fpline_claim::{FilingFactId, LegalFactId, ScopeId, SourceSha256};
 use fpline_units::{BasisRow, Rational, Unit, UnitError};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod allocation;
 pub mod meters;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

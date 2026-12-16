@@ -12,6 +12,15 @@ source = { reference = "KA-MEAS-01", locator = "fixtures/prover/ka_meas_01.json"
 owner = "14"
 
 [[tolerances]]
+id = "TOL-ALLOCATION-IDENTITY"
+qoi = "allocation-identity"
+kind = "abs"
+value = { numerator = "0", denominator = "1" }
+class = "Exact"
+source = { reference = "KA-ALLOCATION-01", locator = "fixtures/prover/ka_allocation_01.json", digest = { algorithm = "sha256", hex = "15cac45895d46cf6bd65763e334e08240b489399ec8fd3047b8dcbea325e9958" }, origin = "synthetic" }
+owner = "14"
+
+[[tolerances]]
 id = "TOL-MEAS-01-CHI2"
 qoi = "meter-balance-chi-square"
 kind = "abs"

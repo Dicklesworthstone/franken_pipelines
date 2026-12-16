@@ -1,0 +1,15 @@
+{
+  "source": "synthetic",
+  "point": "PT-100",
+  "day": "2025-02-01",
+  "basis": "BTU-IT",
+  "quantum_dth": 1,
+  "oba": {"scheduled": [55, 45], "measured": [95, 100, 105], "operator": [-5, 0, 5]},
+  "confirmed": [60, 40],
+  "scheduled": [45, 35],
+  "vintages": [
+    {"measured": 100, "by_confirmed": [60, 40], "by_scheduled": [56, 44]},
+    {"measured": 96, "by_confirmed": [58, 38], "by_scheduled": [54, 42], "scheduled_delta": [-2, -2]},
+    {"measured": 104, "by_confirmed": [62, 42], "by_scheduled": [59, 45], "scheduled_delta": [5, 3]}
+  ]
+}

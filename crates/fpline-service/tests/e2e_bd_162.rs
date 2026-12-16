@@ -130,6 +130,7 @@ fn reconcile_correct_and_replay() {
     }
     for (key, file) in [
         ("fixtures", "fixtures/prover/ka_meas_01.json"),
+        ("allocation", "fixtures/prover/ka_allocation_01.json"),
         ("tolerances", "registries/tolerances.toml"),
         ("mutation_library", "tests/e2e/m1_fuel_retention.py"),
     ] {
@@ -188,6 +189,8 @@ fn reconcile_correct_and_replay() {
             "month",
             "neutral.readings",
             "same.close.stale",
+            "neutral.wrong_split",
+            "neutral.invalid_shares",
             "neutral",
             "neutral.correction",
             "neutral.stale",
@@ -199,6 +202,11 @@ fn reconcile_correct_and_replay() {
             "stale",
             "asof",
             "restart",
+            "neutral.vintages",
+            "neutral.stale_chain",
+            "neutral.ppa",
+            "neutral.original",
+            "neutral.restart",
             "run.end"
         ]
     );
@@ -222,6 +230,11 @@ fn reconcile_correct_and_replay() {
         .unwrap()
         .to_hex();
     let mut pins = vec![J::string(manifest.root.to_hex())];
+    pins.push(J::string(
+        ctx.expected_inputs["allocation"]
+            .strip_prefix("blake3:")
+            .unwrap(),
+    ));
     for name in ["fplined", "fpline"] {
         pins.push(J::string(
             ctx.expected_bin_digests[name]
