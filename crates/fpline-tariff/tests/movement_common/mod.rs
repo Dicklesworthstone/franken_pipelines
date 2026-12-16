@@ -106,8 +106,16 @@ pub fn legal_selection(
     intervals: (TimeInterval, TimeInterval), status: LegalStatus,
     rights: RightsManifest, reader: &Disclosure,
 ) -> LegalIntervalSelection {
-    let (kind, issuer) = authority;
     let (effective, selected) = intervals;
+    let version = legal_version(name, authority, payload, effective, status, rights, 1);
+    let history = LegalHistory::from_admitted(vec![version]).unwrap();
+    visible(history.project_interval(&world(), selected, &cut(), &reader.context()).unwrap()).unwrap()
+}
+pub fn legal_version(
+    name: &str, authority: (LegalKind, Issuer), payload: LegalPayload,
+    effective: TimeInterval, status: LegalStatus, rights: RightsManifest, sequence: u64,
+) -> AdmittedLegalVersion {
+    let (kind, issuer) = authority;
     let at = effective.start().checked_add_seconds(-10 * DAY).unwrap();
     let published = at.checked_add_seconds(1).unwrap();
     let act = RecordedIssuerAct::from_admitted(IssuerAct {
@@ -117,7 +125,7 @@ pub fn legal_selection(
     let restrictions = SourceRestrictions { label: Label::public(), rights: rights.clone() };
     let fact = LegalFact::from_admitted_act(LegalFactSpec {
         kind, issuer, instrument: LegalInstrument {
-            identity: scope(name), version: scope("v1"), locator: format!("synthetic/{name}/clause"),
+            identity: scope(name), version: scope(&format!("v{sequence}")), locator: format!("synthetic/{name}/clause"),
         },
         act, payload,
         time: LegalTime::new(SupportedTime::at(at), effective, AvailabilityTime::at(published),
@@ -128,12 +136,13 @@ pub fn legal_selection(
         input_restrictions: BTreeMap::from([(RecordInputId::Source(source()), restrictions)]),
         confidentiality: Label::public(), rights, existence: Existence::ContentOnly,
     }, &Label::public()).unwrap();
-    let history = LegalHistory::from_admitted(vec![AdmittedLegalVersion {
-        fact, admitted_sequence: 1, ordinal: 0, available_to_decider: AvailabilityTime::at(published),
-        witness: LegalWitness { digest: digest(&format!("synthetic status witness {name}")),
+    let mut witness = format!("synthetic status witness {name}");
+    if sequence != 1 { witness.push_str(&format!(" v{sequence}")); }
+    AdmittedLegalVersion {
+        fact, admitted_sequence: sequence, ordinal: 0, available_to_decider: AvailabilityTime::at(published),
+        witness: LegalWitness { digest: digest(&witness),
             invalidated_at_sequence: None },
-    }]).unwrap();
-    visible(history.project_interval(&world(), selected, &cut(), &reader.context()).unwrap()).unwrap()
+    }
 }
 pub fn basis(
     name: &str, kind: RateBasisKind, movement: &RateBasisMovement, status: LegalStatus,

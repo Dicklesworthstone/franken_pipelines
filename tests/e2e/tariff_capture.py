@@ -1,4 +1,6 @@
 """BD-124 independent checks of synthetic governed replies, never a gate verdict."""
+import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,65 @@ def hard_false(data):
     return len(names) == 10 and set(flags) == set(names) and all(v is False for v in flags.values())
 
 
+def amended_checks(frame):
+    data, review, row = frame["data"], frame["review"], frame["row"]
+    year = review["filer_year"]
+    parts = data["segments"]
+    yield "amendment.coverage", (
+        year["cid"] == "C001060" and year["year"] == 2025 and year["disposition"] == "captured"
+        and data["review_sha256"] == review["review_sha256"]
+        and data["term"] == "fuel.C001060.2025" and data["fuel_scope"] == "synthetic_replay"
+        and data["disposition"] == "segmented" and len(parts) == len(year["clauses"]) == 2
+        and data["cat_id"] is data["capture"] is None and hard_false(data))
+    yield "amendment.ledger", (
+        data == frame["entitlement"] and row["tariff_basis"] == {
+            "state": "by_period", "cat_ids": [part["cat_id"] for part in parts]}
+        and data["annual_allocation"] == "period_benefits_required"
+        and not {"owner", "holder", "owner_share", "owner_principal_share"} & data.keys()
+        and row["retained"] is row["rate_ref"] is row["determinant"] is row["true_up_posted"] is None
+        and row["annual"]["filed_difference"] == {"numerator": "2", "denominator": "1"})
+    yield "amendment.restart", frame["replay"] == data
+    yield "amendment.revoked", frame["revoked"] == "IndependentReceiptRequired"
+    left, right = (p["capture"] for p in parts)
+    yield "amendment.cut", (
+        left["legal_fact"] != right["legal_fact"]
+        and all(left[k] == right[k] for k in (
+            "interpretation_sha256", "source_sha256", "instrument", "selection", "anchor", "world", "legal_sequence")))
+    dates = ["2025-01-01", "2025-07-01", "2026-01-01"]
+    seconds = [int(datetime.datetime.fromisoformat(day).replace(tzinfo=datetime.timezone.utc).timestamp())
+               for day in dates]
+    for i, (version, rule, share, holding, clause) in enumerate([
+            ("5.2.0", "fixed_retention", 1, "until_next_rate_case",
+             "FT-1 retains fixed fuel of one percent of receipts until the next rate case."),
+            ("5.3.0", "tracker_with_true_up", 0, "until_authorized_settlement",
+             "FT-1 compressor fuel is recovered in kind with full true-up at settlement.")]):
+        item = year["clauses"][i]
+        body = parts[i]["capture"]
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        yield "amendment." + rule, (
+            item["version"] == version and body["version"] == "v" + version
+            and body["term"] == data["term"] and body["source_sha256"] == item["raw_sha256"]
+            and body["span_sha256"] == item["span_sha256"] == hashlib.sha256(clause.encode()).hexdigest()
+            and body["clause"] == "synthetic/FT-1/4001/" + version
+            and [item["from"], item["until"]] == dates[i:i+2]
+            and [body["from_unix_secs"], body["until_unix_secs"]] == seconds[i:i+2]
+            and parts[i]["cat_id"] == "cat_" + tl.blake3_hex(encoded)
+            and body["class"] == rule and body["holding_period"] == holding
+            and type(body["owner_principal_share"]) is int and body["owner_principal_share"] == share
+            and hard_false(body) and clause not in json.dumps(frame))
+
+
 def checks(frames):
+    if frames.get("fuel_refusals") is True:
+        for name in ("filed", "wrong_review", "wrong_basis", "boundary", "stale_version",
+                     "missing_version", "wrong_span", "filed_amendment", "gap"):
+            for verb in ("capture", "ledger"):
+                key = name + "_" + verb
+                insufficient = verb == "capture" and name in {"filed", "stale_version", "filed_amendment", "gap"}
+                expected = ({"code": "FPLINE-REF-222", "title": "LegalStatusInsufficient"} if insufficient else
+                            {"code": "FPLINE-REF-270", "title": "IndependentReceiptRequired"})
+                yield "refusal." + key, frames[key] == expected
+        return
     if "ledger" in frames:
         rows = frames["ledger"]
         yield "ledger.coverage", len(rows) == 3 and set(rows) == {"captured", "non_in_kind_clause", "download_denied"}
@@ -38,9 +98,20 @@ def checks(frames):
             data, review = frame["data"], frame["review"]
             row = review["filer_year"]
             body = data["capture"]
+            mechanism = {"fixed_retention": "fixed_retention", "tracker_with_true_up": "tracker",
+                         "cos_embedded": "unknown"}[rule]
+            basis = {"state": mechanism, "cat_id": data["cat_id"], "legal_fact": body["legal_fact"]}
+            if state == "non_in_kind_clause":
+                basis["reason"] = state
             encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
             yield "ledger." + rule, (
                 row["disposition"] == state and row["cid"] == "C001060" and row["year"] == 2025
+                and frame["entitlement"] == data
+                and frame["row"]["tariff_basis"] == basis
+                and frame["row"]["tracker_balance"]["state"] == {
+                    "fixed_retention": "not_applicable", "tracker_with_true_up": "missing_basis",
+                    "cos_embedded": "unknown"}[rule]
+                and frame["row"]["retained"] is frame["row"]["true_up_posted"] is None
                 and data["term"] == body["term"] == "fuel.C001060.2025"
                 and data["disposition"] == "attributed" and data["review_sha256"] == review["review_sha256"]
                 and len(row["clauses"]) == 1 and body["source_sha256"] == row["clauses"][0]["raw_sha256"]
@@ -49,6 +120,7 @@ def checks(frames):
                 and body["class"] == rule and body["holding_period"] == holding
                 and type(body["owner_principal_share"]) is int and body["owner_principal_share"] == share
                 and hard_false(data) and hard_false(body))
+        yield from amended_checks(frames["supported"]["amended"])
         return
 
     yield "capture.restart", frames["first"] == frames["replay"]

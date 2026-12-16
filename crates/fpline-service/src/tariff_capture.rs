@@ -19,7 +19,7 @@ use fpline_claim::{
 use fpline_core::hash::hash;
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
-use fpline_tariff::capture::{CaptureAttribution, Error, Interpretation, Rule};
+use fpline_tariff::capture::{CaptureAttribution, CaptureSchedule, Error, Interpretation, Rule};
 use fpline_time::{CivilDate, TimeInterval};
 use fpline_units::Registry;
 use std::collections::BTreeMap;
@@ -47,21 +47,16 @@ fn fuel_key(term: &str) -> Option<(&str, i32)> {
     (2021..=2025).contains(&year).then_some((cid, year))
 }
 
-/// The reviewed ledger binds a complete service year. A single-version
-/// interpretation must not silently cover a second segment or another CID.
+/// The manifest review has already checked the complete service year.
+/// Rejoin on dates, never on document order or a matching rate alone.
 fn matches_review(
-    review: &JsonValue,
-    key: (&str, i32),
+    row: &JsonValue,
+    item: &JsonValue,
+    cid: &str,
     period: TimeInterval,
     rule: Rule,
     clause: &RevCosClause,
 ) -> Option<()> {
-    let (cid, year) = key;
-    let row = review.get("filer_year")?;
-    let [item] = array(row.get("clauses")?, 128).ok()? else {
-        return None;
-    };
-    let start = |y| Some(CivilDate::new(y, 1, 1).ok()?.unix_days() * 86400);
     let record = &clause.record;
     let compatible = matches!(
         (field(row, "disposition").ok()?, rule),
@@ -69,10 +64,8 @@ fn matches_review(
             | ("non_in_kind_clause", Rule::CosEmbedded | Rule::Tracker)
     );
     (compatible
-        && field(row, "cid").ok()? == cid
-        && i32_value(row.get("year")?).ok()? == year
-        && period.start().unix_seconds() == start(year)?
-        && period.end().unix_seconds() == start(year + 1)?
+        && period.start().unix_seconds() == midnight(item, "from")?
+        && period.end().unix_seconds() == midnight(item, "until")?
         && field(item, "source").ok()? == "ferc.etariff"
         && field(item, "field").ok()? == "plain"
         && source(item.get("raw_sha256")?).ok()? == clause.source_sha256
@@ -86,8 +79,42 @@ fn matches_review(
         .then_some(())
 }
 
+fn midnight(item: &JsonValue, name: &str) -> Option<i64> {
+    field(item, name)
+        .ok()?
+        .parse::<CivilDate>()
+        .ok()?
+        .unix_days()
+        .checked_mul(86400)
+}
+
+fn reviewed_clauses(
+    review: &JsonValue,
+    key: (&str, i32),
+    period: TimeInterval,
+    count: usize,
+) -> Option<(&JsonValue, BTreeMap<i64, &JsonValue>)> {
+    let (cid, year) = key;
+    let row = review.get("filer_year")?;
+    let start = |y| Some(CivilDate::new(y, 1, 1).ok()?.unix_days() * 86400);
+    if field(row, "cid").ok()? != cid
+        || i32_value(row.get("year")?).ok()? != year
+        || period.start().unix_seconds() != start(year)?
+        || period.end().unix_seconds() != start(year + 1)?
+    {
+        return None;
+    }
+    let mut by_date = BTreeMap::new();
+    for item in array(row.get("clauses")?, 128).ok()? {
+        if by_date.insert(midnight(item, "from")?, item).is_some() {
+            return None;
+        }
+    }
+    (by_date.len() == count).then_some((row, by_date))
+}
+
 impl Input {
-    fn resolve(
+    pub(crate) fn resolve(
         &self,
         node: &ServiceNode,
         term: &ScopeId,
@@ -96,7 +123,7 @@ impl Input {
         scope: &FilingDecisionScope,
         context: &ViewContext<'_>,
         review: Option<&JsonValue>,
-    ) -> Option<Result<CaptureAttribution, Error>> {
+    ) -> Option<Result<CaptureSchedule, Error>> {
         let at = anchor.record_time.supported().earliest();
         if at > context.viewer.at()
             || self.mapping.world != scope.world
@@ -177,27 +204,53 @@ impl Input {
             return None;
         }
         let doc = json::parse(&bytes).ok()?;
-        fields(
-            &doc,
-            &[
-                "schema",
-                "term",
-                "rule",
-                "instrument",
-                "interval",
-                "selector",
-                "review_sha256",
-            ],
-        )
-        .ok()?;
-        if field(&doc, "schema").ok()? != "fpline.tariff-capture/1"
-            || id(doc.get("term")?).ok()? != *term
-        {
+        let fuel = fuel_key(term.as_str());
+        let declarations = match field(&doc, "schema").ok()? {
+            "fpline.tariff-capture/1" => {
+                fields(
+                    &doc,
+                    &[
+                        "schema",
+                        "term",
+                        "rule",
+                        "instrument",
+                        "interval",
+                        "selector",
+                        "review_sha256",
+                    ],
+                )
+                .ok()?;
+                std::slice::from_ref(&doc)
+            }
+            "fpline.tariff-capture/2" if fuel.is_some() => {
+                fields(
+                    &doc,
+                    &[
+                        "schema",
+                        "term",
+                        "instrument",
+                        "interval",
+                        "segments",
+                        "review_sha256",
+                    ],
+                )
+                .ok()?;
+                let parts = array(doc.get("segments")?, 128).ok()?;
+                if parts.len() < 2 {
+                    return None;
+                }
+                for part in parts {
+                    fields(part, &["expected_fact", "rule", "selector"]).ok()?;
+                }
+                parts
+            }
+            _ => return None,
+        };
+        if id(doc.get("term")?).ok()? != *term {
             return None;
         }
         let instrument = id(doc.get("instrument")?).ok()?;
         let period = read_interval(doc.get("interval")?).ok()?;
-        let selector = read_clause(doc.get("selector")?).ok()?;
         let stored = match read_legal_selection(
             &node.ledger,
             &node.cas,
@@ -224,29 +277,11 @@ impl Input {
         ) {
             return None;
         }
-        if !matches!(stored.selection.segments(),[part] if part.view().id()==self.expected) {
+        let segments = stored.selection.segments();
+        if segments.len() != declarations.len() || segments.first()?.view().id() != self.expected {
             return Some(Err(Error::InsufficientStatus));
         }
-        let bindings = BTreeMap::from([(
-            instrument.clone(),
-            BTreeMap::from([(self.expected, selector)]),
-        )]);
-        let selected =
-            BTreeMap::from([(term.clone(), BTreeMap::from([(instrument.clone(), stored)]))]);
-        let clauses = verify_basis_clauses(&node.cas, &[(term, &bindings)], &selected).ok()?;
-        let [clause] = clauses.as_slice() else {
-            return None;
-        };
-        let rule = match field(&doc, "rule").ok()? {
-            "fixed_retention" => Rule::FixedRetention,
-            "tracker_with_true_up" => Rule::Tracker,
-            "cos_embedded" => Rule::CosEmbedded,
-            "contract_fixed" => Rule::ContractFixed,
-            "pass_through" => Rule::PassThrough,
-            "negotiated_formula" | "fitted_share" => return Some(Err(Error::UnauthorizedFormula)),
-            _ => return None,
-        };
-        match fuel_key(term.as_str()) {
+        let reviewed = match fuel {
             Some(key) => {
                 let review = review?;
                 if source(doc.get("review_sha256")?).ok()?
@@ -254,41 +289,92 @@ impl Input {
                 {
                     return None;
                 }
-                matches_review(review, key, period, rule, clause)?;
+                Some(reviewed_clauses(review, key, period, segments.len())?)
             }
             None if doc.get("review_sha256")? != &JsonValue::Null => return None,
-            None => (),
-        }
-        let selection = &selected.get(term)?.get(&instrument)?.selection;
-        if let Some((cid, _)) = fuel_key(term.as_str()) {
-            let [part] = selection.segments() else {
-                return None;
+            None => None,
+        };
+        let mut selectors = BTreeMap::new();
+        for (part, segment) in declarations.iter().zip(segments) {
+            let expected = if declarations.len() == 1 {
+                self.expected
+            } else {
+                LegalFactId::parse(field(part, "expected_fact").ok()?).ok()?
             };
-            if !matches!(part.view().issuer(), fpline_claim::Issuer::Transporter(issuer) if issuer.as_str() == cid)
+            if segment.view().id() != expected {
+                return Some(Err(Error::InsufficientStatus));
+            }
+            if selectors
+                .insert(expected, read_clause(part.get("selector")?).ok()?)
+                .is_some()
             {
                 return None;
             }
         }
-        Some(CaptureAttribution::from_selection(
-            Interpretation {
+        // Verify all versions together. Shared XML is opened once and the
+        // aggregate source and excerpt limits apply to the whole schedule.
+        let bindings = BTreeMap::from([(instrument.clone(), selectors)]);
+        let selected =
+            BTreeMap::from([(term.clone(), BTreeMap::from([(instrument.clone(), stored)]))]);
+        let clauses = verify_basis_clauses(&node.cas, &[(term, &bindings)], &selected).ok()?;
+        let selection = &selected.get(term)?.get(&instrument)?.selection;
+        let by_fact: BTreeMap<_, _> = clauses.iter().map(|c| (c.fact, c)).collect();
+        let mut specs = Vec::with_capacity(declarations.len());
+        for (part, segment) in declarations.iter().zip(selection.segments()) {
+            let fact = segment.view().id();
+            let clause = by_fact.get(&fact)?;
+            let rule = match field(part, "rule").ok()? {
+                "fixed_retention" => Rule::FixedRetention,
+                "tracker_with_true_up" => Rule::Tracker,
+                "cos_embedded" => Rule::CosEmbedded,
+                "contract_fixed" => Rule::ContractFixed,
+                "pass_through" => Rule::PassThrough,
+                "negotiated_formula" | "fitted_share" => {
+                    return Some(Err(Error::UnauthorizedFormula));
+                }
+                _ => return None,
+            };
+            if let (Some((cid, _)), Some((row, items))) = (fuel, &reviewed) {
+                if !matches!(segment.view().issuer(), fpline_claim::Issuer::Transporter(issuer) if issuer.as_str() == cid)
+                {
+                    return None;
+                }
+                let interval = segment.interval();
+                let item = items.get(&interval.start().unix_seconds())?;
+                matches_review(row, item, cid, interval, rule, clause)?;
+            }
+            specs.push(Interpretation {
                 term: term.clone(),
                 rule,
-                fact: self.expected,
-                instrument,
+                fact,
+                instrument: instrument.clone(),
                 source: clause.source_sha256,
                 span: clause.text_sha256,
                 mapping: self.mapping.raw.source_sha256,
-            },
-            selection,
-            None,
-        ))
+            });
+        }
+        Some(CaptureSchedule::from_selection(specs, selection))
     }
 }
 
-fn render(
+fn describe(cat: &CaptureAttribution) -> Option<(JsonValue, String)> {
+    let body = json::parse(cat.body()).ok()?;
+    let human = format!(
+        "{} · {}\nClause {} · owner principal share {} · {}",
+        cat.id(),
+        cat.rule().class(),
+        field(&body, "clause").ok()?,
+        integer(body.get("owner_principal_share")?).ok()?,
+        cat.rule().holding()
+    );
+    Some((body, human))
+}
+
+pub(crate) fn render(
     term: &ScopeId,
     review: Option<&JsonValue>,
-    cat: Option<CaptureAttribution>,
+    schedule: Option<&CaptureSchedule>,
+    synthetic: Option<bool>,
 ) -> Option<(Data, String)> {
     let flags = json::parse(
         &fpline_formats::json::encode_sorted(&fpline_tariff::TariffFlags::new().to_json()).ok()?,
@@ -305,20 +391,29 @@ fn render(
                 .unwrap_or(JsonValue::Null),
         ),
     ]);
-    let human = if let Some(cat) = cat {
-        let body = json::parse(cat.body()).ok()?;
-        let human = format!(
-            "{} · {} · {}\nClause {} · owner principal share {} · {}",
-            term.as_str(),
-            cat.id(),
-            cat.rule().class(),
-            field(&body, "clause").ok()?,
-            integer(body.get("owner_principal_share")?).ok()?,
-            cat.rule().holding()
-        );
+    let mut human = if let Some([cat]) = schedule.map(CaptureSchedule::periods) {
+        let (body, description) = describe(cat)?;
         data.insert("cat_id".into(), text(cat.id()));
         data.insert("capture".into(), body);
         data.insert("disposition".into(), text("attributed"));
+        format!("{} · {description}", term.as_str())
+    } else if let Some(schedule) = schedule {
+        let mut parts = Vec::new();
+        let mut human = format!("{} · dated benefits required", term.as_str());
+        for cat in schedule.periods() {
+            let (body, description) = describe(cat)?;
+            human.push_str(&format!(
+                "\n{} to {} (exclusive) · {description}",
+                cat.interval().start().to_utc().ok()?.date(),
+                cat.interval().end().to_utc().ok()?.date()
+            ));
+            parts.push(object([("cat_id", text(cat.id())), ("capture", body)]));
+        }
+        data.insert("cat_id".into(), JsonValue::Null);
+        data.insert("capture".into(), JsonValue::Null);
+        data.insert("disposition".into(), text("segmented"));
+        data.insert("segments".into(), JsonValue::Array(parts));
+        data.insert("annual_allocation".into(), text("period_benefits_required"));
         human
     } else {
         let cause = review
@@ -331,6 +426,15 @@ fn render(
         data.insert("unknown_reason".into(), text(cause));
         format!("{} · system value only · {cause}", term.as_str())
     };
+    if let Some(synthetic) = synthetic {
+        let scope = if synthetic {
+            human.push_str("\nSynthetic replay. No official qualification.");
+            "synthetic_replay"
+        } else {
+            "filing_preflight"
+        };
+        data.insert("fuel_scope".into(), text(scope));
+    }
     Some((data, human))
 }
 
@@ -429,17 +533,16 @@ impl ServiceNode {
                     None if fuel.is_some() => None,
                     None => return None,
                 };
-                let (mut data, mut human) = render(&term, review, cat)?;
-                if let Some(annual) = annual {
-                    let scope = if annual.synthetic {
-                        human.push_str("\nSynthetic replay. No official qualification.");
-                        "synthetic_replay"
-                    } else {
-                        "filing_preflight"
-                    };
-                    data.insert("fuel_scope".into(), text(scope));
+                let output = render(
+                    &term,
+                    review,
+                    cat.as_ref(),
+                    annual.as_ref().map(|a| a.synthetic),
+                )?;
+                if json::encode_object(&output.0).ok()?.len() > 768 * 1024 {
+                    return None;
                 }
-                Some(Ok((data, human)))
+                Some(Ok(output))
             });
         match run {
             Err(reply) => self.filing_reply_at_cut(*reply, &cut),

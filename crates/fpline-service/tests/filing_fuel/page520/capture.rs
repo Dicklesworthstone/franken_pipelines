@@ -1,4 +1,4 @@
-//! One synthetic legal interval per annual fixture. The original XML,
+//! One or two synthetic legal intervals per annual fixture. The original XML,
 //! its status witness and its interpretation have distinct source receipts.
 use super::*;
 use fpline_service::{legal_store::LegalWrite, tariff_capture::mapping_handle};
@@ -12,8 +12,27 @@ pub(super) enum Case {
     Filed,
     MismatchedReview,
     WrongBasis,
+    Amended,
+    WrongBoundary,
+    StaleSecond,
+    MissingSecond,
+    WrongSecondSpan,
+    FiledSecond,
+    Gap,
 }
 impl Case {
+    pub(super) fn amended(self) -> bool {
+        matches!(
+            self,
+            Self::Amended
+                | Self::WrongBoundary
+                | Self::StaleSecond
+                | Self::MissingSecond
+                | Self::WrongSecondSpan
+                | Self::FiledSecond
+                | Self::Gap
+        )
+    }
     fn clause(self) -> &'static str {
         match self {
             Self::Electric => "FT-1 electric costs are embedded in cost of service until reset.",
@@ -37,9 +56,13 @@ impl Case {
             self.clause(),
         );
         if matches!(self, Self::Electric) {
-            xml
+            return xml;
+        }
+        let xml = xml.replace("Electric compressor recovery", "Compressor fuel recovery");
+        if self.amended() {
+            super::amend(&xml, self.clause(), Self::Tracker.clause())
         } else {
-            xml.replace("Electric compressor recovery", "Compressor fuel recovery")
+            xml
         }
     }
     pub(super) fn admit(
@@ -56,10 +79,101 @@ impl Case {
         } else {
             review.to_owned()
         };
-        let mapping = object([
-            ("schema", text("fpline.tariff-capture/1")),
+        let mut parts = vec![(self, "5.2.0", period)];
+        if self.amended() {
+            let july = Instant::from_utc(CivilDate::new(2025, 7, 1).unwrap(), 0, 0, 0).unwrap();
+            let boundary = if matches!(self, Self::WrongBoundary) {
+                july.checked_add_seconds(86400).unwrap()
+            } else {
+                july
+            };
+            let start = if matches!(self, Self::Gap) {
+                july.checked_add_seconds(1).unwrap()
+            } else {
+                boundary
+            };
+            parts[0].2 = TimeInterval::new(period.start(), boundary).unwrap();
+            parts.push((
+                Self::Tracker,
+                "5.3.0",
+                TimeInterval::new(start, period.end()).unwrap(),
+            ));
+        }
+        let witnesses: Vec<_> = parts
+            .iter()
+            .map(|(case, version, _)| {
+                let status = if matches!(self, Self::Filed)
+                    || (matches!(self, Self::FiledSecond) && *version == "5.3.0")
+                {
+                    LegalStatus::Filed
+                } else {
+                    LegalStatus::Final {
+                        judicial_review_pending: false,
+                    }
+                };
+                (
+                    status,
+                    format!(
+                        "Synthetic FT-1 {version} issuer witness {status:?} for {} {}",
+                        export.metadata().source_sha256.to_hex(),
+                        case.clause()
+                    ),
+                )
+            })
+            .collect();
+        let docs = witnesses
+            .iter()
+            .map(|(_, s)| s.as_bytes())
+            .collect::<Vec<_>>();
+        let (_, inputs) = capture_documents(rig, &docs, 150);
+        let mut facts = Vec::new();
+        let mut declarations = Vec::new();
+        for (i, &(case, version, span)) in parts.iter().enumerate() {
+            let fact = Self::fact(
+                export,
+                &inputs[i],
+                case.clause(),
+                version,
+                span,
+                witnesses[i].0,
+            );
+            let mut selector = object([
+                ("source", text(export.metadata().source_sha256.to_hex())),
+                (
+                    "record",
+                    object([
+                        ("company_id", text("C001060")),
+                        ("tariff_id", text("404")),
+                        ("record_id", text("4001")),
+                        ("option_code", text("A")),
+                        ("version", text(version)),
+                    ]),
+                ),
+                ("clause", text("CLAUSE-FT-1")),
+                ("decoded_text_start", number(0)),
+                ("decoded_text_end", number(case.clause().len() as i64)),
+                ("original_tag", JsonValue::Null),
+            ]);
+            if i == 1 && matches!(self, Self::WrongSecondSpan) {
+                owner::map(&mut selector).insert("decoded_text_start".into(), number(1));
+            }
+            declarations.push(object([
+                ("expected_fact", text(fact.id())),
+                ("selector", selector),
+                ("rule", text(case.rule())),
+            ]));
+            facts.push(fact);
+        }
+        let mut mapping = object([
+            (
+                "schema",
+                text(if self.amended() {
+                    "fpline.tariff-capture/2"
+                } else {
+                    "fpline.tariff-capture/1"
+                }),
+            ),
             ("term", text("fuel.C001060.2025")),
-            ("rule", text(self.rule())),
             ("instrument", text("tariff-ft-1")),
             ("review_sha256", text(pin)),
             (
@@ -69,47 +183,85 @@ impl Case {
                     number(period.end().unix_seconds()),
                 ]),
             ),
-            (
-                "selector",
-                object([
-                    ("source", text(export.metadata().source_sha256.to_hex())),
-                    (
-                        "record",
-                        object([
-                            ("company_id", text("C001060")),
-                            ("tariff_id", text("404")),
-                            ("record_id", text("4001")),
-                            ("option_code", text("A")),
-                            ("version", text("5.2.0")),
-                        ]),
-                    ),
-                    ("clause", text("CLAUSE-FT-1")),
-                    ("decoded_text_start", number(0)),
-                    ("decoded_text_end", number(self.clause().len() as i64)),
-                    ("original_tag", JsonValue::Null),
-                ]),
-            ),
         ]);
-        let bytes = json::encode(&mapping).unwrap();
-        let status = if matches!(self, Self::Filed) {
-            LegalStatus::Filed
-        } else {
-            LegalStatus::Final {
-                judicial_review_pending: false,
+        let fields = owner::map(&mut mapping);
+        if self.amended() {
+            if matches!(self, Self::StaleSecond) {
+                owner::map(&mut declarations[1])
+                    .insert("expected_fact".into(), text(facts[0].id()));
             }
-        };
-        let witness = format!(
-            "Synthetic FT-1 issuer witness {status:?} for {}",
-            export.metadata().source_sha256.to_hex()
-        );
-        let (_, inputs) = capture_documents(rig, &[witness.as_bytes(), &bytes], 150);
+            if matches!(self, Self::MissingSecond) {
+                declarations.truncate(1);
+            }
+            fields.insert("segments".into(), JsonValue::Array(declarations));
+        } else {
+            for name in ["rule", "selector"] {
+                fields.insert(name.into(), declarations[0].get(name).unwrap().clone());
+            }
+        }
+        let bytes = json::encode(&mapping).unwrap();
+        let (_, mappings) = capture_documents(rig, &[&bytes], 180);
+        for fact in &facts {
+            for grant in &mut rig.fixture.current_rights {
+                grant.byte_objects.insert(fact.id().digest());
+            }
+            for permission in &mut rig.fixture.spec.permissions {
+                permission.rights.byte_objects.insert(fact.id().digest());
+            }
+        }
+        rig.fixture.spec.epoch += 1;
+        rig.fixture
+            .refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+        let mut legal = rig.scope.clone();
+        legal.context = id("CELL-REG");
+        for (i, fact) in facts.iter().enumerate() {
+            let now = 200 + i as i64 * 10;
+            rig.time(now);
+            let commit = visible(
+                rig.node
+                    .admit_legal_fact(
+                        &rig.credential,
+                        501,
+                        &legal,
+                        &LegalWrite {
+                            key: &format!("capture-ft-1-{i}"),
+                            fact,
+                            sources: vec![export],
+                            evidence: &inputs[i],
+                            available_to_decider: AvailabilityTime::at(at(now)),
+                        },
+                        &registry(),
+                        &rig.fixture.context(),
+                    )
+                    .unwrap(),
+            );
+            panel.old_anchor = panel.anchor.clone();
+            panel.anchor = commit.anchor;
+        }
+        rig.time(220);
+        object([
+            ("reader", text("reader")),
+            ("term", text("fuel.C001060.2025")),
+            ("expected_fact", text(facts[0].id())),
+            ("mapping", mapping_handle(&mappings[0]).unwrap()),
+        ])
+    }
+
+    fn fact(
+        export: &CapturedBytes,
+        witness: &CapturedBytes,
+        clause: &str,
+        version: &str,
+        period: TimeInterval,
+        status: LegalStatus,
+    ) -> LegalFact {
         let at_act = at(-30);
         let mut spec = records_common::legal_spec(&world(), at_act.unix_seconds(), status);
-        let locator = "synthetic/FT-1/4001";
+        let locator = format!("synthetic/FT-1/4001/{version}");
         spec.instrument = LegalInstrument {
             identity: id("tariff-ft-1"),
-            version: id("v5.2.0"),
-            locator: locator.into(),
+            version: id(&format!("v{version}")),
+            locator: locator.clone(),
         };
         spec.issuer = Issuer::Transporter(id("C001060"));
         spec.kind = LegalKind::TariffRecord;
@@ -119,13 +271,13 @@ impl Case {
                 role: id("synthetic-tariff-officer"),
                 world: world(),
                 at: at_act,
-                receipt: hash(inputs[0].bytes()),
+                receipt: hash(witness.bytes()),
                 origin: IssuerActOrigin::Ingested,
             },
             SupportedTime::at(at_act),
         )
         .unwrap();
-        spec.payload = LegalPayload::clause(locator.into(), sha(self.clause().as_bytes())).unwrap();
+        spec.payload = LegalPayload::clause(locator, sha(clause.as_bytes())).unwrap();
         spec.time = LegalTime::new(
             SupportedTime::at(at_act),
             period,
@@ -136,7 +288,7 @@ impl Case {
         spec.refund_conditions.clear();
         spec.retroactivity = Retroactivity::None;
         spec.rights = RightsManifest::default();
-        for material in [export, &inputs[0]] {
+        for material in [export, witness] {
             let source = material.metadata().source_sha256;
             let restrictions = material.admission().restrictions.clone();
             spec.provenance.sources.insert(source);
@@ -145,61 +297,47 @@ impl Case {
             spec.input_restrictions
                 .insert(RecordInputId::Source(source), restrictions);
         }
-        let fact = LegalFact::from_admitted_act(spec, &Label::public()).unwrap();
-        for grant in &mut rig.fixture.current_rights {
-            grant.byte_objects.insert(fact.id().digest());
-        }
-        for permission in &mut rig.fixture.spec.permissions {
-            permission.rights.byte_objects.insert(fact.id().digest());
-        }
-        rig.fixture.spec.epoch += 1;
-        rig.fixture
-            .refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
-        rig.time(180);
-        let mut legal = rig.scope.clone();
-        legal.context = id("CELL-REG");
-        let commit = visible(
-            rig.node
-                .admit_legal_fact(
-                    &rig.credential,
-                    501,
-                    &legal,
-                    &LegalWrite {
-                        key: "capture-ft-1",
-                        fact: &fact,
-                        sources: vec![export],
-                        evidence: &inputs[0],
-                        available_to_decider: AvailabilityTime::at(at(180)),
-                    },
-                    &registry(),
-                    &rig.fixture.context(),
-                )
-                .unwrap(),
-        );
-        rig.time(190);
-        panel.old_anchor = panel.anchor.clone();
-        panel.anchor = commit.anchor;
-        object([
-            ("reader", text("reader")),
-            ("term", text("fuel.C001060.2025")),
-            ("expected_fact", text(fact.id())),
-            ("mapping", mapping_handle(&inputs[1]).unwrap()),
-        ])
+        LegalFact::from_admitted_act(spec, &Label::public()).unwrap()
     }
 }
 
 #[test]
 fn ledger_and_clause_must_agree_at_the_same_cut() {
-    for (case, code) in [
-        (Case::Filed, 222),
-        (Case::MismatchedReview, 270),
-        (Case::WrongBasis, 270),
+    let mut directory = None;
+    let mut frames = BTreeMap::new();
+    for (case, name, code) in [
+        (Case::Filed, "filed", 222),
+        (Case::MismatchedReview, "wrong_review", 270),
+        (Case::WrongBasis, "wrong_basis", 270),
+        (Case::WrongBoundary, "boundary", 270),
+        (Case::StaleSecond, "stale_version", 222),
+        (Case::MissingSecond, "missing_version", 270),
+        (Case::WrongSecondSpan, "wrong_span", 270),
+        (Case::FiledSecond, "filed_amendment", 222),
+        (Case::Gap, "gap", 222),
     ] {
         let (mut panel, _) = deploy("synthetic_replay", "captured", Change::Authority(case));
         let reply = capture(&mut panel);
         refused(&reply, code);
         assert!(!reply.envelope.data().contains_key("cat_id"));
+        let annual = show(&mut panel, "2025", false);
+        withheld(&annual);
+        assert!(!annual.envelope.data().contains_key("tariff_capture"));
+        for (suffix, response) in [("capture", reply), ("ledger", annual)] {
+            assert!(!response.envelope.data().contains_key("segments"));
+            let reason = response.envelope.refusal().unwrap();
+            frames.insert(
+                format!("{name}_{suffix}"),
+                object([
+                    ("code", text(format!("FPLINE-REF-{:03}", reason.code()))),
+                    ("title", text(reason.title())),
+                ]),
+            );
+        }
+        directory = Some(panel.rig.dir.clone());
     }
+    frames.insert("fuel_refusals".into(), JsonValue::Bool(true));
+    capture_log::evidence_log(&directory.unwrap(), &JsonValue::Object(frames));
 }
 
 pub(super) fn frames() -> JsonValue {
@@ -213,7 +351,8 @@ pub(super) fn frames() -> JsonValue {
         let (mut panel, digest) = deploy("synthetic_replay", state, Change::Authority(case));
         let ledger = show(&mut panel, "2025", false);
         ok(&ledger);
-        let review = &ledger.envelope.data()["tariff_review"];
+        let ledger_data = ledger.envelope.data();
+        let review = &ledger_data["tariff_review"];
         assert_eq!(review.get("review_sha256"), Some(&text(&digest)));
         let reply = capture(&mut panel);
         ok(&reply);
@@ -221,6 +360,23 @@ pub(super) fn frames() -> JsonValue {
         assert_eq!(data["fuel_scope"], text("synthetic_replay"));
         assert!(reply.human.contains("Synthetic replay"));
         assert_eq!(data["review_sha256"], text(&digest));
+        let basis = array(&ledger_data["rows"])[0].get("tariff_basis").unwrap();
+        assert_eq!(
+            ledger_data["tariff_capture"],
+            JsonValue::Object(data.clone())
+        );
+        let mechanism = match case {
+            Case::Electric => {
+                assert_eq!(basis.get("reason"), Some(&text("non_in_kind_clause")));
+                "unknown"
+            }
+            Case::Tracker => "tracker",
+            _ => "fixed_retention",
+        };
+        assert_eq!(basis.get("state"), Some(&text(mechanism)));
+        assert_eq!(basis.get("cat_id"), Some(&data["cat_id"]));
+        assert_eq!(basis.get("legal_fact"), data["capture"].get("legal_fact"));
+        assert!(!ledger.human.contains("Mechanism unknown"));
         assert_eq!(data["capture"].get("class"), Some(&text(case.rule())));
         assert_eq!(
             data["capture"].get("span_sha256"),
@@ -230,9 +386,94 @@ pub(super) fn frames() -> JsonValue {
             case.rule().into(),
             object([
                 ("data", JsonValue::Object(data.clone())),
+                ("entitlement", ledger_data["tariff_capture"].clone()),
+                ("row", array(&ledger_data["rows"])[0].clone()),
                 ("review", review.clone()),
             ]),
         );
     }
+    results.insert("amended".into(), amended_frame());
     JsonValue::Object(results)
+}
+
+fn amended_frame() -> JsonValue {
+    let (mut panel, digest) = deploy(
+        "synthetic_replay",
+        "captured",
+        Change::Authority(Case::Amended),
+    );
+    let config = json::parse(&fs::read(panel.rig.dir.join("page520-owner.json")).unwrap()).unwrap();
+    let declaration = array(config.get("tariff_captures").unwrap())[0].clone();
+    let before = show(&mut panel, "2025", true);
+    withheld(&before);
+    let ledger = show(&mut panel, "2025", false);
+    ok(&ledger);
+    let reply = capture(&mut panel);
+    ok(&reply);
+    let result = JsonValue::Object(reply.envelope.data().clone());
+    let data = ledger.envelope.data();
+    let row = &array(&data["rows"])[0];
+    assert_eq!(data["tariff_capture"], result);
+    assert_eq!(result.get("review_sha256"), Some(&text(digest)));
+    assert_eq!(result.get("disposition"), Some(&text("segmented")));
+    let parts = array(result.get("segments").unwrap());
+    assert_eq!(parts.len(), 2);
+    for (part, case) in parts.iter().zip([Case::Fixed, Case::Tracker]) {
+        let body = part.get("capture").unwrap();
+        assert_eq!(body.get("class"), Some(&text(case.rule())));
+        assert_eq!(
+            body.get("span_sha256"),
+            Some(&text(sha(case.clause().as_bytes()).to_hex()))
+        );
+        assert!(
+            ledger
+                .human
+                .contains(part.get("cat_id").unwrap().as_str().unwrap())
+        );
+    }
+    let mut panel = panel.deploy_with_capture(true, Some(declaration.clone()));
+    let again = capture(&mut panel);
+    ok(&again);
+    assert_eq!(
+        json::encode_object(again.envelope.data()).unwrap(),
+        json::encode_object(reply.envelope.data()).unwrap()
+    );
+    let month = show(&mut panel, "2025-07", false);
+    ok(&month);
+    assert_eq!(month.envelope.data()["tariff_capture"], result);
+    assert_eq!(
+        array(&month.envelope.data()["rows"])[0].get("actual"),
+        Some(&JsonValue::Null)
+    );
+
+    // Losing only the current mapping grant must withhold even a historical query.
+    let mapping = parts[0]
+        .get("capture")
+        .unwrap()
+        .get("interpretation_sha256")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let fixture = &mut panel.rig.fixture;
+    let mut removed = false;
+    for grant in &mut fixture.current_rights {
+        if grant.source.source.to_hex() == mapping {
+            removed |= grant.forms.remove(&DisclosureForm::FreeText);
+        }
+    }
+    assert!(removed);
+    fixture.refresh_disclosure(fixture.disclosure.epoch() + 1);
+    let mut panel = panel.deploy_with_capture(true, Some(declaration));
+    withheld(&show(&mut panel, "2025", false));
+    let revoked = capture(&mut panel);
+    refused(&revoked, 270);
+    assert!(!revoked.envelope.data().contains_key("segments"));
+    object([
+        ("data", result),
+        ("review", data["tariff_review"].clone()),
+        ("entitlement", data["tariff_capture"].clone()),
+        ("row", row.clone()),
+        ("replay", JsonValue::Object(again.envelope.data().clone())),
+        ("revoked", text(revoked.envelope.refusal().unwrap().title())),
+    ])
 }

@@ -319,6 +319,7 @@ pub(crate) fn annual_review(
         year,
         &year.to_string(),
         Slice::Annual,
+        None,
     )?
     .ok()?;
     Some(AnnualReview {
@@ -393,7 +394,42 @@ impl ServiceNode {
                     context,
                     Some(&mut panel),
                 )?;
-                wire::render(panel, &measured, &comparison, cid, year, requested, slice)
+                let term = fpline_claim::ScopeId::parse(&format!("fuel.{cid}.{year}")).ok()?;
+                let principal = fpline_claim::ScopeId::parse(&session.principal_id).ok()?;
+                let capture = match self
+                    .filing_reads
+                    .as_ref()?
+                    .tariff_captures
+                    .get(&(principal, term.clone()))
+                {
+                    None => None,
+                    Some(mapping) => {
+                        let citation = panel.review.as_ref()?.citation(cid, year)?;
+                        Some(
+                            mapping
+                                .resolve(
+                                    self,
+                                    &term,
+                                    anchor,
+                                    registry,
+                                    &reader.scope,
+                                    context,
+                                    Some(&citation),
+                                )?
+                                .ok()?,
+                        )
+                    }
+                };
+                wire::render(
+                    panel,
+                    &measured,
+                    &comparison,
+                    cid,
+                    year,
+                    requested,
+                    slice,
+                    capture.as_ref(),
+                )
             });
         let (mut data, mut human) = match run {
             Err(reply) => return self.filing_reply_at_cut(*reply, &cut),

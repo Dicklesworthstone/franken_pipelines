@@ -48,6 +48,14 @@ fn export(electric: bool) -> String {
                 "Electric drive costs are recovered in dollars.",
             );
     }
+    amend(
+        &xml,
+        "per Rate Schedule FT-1.",
+        "per amended Rate Schedule FT-1.",
+    )
+}
+
+fn amend(xml: &str, previous: &str, next: &str) -> String {
     let start = xml.rfind("<record_data>").unwrap();
     let end = xml.rfind("</record_data>").unwrap() + "</record_data>".len();
     let amendment = xml[start..end]
@@ -55,7 +63,7 @@ fn export(electric: bool) -> String {
         .replace("62601", "62602")
         .replace("2024-07-01", "2025-07-01")
         .replace("2024-06-15", "2025-06-15")
-        .replace("per Rate Schedule FT-1.", "per amended Rate Schedule FT-1.");
+        .replace(previous, next);
     format!("{}{}{}", &xml[..end], amendment, &xml[end..])
 }
 
@@ -143,7 +151,7 @@ fn deploy(scope: &str, disposition: &str, change: Change) -> (Panel, String) {
     );
     let missing = disposition == "download_denied";
     if !missing {
-        let single = electric || matches!(change, Change::Authority(_));
+        let single = electric || matches!(change, Change::Authority(case) if !case.amended());
         let selectors: Vec<_> = imported
             .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())

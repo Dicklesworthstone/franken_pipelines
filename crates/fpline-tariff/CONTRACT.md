@@ -479,12 +479,29 @@ identifies a governed JSON source. Its exact fields are
 | `rule` | `fixed_retention`, `tracker_with_true_up`, `cos_embedded`, `contract_fixed` or `pass_through` |
 
 The service verifies the mapping, legal selection and retained XML at the
-same cut. A fuel interpretation also needs one full-year, matching plain-text
-record on the reviewed service. A missing interpretation leaves the reviewed
-term in system value. Inaccessible or altered evidence withholds the read.
-An interpretation for one version cannot cover a midyear amendment.
-The original filing view remains a review of source evidence. A filed recovery
-or an unknown mechanism cannot supply the contractual fraction.
+same cut. For a single fuel version the plain-text record must cover the
+whole reviewed service year. For an amended year, use
+`fpline.tariff-capture/2` with the same term, instrument, calendar-year
+interval and review hash. Replace the top-level rule and selector with
+`segments`, an ordered array of 2 to 128 objects. Each supplies exactly
+`expected_fact`, `rule` and `selector`. The deployment pins the first
+fact and the complete mapping. The legal history supplies the dates. Each
+period must match the reviewed record, text span and half-open UTC dates
+for that service. A gap, conflicting version or inaccessible input withholds
+the entire interpretation.
+
+For a configured reader, `prover fuel show` embeds the same annual result
+under `tariff_capture`. The raw review and its coverage describe the source
+panel alone. A missing interpretation leaves the term in system value.
+An amended year returns `disposition = segmented`, a dated `cat_` per
+segment and null annual `cat_id` and `capture`. A monthly request still
+shows the annual evidence. Neither request supplies a monthly allocation,
+a tariff determinant or an inferred tracker settlement.
+
+Use `Objective::record_schedule` with one signed benefit per exact legal
+period. For example, a 50 Dth saving under fixed retention followed by
+a 9 Dth loss under a tracker assigns 50 Dth to the owner and −9 Dth to
+shippers. An annual total of 41 Dth alone cannot establish those amounts.
 
 `capture::Objective` keeps signed energy, USD minor units and CAD minor units
 separate. The shipper keeps tracker principal. A positive open balance is owed

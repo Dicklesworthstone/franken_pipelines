@@ -3,12 +3,13 @@
 //! This kernel checks the governing interval and computes no tariff status.
 use crate::TariffFlags;
 use fpline_claim::{
-    LegalFactId, LegalIntervalSelection, LegalKind, LegalPayloadView, LegalUse, QueryCut, ScopeId,
-    SourceSha256,
+    LegalFactId, LegalIntervalSegment, LegalIntervalSelection, LegalKind, LegalPayloadView,
+    LegalUse, QueryCut, ScopeId, SourceSha256,
 };
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_formats::json::{Value, encode_sorted};
 use fpline_money::{Rational as Q, UnitError};
+use fpline_time::TimeInterval;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -314,6 +315,8 @@ pub struct Interpretation {
 pub struct CaptureAttribution {
     world: WorldId,
     cut: QueryCut,
+    interval: TimeInterval,
+    segmented: bool,
     term: ScopeId,
     rule: Rule,
     fact: LegalFactId,
@@ -331,9 +334,20 @@ impl CaptureAttribution {
         let [segment] = selected.segments() else {
             return Err(Error::InsufficientStatus);
         };
+        if segment.interval() != selected.interval() {
+            return Err(Error::InsufficientStatus);
+        }
+        Self::from_segment(spec, selected, segment, previous)
+    }
+
+    fn from_segment(
+        spec: Interpretation,
+        selected: &LegalIntervalSelection,
+        segment: &LegalIntervalSegment,
+        previous: Option<&Self>,
+    ) -> Result<Self, Error> {
         let view = segment.view();
-        if segment.interval() != selected.interval()
-            || view.id() != spec.fact
+        if view.id() != spec.fact
             || view.instrument().identity != spec.instrument
             || !matches!(
                 view.kind(),
@@ -390,11 +404,11 @@ impl CaptureAttribution {
             ("selection".into(), text(&selected.fingerprint().to_hex())),
             (
                 "from_unix_secs".into(),
-                Value::Number(selected.interval().start().unix_seconds().to_string()),
+                Value::Number(segment.interval().start().unix_seconds().to_string()),
             ),
             (
                 "until_unix_secs".into(),
-                Value::Number(selected.interval().end().unix_seconds().to_string()),
+                Value::Number(segment.interval().end().unix_seconds().to_string()),
             ),
             (
                 "owner_principal_share".into(),
@@ -418,6 +432,8 @@ impl CaptureAttribution {
         Ok(Self {
             world: selected.world().clone(),
             cut: selected.cut().clone(),
+            interval: segment.interval(),
+            segmented: selected.segments().len() > 1,
             term: spec.term,
             rule: spec.rule,
             fact: spec.fact,
@@ -435,6 +451,12 @@ impl CaptureAttribution {
     pub fn rule(&self) -> Rule {
         self.rule
     }
+    pub fn interval(&self) -> TimeInterval {
+        self.interval
+    }
+    pub fn fact(&self) -> LegalFactId {
+        self.fact
+    }
     pub fn term(&self) -> &ScopeId {
         &self.term
     }
@@ -446,13 +468,54 @@ impl CaptureAttribution {
     }
 }
 
+/// A complete legal partition at one knowledge cut. The selection owns the
+/// boundaries. An interpretation can neither reorder nor extend a version.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CaptureSchedule(Vec<CaptureAttribution>);
+
+impl CaptureSchedule {
+    pub fn from_selection(
+        specs: Vec<Interpretation>,
+        selected: &LegalIntervalSelection,
+    ) -> Result<Self, Error> {
+        let first = specs.first().ok_or(Error::MissingCapture)?;
+        if specs.len() != selected.segments().len()
+            || specs.iter().any(|s| {
+                s.term != first.term
+                    || s.instrument != first.instrument
+                    || s.mapping != first.mapping
+            })
+        {
+            return Err(Error::InsufficientStatus);
+        }
+        let entries = specs
+            .into_iter()
+            .zip(selected.segments())
+            .map(|(spec, segment)| CaptureAttribution::from_segment(spec, selected, segment, None))
+            .collect::<Result<_, _>>()?;
+        Ok(Self(entries))
+    }
+
+    pub fn periods(&self) -> &[CaptureAttribution] {
+        &self.0
+    }
+}
+
+#[derive(PartialEq)]
+enum Proof {
+    Single(Option<Digest>),
+    // Keep each amount as well as each citation. Equal totals can conceal
+    // an edit to the allocation between two rate periods.
+    Schedule(Vec<(Digest, Split)>),
+}
+
 /// A term appears once. Idempotent replay is allowed. Changing the claim
 /// requires an explicit successor and every rejected operation leaves the
 /// previous value available.
 #[derive(Default)]
 pub struct Objective {
     snapshot: Option<(WorldId, QueryCut)>,
-    entries: BTreeMap<ScopeId, (Option<Digest>, Split)>,
+    entries: BTreeMap<ScopeId, (Proof, Split)>,
 }
 
 impl Objective {
@@ -464,7 +527,7 @@ impl Objective {
         require_owner: bool,
     ) -> Result<Split, Error> {
         let (id, previous, split) = match capture {
-            Some(cat) if cat.term == term => {
+            Some(cat) if cat.term == term && !cat.segmented => {
                 if self.snapshot.as_ref().is_some_and(|(world, cut)| {
                     *world != cat.world
                         || (*cut != cat.cut && (self.entries.len() != 1 || cat.previous.is_none()))
@@ -480,11 +543,11 @@ impl Objective {
             None if require_owner => return Err(Error::MissingCapture),
             None => (None, None, benefit.unattributed()),
         };
-        if let Some(&(current, value)) = self.entries.get(&term) {
-            if current == id && value == split {
+        if let Some((current, value)) = self.entries.get(&term) {
+            if *current == Proof::Single(id) && *value == split {
                 return Ok(split);
             }
-            if previous.is_none() || previous != current {
+            if previous.is_none() || *current != Proof::Single(previous) {
                 return Err(Error::Edit);
             }
         } else if previous.is_some() {
@@ -493,8 +556,63 @@ impl Objective {
         if let Some(cat) = capture {
             self.snapshot = Some((cat.world.clone(), cat.cut.clone()));
         }
-        self.entries.insert(term, (id, split));
+        self.entries.insert(term, (Proof::Single(id), split));
         Ok(split)
+    }
+
+    /// Admit dated benefits atomically. An annual residual cannot be
+    /// apportioned by days or assigned to whichever version came last.
+    pub fn record_schedule(
+        &mut self,
+        term: ScopeId,
+        schedule: &CaptureSchedule,
+        benefits: &[(TimeInterval, Benefit)],
+        require_owner: bool,
+    ) -> Result<Split, Error> {
+        let periods = schedule.periods();
+        let first = periods.first().ok_or(Error::MissingCapture)?;
+        if first.term != term || periods.len() != benefits.len() {
+            return Err(Error::MissingCapture);
+        }
+        if periods.len() == 1 && benefits[0].0 == first.interval {
+            return self.record(term, benefits[0].1, Some(first), require_owner);
+        }
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|(w, c)| *w != first.world || *c != first.cut)
+        {
+            return Err(Error::Incompatible);
+        }
+        let mut total = Benefit {
+            unit: benefits[0].1.unit,
+            amount: Q::ZERO,
+        }
+        .unattributed();
+        let mut proof = Vec::with_capacity(periods.len());
+        for (cat, &(interval, benefit)) in periods.iter().zip(benefits) {
+            if interval != cat.interval || benefit.unit != total.unit {
+                return Err(Error::Incompatible);
+            }
+            if require_owner && !cat.rule.owner_keeps_principal() {
+                return Err(Error::MissingCapture);
+            }
+            let split = cat.rule.split(benefit)?;
+            total.owner = total.owner.checked_add(split.owner)?;
+            total.holder = total.holder.checked_add(split.holder)?;
+            proof.push((cat.digest, split));
+        }
+        let entry = (Proof::Schedule(proof), total);
+        if let Some(current) = self.entries.get(&term) {
+            return if *current == entry {
+                Ok(total)
+            } else {
+                Err(Error::Edit)
+            };
+        }
+        self.snapshot = Some((first.world.clone(), first.cut.clone()));
+        self.entries.insert(term, entry);
+        Ok(total)
     }
     pub fn totals(&self, unit: Unit) -> Result<Split, Error> {
         let mut result = Benefit {

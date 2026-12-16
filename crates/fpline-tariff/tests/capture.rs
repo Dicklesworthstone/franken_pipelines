@@ -7,6 +7,120 @@ use movement_common::*;
 fn q(amount: i128) -> Q {
     Q::from_integer(amount)
 }
+
+#[test]
+fn complete_amended_year_allocates_only_period_matched_savings() {
+    let boundary = due().checked_add_seconds(30 * DAY).unwrap();
+    let early = interval(due(), boundary);
+    let late = interval(boundary, period().end());
+    let versions = [early, late]
+        .into_iter()
+        .enumerate()
+        .map(|(index, effective)| {
+            legal_version(
+                "tariff",
+                (
+                    LegalKind::TariffRecord,
+                    Issuer::Transporter(scope("C001060")),
+                ),
+                LegalPayload::clause(format!("synthetic/clause/{index}"), source()).unwrap(),
+                effective,
+                LegalStatus::Final {
+                    judicial_review_pending: false,
+                },
+                RightsManifest::default(),
+                index as u64 + 1,
+            )
+        })
+        .collect();
+    let history = LegalHistory::from_admitted(versions).unwrap();
+    let selection = visible(
+        history
+            .project_interval(&world(), period(), &cut(), &reader(true, &[]).context())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(selection.segments().len(), 2);
+    let specs = |second| {
+        let mut late = spec(second, &selection);
+        late.fact = selection.segments()[1].view().id();
+        vec![spec(Rule::FixedRetention, &selection), late]
+    };
+    for mutation in 0..4 {
+        let mut invalid = specs(Rule::Tracker);
+        match mutation {
+            0 => invalid.truncate(1),
+            1 => invalid.reverse(),
+            2 => invalid[1].term = scope("other"),
+            _ => invalid[1].mapping = SourceSha256::parse_hex(&"ab".repeat(32)).unwrap(),
+        }
+        assert_eq!(
+            CaptureSchedule::from_selection(invalid, &selection),
+            Err(Error::InsufficientStatus)
+        );
+    }
+    let schedule = |rule| CaptureSchedule::from_selection(specs(rule), &selection).unwrap();
+    let mixed = schedule(Rule::Tracker);
+    assert_eq!(mixed, schedule(Rule::Tracker));
+    assert_ne!(mixed.periods()[0].id(), mixed.periods()[1].id());
+    let energy = |n| Benefit {
+        unit: Unit::Dth,
+        amount: q(n),
+    };
+    let term = || scope("fuel");
+    let mut objective = Objective::default();
+    let amounts = [(early, energy(50)), (late, energy(-9))];
+    assert_eq!(
+        objective.record(term(), energy(41), Some(&mixed.periods()[0]), false),
+        Err(Error::MissingCapture)
+    );
+    assert_eq!(
+        objective.record_schedule(term(), &mixed, &[(period(), energy(41))], false),
+        Err(Error::MissingCapture)
+    );
+    assert_eq!(
+        objective.record_schedule(term(), &mixed, &[amounts[1], amounts[0]], false),
+        Err(Error::Incompatible)
+    );
+    assert_eq!(
+        objective.record_schedule(term(), &mixed, &amounts, true),
+        Err(Error::MissingCapture)
+    );
+    assert_eq!(
+        objective.totals(Unit::Dth).unwrap().total().unwrap(),
+        Q::ZERO
+    );
+    for _ in 0..2 {
+        let result = objective
+            .record_schedule(term(), &mixed, &amounts, false)
+            .unwrap();
+        assert_eq!(
+            (result.owner, result.holder, result.total().unwrap()),
+            (q(50), q(-9), q(41))
+        );
+        assert_eq!(objective.totals(Unit::Dth).unwrap(), result);
+    }
+    let mut fixed = Objective::default();
+    let both = schedule(Rule::FixedRetention);
+    assert_eq!(
+        fixed
+            .record_schedule(term(), &both, &amounts, true)
+            .unwrap()
+            .owner,
+        q(41)
+    );
+    assert_eq!(
+        fixed.record_schedule(
+            term(),
+            &both,
+            &[(early, energy(40)), (late, energy(1))],
+            true
+        ),
+        Err(Error::Edit)
+    );
+    assert_eq!(fixed.totals(Unit::Dth).unwrap().owner, q(41));
+}
+
 fn selected(status: LegalStatus) -> LegalIntervalSelection {
     legal_selection(
         "tariff",

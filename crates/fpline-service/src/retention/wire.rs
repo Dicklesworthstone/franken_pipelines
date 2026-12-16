@@ -2,8 +2,9 @@
 //! filers, regardless of how many system members a filer reports.
 use super::*;
 use crate::fuel_manifest::handoff::Review;
-use fpline_prover::{ClauseReview, LaufUse, Screen};
+use fpline_prover::{Balance, ClauseReview, LaufUse, Screen};
 use fpline_ratebase::census::{Page520Filing, comparison::CensusComparison};
+use fpline_tariff::capture::{CaptureSchedule, Rule};
 
 fn dth(value: Option<Rational>) -> JsonValue {
     value.map_or(JsonValue::Null, |n| {
@@ -226,6 +227,74 @@ fn display_term(value: &Filed) -> String {
     }
 }
 
+fn basis_for_year(
+    reviewed: TariffBasis,
+    schedule: Option<&CaptureSchedule>,
+) -> Option<TariffBasis> {
+    // The ledger accepts only a single legal fact as its annual basis. A
+    // change of version must stay dated even if the principal share agrees.
+    let Some([cat]) = schedule.map(CaptureSchedule::periods) else {
+        return Some(reviewed);
+    };
+    match (reviewed, cat.rule()) {
+        (
+            TariffBasis::Reviewed {
+                disposition: ClauseReview::NonInKind,
+                ..
+            },
+            Rule::CosEmbedded | Rule::Tracker,
+        ) => Some(TariffBasis::NonInKind(cat.fact())),
+        (
+            TariffBasis::Reviewed {
+                disposition: ClauseReview::Captured,
+                ..
+            },
+            Rule::FixedRetention,
+        ) => Some(TariffBasis::FixedRetention(cat.fact())),
+        (
+            TariffBasis::Reviewed {
+                disposition: ClauseReview::Captured,
+                ..
+            },
+            Rule::Tracker,
+        ) => Some(TariffBasis::Tracker(cat.fact())),
+        _ => None,
+    }
+}
+
+fn row_basis(basis: TariffBasis, schedule: Option<&CaptureSchedule>) -> Option<JsonValue> {
+    // A cash clause can support a capture class without identifying any
+    // in-kind fuel mechanism. Keep the cited claim visible in both cases.
+    let parts = schedule.map(CaptureSchedule::periods).unwrap_or_default();
+    let state = match basis {
+        TariffBasis::FixedRetention(_) => "fixed_retention",
+        TariffBasis::Tracker(_) => "tracker",
+        TariffBasis::Reviewed {
+            disposition: ClauseReview::Captured,
+            ..
+        } if parts.len() > 1 => "by_period",
+        _ => "unknown",
+    };
+    let mut fields = BTreeMap::from([("state".into(), text(state))]);
+    if state == "unknown" {
+        fields.insert("reason".into(), text(basis.unknown_reason()?));
+    }
+    match parts {
+        [] => (),
+        [cat] => {
+            fields.insert("legal_fact".into(), text(cat.fact()));
+            fields.insert("cat_id".into(), text(cat.id()));
+        }
+        _ => {
+            fields.insert(
+                "cat_ids".into(),
+                JsonValue::Array(parts.iter().map(|cat| text(cat.id())).collect()),
+            );
+        }
+    }
+    Some(JsonValue::Object(fields))
+}
+
 pub(super) fn render(
     panel: Panel,
     measured: &CensusResult,
@@ -234,6 +303,7 @@ pub(super) fn render(
     year: i32,
     requested: &str,
     slice: Slice,
+    capture: Option<&CaptureSchedule>,
 ) -> Option<Result<(Data, String), Error>> {
     let terms = match panel.projected? {
         Ok(values) => values,
@@ -247,21 +317,33 @@ pub(super) fn render(
         human.push_str(&format!("\nNo monthly basis for {requested}."));
     }
     if panel.synthetic_replay {
-        human.push_str("\nSynthetic replay. Tariff basis unavailable.");
+        if capture.is_none() {
+            human.push_str("\nSynthetic replay. Tariff basis unavailable.");
+        }
     } else {
         human.push_str(
             "\nFiling preflight. Retention comparison withheld until the study panel is frozen.",
         );
     }
-    let denominator = coverage(year, &terms, panel.synthetic_replay, review, &mut human)?;
+    if capture.is_some() {
+        human.push_str("\nPanel counts describe the source review before legal interpretation.");
+    }
+    let mut denominator = coverage(year, &terms, panel.synthetic_replay, review, &mut human)?;
     let tariff_basis = if let Some(review) = review {
         let basis = review.basis(cid, year)?;
         let state = field(review.row(cid, year)?, "disposition").ok()?;
-        let reason = basis.unknown_reason()?;
-        human.push_str(&format!(
-            "\nTariff review for {cid} in {year} · {state}. Mechanism unknown ({reason})."
-        ));
-        basis
+        if capture.is_some() {
+            human.push_str(&format!("\nAnnual entitlement for {cid} in {year} · {state}. Valuation requires matched determinants."));
+            if let JsonValue::Object(fields) = &mut denominator {
+                fields.insert("scope".into(), text("capture_review_only"));
+            }
+        } else {
+            let reason = basis.unknown_reason()?;
+            human.push_str(&format!(
+                "\nTariff review for {cid} in {year} · {state}. Mechanism unknown ({reason})."
+            ));
+        }
+        basis_for_year(basis, capture)?
     } else {
         TariffBasis::MissingClause
     };
@@ -321,13 +403,7 @@ pub(super) fn render(
             ("source", source),
             ("component", text("fuel_and_lauf")),
             ("service", text("form2_system")),
-            (
-                "tariff_basis",
-                object([
-                    ("state", text("unknown")),
-                    ("reason", text(ledger.tariff_basis.unknown_reason()?)),
-                ]),
-            ),
+            ("tariff_basis", row_basis(ledger.tariff_basis, capture)?),
             ("basis_status", text("missing_basis")),
             ("annual", evidence),
             ("actual", dth(ledger.actual)),
@@ -335,7 +411,18 @@ pub(super) fn render(
             ("rate_ref", JsonValue::Null),
             ("retained", JsonValue::Null),
             ("true_up_posted", JsonValue::Null),
-            ("tracker_balance", object([("state", text("unknown"))])),
+            (
+                "tracker_balance",
+                object([(
+                    "state",
+                    text(match ledger.tracker_balance {
+                        Balance::Unknown => "unknown",
+                        Balance::NotApplicable => "not_applicable",
+                        Balance::MissingBasis => "missing_basis",
+                        Balance::Credit(_) => return None, // No posted settlement input in this read.
+                    }),
+                )]),
+            ),
         ]));
     }
     if rows.is_empty() {
@@ -390,7 +477,20 @@ pub(super) fn render(
         ),
     ]);
     if let Some(review) = review {
-        data.insert("tariff_review".into(), review.citation(cid, year)?);
+        let citation = review.citation(cid, year)?;
+        if let Some(schedule) = capture {
+            let term = schedule.periods().first()?.term();
+            let (entitlement, description) = crate::tariff_capture::render(
+                term,
+                Some(&citation),
+                Some(schedule),
+                Some(panel.synthetic_replay),
+            )?;
+            human.push('\n');
+            human.push_str(&description);
+            data.insert("tariff_capture".into(), JsonValue::Object(entitlement));
+        }
+        data.insert("tariff_review".into(), citation);
     }
     Some(Ok((data, human)))
 }
