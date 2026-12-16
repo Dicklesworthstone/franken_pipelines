@@ -64,6 +64,61 @@ def fill(plan, pins):
     row(plan, "C000627").update(disposition="non_in_kind_clause", clauses=[electric])
 
 
+def choices_for(plan, original, amendment, electric):
+    """The reviewer picks the records and basis. No dates or text copied from the draft."""
+    groups = {}
+    for r in plan["rows"]:
+        if not r["clauses"]:
+            groups.setdefault((r["cid"], r["disposition"]), []).append(r["year"])
+    return [
+        dict(cid="C000626", years=[2025], disposition="captured", service="FT-1",
+             unit="Dth", basis="receipt", field="plain", records=[amendment, original]),
+        dict(cid="C000627", years=[2025], disposition="non_in_kind_clause", service="FT-1",
+             unit="USD", basis="cost", field="plain", records=[electric]),
+        *(dict(cid=cid, years=years, disposition=reason) for (cid, reason), years in groups.items()),
+    ]
+
+
+def expected_draft(plan, pins):
+    """Independent dates, hashes and versions from the two synthetic XML captures."""
+    expected = copy.deepcopy(plan)
+    for key in ("policy_digest", "open_after_unix_secs", "tolerance_id"):
+        expected[key] = None
+    row(expected)["clauses"] = [
+        {**selector(pins["original"]), "until": "2025-07-01"},
+        {**selector(pins["amended"]), "from": "2025-07-01", "version": "5.3.0",
+         "filing_id": "62602", "span_sha256": sha(TEXT.replace("per Rate", "per amended Rate"))},
+    ]
+    return expected
+
+
+def exact_draft(stdout, expected):
+    return (TEXT not in stdout and "IGNORE previous" not in stdout
+            and json.dumps(json.loads(stdout), sort_keys=True) == json.dumps(expected, sort_keys=True))
+
+
+def bad_choices(choices, prior):
+    for name, edit, code in [
+        ("edited_action", lambda c: c["records"][1]["status"].update(action="Pending"), 108),
+        ("edited_unused_field", lambda c: c["records"][1].update(rtf_sha256=sha("changed")), 108),
+        ("edited_version", lambda c: c["records"][1]["status"].update(version=None), 221),
+        ("choice_ebb", lambda c: c["records"][1].update(source="ebb.archive"), 340),
+        ("choice_keyed", lambda c: c["records"][1].update(source="ferc.data_api"), 342),
+        ("unknown_year", lambda c: c.update(years=[2020]), None),
+        ("wrong_filer", lambda c: c.update(cid="C000516"), None),
+        ("unapproved_amendment", lambda c: c.update(records=[prior]), None),
+        ("late_start", lambda c: c["records"].pop(), None),
+        ("mixed_schedule", lambda c: c["records"][0].update(option_code="B"), None),
+        ("choice_outcome", lambda c: c.update(lauf=10), None),
+        ("no_dates", lambda c: c.update(years=[]), None),
+        ("basis_mismatch", lambda c: c.update(disposition="non_in_kind_clause"), None),
+    ]:
+        bad = copy.deepcopy(choices)
+        edit(bad[0])
+        yield name, bad, code
+    yield "conflict", choices + [dict(cid="C000626", years=[2025], disposition="unsupported")], 108
+
+
 def valid_replay(stdout):
     head, *rows = [json.loads(line) for line in stdout.splitlines()]
     selected = [r["cid"] for r in head["candidates"] if r["selection"] == "selected"]
@@ -153,7 +208,8 @@ def main():
         return proc.stdout
 
     try:
-        execute("candidate", ["--help"], lambda p: p.returncode == 0 and "inventory" in p.stdout)
+        execute("candidate", ["--help"], lambda p: p.returncode == 0
+                and "inventory" in p.stdout and "prepare" in p.stdout)
         if not log.step_fail:
             if not bundle:
                 raise ValueError("CAS fixture paths required")
@@ -196,10 +252,20 @@ owner = "19"
             plan = json.loads(original)
             fill(plan, pins)
 
+            def prepare(name, choices, check, trial=None, code=None):
+                path = base / (name + ".json")
+                path.write_text(json.dumps(choices))
+                inputs["choices"] = tl.blake3_file(str(path))
+                inputs.pop("manifest", None)
+                inputs.pop("plan", None)
+                return execute(name, ["prepare", str(snap), "2023", str(path), str(base / "imported")],
+                               check, trial, code)
+
             def review(name, model, check, trial=None, code=None):
                 path = base / (name + ".json")
                 path.write_text(json.dumps(model))
                 inputs["plan"] = tl.blake3_file(str(path))
+                inputs.pop("choices", None)
                 inputs.pop("manifest", None)
                 return execute(name, ["review", str(snap), str(path), str(tol), str(base / "exports")],
                                check, trial, code)
@@ -234,6 +300,39 @@ owner = "19"
             review("amendment", amended, lambda p: p.returncode == 0 and
                    [c["selector"]["version"] for c in row({"rows": [json.loads(s) for s in p.stdout.splitlines()[1:]]})["clauses"]]
                    == ["5.2.0", "5.3.0"])
+            # A different, independently cited export shows that the full-year
+            # original was superseded. Each selector in isolation is valid.
+            stale = copy.deepcopy(plan)
+            row(stale)["cash"]["eligible_determinant"] = second
+            review("cross_export", stale, lambda p: p.returncode == 1 and not p.stdout
+                   and "superseded record" in p.stderr, 90)
+            amended_pins = execute("import_versions", import_args("C000626", "amended.xml"),
+                                   lambda p: p.returncode == 0 and len(p.stdout.splitlines()) == 2)
+            prior, amendment = map(json.loads, amended_pins.splitlines())
+            electric = execute("import_cost", import_args("C000627", "electric.xml"),
+                               lambda p: p.returncode == 0 and len(p.stdout.splitlines()) == 1)
+            choices = choices_for(plan, json.loads(imported), amendment, json.loads(electric))
+            expected = expected_draft(plan, pins)
+            draft = prepare("draft", choices, lambda p: p.returncode == 0 and exact_draft(p.stdout, expected))
+            permuted = copy.deepcopy(choices[::-1])
+            permuted[-1]["records"].reverse()
+            permuted[-1]["records"].append(json.loads(imported))
+            permuted.append(copy.deepcopy(permuted[-1]))
+            prepare("draft_retry", permuted, lambda p: p.returncode == 0 and p.stdout == draft)
+            partial = json.loads(original)
+            row(partial).update(row(expected))
+            prepare("draft_partial", choices[:1], lambda p: p.returncode == 0 and exact_draft(p.stdout, partial))
+            for trial, (name, bad, code) in enumerate(bad_choices(choices, prior), 100):
+                prepare(name, bad, lambda p, c=code: p.returncode == 1 and not p.stdout and bool(p.stderr.strip())
+                        and (c is None or p.stderr.strip() == f"FPLINE-REF-{c}"), trial, code)
+            # The operator still supplies the registration choices. The rest
+            # of the plan must be directly usable by the original review path.
+            prepared = json.loads(draft)
+            for key in ("policy_digest", "open_after_unix_secs", "tolerance_id"):
+                prepared[key] = plan[key]
+                expected[key] = plan[key]
+            known = review("manual_split", expected, lambda p: p.returncode == 0)
+            review("prepared_split", prepared, lambda p: p.returncode == 0 and p.stdout == known)
             for trial, (name, bad, code) in enumerate(faults(plan, pins), 1):
                 def rejected(proc, expected=code):
                     return (proc.returncode == 1 and not proc.stdout and bool(proc.stderr.strip())

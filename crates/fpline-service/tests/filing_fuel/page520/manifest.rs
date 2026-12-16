@@ -121,16 +121,9 @@ fn deploy(scope: &str, disposition: &str, change: Change) -> (Panel, String) {
     let mut panel = build(scope);
     let dir = &panel.rig.dir;
     fs::write(dir.join("snapshot.json"), &panel.snapshot).unwrap();
-    let mut plan = json::parse(&run(dir, &["inventory", "snapshot.json", "2023"])).unwrap();
-    let fields = owner::map(&mut plan);
-    fields.insert(
-        "policy_digest".into(),
-        text(hash(b"synthetic-log-policy").to_hex()),
-    );
-    fields.insert("open_after_unix_secs".into(), number(1800000000));
-    fields.insert("tolerance_id".into(), text(TOL_ID));
-    assert_eq!(array(&fields["rows"]).len(), 1);
-    let row = owner::map(owner::path(&mut plan, &["rows", "0"]));
+    let mut expected = json::parse(&run(dir, &["inventory", "snapshot.json", "2023"])).unwrap();
+    assert_eq!(array(expected.get("rows").unwrap()).len(), 1);
+    let row = owner::map(owner::path(&mut expected, &["rows", "0"]));
     row.insert("disposition".into(), text(disposition));
     let electric = disposition == "non_in_kind_clause";
     let mut xml = export(electric);
@@ -150,19 +143,64 @@ fn deploy(scope: &str, disposition: &str, change: Change) -> (Panel, String) {
         ],
     );
     let missing = disposition == "download_denied";
+    let mut choice = object([
+        ("cid", text("C001060")),
+        ("years", JsonValue::Array(vec![number(2025)])),
+        ("disposition", text(disposition)),
+    ]);
     if !missing {
         let single = electric || matches!(change, Change::Authority(case) if !case.amended());
-        let selectors: Vec<_> = imported
+        let records: Vec<_> = imported
             .split(|b| *b == b'\n')
             .filter(|line| !line.is_empty())
-            .map(|line| selector(&json::parse(line).unwrap(), electric, single))
+            .map(|line| json::parse(line).unwrap())
+            .collect();
+        let selectors: Vec<_> = records
+            .iter()
+            .map(|record| selector(record, electric, single))
             .collect();
         assert_eq!(selectors.len(), if single { 1 } else { 2 });
-        if electric {
-            owner::map(row.get_mut("cash").unwrap())
-                .insert("settlement".into(), selectors[0].clone());
-        }
         row.insert("clauses".into(), JsonValue::Array(selectors));
+        let fields = owner::map(&mut choice);
+        fields.insert("records".into(), JsonValue::Array(records));
+        fields.insert("service".into(), text("FT-1"));
+        fields.insert("field".into(), text("plain"));
+        fields.insert("unit".into(), text(if electric { "USD" } else { "Dth" }));
+        fields.insert(
+            "basis".into(),
+            text(if electric { "cost" } else { "receipt" }),
+        );
+    }
+    fs::write(
+        dir.join("choices.json"),
+        json::encode(&JsonValue::Array(vec![choice])).unwrap(),
+    )
+    .unwrap();
+    let mut plan = json::parse(&run(
+        dir,
+        &[
+            "prepare",
+            "snapshot.json",
+            "2023",
+            "choices.json",
+            "public-cas",
+        ],
+    ))
+    .unwrap();
+    // The operator command supplies the actual selectors. Keep the original
+    // hand-built calendar as an independent oracle before installing them.
+    assert_eq!(plan, expected);
+    let fields = owner::map(&mut plan);
+    fields.insert(
+        "policy_digest".into(),
+        text(hash(b"synthetic-log-policy").to_hex()),
+    );
+    fields.insert("open_after_unix_secs".into(), number(1800000000));
+    fields.insert("tolerance_id".into(), text(TOL_ID));
+    if electric {
+        let row = owner::map(owner::path(&mut plan, &["rows", "0"]));
+        let reference = array(&row["clauses"])[0].clone();
+        owner::map(row.get_mut("cash").unwrap()).insert("settlement".into(), reference);
     }
     let mut tol = format!(
         r#"registry = "tolerances"

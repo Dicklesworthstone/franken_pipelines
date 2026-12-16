@@ -17,6 +17,7 @@ use fpline_time::Instant;
 mod clause;
 mod command;
 pub(crate) mod handoff;
+mod prepare;
 #[cfg(test)]
 mod tests;
 pub use command::run;
@@ -288,6 +289,9 @@ fn declare(
         inputs.len() == inventory.systems.len(),
         "missing filer-year, supply an explicit disposition",
     )?;
+    for row in inputs.values() {
+        intake.watch(row)?;
+    }
     let mut wider = Coverage::default();
     let mut selected = Coverage::default();
     let mut rows = Vec::new();
@@ -298,7 +302,7 @@ fn declare(
             .ok_or(Error::Invalid("missing filer-year"))?;
         let in_panel = panel.contains(cid) && (start..=start + 2).contains(year);
         let disposition = field(row, "disposition")?;
-        let clauses = intake.clauses(row, cid, *year, disposition, systems.len() == 1)?;
+        let clauses = intake.clauses(row, cid, *year, systems.len() == 1, None)?;
         let cash = intake.references(row, cid, *year)?;
         wider.add(disposition, &cash)?;
         if in_panel {
@@ -322,6 +326,7 @@ fn declare(
             ("cash", cash),
         ]));
     }
+    intake.check_intervals()?;
     let header = object([
         ("schema", text("fpline.fuel-panel/1")),
         ("gate", text(GATE)),

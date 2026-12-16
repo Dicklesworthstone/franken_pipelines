@@ -82,6 +82,8 @@ fn fuel_clause_manifest_replay() {
             "Electric drive costs are recovered in dollars.",
         );
     fs::write(dir.join("original.xml"), XML).unwrap();
+    fs::write(dir.join("amended.xml"), &amended).unwrap();
+    fs::write(dir.join("electric.xml"), &electric).unwrap();
     fs::write(dir.join("ceii.xml"), CEII).unwrap();
     let inputs = Value::Object(
         [

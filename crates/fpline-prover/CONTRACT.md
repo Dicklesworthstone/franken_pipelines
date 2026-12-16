@@ -39,8 +39,40 @@ synthetic issuer schemes, axes and concepts in the `urn:synthetic:`
 namespace across the original sources. The service rejects a mixed panel.
 See the [executable fixture](../fpline-service/tests/filing_fuel/page520/retention.rs).
 
-To include tariff coverage, run `fpline-fuel-manifest review` against that
-same snapshot and the public export store. Keep the canonical NDJSON private.
+### Prepare a fuel review from imported records
+
+Use a standalone public export store and the same Page 520 snapshot as
+the census. The following example uses a 2023–2025 window and one filing
+year of explicitly reviewed service. Replace the example CID, date and
+record identifiers with those from the actual capture.
+
+```sh
+fpline-fuel-manifest import C000626 'https://etariff.ferc.gov/TariffList.aspx?cid=C000626' \
+  2026-01-02T00:00:00Z export.xml public-cas > records.ndjson
+jq -s '[{cid:"C000626", years:[2025], disposition:"captured",
+  service:"FT-1", unit:"Dth", basis:"receipt", field:"plain",
+  records:map(select(.cid=="C000626" and .tariff_id=="TRF-404" and .record_id=="4001" and
+    .option_code=="A" and (.status.version=="5.2.0" or .status.version=="5.3.0")))}]' \
+  records.ndjson > choices.json
+fpline-fuel-manifest prepare snapshot.json 2023 choices.json public-cas > draft.json
+```
+
+Each choice supplies whole objects from the import output. Select only
+the versions you reviewed. The command checks every field against the XML,
+splits years at the filed effective dates and clips each interval to the
+requested year. The first version must cover January 1. A new version
+starts on its effective date. A later export cited elsewhere in the plan
+can invalidate a proposed interval, even if cited only for a cash reference.
+These checks cover the supplied exports. They cannot establish completeness
+of the public history or the legal effect of a filing.
+
+For a known gap, use a choice such as
+`{"cid":"C000627","years":[2024,2025],"disposition":"download_denied"}`.
+Unchosen rows stay in the plan with a null disposition. Complete each one,
+check the dates and service, attach any reviewed cash references, and set
+the registered tolerance, policy digest and outcome boundary before running
+`fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas`.
+Keep the canonical NDJSON private.
 Use `Page520KnownAnswer::with_fuel_manifest` before `capture_handles()` to
 attach governed captures of the exact NDJSON, its tolerance registry and
 one copy of each distinct XML export cited by a clause or cash reference.

@@ -148,6 +148,119 @@ fn panel_selection_independent_of_p520_residuals() {
 }
 
 #[test]
+fn superseding_tariff_selects_effective_interval() {
+    // Two separate weekly exports, neither of which contains the other
+    // version. The second begins on the leap day of the middle year.
+    let original =
+        include_str!("../../../../data/fixtures/untrusted_ingest/etariff_m0_four_systems.xml")
+            .replace("2024-07-01", "2022-07-01")
+            .replace("2024-06-15", "2022-06-15");
+    let next = original
+        .replace("5.2.0", "5.3.0")
+        .replace("62601", "62602")
+        .replace("2022-07-01", "2024-02-29")
+        .replace("2022-06-15", "2024-02-12");
+    let dir = std::env::temp_dir().join(format!(
+        "bd314-dates-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let store = dir.join("exports");
+    let cid = "C000626";
+    let read = |name: &str, xml: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, xml).unwrap();
+        let bytes = clause::import(
+            cid,
+            "https://etariff.ferc.gov/TariffList.aspx?cid=C000626",
+            "2026-01-02T00:00:00Z",
+            file.to_str().unwrap(),
+            store.to_str().unwrap(),
+        )
+        .unwrap();
+        json::parse(&bytes).unwrap()
+    };
+    let a = read("a.xml", &original);
+    let b = read("b.xml", &next);
+    let system = FilingDimensionValue::Explicit(FilingQName {
+        namespace: "urn:bd314".into(),
+        local_name: "Main".into(),
+    });
+    let inventory = Inventory {
+        cut: Instant::from_unix_seconds(1_767_312_000),
+        snapshot: encode(&sha256_bytes(b"synthetic annual roster")),
+        synthetic_replay: true,
+        systems: (2023..=2025)
+            .map(|year| ((cid.into(), year), BTreeSet::from([system.clone()])))
+            .collect(),
+    };
+    let cas = CasStore::open(&store).unwrap();
+    let choose = |years: &[i32], records: Vec<Value>| {
+        object([
+            ("cid", text(cid)),
+            ("years", Value::Array(years.iter().map(number).collect())),
+            ("disposition", text("captured")),
+            ("service", text("FT-1")),
+            ("field", text("rtf")),
+            ("unit", text("Dth")),
+            ("basis", text("receipt")),
+            ("records", Value::Array(records)),
+        ])
+    };
+    let prepare = |choices| {
+        prepare::draft(
+            &inventory,
+            2023,
+            &Value::Array(choices),
+            clause::Intake::new(&cas, inventory.cut).unwrap(),
+        )
+    };
+    let plan = prepare(vec![choose(
+        &[2025, 2023, 2024],
+        vec![b.clone(), a.clone()],
+    )])
+    .unwrap();
+    let rows = array(get(&plan, "rows").unwrap(), 3).unwrap();
+    let dates: Vec<_> = rows
+        .iter()
+        .flat_map(|row| array(get(row, "clauses").unwrap(), 2).unwrap())
+        .map(|v| {
+            assert_eq!(field(v, "field").unwrap(), "rtf");
+            assert_eq!(v.get("span_sha256"), a.get("rtf_sha256"));
+            (
+                field(v, "version").unwrap(),
+                field(v, "from").unwrap(),
+                field(v, "until").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        dates,
+        [
+            ("5.2.0", "2023-01-01", "2024-01-01"),
+            ("5.2.0", "2024-01-01", "2024-02-29"),
+            ("5.3.0", "2024-02-29", "2025-01-01"),
+            ("5.3.0", "2025-01-01", "2026-01-01"),
+        ]
+    );
+    // The earlier export was used for all of 2024. The separately
+    // selected 2025 export proves that this would overstate its interval.
+    let stale = [choose(&[2023, 2024], vec![a]), choose(&[2025], vec![b])];
+    for choices in [stale.to_vec(), stale.into_iter().rev().collect()] {
+        assert!(matches!(
+            prepare(choices),
+            Err(Error::Invalid(
+                "conflicting or superseded record in requested interval"
+            ))
+        ));
+    }
+}
+
+#[test]
 fn non_in_kind_kept_distinct() {
     let mut coverage = Coverage::default();
     let unresolved = object(CASH.map(|key| (key, Value::Null)));

@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 
 const USAGE: &str = r#"fpline-fuel-manifest inventory SNAPSHOT START_YEAR
 fpline-fuel-manifest import CID CATALOG_URL RETRIEVED_UTC EXPORT_XML PUBLIC_CAS
+fpline-fuel-manifest prepare SNAPSHOT START_YEAR CHOICES PUBLIC_CAS
 fpline-fuel-manifest review SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
 fpline-fuel-manifest commit SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
 fpline-fuel-manifest verify SNAPSHOT PLAN TOLERANCES PUBLIC_CAS POLICIES PROOF
@@ -14,6 +15,13 @@ Inventory reads a BD-083 snapshot and emits a review plan. Keep every row.
 Import reads a supplied public export, screens it before storage and emits
 record and text hashes for review. Use plain_sha256 or rtf_sha256 as span_sha256.
 Example URL for C000626 is https://etariff.ferc.gov/TariffList.aspx?cid=C000626
+Prepare takes a JSON array of reviewer choices and emits an inventory plan.
+Use the exact objects from import as records, one per chosen version.
+{"cid":"C000626","years":[2025],"disposition":"captured","service":"FT-1",
+ "unit":"Dth","basis":"receipt","field":"plain","records":[<import rows>]}
+{"cid":"C000627","years":[2024,2025],"disposition":"download_denied"}
+Choose one schedule per timeline. Review the proposed dates against the filings.
+Unchosen rows and cash references remain null. Complete the plan before review.
 Set the policy_digest for the GATE-TRF-03 log, open_after_unix_secs and
 tolerance_id (registered absolute fuel-retained-minus-used-mean-dth).
 Use no_public_tariff, ambiguous_service, ceii_withheld, parse_failed,
@@ -53,6 +61,24 @@ fn line(value: Value) -> Result<Vec<u8>> {
 fn evaluate(args: &[&str], stdin: impl Read) -> Result<Vec<u8>> {
     if let ["import", cid, url, at, xml, dir] = args {
         return clause::import(cid, url, at, xml, dir);
+    }
+    if let ["prepare", snapshot, start, choices, path] = args {
+        let inventory = Inventory::read(&read(snapshot)?)?;
+        let start = start
+            .parse()
+            .map_err(|_| Error::Invalid("expected start year"))?;
+        let choices =
+            json::parse(&read(choices)?).map_err(|_| Error::Invalid("invalid fuel choices"))?;
+        let draft = CasStore::inspect_existing(path, |cas| {
+            prepare::draft(
+                &inventory,
+                start,
+                &choices,
+                clause::Intake::new(cas, inventory.cut)?,
+            )
+        })
+        .map_err(|_| Error::Invalid("cannot inspect offline CAS"))??;
+        return line(draft);
     }
     let [verb, snapshot, plan, tolerances, path, extra @ ..] = args else {
         return match args {

@@ -40,7 +40,7 @@ impl From<UntrustedIngestError> for Error {
     }
 }
 
-fn date(s: &str) -> Result<CivilDate> {
+pub(super) fn date(s: &str) -> Result<CivilDate> {
     let d = s.parse::<CivilDate>().map_err(|_| INVALID)?;
     require(d.to_string() == s, "expected canonical civil date")?;
     Ok(d)
@@ -81,6 +81,95 @@ struct Export {
     terms: Digest,
 }
 
+impl Export {
+    fn pin(&self, record: &EtariffRecordMetadata) -> Result<Value> {
+        require(record.record_key.is_some(), "invalid eTariff identity")?;
+        let option = record.option_code.as_deref().ok_or(INVALID)?;
+        require(
+            option.len() <= 16 && option.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "invalid record option",
+        )?;
+        let field_pin = |kind| -> Result<Value> {
+            Ok(self
+                .spans
+                .lookup(&self.batch, record, kind)?
+                .map_or(Value::Null, |s| text(s.normalized_sha256().to_hex())))
+        };
+        Ok(object([
+            ("source", text(SOURCE)),
+            ("cid", text(&self.cid)),
+            ("root", text(self.root.to_hex())),
+            ("raw_sha256", text(self.batch.raw_capture_sha256.to_hex())),
+            ("retrieval_time", text(&self.retrieved_at)),
+            ("canonical_url", text(&self.url)),
+            ("tariff_id", text(format!("TRF-{}", record.tariff_id))),
+            (
+                "record_id",
+                text(record.record_id.as_deref().ok_or(INVALID)?),
+            ),
+            ("option_code", text(option)),
+            ("status", status(record)?),
+            (
+                "title_sha256",
+                field_pin(IngestFieldKind::EtariffRecordTitle)?,
+            ),
+            (
+                "plain_sha256",
+                field_pin(IngestFieldKind::EtariffPlainText)?,
+            ),
+            ("rtf_sha256", field_pin(IngestFieldKind::EtariffRtfClause)?),
+        ]))
+    }
+}
+
+// The same schedule can appear in several weekly snapshots. Retain only
+// dates and content identities for the schedule families actually cited.
+type Family = [String; 4];
+
+#[derive(Default)]
+struct History {
+    versions: BTreeMap<String, ([u8; 32], Option<CivilDate>)>,
+    through: BTreeMap<String, CivilDate>,
+}
+
+impl History {
+    fn observe(&mut self, m: &EtariffRecordMetadata, as_of: CivilDate) -> Result<()> {
+        let version = m.version.as_ref().ok_or(INVALID)?;
+        require(m.record_key.is_some(), "invalid eTariff record identity")?;
+        let effective = m.current_effective_date.as_deref().map(date).transpose()?;
+        let ordered = m.ferc_order_date.as_deref().map(date).transpose()?;
+        if ordered.is_some_and(|d| d > as_of) {
+            return Err(Error::Refusal(208));
+        }
+        let entry = (m.content_sha256, effective);
+        if self
+            .versions
+            .insert(version.clone(), entry)
+            .is_some_and(|prior| prior != entry)
+        {
+            return Err(Error::Refusal(108));
+        }
+        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        for (version, until) in &self.through {
+            let effective = self
+                .versions
+                .get(version)
+                .and_then(|(_, d)| *d)
+                .ok_or(INVALID)?;
+            require(
+                !self.versions.iter().any(|(other, (_, day))| {
+                    other != version && day.is_some_and(|d| d >= effective && d < *until)
+                }),
+                "conflicting or superseded record in requested interval",
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Intake<'a> {
     cas: &'a CasStore,
     // Governed captures use put_bytes. Their admission evidence lives in
@@ -92,7 +181,8 @@ pub(super) struct Intake<'a> {
     // Keep only the current export. The same reviewed sheet often spans
     // several years, but retaining all decoded tariffs would be unbounded.
     cached: Option<Export>,
-    versions: BTreeMap<[String; 5], [u8; 32]>,
+    histories: BTreeMap<Family, History>,
+    observed: BTreeSet<Digest>,
 }
 
 impl<'a> Intake<'a> {
@@ -105,7 +195,8 @@ impl<'a> Intake<'a> {
             patterns: InjectionPatterns::load(EMBED_INJECTION_PATTERNS_TOML)
                 .map_err(|_| Error::Invalid("pattern registry"))?,
             cached: None,
-            versions: BTreeMap::new(),
+            histories: BTreeMap::new(),
+            observed: BTreeSet::new(),
         })
     }
 
@@ -116,6 +207,68 @@ impl<'a> Intake<'a> {
 
     pub(super) fn catalog(&self) -> &SourceCatalog {
         &self.catalog
+    }
+
+    /// Register all claims before opening any referenced XML. A second
+    /// export may contain an amendment even when used for a different item.
+    pub(super) fn watch(&mut self, row: &Value) -> Result<()> {
+        let cid = field(row, "cid")?;
+        let cash = get(row, "cash")?;
+        for v in array(get(row, "clauses")?, 128)?.iter().chain(
+            CASH.iter()
+                .filter_map(|key| cash.get(key))
+                .filter(|v| **v != Value::Null),
+        ) {
+            let version = field(v, "version").map_err(|_| Error::Refusal(221))?;
+            let tariff = field(v, "tariff_id")?.strip_prefix("TRF-").ok_or(INVALID)?;
+            let key = [
+                cid,
+                tariff,
+                field(v, "record_id")?,
+                field(v, "option_code")?,
+            ]
+            .map(str::to_owned);
+            let until = date(field(v, "until")?)?;
+            self.histories
+                .entry(key)
+                .or_default()
+                .through
+                .entry(version.to_owned())
+                .and_modify(|end| *end = (*end).max(until))
+                .or_insert(until);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_intervals(&self) -> Result<()> {
+        self.histories.values().try_for_each(History::check)
+    }
+
+    fn export(&mut self, root: Digest, cid: &str) -> Result<&Export> {
+        if self
+            .cached
+            .as_ref()
+            .is_none_or(|export| export.root != root || export.cid != cid)
+        {
+            self.cached = Some(self.load(root, cid)?);
+        }
+        let export = self.cached.as_ref().ok_or(INVALID)?;
+        if !self.histories.is_empty() && self.observed.insert(root) {
+            let as_of = self.cut.to_utc().map_err(|_| INVALID)?.date();
+            for m in &export.batch.records {
+                if m.company_id.as_deref() != Some(cid) {
+                    continue;
+                }
+                let (Some(record), Some(option)) = (&m.record_id, &m.option_code) else {
+                    continue;
+                };
+                let key = [cid, &m.tariff_id, record, option].map(str::to_owned);
+                if let Some(history) = self.histories.get_mut(&key) {
+                    history.observe(m, as_of)?;
+                }
+            }
+        }
+        Ok(export)
     }
 
     fn load(&self, root: Digest, cid: &str) -> Result<Export> {
@@ -212,7 +365,7 @@ impl<'a> Intake<'a> {
         )?)
     }
 
-    fn record(&mut self, v: &Value, cid: &str) -> Result<Value> {
+    fn record(&mut self, v: &Value, cid: &str, imported: Option<&Value>) -> Result<Value> {
         let key = field(v, "source")?;
         validate_admitted_source(&self.catalog, key)?;
         require(
@@ -228,14 +381,20 @@ impl<'a> Intake<'a> {
         }
         fields(v, &RECORD_KEYS)?;
         let root = digest(get(v, "root")?)?;
-        if self
-            .cached
-            .as_ref()
-            .is_none_or(|export| export.root != root || export.cid != cid)
-        {
-            self.cached = Some(self.load(root, cid)?);
-        }
-        let export = self.cached.as_ref().ok_or(INVALID)?;
+        let as_of = self.cut.to_utc().map_err(|_| INVALID)?.date();
+        let terms = self
+            .catalog
+            .terms(SOURCE)
+            .ok_or(INVALID)?
+            .licence_class
+            .clone();
+        let terms_row = self
+            .catalog
+            .source(SOURCE)
+            .ok_or(INVALID)?
+            .access_terms
+            .clone();
+        let export = self.export(root, cid)?;
         if source(get(v, "raw_sha256")?)? != export.batch.raw_capture_sha256 {
             return Err(Error::Refusal(108));
         }
@@ -258,7 +417,6 @@ impl<'a> Intake<'a> {
         )?;
         let from = date(field(v, "from")?)?;
         let until = date(field(v, "until")?)?;
-        let as_of = self.cut.to_utc().map_err(|_| INVALID)?.date();
         if from > as_of || until.checked_add_days(-1).map_err(|_| INVALID)? > as_of {
             return Err(Error::Refusal(208));
         }
@@ -275,14 +433,6 @@ impl<'a> Intake<'a> {
             }
             let ver = m.version.as_deref().ok_or(INVALID)?;
             require(m.record_key.is_some(), "invalid eTariff record identity")?;
-            let identity = [cid, tariff, record, option, ver].map(str::to_owned);
-            if self
-                .versions
-                .insert(identity, m.content_sha256)
-                .is_some_and(|prior| prior != m.content_sha256)
-            {
-                return Err(Error::Refusal(108));
-            }
             let effective = m.current_effective_date.as_deref().map(date).transpose()?;
             let ordered = m.ferc_order_date.as_deref().map(date).transpose()?;
             if ordered.is_some_and(|d| d > as_of) {
@@ -302,6 +452,13 @@ impl<'a> Intake<'a> {
         let current = selected.ok_or(Error::Invalid(
             "CID, schedule or version does not match the capture",
         ))?;
+        // Verify the entire original import row during the same XML read,
+        // including status fields and the text representation not chosen.
+        if let Some(pin) = imported
+            && pin != &export.pin(current)?
+        {
+            return Err(Error::Refusal(108));
+        }
         let effective = date(current.current_effective_date.as_deref().ok_or(INVALID)?)?;
         if effective > as_of {
             return Err(Error::Refusal(208));
@@ -340,21 +497,9 @@ impl<'a> Intake<'a> {
             ("canonical_url", text(&export.url)),
             ("retrieval_time", text(&export.retrieved_at)),
             ("capture_status", text("cas_verified")),
-            (
-                "licence_class",
-                text(
-                    self.catalog
-                        .terms(SOURCE)
-                        .ok_or(INVALID)?
-                        .licence_class
-                        .as_str(),
-                ),
-            ),
+            ("licence_class", text(terms.as_str())),
             ("text_boundary", text("untrusted_data_only")),
-            (
-                "source_terms_row",
-                text(&self.catalog.source(SOURCE).ok_or(INVALID)?.access_terms),
-            ),
+            ("source_terms_row", text(terms_row)),
             ("terms_digest", text(export.terms.to_hex())),
             ("lane_digest", text(clause.lane().digest().to_hex())),
             (
@@ -399,7 +544,7 @@ impl<'a> Intake<'a> {
                     date(field(value, "from")?)? < end && date(field(value, "until")?)? > start,
                     "cash reference outside the reviewed service year",
                 )?;
-                self.record(value, cid)?
+                self.record(value, cid, None)?
             };
             refs.insert(key.to_owned(), reference);
         }
@@ -411,12 +556,16 @@ impl<'a> Intake<'a> {
         row: &Value,
         cid: &str,
         year: i32,
-        disposition: &str,
         single: bool,
+        imported: Option<&[&Value]>,
     ) -> Result<Value> {
         let clauses = array(get(row, "clauses")?, 128)?;
+        require(
+            imported.is_none_or(|pins| pins.len() == clauses.len()),
+            "missing import record",
+        )?;
         use fpline_prover::ClauseReview;
-        let disposition = ClauseReview::try_from(disposition)
+        let disposition = ClauseReview::try_from(field(row, "disposition")?)
             .map_err(|_| Error::Invalid("unrecognized disposition"))?;
         match disposition {
             ClauseReview::Captured | ClauseReview::NonInKind => require(
@@ -433,7 +582,7 @@ impl<'a> Intake<'a> {
         }
         let mut timeline = BTreeMap::new();
         let mut service = None;
-        for v in clauses {
+        for (i, v) in clauses.iter().enumerate() {
             validate_basis(v)?;
             require(
                 matches!(
@@ -450,7 +599,7 @@ impl<'a> Intake<'a> {
             )?;
             let start = date(field(v, "from")?)?;
             let end = date(field(v, "until")?)?;
-            let segment = (end, self.record(v, cid)?);
+            let segment = (end, self.record(v, cid, imported.map(|pins| pins[i]))?);
             if timeline.get(&start).is_some_and(|prior| prior != &segment) {
                 return Err(Error::Refusal(108));
             }
@@ -499,50 +648,21 @@ pub(super) fn import(cid: &str, url: &str, time: &str, path: &str, dir: &str) ->
     require(xml.len() <= limit, "oversized export")?;
     let root = build_merkle_layout(&xml).root;
     let batch = intake.parse(root, cid, at, &xml)?;
-    let spans = SpanIndex::build(&batch)?;
-    let field_pin = |record: &EtariffRecordMetadata, kind| -> Result<Value> {
-        Ok(spans
-            .lookup(&batch, record, kind)?
-            .map_or(Value::Null, |s| text(s.normalized_sha256().to_hex())))
+    let export = Export {
+        spans: SpanIndex::build(&batch)?,
+        batch,
+        cid: cid.to_owned(),
+        root,
+        url: url.to_owned(),
+        retrieved_at: time.to_owned(),
+        terms: intake.catalog.terms_digest(SOURCE).ok_or(INVALID)?,
     };
     let mut rows = Vec::new();
-    for record in &batch.records {
+    for record in &export.batch.records {
         if record.company_id.as_deref() != Some(cid) {
             continue;
         }
-        require(record.record_key.is_some(), "invalid eTariff identity")?;
-        let option = record.option_code.as_deref().ok_or(INVALID)?;
-        require(
-            option.len() <= 16 && option.bytes().all(|b| b.is_ascii_alphanumeric()),
-            "invalid record option",
-        )?;
-        let item = object([
-            ("source", text(SOURCE)),
-            ("cid", text(cid)),
-            ("root", text(root.to_hex())),
-            ("raw_sha256", text(batch.raw_capture_sha256.to_hex())),
-            ("retrieval_time", text(time)),
-            ("canonical_url", text(url)),
-            ("tariff_id", text(format!("TRF-{}", record.tariff_id))),
-            (
-                "record_id",
-                text(record.record_id.as_deref().ok_or(INVALID)?),
-            ),
-            ("option_code", text(option)),
-            ("status", status(record)?),
-            (
-                "title_sha256",
-                field_pin(record, IngestFieldKind::EtariffRecordTitle)?,
-            ),
-            (
-                "plain_sha256",
-                field_pin(record, IngestFieldKind::EtariffPlainText)?,
-            ),
-            (
-                "rtf_sha256",
-                field_pin(record, IngestFieldKind::EtariffRtfClause)?,
-            ),
-        ]);
+        let item = export.pin(record)?;
         let bytes = json::encode(&item).map_err(|_| INVALID)?;
         require(
             rows.len() + bytes.len() < 32 * 1024 * 1024,
@@ -565,7 +685,7 @@ pub(super) fn import(cid: &str, url: &str, time: &str, path: &str, dir: &str) ->
     }
     let stored = cas.verify_object(root).map_err(|_| Error::Refusal(108))?;
     if stored.provenance.as_ref() != Some(&provenance)
-        || &stored.raw_sha256 != batch.raw_capture_sha256.as_bytes()
+        || &stored.raw_sha256 != export.batch.raw_capture_sha256.as_bytes()
     {
         return Err(Error::Refusal(108));
     }
