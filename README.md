@@ -446,7 +446,16 @@ FPLINE_TESTLOG_OUT="$BIG_SCRATCH/replay.ndjson" FPLINE_FA_REQUIRE_REPLAY=1 \
     bash tests/e2e/fa_conformance_harness.sh
 ```
 
-The `reference.replay` step runs whenever both pins match. It posts 1,003 synthetic receipts
+With both pins matched, the harness first checks the eight exit classes advertised by
+`fa capabilities --json`. It repeats that request, an unknown command and a missing-book query
+and compares stdout byte for byte for exits 0, 2 and 4. A protocol mismatch stops the run
+before any posting. Without the full matrix prerequisites, this step appears as
+`reference.contract` and gives no admission credit. The bridge also checks each book reply
+against the process exit and the expected principal. If a reader sees writer-lease
+conflict `FA-REF-018` before the book opens, the dispatch remains unresolved. Keep
+the original dispatch and wait for reconciliation.
+
+The `reference.replay` step then posts 1,003 synthetic receipts
 through `monthly.py`, corrects one and verifies two concurrent `recovery.py` observations,
 including both tax journals and both GAAP scenarios. It also checks that wrong dispatch and
 month digests are refused. The strict flag makes missing or mismatched pins fail this command.

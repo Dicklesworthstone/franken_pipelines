@@ -11,12 +11,12 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import (
-    ROOT, ROWS, SAT, admission, check_recovery_log, check_schedules, close_coverage,
+    ROOT, ROWS, SAT, admission, check_exit_dictionary, check_recovery_log, check_schedules, close_coverage,
     detail_coverage, fit_trigger, probe, reason_coverage, recovery_coverage,
     recovery_fields, replay_blocker, scale_trigger, start_log, transport_coverage,
 )
 import testlog_v1 as tl
-from fa_process import Indeterminate, Refusal, encode, persist, unique, validate_reply
+from fa_process import Indeterminate, Refusal, check_envelope, encode, persist, unique, validate_reply
 import basis
 import closing
 import downstream
@@ -285,6 +285,56 @@ class DownstreamReconciliation(unittest.TestCase):
                 downstream.scenario_items(altered, stock, "loss", inputs)
 
 
+class RobotProtocol(unittest.TestCase):
+    names = {0: "success", 2: "usage", 3: "refusal", 4: "environment",
+             5: "foundation", 6: "conflict", 7: "safety", 8: "verification"}
+
+    def test_dictionary_covers_each_exit_once(self):
+        rows = [dict(code=code, name=name, meaning=name) for code, name in self.names.items()]
+        self.assertEqual(check_exit_dictionary(dict(exit_codes=rows[::-1])), 8)
+        for bad in (rows[:-1], rows + [rows[0]], [rows[1], *rows[1:]],
+                    [dict(rows[0], code=False), *rows[1:]], [dict(rows[0], code=1), *rows[1:]],
+                    [*rows[:-1], dict(rows[-1], name="safety")], [*rows[:-1], dict(rows[-1], meaning=" ")]):
+            with self.assertRaises(Refusal):
+                check_exit_dictionary(dict(exit_codes=bad))
+
+    def test_pre_open_lease_conflict_is_only_an_unresolved_read(self):
+        data = {"exit": 6, "class": "conflict", "refusal_id": "FA-REF-018"}
+        conflict = dict(v=1, event="error", book=None, coordinate=None, certificate=None,
+                        data=data, authority=dict(principal=None), warnings=[], next_actions=[])
+        with self.assertRaisesRegex(Indeterminate, "writer lease held"):
+            check_envelope(conflict, 6, "operator", recovery_read=True)
+        with self.assertRaisesRegex(Refusal, "unexpected FA principal"):
+            check_envelope(conflict, 6, "operator")
+        for change in (dict(book="a"*32), dict(coordinate={}), dict(certificate="b"*64),
+                       dict(authority={}), dict(authority=dict(principal="other")),
+                       dict(data=dict(data, refusal_id="FA-REF-016")),
+                       dict(data={**data, "class": "usage"}), dict(event="entry")):
+            with self.subTest(change=change), self.assertRaises(Refusal) as error:
+                check_envelope(dict(conflict, **change), 6, "operator", recovery_read=True)
+            self.assertIs(type(error.exception), Refusal)
+
+    def test_process_exit_must_match_the_event_code_and_class(self):
+        for code, name in self.names.items():
+            record = dict(v=1, event="error" if code else "capabilities", book=None, coordinate=None,
+                          authority=dict(principal="operator"), certificate=None, warnings=[], next_actions=[],
+                          data={"exit": code, "class": name} if code else {})
+            check_envelope(record, code, "operator")
+            for other in (*self.names, -1, 1, 9, False, 0.0):
+                if type(other) is int and code == other:
+                    continue
+                with self.subTest(exit=code, status=other), self.assertRaises(Refusal):
+                    check_envelope(record, other, "operator")
+            for key in record:
+                with self.subTest(exit=code, missing=key), self.assertRaises(Refusal):
+                    check_envelope({k: v for k, v in record.items() if k != key}, code, "operator")
+            if code:
+                for bad in ({"exit": code, "class": "success"}, {"exit": float(code), "class": name},
+                            {"exit": 0, "class": name}, {"class": name}):
+                    with self.subTest(exit=code, data=bad), self.assertRaises(Refusal):
+                        check_envelope(dict(record, data=bad), code, "operator")
+
+
 class RecoveryLogs(unittest.TestCase):
     def test_unreachable_matrix_uses_registered_gates_without_claiming_faults(self):
         work = Path(tempfile.mkdtemp(prefix="fpl-fa-unavailable-"))
@@ -434,7 +484,7 @@ class Controls(unittest.TestCase):
                     period=intent["period"], plan_digest=intent["plan_digest"],
                     certificate_digest=intent["certificate_digest"], entry_digest="e"*64)
         envelope = dict(v=1, event="plan_committed", book=intent["book"],
-                        authority=dict(principal="operator"),
+                        authority=dict(principal="operator"), certificate=None, warnings=[], next_actions=[],
                         coordinate=dict(branch="trunk", known_at=11), data=data)
         raw = encode(envelope)
         self.assertEqual(validate_reply(raw, intent), data)
@@ -443,7 +493,8 @@ class Controls(unittest.TestCase):
                               ("plan_digest", "3"*64), ("certificate_digest", "4"*64)):
             with self.subTest(field=field), self.assertRaises(Refusal):
                 validate_reply(raw, {**intent, field: change})
-        for alteration in (dict(v=True), dict(event="entry"),
+        for alteration in (dict(v=True), dict(event="entry"), dict(authority=[]), dict(warnings={}),
+                           dict(extra=True), dict(next_actions=None), dict(certificate=1), dict(coordinate=None),
                            dict(coordinate=dict(branch="shadow", known_at=11)),
                            dict(coordinate=dict(branch="trunk", known_at=12)),
                            dict(data=dict(data, already_recorded=True)),

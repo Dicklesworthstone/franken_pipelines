@@ -27,12 +27,14 @@ import revision as revisions
 import settlement
 import transport
 from fa_process import (
+    FA_EXITS, check_envelope,
     ChartRefused, Executable, FeedSlot, Refusal, encode, persist, require, save, unique, verify_signed_input,
 )
 
 GATE = "INT-FA-PL-001"
 ROWS = [f"FA-ACC-{i:02}" for i in range(1, 14)] + [f"FA-ACC-PL-{i}" for i in range(14, 20)]
 RECOVERY_FAULTS = {"42": "lost_reply", "43": "late_commit"}
+CONTRACT_EXPECTED = dict(version=1, registered_exits=8, success=0, usage=2, environment=4, replays=3)
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 CLOSE_EXPECTED = dict(original="FA-REF-010", unapproved="FA-REF-012", changed_amount="FA-REF-016",
                       regulatory_operating_income=-123, gaap_pretax=-123, additional_tax_depreciation=31,
@@ -361,6 +363,47 @@ def replay_blocker(observed, expected):
     return probe({k: observed.get(k) for k in names}, {k: expected[k] for k in names})
 
 
+def check_exit_dictionary(data):
+    rows = data["exit_codes"]
+    require(isinstance(rows, list) and len(rows) == len(FA_EXITS)
+            and all(isinstance(row, dict) and type(row.get("code")) is int
+                    and isinstance(row.get("meaning"), str) and row["meaning"].strip() for row in rows)
+            and {row["code"]: row.get("name") for row in rows} == FA_EXITS,
+            "unexpected FA exit dictionary")
+    return len(rows)
+
+
+def contract_coverage(work, fa, pins):
+    """FA-ACC-01. Check the advertised dictionary and replay three real process outcomes."""
+    observed = dict(replays=0)
+    for status, args in ((0, ["capabilities"]), (2, ["unknown-fpl-verb"]),
+                         (4, ["tb", "--period", m.PERIOD, "--book", "absent-book"])):
+        name = FA_EXITS[status]
+        reply = fa.run([*args, "--json"], work)
+        persist(work / f"contract-{name}.ndjson", reply.stdout)
+        require(reply.returncode == status and reply.stdout.endswith(b"\n")
+                and reply.stdout.count(b"\n") == 1, f"wrong {name} exit or framing")
+        record = json.loads(reply.stdout, object_pairs_hook=unique)
+        check_envelope(record, reply.returncode, "operator")
+        require(record["book"] is None and record["coordinate"] is None
+                and record["certificate"] is None, f"unexpected {name} book context")
+        if status == 0:
+            data = record["data"]
+            require(record["event"] == "capabilities" and data["robot_mode"]["flag"] == "--json"
+                    and data["stdout"] == "data" and data["stderr"] == "diagnostics",
+                    "wrong FA robot protocol")
+            observed["version"] = record["v"]
+            observed["registered_exits"] = check_exit_dictionary(data)
+        observed[name] = reply.returncode
+        again = fa.run([*args, "--json"], work)
+        require(again.returncode == reply.returncode and again.stdout == reply.stdout,
+                f"{name} envelope changed on replay")
+        observed["replays"] += 1
+        pins["contract_" + name] = tl.blake3_bytes(reply.stdout)
+    require(observed == CONTRACT_EXPECTED, "incomplete FA protocol comparison")
+    return observed
+
+
 def replay_clients(work, tools, pins):
     """Exercise the public commands across a restart, including the files an operator keeps."""
     base = work.resolve() / "reference"
@@ -390,7 +433,10 @@ def replay_clients(work, tools, pins):
                     and proc.stderr.strip() == f"FA recovery unresolved, do not resubmit: {refusal}".encode(),
                     f"{script} failed to reject {refusal} at the intended step")
             return refusal
-        require(proc.returncode == 0, f"{script} exit {proc.returncode}: {proc.stderr[-240:]!r}")
+        if proc.returncode:
+            detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            tail = detail[-1][-120:] if detail else "no diagnostic"
+            raise Refusal(f"{script} exit {proc.returncode}: {tail}")
         result = json.loads(proc.stdout, object_pairs_hook=unique)
         if script == "monthly.py":
             notice = f"Retain March BLAKE3 {result['month_blake3']} separately for recovery".encode()
@@ -1013,7 +1059,19 @@ def main():
         reason = "compiler_unreachable"
     emit("probe", "NOT-RUN" if reason else "PASS", reason)
     replay_reason = replay_blocker(observed, expected)
-    if replay_reason:
+    failed = False
+    if not reason or not replay_reason:
+        contract_step = ROWS[0] if not reason else "reference.contract"
+        try:
+            fa = Executable(work, tools["fa"][0], "fa", expected["fa"], tl.blake3_file)
+            measured = contract_coverage(work, fa, pins)
+            emit(contract_step, "PASS", comparison=(CONTRACT_EXPECTED, measured))
+        except ERRORS as exc:
+            emit(contract_step, "FAIL", (str(exc) or type(exc).__name__)[:160])
+            failed = True
+    if failed:
+        emit("reference.replay", "NOT-RUN", "prerequisite_failed")
+    elif replay_reason:
         emit("reference.replay", "NOT-RUN", replay_reason)
     else:
         try:
@@ -1023,7 +1081,6 @@ def main():
             emit("reference.replay", "FAIL", (str(exc) or type(exc).__name__)[:160])
     # A replay failure must fail the invocation, but never suppress independent
     # signed checks or stand in for any row of the admission matrix.
-    failed = False
     comp = None
     if "bin:compiler" in pins:
         phase = "outbox.preflight"
@@ -1088,8 +1145,7 @@ def main():
         phase = "snapshot"
         try:
             binaries = {name: Executable(work, p, name, pin, tl.blake3_file)
-                        for name, (p, _, pin) in tools.items()}
-            fa = binaries["fa"]
+                        for name, (p, _, pin) in tools.items() if name != "fa"}
             phase = "charts"
             try:
                 book = m.prepare(fa, work / "batch", m.chart("201", comp))
@@ -1202,8 +1258,7 @@ def main():
                   "detail": ROWS[3]}.get(phase, "failure." + phase),
                  "FAIL", (str(exc) or type(exc).__name__)[:120])
             failed = True
-    missing = {1: "full_exit_dictionary_required",
-               5: "generated_trunk_control_required",
+    missing = {5: "generated_trunk_control_required",
                9: "release_100000_required", 10: "physical_units_deferred_F1",
                12: "lab_runtime_1000_seeds_required",
                18: "release_1000_10000_100000_required"}

@@ -82,16 +82,49 @@ def verify_signed_input(directory, expected):
             "outbox does not match the authorized dispatch")
 
 
+FA_EXITS = {0: "success", 2: "usage", 3: "refusal", 4: "environment",
+            5: "foundation", 6: "conflict", 7: "safety", 8: "verification"}
+ENVELOPE = {"v", "event", "book", "coordinate", "data", "certificate", "authority",
+            "warnings", "next_actions"}
+
+
+def check_envelope(record, status, principal, *, recovery_read=False):
+    """Check the FA v1 wire contract before interpreting any result or refusal."""
+    require(type(status) is int and status in FA_EXITS, "unregistered FA process exit")
+    require(isinstance(record, dict) and record.keys() == ENVELOPE
+            and type(record["v"]) is int and record["v"] == 1
+            and isinstance(record["event"], str) and record["event"]
+            and isinstance(record["data"], dict) and isinstance(record["authority"], dict)
+            and "principal" in record["authority"]
+            and (record["book"] is None or isinstance(record["book"], str))
+            and (record["coordinate"] is None or isinstance(record["coordinate"], dict))
+            and (record["certificate"] is None or isinstance(record["certificate"], str))
+            and isinstance(record["warnings"], list) and isinstance(record["next_actions"], list),
+            "unexpected FA envelope or principal")
+    require((record["event"] == "error") == (status != 0), "inconsistent FA exit and event")
+    if status:
+        error = record["data"]
+        require(type(error.get("exit")) is int and error["exit"] == status
+                and error.get("class") == FA_EXITS[status], "inconsistent FA exit or error class")
+        # A direct read can lose the writer lease before FA opens the book or
+        # binds a principal. This is never evidence of absence or a receipt.
+        if (recovery_read and status == 6 and error.get("refusal_id") == "FA-REF-018"
+                and record["authority"]["principal"] is None and record["book"] is None
+                and record["coordinate"] is None and record["certificate"] is None):
+            raise Indeterminate("FA-REF-018 writer lease held")
+    require(record["authority"]["principal"] == principal, "unexpected FA principal")
+
+
 def validate_reply(raw, expected):
     """The native plan receipt, not a reconstructed success from the amounts."""
     record = json.loads(raw, object_pairs_hook=unique)
+    check_envelope(record, 0, expected["principal"])
     receipt = record["data"]
-    require(type(record["v"]) is int and record["v"] == 1 and record["event"] == "plan_committed"
+    require(record["event"] == "plan_committed"
             and record["book"] == expected["book"]
-            and record["authority"]["principal"] == expected["principal"]
             and receipt["vid"] == expected["entry"] and receipt["already_recorded"] is False
             and receipt["period"] == expected["period"]
-            and record["coordinate"]["branch"] == "trunk"
+            and record["coordinate"] is not None and record["coordinate"]["branch"] == "trunk"
             and type(record["coordinate"]["known_at"]) is int and type(receipt["recorded_at"]) is int
             and record["coordinate"]["known_at"] == receipt["recorded_at"]
             and receipt["recorded_at"] == expected["snapshot_seq"] + 1
@@ -113,9 +146,9 @@ class BookReader:
     def read(self, *args):
         result = self.binary.run([*args, "--via", self.via, "--book", self.path, "--json"], self.directory)
         event = json.loads(result.stdout, object_pairs_hook=unique)
-        if (result.returncode == 6 and event["v"] == 1 and event["event"] == "error"
-                and event["book"] in (None, self.id)
-                and event["data"]["exit"] == 6 and event["data"]["refusal_id"] == "FA-REF-018"):
+        check_envelope(event, result.returncode, "operator", recovery_read=True)
+        if (result.returncode == 6 and event["book"] in (None, self.id)
+                and event["data"]["refusal_id"] == "FA-REF-018"):
             raise Indeterminate("FA-REF-018 writer lease held")
         if result.returncode:
             verb = " ".join(args[:2] if args[0] in ("entry", "document", "certificate", "recon", "subledger",
@@ -124,8 +157,6 @@ class BookReader:
             reason = data.get("refusal_id") or data.get("class") or "unknown"
             raise Refusal(f"{self.directory.name} book {self.id} {verb} read failed "
                           f"(exit {result.returncode}, {reason})")
-        require(event["v"] == 1 and event["authority"]["principal"] == "operator",
-                "wrong recovery reader")
         if (event["event"] == "entry_lookup_unknown" and event["data"]["status"] == "Unknown"
                 and event["book"] in (None, self.id)):
             raise Indeterminate("entry lookup unknown, original writer may still publish")
@@ -394,6 +425,8 @@ class SandboxBook:
         persist(self.directory / f"{self.ordinal:04}.ndjson", result.stdout)
         records = [json.loads(line, object_pairs_hook=unique) for line in result.stdout.splitlines()]
         require(records, f"{args[:2]} empty reply, exit {result.returncode}")
+        for record in records:
+            check_envelope(record, result.returncode, principal)
         if result.returncode != expected_exit:
             err = records[-1]["data"]
             if (args[:2] == ("chart", "import") and result.returncode == 3
@@ -403,10 +436,6 @@ class SandboxBook:
             raise Refusal(f"{args[:2]} exit {result.returncode} {err.get('refusal_id')} "
                           f"{err.get('message')} {err.get('fix')}")
         for record in records:
-            require(record["v"] == 1 and record["authority"]["principal"] == principal,
-                    f"{args[:2]} unexpected envelope or principal")
-            require((record["event"] == "error") == bool(expected_exit),
-                    f"{args[:2]} inconsistent exit and event")
             if self.id is None:
                 require(re.fullmatch(r"[0-9a-f]{32}", record["book"]), "bad book identifier")
                 self.id = record["book"]
