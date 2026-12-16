@@ -74,6 +74,8 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
         "anchor_id" => (name == "to" && value == "latest")
             || fpline_ledger::anchor::anchor_number(value).is_some(),
         "filing_subject" => fpline_registry::canonical::valid_filing_subject(value),
+        #[cfg(feature = "m0")]
+        "coverage_system" => fpline_claim::ScopeId::parse(value).is_ok(),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
         "phmsa_opid" => value.parse::<fpline_core::Opid>().is_ok_and(|id| id.get() <= 99_999),
@@ -809,7 +811,7 @@ impl ServiceNode {
         let mut next_action: Option<JsonValue> = None;
         let mut actions = Vec::new();
         let mut answered_by_expected_refusal = false;
-        let mut filing_changes = None;
+        let mut filing_summary = None;
         let mut failed_step = None;
 
         let mut survey: Option<SourceQuestion> = None;
@@ -952,7 +954,9 @@ impl ServiceNode {
             let step_reply = self.dispatch_read_or_compute_step(session, &step.verb, &step_args);
             let step_ok = step_reply.exit == ExitCode::Ok;
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
-                .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
+                .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()))
+                // A refusal before materializing the panel cannot answer D-14.
+                && (card.id != "Q-DATA-04" || step_reply.envelope.data().contains_key("coverage"));
             if !step_ok && matches!(card.id.as_str(), "Q-DATA-02" | "Q-DATA-06") {
                 // A later disclosure refusal must not leave an earlier match
                 // or source evidence embedded in a partial answer.
@@ -965,6 +969,27 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), None, "question.run",
                     561, "StaleAnchor", "A recipe step was served at a different anchor. Retry at a common cut.",
                     ExitCode::Conflict, vec![]);
+            }
+            if card.id == "Q-DATA-04" && (step_ok || expected_refusal_answer) {
+                let panel = step_reply.envelope.data();
+                let coverage = panel.get("coverage");
+                let state = coverage.and_then(|v| v.get("coverage_rule_state")).and_then(JsonValue::as_str);
+                if card.answer_fields.iter().any(|key| !panel.contains_key(key))
+                    || panel.get("input_anchor").and_then(JsonValue::as_str) != pinned_anchor.as_deref()
+                    || coverage.and_then(|v| v.get("system")) != step_args.get("system")
+                    || step_args.get("company_id").is_some_and(|cid|
+                        coverage.and_then(|v| v.get("company_id")) != Some(cid))
+                    || step_args.get("year").is_some_and(|year| panel.get("case_year") != Some(year))
+                    || !matches!((state, step_ok), (Some("qualified" | "provisional"), true) | (Some("failed"), false))
+                    || panel.get("qualified") != Some(&JsonValue::Bool(state == Some("qualified")))
+                    || panel.get("assured") != Some(&JsonValue::Bool(false))
+                    || panel.get("system_slot_promoted") != Some(&JsonValue::Bool(false))
+                {
+                    return self.reply_refusal("question.run", 542, "InvalidCoverageAnswer",
+                        "The boundary panel does not match the selected case, state and cut.", ExitCode::Degraded, vec![]);
+                }
+                // Keep one copy of the large source trace in the step envelope.
+                filing_summary = Some(step_reply.human.clone());
             }
             if step_ok && step.verb == "alignment.xwalk.get" {
                 comparison = pinned_anchor.as_deref().and_then(|anchor|
@@ -1059,7 +1084,7 @@ impl ServiceNode {
                 if page.get("complete") == Some(&JsonValue::Bool(false)) {
                     summary.push_str("\nMore changes available. Follow the anchor.diff action.");
                 }
-                filing_changes = Some(summary);
+                filing_summary = Some(summary);
             }
             if card.id == "Q-DATA-06" && step_ok {
                 // Bound the complete trace, not just each individual read.
@@ -1123,7 +1148,7 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
-        if let Some(summary) = filing_changes {
+        if let Some(summary) = filing_summary {
             human.push('\n');
             human.push_str(&summary);
         }
@@ -1314,6 +1339,8 @@ impl ServiceNode {
             "survey.source.check" => self.handle_survey_source_check(session, args),
             #[cfg(feature = "m0")]
             "survey.terms.show" => self.handle_survey_terms_show(session, args),
+            #[cfg(feature = "m0")]
+            "survey.coverage.show" => self.handle_survey_coverage_show(session, args),
             "survey.provenance.show" => self.handle_survey_provenance_show(session, args),
             "survey.raw.get" => self.handle_survey_raw_get(session, args),
             #[cfg(feature = "m0")]
@@ -1743,6 +1770,9 @@ mod w25_question_parity_tests {
         };
         let mut node =
             ServiceNode::open(ProcessRole::Daemon, &dir, world, [7u8; 32], None).expect("open");
+        let retained = node.latest_anchor_id.clone().expect("initial anchor");
+        let newer = node.publish_current_anchor().expect("second anchor");
+        assert_ne!(retained, newer);
         let roles: BTreeSet<ServiceRoleCap> = [
             ServiceRoleCap::PublicRead,
             ServiceRoleCap::OperatorRead,
@@ -1760,6 +1790,29 @@ mod w25_question_parity_tests {
             .clone();
         let heads_before = node.ledger().all_heads();
         let empty = BTreeMap::new();
+
+        // The provenance refusal is an answer at the retained cut, including
+        // without m0. It must stop the recipe before the vintage lookup.
+        let public = node.sessions_mut().issue("public-qparity", BTreeSet::from([ServiceRoleCap::PublicRead]),
+            CallerSurface::InteractiveHuman, "fplined", 1000);
+        let reader = node.sessions().authenticate(&public, 1000, "fplined").expect("reader").clone();
+        let trace = node.handle_question_run(&reader, &BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-DATA-02")),
+            ("fact_id".into(), JsonValue::string(format!("ff_{}", "a".repeat(64)))),
+            ("as_of".into(), JsonValue::string(&retained)),
+        ]));
+        assert_eq!(trace.exit, ExitCode::Ok, "{}", trace.human);
+        assert_eq!(trace.envelope.anchor(), Some(retained.as_str()));
+        let result = trace.envelope.data();
+        assert_eq!(result["answered_by_expected_refusal"], JsonValue::Bool(true));
+        assert_eq!(result["authority_unchanged"], JsonValue::Bool(true));
+        assert_eq!(result["steps_executed"], JsonValue::unsigned(1));
+        let JsonValue::Array(steps) = &result["steps"] else { unreachable!("steps must be an array") };
+        assert_eq!(steps.len(), 1);
+        let cause = steps[0].get("envelope").expect("provenance step");
+        assert_eq!(cause.get("anchor"), Some(&JsonValue::string(&retained)));
+        assert_eq!(cause.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-246")));
+        assert_eq!(node.latest_anchor_id.as_deref(), Some(newer.as_str()));
 
         let p_reply = node.dispatch_read_or_compute_step(&session, "principal.show", &empty);
         assert_eq!(p_reply.exit, ExitCode::Ok, "principal.show must succeed");
@@ -1783,6 +1836,7 @@ mod w25_question_parity_tests {
                 "survey.source.show",
                 "survey.source.check",
                 "survey.terms.show",
+                "survey.coverage.show",
                 "survey.provenance.show",
                 "survey.raw.get",
                 "survey.vintage.list",

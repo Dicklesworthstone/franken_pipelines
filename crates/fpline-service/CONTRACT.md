@@ -232,6 +232,16 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   Q-DATA-02 at the same end anchor to inspect the extraction. Follow the
   returned `anchor.diff` action until `complete` is true. Empty pages make
   no claim about filings outside the current reader's access.
+- **Boundary coverage (BD-048)** Run
+  `fpline question run Q-DATA-04 --system main --company-id C001060 --year 2025 --as-of "$CUT"`.
+  Only the installed system is required. The optional CID and case year
+  disambiguate the deployment. The selected case sets the last complete
+  reporting year. Read `steps[0].envelope.data.coverage` for the heat basis,
+  adverse bound and all three years of annual and quarterly receipts ratios.
+  A failed panel answers the question with nested refusal 254 and
+  `answered_by_expected_refusal=true`. An unavailable or inaccessible panel
+  still fails the question. Provisional coverage has `qualified=false`.
+  No answer designates a system slot or changes the authority head.
 - **Company identity (BD-048)** An operator can compare two identifiers with
   `fpline question run Q-DATA-06 --company-id C000101 --opid 47 --history-id HISTORY --policy-id POLICY --cut-unix-secs SECONDS --disclosure-use-file USE.json`.
   Supply an admitted history and policy and a typed `internal-crosswalk`

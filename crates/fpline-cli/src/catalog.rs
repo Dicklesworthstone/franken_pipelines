@@ -876,6 +876,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "source_feed" => str_arg(&slot.name,
                     "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),
                 "filing_subject" => str_arg(&slot.name, "Q-DATA-03 source key or FERC CID, for example ferc.ecollection or C001060.", false),
+                "coverage_system" => str_arg(&slot.name,
+                    "Q-DATA-04 installed system for D-14 coverage. Select one case with --company-id and --year if needed.", false),
                 "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
                 "fact_id" => str_arg(&slot.name, "Q-DATA-02 or Q-REGR-01 filing fact ID (ff_ and 64 lowercase hex digits).", false),
                 "unix_seconds" => number_arg(&slot.name, if slot.name == "cut_unix_secs" {

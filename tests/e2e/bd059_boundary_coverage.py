@@ -92,6 +92,31 @@ def check_panel(data, inventory, report=None):
     return ok
 
 
+def check_question(data, inventory, direct, *, hidden=False):
+    """The question must carry exactly the same read, including a measured 254."""
+    steps = data["steps"]
+    if not (data["question_id"] == "Q-DATA-04" and data["pinned_anchor"] == inventory["anchor"]
+            and data["authority_unchanged"] is True and data["next_action"] is None
+            and data["expected_refusals"] == [254] and data["steps_executed"] == len(steps) == 1):
+        return False
+    step = steps[0]
+    envelope = step["envelope"]
+    measured_failure = not hidden and inventory["case"] != "complete"
+    code = 270 if hidden else (254 if measured_failure else None)
+    refusal = envelope.get("refusal")
+    return (
+        step["class"] == "read" and step["verb"] == envelope["verb"] == "survey.coverage.show"
+        and envelope["anchor"] == inventory["anchor"]
+        and step["ok"] is (code is None) and step["exit_code"] == (3 if code else 0)
+        and data["answered_by_expected_refusal"] is step["expected_refusal_answer"] is measured_failure
+        and envelope["event"] == ("refusal" if code else "result")
+        and (refusal["code"] == f"FPLINE-REF-{code}" if code else refusal is None)
+        # Python container equality conflates false with 0, including for the
+        # assurance and slot-promotion flags. Compare typed JSON values.
+        and json.dumps(envelope["data"], sort_keys=True) == json.dumps(direct, sort_keys=True)
+    )
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl059-", dir="/tmp"))
     binaries = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True))
@@ -100,6 +125,7 @@ def main():
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in binaries.items()}
     pins.update(stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                 registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
+                question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
                 fixtures=tl.blake3_file(inventory_path or __file__))
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     log = tl.TestlogWriter(
@@ -108,8 +134,9 @@ def main():
     proc = previous = None
 
     def emit(step, ok, execution=None, elapsed=0, refusal=None):
+        source = "spec:BD-048" if step.startswith(("question", "restart.question")) else "spec:BD-059"
         log.emit(step=step, gate=None, stage=None, inputs={"manifest": pins["fixtures"]},
-                 expected={"t": "bool", "v": True, "src": "spec:BD-059"},
+                 expected={"t": "bool", "v": True, "src": source},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if refusal else "accepted", reason=None if ok else step + " failed",
                  refusal=refusal, fault=None, exec_rec=execution, elapsed_ms=elapsed)
@@ -126,16 +153,18 @@ def main():
             inventory = json.loads(Path(inventory_path).read_text(encoding="utf-8"))
             anchor = inventory["anchor"]
 
-            def invoke(step, credential, system, rc, code, verify):
-                words = ["survey", "coverage", "show", system, "--company-id", "C001060",
-                         "--year", "2025", "--as-of", anchor]
+            def invoke(step, credential, system, rc, code, verify, *, question=False):
+                verb = "question.run" if question else "survey.coverage.show"
+                words = (["question", "run", "Q-DATA-04", "--system", system] if question else
+                         ["survey", "coverage", "show", system])
+                words.extend(["--company-id", "C001060", "--year", "2025", "--as-of", anchor])
                 actual, reply, _, execution, elapsed = client.invoke(
-                    credential, words, "survey.coverage.show", {}, None, anchor_before=None)
+                    credential, words, verb, {}, None, anchor_before=None)
                 refusal = reply.get("refusal")
                 observed = refusal["code"] if refusal else None
                 ok = (actual, observed) == (rc, "FPLINE-REF-" + str(code) if code else None)
-                ok = ok and reply["verb"] == "survey.coverage.show" and reply["event"] == ("refusal" if code else "result")
-                if code in (None, 254):
+                ok = ok and reply["verb"] == verb and reply["event"] == ("refusal" if code else "result")
+                if question or code in (None, 254):
                     ok = ok and reply["anchor"] == anchor
                 data = reply.get("data") or {}
                 try:
@@ -151,13 +180,17 @@ def main():
             result = invoke("restart.panel" if epoch else "panel", op, "main", rc, code,
                             lambda d: check_panel(d, inventory, None if epoch else emit)
                             and (not epoch or d == previous))
+            invoke("restart.question" if epoch else "question", op, "main", 0, None,
+                   lambda d: check_question(d, inventory, result), question=True)
             if not epoch:
                 previous = result
 
                 def hidden(d):
                     return not set(d).intersection({"coverage", "provenance", "source_slots", "qualified", "declaration_digest"})
 
-                invoke("wrong.system", op, "unrelated", 3, 270, hidden)
+                unavailable = invoke("wrong.system", op, "unrelated", 3, 270, hidden)
+                invoke("question.wrong.system", op, "unrelated", 3, 270,
+                       lambda d: check_question(d, inventory, unavailable, hidden=True), question=True)
                 invoke("unauthorized", ci, "main", 7, 306, hidden)
             km._stop_daemon(proc)
             proc = None

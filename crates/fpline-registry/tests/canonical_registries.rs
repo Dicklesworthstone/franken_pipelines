@@ -339,6 +339,36 @@ fn filing_changes_bind_subject_interval_and_page_policy() {
 }
 
 #[test]
+fn boundary_question_cannot_change_the_system_or_supply_its_own_evidence() {
+    let text = include_str!("../../../registries/questions.toml");
+    let card = CanonicalQuestions::embedded().get("Q-DATA-04").unwrap();
+    assert_eq!(card.recipe.len(), 1);
+    assert_eq!(card.recipe[0].verb, "survey.coverage.show");
+    assert_eq!(card.expected_refusals, [254]);
+    let start = text.find("id = \"Q-DATA-04\"").unwrap();
+    for (from, to) in [
+        ("Q-DATA-04", "Q-DATA-99"),
+        ("coverage_system", "company_id"),
+        ("required = true", "required = false"),
+        ("required = false", "required = true"),
+        ("required = false", "required = false, default = \"C001060\""),
+        ("survey.coverage.show", "packet.prepare"),
+        ("class = \"read\"", "class = \"admin\""),
+        ("system = \"{system}\"", "system = \"main\""),
+        ("year = \"{year}\"", "year = \"2024\""),
+        ("company_id = \"{company_id}\"", "company_id = \"{system}\""),
+        ("args = {", "args = { qualified = \"true\","),
+        ("page_limit = 1", "page_limit = 2"),
+        ("[254]", "[254, 270]"),
+        ("\"source_slots\"", "\"other\""),
+    ] {
+        let invalid = format!("{}{}", &text[..start], text[start..].replacen(from, to, 1));
+        assert_ne!(invalid, text);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue, "{from}");
+    }
+}
+
+#[test]
 fn retained_vintage_requires_exactly_the_preceding_verified_fact() {
     let text = include_str!("../../../registries/questions.toml");
     let card = CanonicalQuestions::embedded().get("Q-DATA-02").unwrap();

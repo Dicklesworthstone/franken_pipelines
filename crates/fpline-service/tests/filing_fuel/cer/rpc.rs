@@ -94,6 +94,8 @@ fn boundary_coverage_cli_replays_the_registered_panel_and_retains_day_faults() {
             ctx.expected_bin_digests.insert(bin.into(), hash_binary_file(path).unwrap());
         }
         ctx.expected_inputs.insert("fixtures".into(), hash_binary_file(&inventory).unwrap());
+        ctx.expected_inputs.insert("question_registry".into(),
+            hash_binary_file(&repo.join("registries/questions.toml")).unwrap());
         let report = validate_log_bytes(&raw, &mut ctx);
         assert!(report.valid, "{:?}", report.failures);
         let mut cas = fpline_object::CasStore::open(files.join("evidence")).unwrap();
@@ -107,7 +109,8 @@ fn boundary_coverage_cli_replays_the_registered_panel_and_retains_day_faults() {
             assert_eq!(windows.iter().filter(|step| step.ends_with(suffix)).count(),
                 if case == name { 2 } else { 0 });
         }
-        for step in ["panel", "wrong.system", "unauthorized", "restart.panel"] {
+        for step in ["panel", "question", "wrong.system", "question.wrong.system", "unauthorized",
+            "restart.panel", "restart.question"] {
             assert_eq!(rows.iter().filter(|row| row.get("step").and_then(|v| v.as_str()) == Some(step)
                 && row.get("verdict").and_then(|v| v.as_str()) == Some("PASS")).count(), 1, "{step}");
         }
@@ -123,6 +126,39 @@ fn coverage_args(anchor: &str) -> Args {
         ("system".into(), JsonValue::string("main")),
         ("as_of".into(), JsonValue::string(anchor)),
     ])
+}
+
+fn ask_coverage(rig: &mut Rig, mut args: Args) -> ServiceReply {
+    args.insert("question_id".into(), JsonValue::string("Q-DATA-04"));
+    call(rig, "question.run", args, None)
+}
+
+fn assert_coverage_answer(rig: &mut Rig, args: Args, direct: &ServiceReply, expected_refusal: bool) {
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let answer = ask_coverage(rig, args);
+    ok(&answer);
+    assert_eq!(answer.envelope.anchor(), direct.envelope.anchor());
+    assert!(answer.human.contains("D-14") && answer.human.contains("daily"), "{}", answer.human);
+    let data = answer.envelope.data();
+    assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+    assert_eq!(data["answered_by_expected_refusal"], JsonValue::Bool(expected_refusal));
+    assert_eq!(data["next_action"], JsonValue::Null);
+    assert_eq!(data["pinned_anchor"], direct.envelope.data()["input_anchor"]);
+    let steps = array(&data["steps"]);
+    assert_eq!(steps.len(), 1, "expected one coverage read");
+    let step = &steps[0];
+    assert_eq!(step.get("verb"), Some(&JsonValue::string("survey.coverage.show")));
+    assert_eq!(step.get("class"), Some(&JsonValue::string("read")));
+    assert_eq!(step.get("ok"), Some(&JsonValue::Bool(!expected_refusal)));
+    assert_eq!(step.get("expected_refusal_answer"), Some(&JsonValue::Bool(expected_refusal)));
+    let nested = step.get("envelope").unwrap();
+    assert_eq!(nested.get("data"), Some(&JsonValue::Object(direct.envelope.data().clone())));
+    if expected_refusal {
+        assert_eq!(nested.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-254")));
+    }
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
 }
 
 #[test]
@@ -149,6 +185,20 @@ fn coverage_read_reports_heat_uncertainty_without_promoting_a_slot() {
     assert_eq!(coverage.get("meter_independence").unwrap().as_str(), Some("unknown"));
     assert_eq!(array(coverage.get("windows").unwrap()).len(), 15);
     assert!(shown.human.contains("provisional") && shown.human.contains("daily"));
+    assert_coverage_answer(&mut rig, args.clone(), &shown, false);
+    refused(&ask_coverage(&mut rig, Args::new()), 201);
+    for (field, value, code) in [
+        ("qualified", JsonValue::Bool(true), 201),
+        ("allow_older_cut", JsonValue::Bool(true), 201),
+        ("system", JsonValue::string(" "), 201),
+        ("system", JsonValue::string("other"), 270),
+        ("company_id", JsonValue::string("C001061"), 270),
+        ("year", JsonValue::unsigned(2024), 270),
+    ] {
+        let mut bad = args.clone();
+        bad.insert(field.into(), value);
+        refused(&ask_coverage(&mut rig, bad), code);
+    }
     for (field, value, code) in [
         ("system", JsonValue::string("other"), 270),
         ("company_id", JsonValue::string("C001061"), 270),
@@ -167,6 +217,7 @@ fn coverage_read_reports_heat_uncertainty_without_promoting_a_slot() {
     }
     rig.credential = rig.node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
         CallerSurface::Service, "fplined", 501);
+    refused(&ask_coverage(&mut rig, args.clone()), 306);
     refused(&call(&mut rig, "survey.coverage.show", args, None), 306);
     assert_eq!(heads, rig.node.ledger().all_heads());
     assert_eq!(rig.node.cas().published_roots(), &roots);
@@ -179,6 +230,7 @@ fn duplicate_day_refuses_coverage_and_preserves_the_two_affected_windows() {
     let mut rig = deploy(rig, &input);
     let reply = call(&mut rig, "survey.coverage.show", coverage_args(&anchor), None);
     refused(&reply, 254);
+    assert_coverage_answer(&mut rig, coverage_args(&anchor), &reply, true);
     let data = reply.envelope.data();
     assert_eq!(data["qualified"], JsonValue::Bool(false));
     let windows = array(data["coverage"].get("windows").unwrap());
@@ -267,6 +319,7 @@ fn cer_panel_and_capture_provenance_reach_owner_config_rpc_screen_and_replayed_p
     assert_eq!(coverage.get("coverage_rule_state"), Some(&JsonValue::string("qualified")));
     let survey = call(&mut rig, "survey.coverage.show", coverage_args(&anchor), None);
     ok(&survey);
+    assert_coverage_answer(&mut rig, coverage_args(&anchor), &survey, false);
     assert_eq!(survey.envelope.anchor(), Some(anchor.as_str()));
     let panel = survey.envelope.data();
     assert_eq!(panel["qualified"], JsonValue::Bool(true));
@@ -342,6 +395,7 @@ fn an_earlier_missing_leap_day_refuses_the_complete_case_year_without_archiving_
     assert_eq!(coverage.get("coverage_rule_state"), Some(&JsonValue::string("failed")));
     let survey = call(&mut rig, "survey.coverage.show", coverage_args(&anchor), None);
     refused(&survey, 254);
+    assert_coverage_answer(&mut rig, coverage_args(&anchor), &survey, true);
     assert_eq!(survey.envelope.anchor(), Some(anchor.as_str()));
     assert_eq!(survey.envelope.data()["coverage"], *coverage);
     let affected: Vec<_> = windows.iter().filter(|window|
@@ -427,8 +481,12 @@ fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_eve
         hidden(&call(&mut rig, "ratebase.screen", args(&anchor), None));
         let unreadable = call(&mut rig, "survey.coverage.show", coverage_args(&anchor), None);
         refused(&unreadable, 270);
+        let declined = ask_coverage(&mut rig, coverage_args(&anchor));
+        refused(&declined, 270);
+        let nested = array(&declined.envelope.data()["steps"])[0].get("envelope").unwrap().get("data").unwrap();
         for field in ["provenance", "source_slots", "coverage", "qualified", "declaration_digest"] {
             assert!(!unreadable.envelope.data().contains_key(field));
+            assert!(nested.get(field).is_none());
         }
         assert_diff_visibility(&mut rig, &anchor, &archives, false);
         let before_damage = archived_reads(&mut rig, &anchor, &archives);

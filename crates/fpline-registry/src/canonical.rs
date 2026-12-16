@@ -748,6 +748,21 @@ fn valid_filing_diff(card: &QuestionCard) -> bool {
             .iter().all(|&(key, value)| step.args.get(key).is_some_and(|v| v == value))
 }
 
+fn valid_boundary_coverage(card: &QuestionCard) -> bool {
+    let [step] = card.recipe.as_slice() else { return false };
+    let selectors = [("system", "coverage_system", true), ("company_id", "company_id", false),
+        ("year", "year", false)];
+    step.verb == "survey.coverage.show" && step.class == "read" && step.page_limit == 1
+        && card.expected_refusals == [254]
+        && card.answer_fields == ["coverage", "qualified", "source_slots", "provenance", "system_slot_promoted", "assured"]
+        && card.slots.len() == selectors.len() && step.args.len() == selectors.len()
+        && selectors.iter().all(|&(name, kind, required)| {
+            card.slots.iter().any(|s| s.name == name && s.kind == kind
+                && s.required == required && s.default.is_none())
+                && step.args.get(name).is_some_and(|v| v == &format!("{{{name}}}"))
+        })
+}
+
 fn valid_filing_trace(card: &QuestionCard) -> bool {
     let [proof, vintage] = card.recipe.as_slice() else { return false };
     card.expected_refusals == [246, 208, 221]
@@ -917,6 +932,15 @@ impl CanonicalQuestions {
                 {
                     return Err(invalid("the filing change selector belongs to Q-DATA-03"));
                 }
+                if card.id == "Q-DATA-04" {
+                    if !valid_boundary_coverage(&card) {
+                        return Err(invalid("boundary coverage requires one installed system read with no evidence overrides"));
+                    }
+                } else if card.slots.iter().any(|s| s.kind == "coverage_system")
+                    || card.recipe.iter().any(|s| s.verb == "survey.coverage.show")
+                {
+                    return Err(invalid("only Q-DATA-04 may run the boundary coverage read"));
+                }
                 if card.id == "Q-DATA-06" && !valid_company_comparison(&card) {
                     return Err(invalid("company comparison requires one bounded, policy-bound explanation for each side"));
                 }
@@ -929,7 +953,7 @@ impl CanonicalQuestions {
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
                         | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show"
-                        | "survey.source.list" | "survey.terms.show" | "survey.vintage.get"
+                        | "survey.source.list" | "survey.terms.show" | "survey.vintage.get" | "survey.coverage.show"
                         | "alignment.xwalk.get" | "alignment.xwalk.explain")
                         || (step.verb.starts_with("alignment.xwalk.") && card.id != "Q-DATA-06")
                         || step.class != row.class.as_str()

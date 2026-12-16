@@ -93,9 +93,9 @@ pub struct ServiceReply {
     pub human: String,
 }
 
-#[cfg(feature = "m0")]
 impl ServiceReply {
-    /// Screen calculations can attach diagnostics and pin the served cut.
+    /// Provenance refusals pin their cut even in the default service build.
+    /// M0 screens also use this helper to attach calculation diagnostics.
     /// Keep the original exit, refusal and actions. Screens issue no certificate.
     pub(crate) fn map_screen(mut self, edit: impl FnOnce(&mut fpline_envelope::EnvelopeSpec)) -> Self {
         let mut spec = self.envelope.into_spec();
@@ -106,6 +106,7 @@ impl ServiceReply {
         self
     }
 
+    #[cfg(feature = "m0")]
     pub(crate) fn with_screen_inputs(self, data: BTreeMap<String, JsonValue>) -> Self {
         self.map_screen(|spec| {
             spec.anchor = data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
@@ -113,6 +114,7 @@ impl ServiceReply {
         })
     }
 
+    #[cfg(feature = "m0")]
     pub(crate) fn with_comparison(self, anchor: String, data: BTreeMap<String, JsonValue>) -> Self {
         self.map_screen(|spec| {
             spec.anchor = Some(anchor);

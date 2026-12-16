@@ -110,6 +110,22 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-04"
+reader = "INTEG"
+audience = "Operator checking a gas system boundary"
+question = "Does {system} meet the D-14 boundary rule, and on what heat basis?"
+slots = [{ name = "system", kind = "coverage_system", required = true }, { name = "company_id", kind = "company_id", required = false }, { name = "year", kind = "year", required = false }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "survey.coverage.show", class = "read", args = { system = "{system}", company_id = "{company_id}", year = "{year}" }, page_limit = 1 }]
+answer_fields = ["coverage", "qualified", "source_slots", "provenance", "system_slot_promoted", "assured"]
+expected_refusals = [254]
+access = "Requires operator read access. Give --system an installed boundary system. Narrow to one case with --company-id and --year if necessary. A provisional result or a failed window cannot qualify a slot."
+owner = "§46.1, §50.2"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-DATA-06"
 reader = "INTEG"
 audience = "Operator reviewing a company match"
