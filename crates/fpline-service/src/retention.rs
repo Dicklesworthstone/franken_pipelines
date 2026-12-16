@@ -4,17 +4,19 @@ mod wire;
 
 use crate::census_inputs::CensusRelease;
 use crate::fuel_inputs::{FuelInputError, codec::atoms::*};
+use crate::tariff_capture::{CaptureRead, Input, fuel_key};
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
 use fpline_claim::{
     FilingAccuracyDeclaration, FilingLocator, FilingQName, FilingSelection, FilingValueView, Label,
     Projected, RecordError, ViewContext, project_filing_calculation,
 };
 use fpline_envelope::{ExitCode, JsonValue, json};
-use fpline_prover::{Annual, Error, Filed, FuelRetentionLedger, Slice, TariffBasis};
+use fpline_prover::{Annual, ClauseReview, Error, Filed, FuelRetentionLedger, Slice, TariffBasis};
 use fpline_ratebase::census::{
     CensusKey, CensusResult,
     source::{Page520Concepts, Page520Snapshot},
 };
+use fpline_tariff::capture::{CaptureSchedule, Rule};
 use fpline_units::{BasisRow, Rational};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -290,6 +292,93 @@ pub(crate) struct AnnualReview {
     pub(crate) synthetic: bool,
 }
 
+/// The aggregate retains only the mechanism of each fully supported
+/// in-kind year. Detailed legal citations belong to the requested CID.
+#[derive(Default)]
+struct AnnualCaptures {
+    requested: Option<CaptureSchedule>,
+    classified: BTreeMap<String, Mechanism>,
+}
+
+#[derive(Clone, Copy)]
+enum Mechanism {
+    Fixed,
+    Tracker,
+    Mixed,
+}
+
+impl AnnualCaptures {
+    fn resolve<'a>(
+        panel: &Panel,
+        measured: &CensusResult,
+        requested: &str,
+        year: i32,
+        principal: &fpline_claim::ScopeId,
+        mappings: &BTreeMap<(fpline_claim::ScopeId, fpline_claim::ScopeId), Input>,
+        open: impl FnOnce() -> Option<CaptureRead<'a>>,
+    ) -> Option<Self> {
+        let mut result = Self::default();
+        let roster: BTreeSet<_> = measured
+            .rows
+            .keys()
+            .filter(|k| k.year == year)
+            .map(|k| k.cid.as_str())
+            .collect();
+        if !roster.contains(requested) {
+            return None;
+        }
+        let candidates = mappings.iter().filter_map(|((reader, term), input)| {
+            let (cid, y) = fuel_key(term.as_str())?;
+            (reader == principal && y == year && roster.contains(cid)).then_some((cid, term, input))
+        });
+        let mut candidates = candidates.peekable();
+        if candidates.peek().is_none() {
+            return Some(result);
+        }
+        let authority = open();
+        for (cid, term, input) in candidates {
+            let basis = panel.review.as_ref().and_then(|r| r.basis(cid, year));
+            let in_kind = matches!(
+                basis,
+                Some(TariffBasis::Reviewed {
+                    disposition: ClauseReview::Captured,
+                    ..
+                })
+            );
+            if !in_kind && cid != requested {
+                continue;
+            }
+            let resolved = authority.as_ref().and_then(|read| {
+                let citation = panel.review.as_ref()?.citation(cid, year)?;
+                read.resolve(input, term, Some(&citation))?.ok()
+            });
+            let Some(schedule) = resolved else {
+                // An unreadable peer remains in the full unknown denominator.
+                // The requested row must never fall back past a failed mapping.
+                if cid == requested {
+                    return None;
+                }
+                continue;
+            };
+            if in_kind {
+                let parts = schedule.periods();
+                let class = if parts.iter().all(|cat| cat.rule() == Rule::FixedRetention) {
+                    Mechanism::Fixed
+                } else if parts.iter().all(|cat| cat.rule() == Rule::Tracker) {
+                    Mechanism::Tracker
+                } else {
+                    Mechanism::Mixed
+                };
+                result.classified.insert(cid.to_owned(), class);
+            }
+            if cid == requested {
+                result.requested = Some(schedule);
+            }
+        }
+        Some(result)
+    }
+}
+
 /// Resolve a single annual ledger row under the caller's existing clock,
 /// disclosure grants and anchor. Reuse the full denominator and basis checks.
 pub(crate) fn annual_review(
@@ -319,7 +408,7 @@ pub(crate) fn annual_review(
         year,
         &year.to_string(),
         Slice::Annual,
-        None,
+        &AnnualCaptures::default(),
     )?
     .ok()?;
     Some(AnnualReview {
@@ -394,32 +483,16 @@ impl ServiceNode {
                     context,
                     Some(&mut panel),
                 )?;
-                let term = fpline_claim::ScopeId::parse(&format!("fuel.{cid}.{year}")).ok()?;
                 let principal = fpline_claim::ScopeId::parse(&session.principal_id).ok()?;
-                let capture = match self
-                    .filing_reads
-                    .as_ref()?
-                    .tariff_captures
-                    .get(&(principal, term.clone()))
-                {
-                    None => None,
-                    Some(mapping) => {
-                        let citation = panel.review.as_ref()?.citation(cid, year)?;
-                        Some(
-                            mapping
-                                .resolve(
-                                    self,
-                                    &term,
-                                    anchor,
-                                    registry,
-                                    &reader.scope,
-                                    context,
-                                    Some(&citation),
-                                )?
-                                .ok()?,
-                        )
-                    }
-                };
+                let captures = AnnualCaptures::resolve(
+                    &panel,
+                    &measured,
+                    cid,
+                    year,
+                    &principal,
+                    &self.filing_reads.as_ref()?.tariff_captures,
+                    || CaptureRead::new(self, anchor, registry, &reader.scope, context),
+                )?;
                 wire::render(
                     panel,
                     &measured,
@@ -428,7 +501,7 @@ impl ServiceNode {
                     year,
                     requested,
                     slice,
-                    capture.as_ref(),
+                    &captures,
                 )
             });
         let (mut data, mut human) = match run {

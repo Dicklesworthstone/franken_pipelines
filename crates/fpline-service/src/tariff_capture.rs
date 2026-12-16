@@ -9,7 +9,7 @@ use crate::{
         CaptureError, CapturedBytes, RetainedSourceInput, encode_source_input, guard_source_inputs,
         project_source_inputs, reference_at_cut, retain_source_input, source_at_cut,
     },
-    legal_store::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection},
+    legal_store::{LegalReader, guard_legal_consumer_scope, legal_consumer_restrictions},
     rev_cos_inputs::{RevCosClause, clauses::verify_basis_clauses, codec::read_clause},
 };
 use fpline_claim::{
@@ -37,7 +37,7 @@ pub fn mapping_handle(capture: &CapturedBytes) -> Result<JsonValue, CaptureError
     encode_source_input(&retain_source_input(capture)?)
 }
 
-fn fuel_key(term: &str) -> Option<(&str, i32)> {
+pub(crate) fn fuel_key(term: &str) -> Option<(&str, i32)> {
     let (cid, year) = term.strip_prefix("fuel.")?.split_once('.')?;
     let digits = cid.strip_prefix('C')?;
     if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) || year.len() != 4 {
@@ -113,20 +113,29 @@ fn reviewed_clauses<'a>(
     (by_date.len() == count).then_some((row, by_date))
 }
 
-impl Input {
-    pub(crate) fn resolve(
-        &self,
-        node: &ServiceNode,
-        term: &ScopeId,
-        anchor: &Anchor,
-        registry: &Registry,
-        scope: &FilingDecisionScope,
-        context: &ViewContext<'_>,
-        review: Option<&JsonValue>,
-    ) -> Option<Result<CaptureSchedule, Error>> {
+/// Reuse the disclosure decision and legal history for one annual roster.
+/// No histories or selected versions survive the request.
+pub(crate) struct CaptureRead<'a> {
+    node: &'a ServiceNode,
+    anchor: &'a Anchor,
+    registry: &'a Registry,
+    scope: &'a FilingDecisionScope,
+    context: &'a ViewContext<'a>,
+    legal_scope: FilingDecisionScope,
+    legal: fpline_claim::SourceRestrictions,
+    history: std::cell::OnceCell<Option<LegalReader<'a>>>,
+}
+
+impl<'a> CaptureRead<'a> {
+    pub(crate) fn new(
+        node: &'a ServiceNode,
+        anchor: &'a Anchor,
+        registry: &'a Registry,
+        scope: &'a FilingDecisionScope,
+        context: &'a ViewContext<'a>,
+    ) -> Option<Self> {
         let at = anchor.record_time.supported().earliest();
         if at > context.viewer.at()
-            || self.mapping.world != scope.world
             || context.usage.form != DisclosureForm::TypedValue
             || !matches!(context.usage.venue, DisclosureVenue::Internal(_))
             || matches!(context.viewer.recipient(), Recipient::Public)
@@ -140,7 +149,48 @@ impl Input {
         else {
             return None;
         };
-        let all = self.mapping.restrictions.join(&legal).ok()?;
+        let mut usage = context.usage.clone();
+        usage
+            .sources
+            .retain(|right, _| legal.rights.sources().contains(right));
+        for form in [DisclosureForm::TypedValue, DisclosureForm::FreeText] {
+            usage.form = form;
+            let ctx = ViewContext {
+                usage: &usage,
+                ..*context
+            };
+            if !matches!(
+                guard_legal_consumer_scope(&node.ledger, &legal_scope, &ctx, anchor, at),
+                Ok(Projected::Visible(()))
+            ) {
+                return None;
+            }
+        }
+        Some(Self {
+            node,
+            anchor,
+            registry,
+            scope,
+            context,
+            legal_scope,
+            legal,
+            history: Default::default(),
+        })
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        input: &Input,
+        term: &ScopeId,
+        review: Option<&JsonValue>,
+    ) -> Option<Result<CaptureSchedule, Error>> {
+        let (node, anchor, scope, context) = (self.node, self.anchor, self.scope, self.context);
+        let at = anchor.record_time.supported().earliest();
+        let mapping = &input.mapping;
+        if mapping.world != scope.world {
+            return None;
+        }
+        let all = mapping.restrictions.join(&self.legal).ok()?;
         let mut usage = context.usage.clone();
         usage
             .sources
@@ -159,15 +209,11 @@ impl Input {
                 label: &all.label,
                 rights: &all.rights,
                 existence: &Existence::ContentOnly,
-                digest: self.mapping.raw.content_digest,
+                digest: mapping.raw.content_digest,
             };
             if !matches!(guard(Some(source), &ctx, || ()), Ok(Projected::Visible(())))
                 || !matches!(
-                    guard_source_inputs(&node.ledger, &[&self.mapping], &ctx),
-                    Ok(Projected::Visible(()))
-                )
-                || !matches!(
-                    guard_legal_consumer_scope(&node.ledger, &legal_scope, &ctx, anchor, at),
+                    guard_source_inputs(&node.ledger, &[mapping], &ctx),
                     Ok(Projected::Visible(()))
                 )
             {
@@ -175,7 +221,7 @@ impl Input {
             }
         }
         let mut ready = BTreeMap::new();
-        if !source_at_cut(&node.ledger, &self.mapping, anchor, at, &mut ready).ok()? {
+        if !source_at_cut(&node.ledger, mapping, anchor, at, &mut ready).ok()? {
             return None;
         }
         let ctx = ViewContext {
@@ -183,7 +229,7 @@ impl Input {
             ..*context
         };
         let Projected::Visible(verified) =
-            project_source_inputs(&node.ledger, &node.cas, &[&self.mapping], &ctx).ok()?
+            project_source_inputs(&node.ledger, &node.cas, &[mapping], &ctx).ok()?
         else {
             return None;
         };
@@ -199,8 +245,8 @@ impl Input {
         {
             return None;
         }
-        let (_, bytes) = node.cas.get_verified(self.mapping.raw.cas_root).ok()?;
-        if hash(&bytes) != self.mapping.raw.content_digest {
+        let (_, bytes) = node.cas.get_verified(mapping.raw.cas_root).ok()?;
+        if hash(&bytes) != mapping.raw.content_digest {
             return None;
         }
         let doc = json::parse(&bytes).ok()?;
@@ -251,19 +297,26 @@ impl Input {
         }
         let instrument = id(doc.get("instrument")?).ok()?;
         let period = read_interval(doc.get("interval")?).ok()?;
-        let stored = match read_legal_selection(
-            &node.ledger,
-            &node.cas,
-            &legal_scope,
-            &instrument,
-            period,
-            registry,
-            context,
-            anchor,
-            at,
-        )
-        .ok()?
-        {
+        let reader = self
+            .history
+            .get_or_init(|| {
+                match LegalReader::open(
+                    &node.ledger,
+                    &node.cas,
+                    &self.legal_scope,
+                    self.registry,
+                    context,
+                    anchor,
+                    at,
+                )
+                .ok()?
+                {
+                    Projected::Visible(reader) => Some(reader),
+                    _ => None,
+                }
+            })
+            .as_ref()?;
+        let stored = match reader.select(&instrument, period).ok()? {
             Projected::Visible(Ok(value)) => value,
             Projected::Visible(Err(fpline_claim::RecordError::LegalStatusInsufficient)) => {
                 return Some(Err(Error::InsufficientStatus));
@@ -278,7 +331,7 @@ impl Input {
             return None;
         }
         let segments = stored.selection.segments();
-        if segments.len() != declarations.len() || segments.first()?.view().id() != self.expected {
+        if segments.len() != declarations.len() || segments.first()?.view().id() != input.expected {
             return Some(Err(Error::InsufficientStatus));
         }
         let reviewed = match fuel {
@@ -297,7 +350,7 @@ impl Input {
         let mut selectors = BTreeMap::new();
         for (part, segment) in declarations.iter().zip(segments) {
             let expected = if declarations.len() == 1 {
-                self.expected
+                input.expected
             } else {
                 LegalFactId::parse(field(part, "expected_fact").ok()?).ok()?
             };
@@ -350,7 +403,7 @@ impl Input {
                 instrument: instrument.clone(),
                 source: clause.source_sha256,
                 span: clause.text_sha256,
-                mapping: self.mapping.raw.source_sha256,
+                mapping: mapping.raw.source_sha256,
             });
         }
         Some(CaptureSchedule::from_selection(specs, selection))
@@ -518,18 +571,14 @@ impl ServiceNode {
                 };
                 let review = annual.as_ref().and_then(|a| a.citation.as_ref());
                 let cat = match config.tariff_captures.get(&(principal, term.clone())) {
-                    Some(input) => match input.resolve(
-                        self,
-                        &term,
-                        anchor,
-                        registry,
-                        &reader.scope,
-                        context,
-                        review,
-                    )? {
-                        Ok(cat) => Some(cat),
-                        Err(error) => return Some(Err(error)),
-                    },
+                    Some(input) => {
+                        match CaptureRead::new(self, anchor, registry, &reader.scope, context)?
+                            .resolve(input, &term, review)?
+                        {
+                            Ok(cat) => Some(cat),
+                            Err(error) => return Some(Err(error)),
+                        }
+                    }
                     None if fuel.is_some() => None,
                     None => return None,
                 };

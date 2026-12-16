@@ -10,6 +10,8 @@ mod read;
 mod service;
 
 pub(crate) use read::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection};
+#[cfg(feature = "m1")]
+pub(crate) use read::LegalReader;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{

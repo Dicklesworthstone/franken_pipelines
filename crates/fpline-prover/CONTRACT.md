@@ -67,11 +67,24 @@ declaration byte for byte. A missing or inconsistent attachment withholds
 the fuel read. The ordinary census still uses its four original documents.
 `coverage.captured` counts reviewed in-kind clauses. Cost or electric
 clauses count separately in `coverage.non_in_kind_clause`. Both shares
-use the whole annual filing roster. `coverage.classified` requires a
-cited operative legal basis. Each remaining CID counts once by reason in
-`coverage.unknown`, including `no_operative_legal_fact` for in-kind captures.
+use the whole annual filing roster. `coverage.classified` counts each
+in-kind CID once when this reader can verify its complete legal schedule at
+the selected cut. `coverage.classified_by_mechanism` splits that share into
+`fixed_retention`, `tracker` and `mixed`. The last category requires both
+rules in different periods of one fully cited year. Two versions with
+the same rule count once under that rule. A cited electric or other cash
+clause still counts as unknown for gas retention.
+
+Each remaining CID counts once by reason in `coverage.unknown`. The
+`no_operative_legal_fact` count includes reviewed in-kind filings without a
+complete schedule visible at this cut. An unavailable mapping for the
+requested CID withholds that read. Another CID's unavailable evidence
+cannot reduce the denominator or disclose a partial legal history.
+The same annual counts apply when a month is requested.
 `tariff_review` contains only the requested CID-year's selectors, cash
-references and document hashes. A reference does not establish payment.
+references and document hashes. Its `unknown_reason` describes the raw
+review before the legal join. `tariff_capture` gives the verified annual
+or dated claims for the requested CID. A reference does not establish payment.
 
 ## Invariants
 

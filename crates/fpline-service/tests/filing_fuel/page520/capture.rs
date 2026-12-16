@@ -374,6 +374,26 @@ pub(super) fn frames() -> JsonValue {
             _ => "fixed_retention",
         };
         assert_eq!(basis.get("state"), Some(&text(mechanism)));
+        let coverage = &ledger_data["coverage"];
+        let in_kind = !matches!(case, Case::Electric);
+        assert_eq!(coverage.get("classified"), Some(&share(i64::from(in_kind))));
+        let classes = coverage.get("classified_by_mechanism").unwrap();
+        assert_eq!(
+            classes.get("fixed_retention"),
+            Some(&share(i64::from(matches!(case, Case::Fixed))))
+        );
+        assert_eq!(
+            classes.get("tracker"),
+            Some(&share(i64::from(matches!(case, Case::Tracker))))
+        );
+        assert_eq!(classes.get("mixed"), Some(&share(0)));
+        let unknown = if in_kind {
+            object([])
+        } else {
+            object([("non_in_kind_clause", share(1))])
+        };
+        assert_eq!(coverage.get("unknown"), Some(&unknown));
+        assert_eq!(coverage.get("any_negative_lauf"), Some(&share(1)));
         assert_eq!(basis.get("cat_id"), Some(&data["cat_id"]));
         assert_eq!(basis.get("legal_fact"), data["capture"].get("legal_fact"));
         assert!(!ledger.human.contains("Mechanism unknown"));
@@ -387,6 +407,7 @@ pub(super) fn frames() -> JsonValue {
             object([
                 ("data", JsonValue::Object(data.clone())),
                 ("entitlement", ledger_data["tariff_capture"].clone()),
+                ("coverage", coverage.clone()),
                 ("row", array(&ledger_data["rows"])[0].clone()),
                 ("review", review.clone()),
             ]),
@@ -414,6 +435,15 @@ fn amended_frame() -> JsonValue {
     let data = ledger.envelope.data();
     let row = &array(&data["rows"])[0];
     assert_eq!(data["tariff_capture"], result);
+    assert_eq!(data["coverage"].get("classified"), Some(&share(1)));
+    assert_eq!(
+        data["coverage"]
+            .get("classified_by_mechanism")
+            .unwrap()
+            .get("mixed"),
+        Some(&share(1))
+    );
+    assert_eq!(data["coverage"].get("unknown"), Some(&object([])));
     assert_eq!(result.get("review_sha256"), Some(&text(digest)));
     assert_eq!(result.get("disposition"), Some(&text("segmented")));
     let parts = array(result.get("segments").unwrap());
@@ -441,6 +471,7 @@ fn amended_frame() -> JsonValue {
     let month = show(&mut panel, "2025-07", false);
     ok(&month);
     assert_eq!(month.envelope.data()["tariff_capture"], result);
+    assert_eq!(month.envelope.data()["coverage"], data["coverage"]);
     assert_eq!(
         array(&month.envelope.data()["rows"])[0].get("actual"),
         Some(&JsonValue::Null)
@@ -472,6 +503,7 @@ fn amended_frame() -> JsonValue {
         ("data", result),
         ("review", data["tariff_review"].clone()),
         ("entitlement", data["tariff_capture"].clone()),
+        ("coverage", data["coverage"].clone()),
         ("row", row.clone()),
         ("replay", JsonValue::Object(again.envelope.data().clone())),
         ("revoked", text(revoked.envelope.refusal().unwrap().title())),

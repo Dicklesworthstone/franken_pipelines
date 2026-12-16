@@ -111,6 +111,7 @@ fn coverage(
     terms: &BTreeMap<CensusKey, Annual>,
     synthetic: bool,
     review: Option<&Review>,
+    captures: &AnnualCaptures,
     human: &mut String,
 ) -> Option<JsonValue> {
     let mut filers = BTreeSet::new();
@@ -140,79 +141,154 @@ fn coverage(
             ("denominator", number(filers.len())),
         ])
     };
-    let (manifest, captured, non_in_kind, classified, unknown) = if let Some(review) = review {
+    let mut result = BTreeMap::new();
+    if let Some(review) = review {
         if !review.matches(terms.keys()) {
             return None;
         }
-        let mut captured = 0;
-        let mut non_in_kind = 0;
-        let mut classified = 0;
-        let mut causes = BTreeMap::new();
-        for cid in &filers {
-            let basis = review.basis(cid.as_str(), year)?;
-            match basis {
-                TariffBasis::Reviewed {
-                    disposition: ClauseReview::Captured,
-                    ..
-                } => captured += 1,
-                TariffBasis::Reviewed {
-                    disposition: ClauseReview::NonInKind,
-                    ..
-                } => non_in_kind += 1,
+        let roster = filers
+            .iter()
+            .map(|cid| Some((cid.as_str(), review.basis(cid.as_str(), year)?)))
+            .collect::<Option<BTreeMap<_, _>>>()?;
+        let counts = count_mechanisms(&roster, &captures.classified)?;
+        let classified = counts.fixed + counts.tracker + counts.mixed;
+        human.push_str(&format!(
+            "\n{year} tariff coverage · {} filers · {} in-kind · {} non-in-kind · {classified} classified · {} unknown",
+            filers.len(), counts.captured, counts.non_in_kind, filers.len() - classified
+        ));
+        result.insert("tariff_manifest".into(), text("verified_review"));
+        result.insert("captured".into(), share(counts.captured));
+        result.insert("non_in_kind_clause".into(), share(counts.non_in_kind));
+        result.insert("classified".into(), share(classified));
+        result.insert(
+            "classified_by_mechanism".into(),
+            object([
+                ("fixed_retention", share(counts.fixed)),
+                ("tracker", share(counts.tracker)),
+                ("mixed", share(counts.mixed)),
+            ]),
+        );
+        result.insert(
+            "unknown".into(),
+            JsonValue::Object(
+                counts
+                    .unknown
+                    .into_iter()
+                    .map(|(k, n)| (k.into(), share(n)))
+                    .collect(),
+            ),
+        );
+    } else {
+        result.insert("tariff_manifest".into(), text("unavailable"));
+        result.insert("captured".into(), JsonValue::Null);
+        result.insert("classified".into(), JsonValue::Null);
+        result.insert(
+            "unknown".into(),
+            object([("missing_clause", share(filers.len()))]),
+        );
+    }
+    result.insert("year".into(), number(year));
+    result.insert("distinct_filers".into(), number(filers.len()));
+    result.insert("reported_lauf".into(), share(reported.len()));
+    result.insert("any_negative_lauf".into(), share(negative.len()));
+    result.insert(
+        "any_complete_fuel_comparison".into(),
+        if synthetic {
+            share(complete.len())
+        } else {
+            JsonValue::Null
+        },
+    );
+    Some(JsonValue::Object(result))
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct MechanismCounts {
+    captured: usize,
+    non_in_kind: usize,
+    fixed: usize,
+    tracker: usize,
+    mixed: usize,
+    unknown: BTreeMap<&'static str, usize>,
+}
+
+fn count_mechanisms(
+    roster: &BTreeMap<&str, TariffBasis>,
+    classified: &BTreeMap<String, Mechanism>,
+) -> Option<MechanismCounts> {
+    let mut counts = MechanismCounts::default();
+    for (&cid, &basis) in roster {
+        if let TariffBasis::Reviewed { disposition, .. } = basis {
+            match disposition {
+                ClauseReview::Captured => {
+                    counts.captured += 1;
+                    if let Some(class) = classified.get(cid) {
+                        match class {
+                            Mechanism::Fixed => counts.fixed += 1,
+                            Mechanism::Tracker => counts.tracker += 1,
+                            Mechanism::Mixed => counts.mixed += 1,
+                        }
+                        continue;
+                    }
+                }
+                ClauseReview::NonInKind => counts.non_in_kind += 1,
                 _ => (),
             }
-            if let Some(reason) = basis.unknown_reason() {
-                *causes.entry(reason.to_owned()).or_insert(0) += 1;
-            } else {
-                classified += 1;
-            }
         }
-        // BD-314 pins tariff text. Only an operative lf_ can classify a
-        // mechanism. Count non-in-kind separately as in the declaration.
-        human.push_str(&format!(
-            "\n{year} tariff coverage · {} filers · {captured} in-kind · {non_in_kind} non-in-kind · {classified} classified · {} unknown",
-            filers.len(), filers.len() - classified
-        ));
-        (
-            text("verified_review"),
-            share(captured),
-            share(non_in_kind),
-            share(classified),
-            JsonValue::Object(causes.into_iter().map(|(k, n)| (k, share(n))).collect()),
-        )
-    } else {
-        (
-            text("unavailable"),
-            JsonValue::Null,
-            JsonValue::Null,
-            JsonValue::Null,
-            object([("missing_clause", share(filers.len()))]),
-        )
-    };
-    let mut result = object([
-        ("year", number(year)),
-        ("distinct_filers", number(filers.len())),
-        ("reported_lauf", share(reported.len())),
-        ("any_negative_lauf", share(negative.len())),
-        (
-            "any_complete_fuel_comparison",
-            if synthetic {
-                share(complete.len())
-            } else {
-                JsonValue::Null
-            },
-        ),
-        ("tariff_manifest", manifest),
-        ("captured", captured),
-        ("classified", classified),
-        ("unknown", unknown),
-    ]);
-    if let JsonValue::Object(fields) = &mut result
-        && review.is_some()
-    {
-        fields.insert("non_in_kind_clause".into(), non_in_kind);
+        *counts.unknown.entry(basis.unknown_reason()?).or_default() += 1;
     }
-    Some(result)
+    Some(counts)
+}
+
+#[test]
+fn mechanism_denominator_includes_unresolved_and_non_in_kind_once() {
+    let basis = |disposition| TariffBasis::Reviewed {
+        review_sha256: fpline_claim::SourceSha256::parse_hex(&"ab".repeat(32)).unwrap(),
+        disposition,
+    };
+    let rows = [
+        ("C000001", basis(ClauseReview::Captured)),
+        ("C000002", basis(ClauseReview::Captured)),
+        ("C000003", basis(ClauseReview::Captured)),
+        ("C000004", basis(ClauseReview::Captured)),
+        ("C000005", basis(ClauseReview::NonInKind)),
+        ("C000006", basis(ClauseReview::DownloadDenied)),
+    ];
+    let mut claims = BTreeMap::from([
+        ("C000001".into(), Mechanism::Fixed),
+        ("C000002".into(), Mechanism::Tracker),
+        ("C000003".into(), Mechanism::Mixed),
+        ("C000005".into(), Mechanism::Tracker),
+        ("C099999".into(), Mechanism::Fixed),
+    ]);
+    let roster = BTreeMap::from(rows);
+    let counts = count_mechanisms(&roster, &claims).unwrap();
+    assert_eq!(
+        counts,
+        MechanismCounts {
+            captured: 4,
+            non_in_kind: 1,
+            fixed: 1,
+            tracker: 1,
+            mixed: 1,
+            unknown: BTreeMap::from([
+                ("no_operative_legal_fact", 1),
+                ("non_in_kind_clause", 1),
+                ("download_denied", 1)
+            ]),
+        }
+    );
+    let reversed = rows.into_iter().rev().collect();
+    assert_eq!(count_mechanisms(&reversed, &claims), Some(counts));
+    claims.remove("C000002");
+    let revoked = count_mechanisms(&roster, &claims).unwrap();
+    assert_eq!(revoked.tracker, 0);
+    assert_eq!(revoked.captured, 4);
+    assert_eq!(revoked.unknown["no_operative_legal_fact"], 2);
+    assert_eq!(
+        revoked.fixed + revoked.tracker + revoked.mixed + revoked.unknown.values().sum::<usize>(),
+        roster.len()
+    );
 }
 
 type Data = BTreeMap<String, JsonValue>;
@@ -303,8 +379,9 @@ pub(super) fn render(
     year: i32,
     requested: &str,
     slice: Slice,
-    capture: Option<&CaptureSchedule>,
+    captures: &AnnualCaptures,
 ) -> Option<Result<(Data, String), Error>> {
+    let capture = captures.requested.as_ref();
     let terms = match panel.projected? {
         Ok(values) => values,
         Err(error) => return Some(Err(error)),
@@ -325,18 +402,19 @@ pub(super) fn render(
             "\nFiling preflight. Retention comparison withheld until the study panel is frozen.",
         );
     }
-    if capture.is_some() {
-        human.push_str("\nPanel counts describe the source review before legal interpretation.");
-    }
-    let mut denominator = coverage(year, &terms, panel.synthetic_replay, review, &mut human)?;
+    let denominator = coverage(
+        year,
+        &terms,
+        panel.synthetic_replay,
+        review,
+        captures,
+        &mut human,
+    )?;
     let tariff_basis = if let Some(review) = review {
         let basis = review.basis(cid, year)?;
         let state = field(review.row(cid, year)?, "disposition").ok()?;
         if capture.is_some() {
             human.push_str(&format!("\nAnnual entitlement for {cid} in {year} · {state}. Valuation requires matched determinants."));
-            if let JsonValue::Object(fields) = &mut denominator {
-                fields.insert("scope".into(), text("capture_review_only"));
-            }
         } else {
             let reason = basis.unknown_reason()?;
             human.push_str(&format!(

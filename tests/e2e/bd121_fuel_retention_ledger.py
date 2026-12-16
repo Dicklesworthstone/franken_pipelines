@@ -24,6 +24,8 @@ def reviewed_checks(frames):
     yield "review.denominator", (coverage["tariff_manifest"] == "verified_review"
                                  and coverage["captured"] == one
                                  and coverage["classified"] == coverage["non_in_kind_clause"] == zero
+                                 and coverage["classified_by_mechanism"] == {
+                                     "fixed_retention": zero, "tracker": zero, "mixed": zero}
                                  and coverage["unknown"] == {"no_operative_legal_fact": one})
     review = data["tariff_review"]
     evidence = review["filer_year"]

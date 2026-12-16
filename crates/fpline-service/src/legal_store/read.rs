@@ -188,40 +188,128 @@ pub(crate) fn read_legal_selection(
     instrument: &ScopeId, effective: TimeInterval, registry: &Registry,
     context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
 ) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
-    if at > context.viewer.at() {
-        return Err(LegalStoreError::Invalid("legal decision time follows its current permission check"));
-    }
-    let cap = anchor.contexts.get(&ContextId::CellReg).map_or(0, |head| head.seq);
-    let Projected::Visible(state) = recover(ledger, cas, scope, registry, context, cap, Some(anchor), Some(at))?
+    let Projected::Visible(reader) = LegalReader::open(ledger, cas, scope, registry, context, anchor, at)?
         else { return Ok(Projected::NotFound); };
-    let mut histories = histories(&state)?;
-    let Some(history) = histories.remove(instrument) else { return Ok(Projected::NotFound); };
-    let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id)
-        .map_err(|_| LegalStoreError::Integrity("legal anchor identity is invalid"))?, cap, at)?;
-    let selection = match history.project_interval(&scope.world, effective, &cut, context)? {
-        Projected::Visible(Ok(selection)) => selection,
-        Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
-        _ => return Ok(Projected::NotFound),
-    };
-    let mut refs = BTreeSet::new();
-    let mut sources = Vec::new();
-    let mut material = BTreeMap::new();
-    let mut restrictions = SourceRestrictions { label: Label::public(), rights: RightsManifest::new([])? };
-    for selected in selection.sources() {
-        let retained = state.facts.get(&selected.fact())
-            .ok_or(LegalStoreError::Integrity("selected legal record is not retained"))?;
-        if selected.admitted_sequence() != retained.committed.seq || selected.ordinal() != 0
-            || selected.status_witness() != retained.committed.digest {
-            return Err(LegalStoreError::Integrity("selected legal status witness differs from CELL-REG"));
+    reader.select(instrument, effective)
+}
+
+/// One authorized reconstruction for a single request. The view, cut and
+/// histories stay together so another reader or anchor cannot reuse them.
+pub(crate) struct LegalReader<'a> {
+    state: State,
+    histories: BTreeMap<ScopeId, LegalHistory>,
+    world: fpline_core::WorldId,
+    cut: QueryCut,
+    context: &'a ViewContext<'a>,
+}
+
+impl<'a> LegalReader<'a> {
+    pub(crate) fn open(
+        ledger: &LedgerStore,
+        cas: &CasStore,
+        scope: &FilingDecisionScope,
+        registry: &Registry,
+        context: &'a ViewContext<'a>,
+        anchor: &Anchor,
+        at: Instant,
+    ) -> Result<Projected<Self>, LegalStoreError> {
+        if at > context.viewer.at() {
+            return Err(LegalStoreError::Invalid(
+                "legal decision time follows its current permission check",
+            ));
         }
-        refs.insert(retained.committed);
-        refs.extend(retained.event.refs.iter().copied());
-        restrictions.label = restrictions.label.join(&retained.event.disclosure.label)?;
-        restrictions.rights = restrictions.rights.join(&retained.event.disclosure.rights)?;
-        sources.extend(retained.sources.iter().cloned());
-        material.insert(selected.fact(), LegalSelectionMaterial { sources: retained.event.sources.clone(),
-            evidence: retained.event.evidence.clone(), committed: retained.committed });
+        let cap = anchor
+            .contexts
+            .get(&ContextId::CellReg)
+            .map_or(0, |head| head.seq);
+        let Projected::Visible(state) = recover(
+            ledger,
+            cas,
+            scope,
+            registry,
+            context,
+            cap,
+            Some(anchor),
+            Some(at),
+        )?
+        else {
+            return Ok(Projected::NotFound);
+        };
+        let histories = histories(&state)?;
+        let cut = QueryCut::new(
+            RuntimeId::parse(&anchor.anchor_id)
+                .map_err(|_| LegalStoreError::Integrity("legal anchor identity is invalid"))?,
+            cap,
+            at,
+        )?;
+        Ok(Projected::Visible(Self {
+            state,
+            histories,
+            world: scope.world.clone(),
+            cut,
+            context,
+        }))
     }
-    Ok(Projected::Visible(Ok(StoredLegalSelection { selection, evidence_refs: refs.into_iter().collect(),
-        sources, restrictions, material })))
+
+    pub(crate) fn select(
+        &self,
+        instrument: &ScopeId,
+        effective: TimeInterval,
+    ) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
+        let Some(history) = self.histories.get(instrument) else {
+            return Ok(Projected::NotFound);
+        };
+        let selection =
+            match history.project_interval(&self.world, effective, &self.cut, self.context)? {
+                Projected::Visible(Ok(selection)) => selection,
+                Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
+                _ => return Ok(Projected::NotFound),
+            };
+        let mut refs = BTreeSet::new();
+        let mut sources = Vec::new();
+        let mut material = BTreeMap::new();
+        let mut restrictions = SourceRestrictions {
+            label: Label::public(),
+            rights: RightsManifest::new([])?,
+        };
+        for selected in selection.sources() {
+            let retained =
+                self.state
+                    .facts
+                    .get(&selected.fact())
+                    .ok_or(LegalStoreError::Integrity(
+                        "selected legal record is not retained",
+                    ))?;
+            if selected.admitted_sequence() != retained.committed.seq
+                || selected.ordinal() != 0
+                || selected.status_witness() != retained.committed.digest
+            {
+                return Err(LegalStoreError::Integrity(
+                    "selected legal status witness differs from CELL-REG",
+                ));
+            }
+            refs.insert(retained.committed);
+            refs.extend(retained.event.refs.iter().copied());
+            restrictions.label = restrictions.label.join(&retained.event.disclosure.label)?;
+            restrictions.rights = restrictions
+                .rights
+                .join(&retained.event.disclosure.rights)?;
+            sources.extend(retained.sources.iter().cloned());
+            material.insert(
+                selected.fact(),
+                LegalSelectionMaterial {
+                    sources: retained.event.sources.clone(),
+                    evidence: retained.event.evidence.clone(),
+                    committed: retained.committed,
+                },
+            );
+        }
+        Ok(Projected::Visible(Ok(StoredLegalSelection {
+            selection,
+            evidence_refs: refs.into_iter().collect(),
+            sources,
+            restrictions,
+            material,
+        })))
+    }
 }

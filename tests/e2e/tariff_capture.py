@@ -19,10 +19,32 @@ def hard_false(data):
     return len(names) == 10 and set(flags) == set(names) and all(v is False for v in flags.values())
 
 
+def check_coverage(frame, mechanism):
+    coverage = frame["coverage"]
+    def share(count):
+        return {"numerator": count, "denominator": 1}
+    in_kind = mechanism != "unknown"
+    expected = {
+        "distinct_filers": 1,
+        "tariff_manifest": "verified_review",
+        "reported_lauf": share(1),
+        "any_negative_lauf": share(1),
+        "captured": share(int(in_kind)),
+        "classified": share(int(in_kind)),
+        "classified_by_mechanism": {k: share(int(k == mechanism)) for k in ("fixed_retention", "tracker", "mixed")},
+        "non_in_kind_clause": share(int(not in_kind)),
+        "unknown": {} if in_kind else {"non_in_kind_clause": share(1)},
+    }
+    observed = {k: coverage[k] for k in expected}
+    # JSON booleans compare equal to Python integers.
+    return json.dumps(expected, sort_keys=True) == json.dumps(observed, sort_keys=True)
+
+
 def amended_checks(frame):
     data, review, row = frame["data"], frame["review"], frame["row"]
     year = review["filer_year"]
     parts = data["segments"]
+    yield "amendment.denominator", check_coverage(frame, "mixed")
     yield "amendment.coverage", (
         year["cid"] == "C001060" and year["year"] == 2025 and year["disposition"] == "captured"
         and data["review_sha256"] == review["review_sha256"]
@@ -103,6 +125,7 @@ def checks(frames):
             basis = {"state": mechanism, "cat_id": data["cat_id"], "legal_fact": body["legal_fact"]}
             if state == "non_in_kind_clause":
                 basis["reason"] = state
+            yield "coverage." + rule, check_coverage(frame, mechanism)
             encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
             yield "ledger." + rule, (
                 row["disposition"] == state and row["cid"] == "C001060" and row["year"] == 2025
