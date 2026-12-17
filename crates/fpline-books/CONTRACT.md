@@ -266,10 +266,9 @@ fraction even when the equity base includes half a cent.
   addendum with a `pol_` ID. Retain the history through the prior
   approval. A new row takes effect in the current month.
 * Include the [capital schedule](#replay-gas-plant-and-construction-costs).
-  This calculation covers a single synthetic gas population whose only
-  regulatory balance is tracked excess ADIT. It refuses transport workpapers
-  because their fuel deferrals can also affect regulatory accounts.
-  It does not qualify a production rate case or complete the close.
+  The example above has only tracked excess ADIT in regulatory accounts.
+  A transport workpaper also needs the [approved fuel treatment](#include-fuel-in-the-ending-rate-base).
+  Both examples are synthetic and leave the close incomplete.
 
 ## Follow excess ADIT through the last installment
 
@@ -564,6 +563,52 @@ containing the new `anchor`, new `input_digest` and `"withdraw": true`.
 Omitting an approved valuation or withdrawing one that still reconciles
 is refused. Retirement leaves the tracker task missing. It requires no
 payment and supplies no corrected tariff true-up.
+
+## Include fuel in the ending rate base
+
+Start with the [gas ending balances](#derive-returns-from-the-ending-gas-balances)
+and the [transport evidence](#link-a-gas-month-to-transportation-receipts)
+for the same month. To include fuel, approve a workpaper with a complete
+`transport.tracker_valuation` and add `"include_fuel_policy": "pol_fuel_deferrals"`
+to `returns.ending_rate_base`. Use the ID of the policy that authorizes the
+treatment. The operator's pinned approval is the authority for this simulation.
+The service accepts neither fuel amounts nor a second rate base in that object.
+
+With the simulation billing operator's credentials, compare the price evidence,
+the two sources of account 254 credits and the resulting returns.
+
+```sh
+fpline books close status --book bk_gas --period 2027-03
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 254
+fpline books metric run --book bk_gas --period 2027-03 --metric ReturnOnRateBase --definition ferc-after-tax-ending-total
+fpline books metric run --book bk_gas --period 2027-03 --metric EarnedEquityReturn --definition ferc-after-tax-ending-equity-net-of-debt
+```
+
+Match `data.ending_rate_base.fuel.valuation_digest` to the digest in
+`data.transport.tracker_valuation` on close status. Each shortfall adds
+its `asset_cents` in 182.3. Each shipper credit subtracts its
+`liability_cents` in 254. The service checks the offset in 854 and
+reconciles the combined 254 movement. Only tax enters `data.excess_adit`.
+Transport collections and refund provisions do not change this denominator.
+
+The [two-month harness](../../tests/e2e/bd142_transport.py) uses 325.25 cents
+per Dth. Two contracts share one March credit. April opens with the exact
+130,200 Dth credit, retains 288,000 Dth and consumes 450,000 Dth. The new
+position is a 31,800 Dth shortfall. April also releases $14 million of
+excess ADIT and records $1.25 million of depreciation.
+
+| Month | Base before fuel (USD) | Fuel asset (USD) | Fuel liability (USD) | Ending base (USD) |
+| --- | ---: | ---: | ---: | ---: |
+| Mar 2027 | 273,750,000.00 | 0.00 | 423,475.50 | 273,326,524.50 |
+| Apr 2027 | 286,500,000.00 | 103,429.50 | 0.00 | 286,603,429.50 |
+
+Each approval uses the full closing quantity once. A later price replaces
+the earlier valuation. Continue with the same system and carry outstanding
+Dth by tracker and meter boundary, even if the price rounded to zero cents.
+An unpriced or withdrawn true-up cannot support an ending-base approval.
+While evidence is stale, metric reads return 561. Close status withholds
+the fold digest and rate base. For an earlier stale cut, inspect
+`stale_fuel_period` and correct the chain from that month forward.
 
 ## Approve a month-end refund provision
 

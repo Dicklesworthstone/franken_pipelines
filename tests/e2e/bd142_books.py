@@ -540,6 +540,10 @@ def ending_detail(p):
 
 def ending_return(d, metric, month):
     total = int(ending_detail(month["vintages"][-1]["workpaper"])["rate_base_cents"])
+    return return_on_base(d, metric, total)
+
+
+def return_on_base(d, metric, total):
     value = (Fraction(2000000000, total) if metric == "ReturnOnRateBase"
              else Fraction(1500000000) / Fraction(total, 2))
     return (d["metric"] == metric and d["definition"] == METRICS[metric] and d["rules_version"] == "metrics@1"
@@ -1187,9 +1191,9 @@ def main():
              and dict(first, package_digest=restarted["package_digest"]) == restarted, gate="KA-FA-08")
         run("restated", restated_ending_package(hand))
         for name, reason in [
-                ("base_untracked", "ending rate base requires tracked gas ADIT and no transport"),
+                ("base_untracked", "ending rate base requires tracked gas ADIT"),
                 ("base_missing", "missing opening ADIT workpaper"),
-                ("base_transport", "ending rate base requires tracked gas ADIT and no transport"),
+                ("base_transport", "ending rate base requires transport and fuel policy together"),
                 ("base_no_plant", "missing plant for ending rate base"),
                 ("base_empty", "missing capital project"),
                 ("base_manual", "unexpected or missing field"),

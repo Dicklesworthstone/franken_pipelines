@@ -169,6 +169,7 @@ fn fuel_positions(
         }
         let position = FuelPosition {
             boundary: boundary.clone(),
+            opening: terms.opening,
             clause: track.clause.clone(),
             root: field(t, "cas_root")
                 .map_err(|_| "missing fuel evidence")?

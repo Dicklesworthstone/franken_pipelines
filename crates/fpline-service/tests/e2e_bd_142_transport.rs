@@ -82,8 +82,30 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "zero.balance",
         "zero.reinstate",
         "reject.index.early",
+        "reject.base.policy",
+        "reject.base.unpriced",
+        "reject.base.orphan",
+        "reject.base.unapproved",
+        "reject.base.override",
+        "reject.base.dropped",
+        "base.over.balance",
+        "base.over.explain",
+        "base.over.total",
+        "base.over.equity",
+        "base.zero.balance",
+        "base.zero.total",
+        "base.april.tracker",
+        "base.april.preview",
+        "base.april.balance",
+        "base.april.total",
+        "base.april.equity",
         "unpaid.withdraw",
         "unpaid.stale",
+        "base.stale",
+        "base.stale.close",
+        "base.april.stale",
+        "base.april.blocked",
+        "reject.base.withdrawn",
         "unpaid.reversal",
         "unpaid.status",
         "parties.tracker",
@@ -135,6 +157,15 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "fuel.explain",
         "fuel.repriced",
         "fuel.restart",
+        "base.under.close",
+        "base.under.balance",
+        "base.under.total",
+        "base.under.equity",
+        "base.repriced.balance",
+        "base.repriced.slots",
+        "base.repriced.total",
+        "base.repriced.equity",
+        "base.restart",
         "proposal",
         "stale.1",
         "missing.adjustment.1",
@@ -169,7 +200,16 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         );
         assert_eq!(row.get("bead").and_then(|v| v.as_str()), Some("BD-142"));
         if !matches!(step, "run.start" | "run.end") {
-            assert_eq!(row.get("gate").and_then(|v| v.as_str()), Some("KA-FA-03"));
+            let gate = if step.starts_with("base.") || step.starts_with("reject.base.") {
+                "KA-FA-08"
+            } else {
+                "KA-FA-03"
+            };
+            assert_eq!(
+                row.get("gate").and_then(|v| v.as_str()),
+                Some(gate),
+                "{step}"
+            );
         }
     }
 }

@@ -91,9 +91,9 @@ pub fn cos_adit(
     Ok((!matches!(p, Regime::PassThroughNoAllowance)).then_some(amount))
 }
 
-/// Ending balances for the synthetic gas book with only excess ADIT in
-/// regulatory liabilities. CWIP is outside in-service plant. Account 282
-/// and the unreturned credit in 254 are distinct after a remeasurement.
+/// Ending balances for the synthetic gas book. CWIP is outside in-service
+/// plant. Excess is only the unreturned tax credit in 254, even if the
+/// same account also carries a fuel obligation.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct GasBalances {
     pub gross_plant: UsdMoney,
@@ -110,11 +110,46 @@ pub struct EndingBase {
     pub rate_base: UsdMoney,
 }
 
+/// Full closing positions after valuing each tracker separately. Keep
+/// opposite balances gross so both can be tied to the register.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct FuelBalances {
+    pub asset: UsdMoney,
+    pub liability: UsdMoney,
+}
+
+impl FuelBalances {
+    pub const ZERO: Self = Self {
+        asset: UsdMoney::new(0),
+        liability: UsdMoney::new(0),
+    };
+}
+
 impl GasBalances {
     /// The policy controls the ordinary ADIT deduction. Changing the
     /// allowance cannot extinguish an outstanding customer obligation.
     pub fn ending_base(self, at: Month, policies: &[(Month, Regime)]) -> Result<EndingBase> {
-        if self.gross_plant.minor() < 0 || self.adit.minor() < 0 || self.excess.minor() < 0 {
+        self.ending_base_with_fuel(at, policies, FuelBalances::ZERO)
+    }
+
+    /// Include an approved closing fuel asset (182.3) and liability (254)
+    /// once, independent of the ordinary ADIT allowance.
+    pub fn ending_base_with_fuel(
+        self,
+        at: Month,
+        policies: &[(Month, Regime)],
+        fuel: FuelBalances,
+    ) -> Result<EndingBase> {
+        if [
+            self.gross_plant,
+            self.adit,
+            self.excess,
+            fuel.asset,
+            fuel.liability,
+        ]
+        .iter()
+        .any(|v| v.minor() < 0)
+        {
             return Err(Error::Invalid("invalid ending balances"));
         }
         let net_plant = self
@@ -125,6 +160,8 @@ impl GasBalances {
         let rate_base = net_plant
             .checked_sub(allowed_adit.unwrap_or(UsdMoney::new(0)))
             .and_then(|n| n.checked_sub(self.excess))
+            .and_then(|n| n.checked_add(fuel.asset))
+            .and_then(|n| n.checked_sub(fuel.liability))
             .and_then(|n| n.checked_add(self.working_capital))
             .map_err(|_| Error::Arithmetic)?;
         if rate_base.minor() <= 0 {
@@ -287,6 +324,54 @@ pub fn remeasure(
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn closing_fuel_positions_adjust_both_regimes_once() {
+        let usd = UsdMoney::new;
+        let at = Month::new(2027, 3).unwrap();
+        let balances = GasBalances {
+            gross_plant: usd(500),
+            reserve: usd(100),
+            adit: usd(84),
+            excess: usd(56),
+            working_capital: usd(-10),
+        };
+        let base = |regime, asset, liability| {
+            balances
+                .ending_base_with_fuel(
+                    at,
+                    &[(at, regime)],
+                    FuelBalances {
+                        asset: usd(asset),
+                        liability: usd(liability),
+                    },
+                )
+                .map(|b| b.rate_base)
+        };
+        for (asset, liability, expected) in [
+            (0, 0, 250),
+            (19, 0, 269),
+            (0, 8, 242),
+            (19, 8, 261),
+            (8, 8, 250),
+        ] {
+            assert_eq!(base(Regime::Corporate, asset, liability), Ok(usd(expected)));
+            assert_eq!(
+                base(Regime::PassThroughNoAllowance, asset, liability),
+                Ok(usd(expected + 84))
+            );
+        }
+        for (asset, liability) in [(-1, 0), (0, -1), (0, 250), (19, 270)] {
+            assert!(matches!(
+                base(Regime::Corporate, asset, liability),
+                Err(Error::Invalid(_))
+            ));
+        }
+        assert_eq!(
+            base(Regime::Corporate, i128::MAX, 0),
+            Err(Error::Arithmetic)
+        );
+    }
 
     #[test]
     fn regime_changes_the_ending_base_without_forgiving_the_liability() {

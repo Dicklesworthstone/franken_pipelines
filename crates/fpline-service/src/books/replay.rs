@@ -668,12 +668,13 @@ fn replay_month(
             return Err("ending rate base mode changed");
         }
         let has_tax = r["tax"] != J::Null;
-        if basis.is_some()
-            && (book.id != "bk_gas"
-                || r.contains_key("transport")
-                || has_tax && !r.contains_key("regulatory_origin"))
-        {
-            return Err("ending rate base requires tracked gas ADIT and no transport");
+        if let Some(base) = basis {
+            if book.id != "bk_gas" || has_tax && !r.contains_key("regulatory_origin") {
+                return Err("ending rate base requires tracked gas ADIT");
+            }
+            if r.contains_key("transport") != base.get("include_fuel_policy").is_some() {
+                return Err("ending rate base requires transport and fuel policy together");
+            }
         }
         if prior.is_some() && has_tax != previous_key.is_some() {
             return Err("cannot change tax recognition on correction");
@@ -757,6 +758,7 @@ fn replay_month(
                     .ok_or("missing plant for ending rate base")?,
                 change.as_ref(),
                 releases.as_ref(),
+                transport.as_ref(),
             )?);
         }
         let returns = parse_returns(&r["returns"], endings.last())?;

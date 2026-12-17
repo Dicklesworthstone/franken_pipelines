@@ -52,6 +52,7 @@ pub(crate) struct TransportInputs {
 }
 pub(crate) struct FuelPosition {
     pub(crate) boundary: String,
+    pub(crate) opening: fpline_money::Rational,
     pub(crate) clause: String,
     pub(crate) root: String,
     pub(crate) closing: fpline_money::Rational,
@@ -190,6 +191,27 @@ impl ServiceNode {
                 Err(reply) => return reply,
             };
             stale = changed;
+            // An approved opening quantity depends on the preceding close.
+            // Even a current price cannot repair a withdrawn earlier true-up.
+            if !stale && !p.endings.is_empty() {
+                for ((book, month), prior) in &replay.periods {
+                    if book != current.book.id || prior.current.period >= current.period {
+                        continue;
+                    }
+                    let Some(link) = &prior.transport else {
+                        continue;
+                    };
+                    match link.current(self, session, verb, month) {
+                        Ok((_, false)) => continue,
+                        Err(reply) => return reply,
+                        Ok((_, true)) => {
+                            stale = true;
+                            data.insert("stale_fuel_period".into(), J::string(month));
+                            break;
+                        }
+                    }
+                }
+            }
             if stale && verb != "books.close.status" {
                 return self.reply_refusal(verb,561,"StaleAnchor",
                     "Transport inputs changed. Inspect books close status and approve a correction.",
@@ -252,7 +274,7 @@ impl ServiceNode {
         if let Some(liability) = &p.excess_adit {
             data.insert("excess_adit".into(), liability.clone());
         }
-        if let Some(base) = p.endings.last() {
+        if !stale && let Some(base) = p.endings.last() {
             data.insert("ending_rate_base".into(), base.detail());
         }
         if matches!(
@@ -478,13 +500,20 @@ impl ServiceNode {
                         money(p.returns.debt_return.minor()),
                     ),
                 ]);
-                format!(
+                let mut summary = format!(
                     "{} {}/{} {unit} · {}",
                     id.id(),
                     value.numerator(),
                     value.denominator(),
                     get("definition")
-                )
+                );
+                if is_return && let Some(base) = p.endings.last() {
+                    summary.push_str(&format!(
+                        " · ending rate base {} USD cents",
+                        base.rate_base().minor()
+                    ));
+                }
+                summary
             }
             "books.close.status" => {
                 // A partial tax fold is not a close. In particular, a zero
@@ -550,7 +579,9 @@ impl ServiceNode {
                     J::Bool(receipts.contains_key(&Task::Tax)),
                 );
                 let mut summary = if let Some(progress) = transport_progress {
-                    let state = if stale {
+                    let state = if data.contains_key("stale_fuel_period") {
+                        "blocked by a stale prior fuel balance"
+                    } else if stale {
                         "stale, review the new evidence before approving a correction"
                     } else if billing.is_some() {
                         "approved"

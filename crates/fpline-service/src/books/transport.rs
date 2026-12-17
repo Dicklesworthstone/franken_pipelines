@@ -1,6 +1,7 @@
 //! Optional, approved link between a gas workpaper and a simulation docket.
 use super::replay::{array, cents, digest, fields, id, text};
 use super::*;
+use fpline_books::tax::FuelBalances;
 use fpline_books::transport::{Collection, FuelDeferral, Revenue, reconcile, value_fuel};
 use fpline_claim::ScopeId;
 use fpline_envelope::json;
@@ -65,6 +66,27 @@ struct Price {
 struct Valuation {
     evidence: Digest,
     prices: BTreeMap<String, Price>,
+    balances: FuelBalances,
+    opening: Quantities,
+    closing: Quantities,
+}
+
+// Keep the exact outstanding Dth per tracker and physical boundary. A flat
+// balance can end a tracker, but opposite signs cannot cancel across meters.
+pub(super) type Quantities = BTreeMap<(String, String), fpline_money::Rational>;
+
+fn quantities(
+    positions: &BTreeMap<String, FuelPosition>,
+    amount: impl Fn(&FuelPosition) -> fpline_money::Rational,
+) -> Quantities {
+    positions
+        .iter()
+        .filter_map(|(tracker, position)| {
+            let q = amount(position);
+            (q != fpline_money::Rational::ZERO)
+                .then(|| ((tracker.clone(), position.boundary.clone()), q))
+        })
+        .collect()
 }
 
 fn fingerprint(value: &J) -> Checked<Digest> {
@@ -81,7 +103,10 @@ impl Valuation {
         mut positions: BTreeMap<String, FuelPosition>,
     ) -> Checked<Self> {
         let v = fields(value, &["anchor", "input_digest", "prices"])?;
+        let opening = quantities(&positions, |p| p.opening);
+        let closing = quantities(&positions, |p| p.closing);
         let mut prices = BTreeMap::new();
+        let mut balances = FuelBalances::ZERO;
         for row in array(&v["prices"])? {
             let item = fields(row, &["document", "digest"])?;
             let doc = &item["document"];
@@ -123,8 +148,20 @@ impl Valuation {
             let value =
                 value_fuel(position.closing, price).map_err(|_| "invalid fuel valuation")?;
             let (debit, credit, cents) = match value {
-                FuelDeferral::Under(n) => ("182.3", "854", n.minor()),
-                FuelDeferral::Over(n) => ("854", "254", n.minor()),
+                FuelDeferral::Under(n) => {
+                    balances.asset = balances
+                        .asset
+                        .checked_add(n)
+                        .map_err(|_| "fuel asset overflow")?;
+                    ("182.3", "854", n.minor())
+                }
+                FuelDeferral::Over(n) => {
+                    balances.liability = balances
+                        .liability
+                        .checked_add(n)
+                        .map_err(|_| "fuel liability overflow")?;
+                    ("854", "254", n.minor())
+                }
                 FuelDeferral::Zero => ("", "", 0),
             };
             let citations = array(&d["accounts"])?;
@@ -140,6 +177,10 @@ impl Valuation {
                 ("document".into(), doc.clone()),
                 ("document_digest".into(), item["digest"].clone()),
                 ("boundary".into(), J::string(&position.boundary)),
+                (
+                    "opening_dth".into(),
+                    J::string(format_rational(position.opening)),
+                ),
                 (
                     "closing_dth".into(),
                     J::string(format_rational(position.closing)),
@@ -168,7 +209,17 @@ impl Valuation {
         Ok(Self {
             evidence: fingerprint(value)?,
             prices,
+            balances,
+            opening,
+            closing,
         })
+    }
+
+    fn check_opening(&self, prior: Option<&Quantities>) -> Checked<()> {
+        if prior.is_some_and(|q| q != &self.opening) {
+            return Err("opening fuel quantities differ from prior true-ups");
+        }
+        Ok(())
     }
 }
 
@@ -320,6 +371,18 @@ impl Binding {
 
     pub(super) fn tracker_evidence(&self) -> Option<Digest> {
         self.valuation.as_ref().map(|v| v.evidence)
+    }
+
+    pub(super) fn closing_fuel(
+        &self,
+        prior: Option<&Quantities>,
+    ) -> Checked<(&str, Digest, FuelBalances, Quantities)> {
+        let v = self
+            .valuation
+            .as_ref()
+            .ok_or("ending rate base requires priced fuel")?;
+        v.check_opening(prior)?;
+        Ok((&self.system, v.evidence, v.balances, v.closing.clone()))
     }
 
     pub(super) fn refund(&self) -> Option<&RefundQuote> {
@@ -636,9 +699,54 @@ mod tests {
     }
 
     #[test]
+    fn subcent_fuel_carries_by_tracker_and_boundary_before_repricing() {
+        let root = "a".repeat(64);
+        let parse = |opening, closing| {
+            let cut = obj([
+                ("anchor", J::string("anc_7")),
+                ("input_digest", J::string("3".repeat(64))),
+                ("prices", J::Array(vec![index("trk_a", &root, "1", &[])])),
+            ]);
+            let position = FuelPosition {
+                boundary: "sys_a".into(),
+                clause: "trueup".into(),
+                root: root.clone(),
+                opening,
+                closing,
+            };
+            Valuation::parse(
+                &cut,
+                "SYS-A",
+                "2027-03",
+                BTreeMap::from([("trk_a".into(), position)]),
+            )
+            .unwrap()
+        };
+        let half = Q::new(1, 2).unwrap();
+        let last = parse(Q::ZERO, half);
+        assert_eq!(last.balances, FuelBalances::ZERO);
+        assert_eq!(last.closing.len(), 1);
+        let current = parse(half, Q::ZERO);
+        current.check_opening(Some(&last.closing)).unwrap();
+        assert!(current.closing.is_empty());
+        for bad in [
+            Quantities::new(),
+            Quantities::from([(("trk_b".into(), "sys_a".into()), half)]),
+            Quantities::from([(("trk_a".into(), "sys_b".into()), half)]),
+            Quantities::from([(("trk_a".into(), "sys_a".into()), Q::new(-1, 2).unwrap())]),
+        ] {
+            assert!(current.check_opening(Some(&bad)).is_err());
+        }
+        // An independently approved opening is allowed at the left edge.
+        current.check_opening(None).unwrap();
+        assert!(last.check_opening(Some(&last.closing)).is_err());
+    }
+
+    #[test]
     fn opposite_positions_keep_distinct_gross_legs_and_true_up_roots() {
         let position = |boundary: &str, root: &str, n| FuelPosition {
             boundary: boundary.into(),
+            opening: Q::ZERO,
             root: root.into(),
             clause: "trueup".into(),
             closing: Q::new(n, 2).unwrap(),
@@ -669,6 +777,10 @@ mod tests {
         ] {
             let valued = parse(prices).unwrap();
             assert_eq!(valued.prices.len(), 2);
+            assert_eq!(valued.balances.asset.minor(), 8);
+            assert_eq!(valued.balances.liability.minor(), 8);
+            assert_eq!(valued.closing.len(), 2);
+            assert!(valued.check_opening(Some(&valued.closing)).is_err());
             let short = &valued.prices["sys_a"];
             let excess = &valued.prices["sys_b"];
             assert_eq!(

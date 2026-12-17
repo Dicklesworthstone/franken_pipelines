@@ -1,4 +1,5 @@
 """BD-142. Replay fuel valuation, collections and synthetic refund provisions."""
+import calendar
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import tempfile
 import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
-from bd142_books import FIXTURE, PIN, approve, encode
+from bd142_books import FIXTURE, METRICS, PIN, approve, encode, return_on_base
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -20,7 +21,7 @@ def flags_ok(envelope, names):
             and all(value is False for value in flags.values()))
 
 
-def balance(data, *settled, fuel=(), refunds=(), vintages=None):
+def balance(data, *settled, fuel=(), refunds=(), vintages=None, depreciation=(), releases=()):
     """Independently reconstruct both sides, including every supersession."""
     expected = {}
 
@@ -32,7 +33,13 @@ def balance(data, *settled, fuel=(), refunds=(), vintages=None):
 
     # The preview has one tax entry. Every later vintage repeats that
     # workpaper and replaces any prior revenue summary.
-    pair("282", "254", [5600000000] * (vintages or 1 + len(settled)))
+    recognitions = 1 + len(settled) if vintages is None else vintages
+    if recognitions:
+        pair("282", "254", [5600000000] * recognitions)
+    if releases:
+        pair("254", "407.4", releases)
+    if depreciation:
+        pair("403", "108", depreciation)
     if settled:
         pair("131", "489.2", settled)
     if refunds:
@@ -67,6 +74,90 @@ def valuation(cut, true_up, **changes):
                 prices=[dict(document=doc, digest=tl.blake3_hex(encode(doc)))])
 
 
+def through_april(shared):
+    """March's shared credit opens April, with the same meter and both contracts."""
+    series = json.loads(encode(shared))
+    for agreement in shared["billing"]["agreements"]:
+        series["billing"]["agreements"].append(dict(
+            agreement, month="PM2027-04", first="2027-04-01", last="2027-04-30", fuel="1/50",
+            determinant=dict(agreement["determinant"], month="PM2027-04")))
+    series["billing"]["trackers"].append(dict(
+        shared["billing"]["trackers"][0], period="PM2027-04", opening="130200", forecast_cost="418200",
+        forecast_basis="14400000", actual_basis="14400000", actual_cost="450000", filed="1/50",
+        due="2027-05-20", evaluated="2027-05-10"))
+    return series
+
+
+def with_ending_base(row):
+    """Use the actual transport cut from this run and a synthetic in-service plant."""
+    funding = dict(year=2027, source="fund_annual", equity_source="roe_order", cessation_window_months=3,
+                   short_term_debt_cents="2000000000", short_term_rate="1/20",
+                   long_term_debt_cents="60000000000", long_term_rate="11/200",
+                   preferred_stock_cents="0", preferred_rate="0",
+                   common_equity_cents="40000000000", common_equity_rate="3/25")
+    group = dict(account="367", opening_plant_cents="50000000000", opening_reserve_cents="10000000000",
+                 retirements_cents="0", removal_cost_cents="0", salvage_cents="0",
+                 studies=[dict(source="study_mains", effective="2027-01", annual_rate="3/100")])
+    origin = dict(item="rga_plant", principal="synthetic_controller", recovery_state="Probable",
+                  origin_lf="lf_" + tl.blake3_hex(b"gas ARAM"), evidence=tl.blake3_hex(b"gas recovery"),
+                  start="2027-04")
+    basis = dict(previous_workpaper_digest=None, working_capital_cents="1500000000",
+                 include_fuel_policy="pol_fuel_deferrals",
+                 tax_policies=[dict(effective="2027-03", policy="pol_corp", regime="Corporate", addendum=None)])
+    return approve(dict(row["workpaper"], regulatory_origin=origin,
+                        capital=dict(funding=funding, projects=[], groups=[group], timing="first_of_month"),
+                        returns=dict(income_cents="2000000000", debt_return_cents="500000000",
+                                     equity_bps=5000, ending_rate_base=basis)))
+
+
+def april_workpaper(prior, price):
+    march = prior["workpaper"]
+    basis = dict(march["returns"]["ending_rate_base"], previous_workpaper_digest=prior["approved_digest"])
+    group = dict(march["capital"]["groups"][0], opening_reserve_cents="10125000000")
+    release = dict(item="rga_plant", workpaper=march["locator"], workpaper_digest=prior["approved_digest"])
+    april = dict(march, period="2027-04", locator="wkp_april", ledger=tl.blake3_hex(b"April"), tax=None,
+                 regulatory_releases=[release], capital=dict(march["capital"], groups=[group]),
+                 returns=dict(march["returns"], ending_rate_base=basis))
+    april.pop("regulatory_origin")
+    if price is None:
+        # Omit both halves of the link to check the cross-month guard.
+        basis.pop("include_fuel_policy")
+        april.pop("transport")
+    else:
+        april["transport"] = dict(march["transport"], tracker_valuation=price)
+    return approve(april)
+
+
+def ending_ok(data, row, fuel, metric=None):
+    """A positive tracker credit is owed to shippers. Each value is a closing position."""
+    p = row["workpaper"]
+    price = p["transport"]["tracker_valuation"]
+    # $500M plant, $100M reserve, $1.25M March depreciation, $84M ADIT,
+    # $56M still owed to customers and $15M working capital.
+    april = p["period"] == "2027-04"
+    total = (28650000000 if april else 27375000000) - fuel
+    excess = "4200000000" if april else "5600000000"
+    previous = p["returns"]["ending_rate_base"]["previous_workpaper_digest"] if april else None
+    expected = dict(previous_workpaper_digest=previous,
+                    tax_policy=dict(effective="2027-03", policy="pol_corp", regime="Corporate", addendum=None),
+                    gross_plant_cents="50000000000", reserve_cents="10250000000" if april else "10125000000",
+                    net_plant_cents="39750000000" if april else "39875000000",
+                    opening_adit_cents="8400000000" if april else "14000000000", closing_adit_cents="8400000000",
+                    adit_deduction_cents="8400000000", excess_adit_cents=excess,
+                    working_capital_cents="1500000000", rate_base_cents=str(total),
+                    fuel=dict(system="SYS-A", policy="pol_fuel_deferrals", valuation_digest=tl.blake3_hex(encode(price)),
+                              asset_cents=str(max(0, -fuel)), liability_cents=str(max(0, fuel))))
+    return (data["workpaper_digest"] == row["approved_digest"] and data["workpaper"] == p["locator"]
+            and data["period"] == p["period"]
+            and data["scope_kind"] == ("transport+capital+close-regamort" if april else "close-adit+transport+capital")
+            and data["excess_adit"] == dict(opening_cents="5600000000" if april else "0",
+                                            recognized_cents="0" if april else "5600000000",
+                                            released_cents="1400000000" if april else "0",
+                                            closing_cents=excess, closing_by_item_cents={"rga_plant": excess})
+            and data["ending_rate_base"] == expected
+            and (metric is None or return_on_base(data, metric, total)))
+
+
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
@@ -82,6 +173,8 @@ def main():
 
     def emit(step, ok, gate=GATE, execution=None, elapsed=0, refusal=None):
         nonlocal trial
+        if step.startswith(("base.", "reject.base.")):
+            gate = "KA-FA-08"
         fault = None
         negative = bool(refusal) or step.startswith("reject.") or step in {"wrong.digest", "short.cash", "reassigned"}
         if negative:
@@ -102,8 +195,8 @@ def main():
             raise RuntimeError(verb)
         return reply["envelope"]["data"]
 
-    def stage(day, axis, value, claim, vintage=0):
-        args = dict(point_id=f"pt_syn_PT-{100+axis}", gas_day=f"2027-03-{day:02}", claim_id=claim,
+    def stage(day, axis, value, claim, vintage=0, period="2027-03"):
+        args = dict(point_id=f"pt_syn_PT-{100+axis}", gas_day=f"{period}-{day:02}", claim_id=claim,
                     qty_mantissa=str(value), qty_scale=0, qty_unit="Dth", qty_basis=meters.BASIS, vintage=vintage)
         if vintage:
             args["correction_reason"] = "restated daily receipts"
@@ -116,7 +209,8 @@ def main():
         proof["response"] = tl.blake3_bytes(meters.encode(env))
         if expect:
             ok = (rc == expect[0] and refusal.get("code") == f"FPLINE-REF-{expect[1]}"
-                  and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts")))
+                  and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
+                                                  "ending_rate_base", "rate_base_cents", "numerator", "denominator")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -147,14 +241,18 @@ def main():
         launch("preview", [preview])
         return preview
 
-    def close_month():
-        for day in range(1, 32):
+    def close_month(period="2027-03"):
+        days = calendar.monthrange(*map(int, period.split("-")))[1]
+        for day in range(1, days + 1):
             for axis, value in enumerate(case["daily_dth"]):
-                stage(day, axis, value, meters.V0 if (day, axis) == (1, 0) else f"clm_day{day}_axis{axis}")
-        return rpc("meas.close.commit", dict(system="sys_clock", period="2027-03",
+                claim = meters.V0 if (day, axis) == (1, 0) else f"clm_day{day}_axis{axis}"
+                if period == "2027-04":
+                    claim = f"clm_april{day}_axis{axis}"
+                stage(day, axis, value, claim, period=period)
+        return rpc("meas.close.commit", dict(system="sys_clock", period=period,
                                              title_status="closed", imbalance_mantissa="0"))
 
-    def launch(name, vintages, reject=None):
+    def launch(name, vintages, reject=None, *, following=None):
         nonlocal proc, sock, op, owner, client, credential, package_pin
         km._stop_daemon(proc)
         proc = None
@@ -162,8 +260,10 @@ def main():
         run.mkdir(mode=0o700)
         sock, op, owner = run / "s", run / "op", run / "owner"
         path = run / "books.json"
-        path.write_bytes(encode(dict(schema="fpline.books-replay/1", world=world, months=[
-            dict(book="bk_gas", period="2027-03", vintages=vintages)])))
+        months = [dict(book="bk_gas", period="2027-03", vintages=vintages)]
+        if following:
+            months.append(dict(book="bk_gas", period="2027-04", vintages=[following]))
+        path.write_bytes(encode(dict(schema="fpline.books-replay/1", world=world, months=months)))
         proof["package"] = tl.blake3_file(str(path))
         package_pin = proof["package"].split(":")[1]
         try:
@@ -213,6 +313,11 @@ def main():
         hand = json.loads(FIXTURE.read_bytes())
         suffix = ["--book", "bk_gas", "--period", "2027-03"]
         status = ["books", "close", "status"] + suffix
+        total, equity = "ReturnOnRateBase", "EarnedEquityReturn"
+
+        def metric_command(metric, period="2027-03"):
+            return ["books", "metric", "run"] + suffix[:-1] + [period, "--metric", metric, "--definition", METRICS[metric]]
+
         trial_balance = ["books", "trial-balance", "show"] + suffix
         slots = ["books", "slot", "check"] + suffix
         # The tariff-only control has 178560 Dth of assumed eligible cost
@@ -246,7 +351,7 @@ def main():
         base["determinant"]["share"] = "1/2"
         shared["billing"]["agreements"].append(dict(base, agreement="sa_split",
             determinant=dict(base["determinant"], agreement="sa_split")))
-        preview = install(shared)
+        preview = install(through_april(shared))
         close_month()
         credit = cli("shared.tracker", track, key=tkey, predicate=lambda d: d["closing_dth"] == "130200"
                      and set(d["agreement_closes"]) == {"sa_A", "sa_split"})
@@ -272,6 +377,65 @@ def main():
         chain = [preview, over, zero, again]
         launch("reject.index.early", chain + [paper(None, again, tracker_valuation=dict(cut, withdraw=True))],
                "fuel withdrawal requires a superseded true-up")
+
+        # The same shared credit affects 254 once, alongside the full tax
+        # liability. A priced zero reverses only the fuel component.
+        owed = with_ending_base(paper(tracker_valuation=valuation(cut, credit)))
+        march = owed["workpaper"]
+        basis = march["returns"]["ending_rate_base"]
+        paired = "ending rate base requires transport and fuel policy together"
+
+        def changed_basis(**changes):
+            return approve(dict(march, returns=dict(march["returns"], ending_rate_base=dict(basis, **changes))))
+
+        launch("reject.base.policy", [changed_basis(include_fuel_policy="idx_march")],
+               "invalid fuel inclusion policy")
+        launch("reject.base.unpriced", [with_ending_base(paper())], "ending rate base requires priced fuel")
+        launch("reject.base.orphan", [approve({k: v for k, v in march.items() if k != "transport"})], paired)
+        no_policy = {k: v for k, v in basis.items() if k != "include_fuel_policy"}
+        launch("reject.base.unapproved", [approve(dict(march, returns=dict(march["returns"], ending_rate_base=no_policy)))],
+               paired)
+        launch("reject.base.override", [changed_basis(asset_cents="200")], "unexpected or missing field")
+        launch("reject.base.dropped", [owed], "missing or changed ending fuel system",
+               following=april_workpaper(owed, None))
+        launch("base-over", [owed])
+        cli("base.over.balance", trial_balance, predicate=lambda d: ending_ok(d, owed, 42347550)
+            and balance(d, fuel=(42347550,), vintages=1, depreciation=(125000000,)))
+        cli("base.over.explain", ["books", "trial-balance", "explain", "--account", "254"] + suffix,
+            predicate=lambda d: ending_ok(d, owed, 42347550) and len(d["lines"]) == 2
+            and all(line["side"] == "credit" and not line["reversed"] for line in d["lines"])
+            and sorted(line["amount_cents"] for line in d["lines"]) == ["42347550", "5600000000"]
+            and d["transport"]["tracker_valuation"]["digest"] == d["ending_rate_base"]["fuel"]["valuation_digest"])
+        cli("base.over.total", metric_command(total), predicate=lambda d: ending_ok(d, owed, 42347550, total))
+        cli("base.over.equity", metric_command(equity), predicate=lambda d: ending_ok(d, owed, 42347550, equity))
+        rounded = with_ending_base(paper(None, owed, tracker_valuation=valuation(
+            cut, credit, cents_per_dth="1/1000000", accounts=[])))
+        launch("base-zero", [owed, rounded])
+        cli("base.zero.balance", trial_balance, predicate=lambda d: ending_ok(d, rounded, 0)
+            and balance(d, fuel=(42347550, 0), vintages=2, depreciation=(125000000, 125000000)))
+        cli("base.zero.total", metric_command(total), predicate=lambda d: ending_ok(d, rounded, 0, total))
+
+        # Obtain the second cut independently before approving its price.
+        april_preview = approve(dict(preview["workpaper"], locator="wkp_april_preview", period="2027-04",
+                                     ledger=tl.blake3_hex(b"April preview")))
+        launch("april-preview", [preview], following=april_preview)
+        close_month("2027-04")
+        april_status = status[:-1] + ["2027-04"]
+        april_track = cli("base.april.tracker", track[:-1] + ["PM2027-04"], key=tkey.replace(month, "PM2027-04"),
+                          predicate=lambda d: d["opening_dth"] == "130200" and d["recovery_dth"] == "288000"
+                          and d["eligible_cost_dth"] == "450000" and d["closing_dth"] == "-31800")
+        available = cli("base.april.preview", april_status, predicate=lambda d: d["transport"]["tracker_state"] == "unpriced"
+                        and d["transport"]["production_month"] == "PM2027-04")
+        next_cut = dict(anchor=client.current_anchor(op), input_digest=available["transport"]["input_digest"])
+        next_price = valuation(next_cut, april_track, period="2027-04", source="idx_april")
+        carried = april_workpaper(owed, next_price)
+        launch("base-carried", [owed], following=carried)
+        cli("base.april.balance", trial_balance[:-1] + ["2027-04"], predicate=lambda d: ending_ok(d, carried, -10342950)
+            and balance(d, vintages=0, releases=(1400000000,), depreciation=(125000000,), fuel=(-10342950,)))
+        cli("base.april.total", metric_command(total, "2027-04"),
+            predicate=lambda d: ending_ok(d, carried, -10342950, total))
+        cli("base.april.equity", metric_command(equity, "2027-04"),
+            predicate=lambda d: ending_ok(d, carried, -10342950, equity))
         launch("unpaid", chain)
         cli("unpaid.withdraw", ["effect", "withdraw", credit["effect_id"], "--expect-digest", credit["effect_digest"]],
             key=f"fpline1:{world}:withdraw:SYS-A:{credit['effect_id']}:NT:g0",
@@ -279,6 +443,16 @@ def main():
         stale = cli("unpaid.stale", status, predicate=lambda d: d["transport"]["tracker_state"] == "stale"
                     and "fold_digest" not in d and "tracker_valuation" not in d["transport"])
         retire = dict(anchor=client.current_anchor(op), input_digest=stale["transport"]["input_digest"], withdraw=True)
+        launch("base-stale", [owed], following=carried)
+        cli("base.stale", metric_command(total), expect=(6, 561))
+        cli("base.stale.close", status, predicate=lambda d: d["transport"]["tracker_state"] == "stale"
+            and "tracker_valuation" not in d["transport"] and "fold_digest" not in d
+            and "ending_rate_base" not in d and "rate_base_cents" not in d)
+        cli("base.april.stale", metric_command(equity, "2027-04"), expect=(6, 561))
+        cli("base.april.blocked", april_status, predicate=lambda d: d["stale_fuel_period"] == "2027-03"
+            and "ending_rate_base" not in d and "fold_digest" not in d and d["status"] == "incomplete")
+        launch("reject.base.withdrawn", [owed, with_ending_base(paper(None, owed, tracker_valuation=retire))],
+               "ending rate base requires priced fuel")
         launch("retire", chain + [paper(None, again, tracker_valuation=retire)])
         cli("unpaid.reversal", trial_balance, predicate=lambda d: balance(d, fuel=(42347550, 0, 42347550, 0), vintages=5))
         cli("unpaid.status", status, predicate=lambda d: d["transport"]["tracker_state"] == "ineligible"
@@ -444,6 +618,31 @@ def main():
         fuel_result = cli("fuel.repriced", trial_balance, predicate=revised_balance)
         launch("fuel-restart", history)
         cli("fuel.restart", trial_balance, predicate=lambda d: d == fuel_result)
+        # Reprice the same under-recovery. Revenue and refund reserves stay
+        # in the register but neither changes the approved rate base.
+        short = with_ending_base(paper(reserved, tracker_valuation=price))
+        launch("base-under", [short])
+        cli("base.under.close", status, predicate=lambda d: ending_ok(d, short, -93164610)
+            and d["transport"]["refund_state"] == "approved" and d["transport"]["settlement_state"] == "approved"
+            and d["transport"]["tracker_valuation"]["digest"] == d["ending_rate_base"]["fuel"]["valuation_digest"])
+        cli("base.under.balance", trial_balance, predicate=lambda d: ending_ok(d, short, -93164610)
+            and balance(d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1, depreciation=(125000000,)))
+        cli("base.under.total", metric_command(total), predicate=lambda d: ending_ok(d, short, -93164610, total))
+        cli("base.under.equity", metric_command(equity), predicate=lambda d: ending_ok(d, short, -93164610, equity))
+        lower = with_ending_base(paper(reserved, short, tracker_valuation=valuation(payment, t, cents_per_dth="1001/4")))
+        launch("base-repriced", [short, lower])
+        cli("base.repriced.balance", trial_balance, predicate=lambda d: ending_ok(d, lower, -71681610)
+            and balance(d, 634880000, 634880000, fuel=(-93164610, -71681610), refunds=(2000658, 2000658),
+                        vintages=2, depreciation=(125000000, 125000000)))
+        cli("base.repriced.slots", slots, predicate=lambda d: ending_ok(d, lower, -71681610)
+            and len(d["receipts"]) == 12 and len(d["active_keys"]) == 6
+            and [(r["amount_cents"], r["key"] in d["active_keys"]) for r in d["receipts"]
+                 if r.get("slot") == "close-tracker"] == [("93164610", False), ("71681610", True)])
+        live = cli("base.repriced.total", metric_command(total), predicate=lambda d: ending_ok(d, lower, -71681610, total))
+        cli("base.repriced.equity", metric_command(equity), predicate=lambda d: ending_ok(d, lower, -71681610, equity))
+        launch("base-restart", [short, lower])
+        cli("base.restart", metric_command(total), predicate=lambda d: d == live)
+        launch("prior-to-adjustments", history)
         prior = a
         for i, change in enumerate(case["signed_adjustments"], 1):
             source = change["source"]

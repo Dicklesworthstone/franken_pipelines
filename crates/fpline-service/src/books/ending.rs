@@ -3,13 +3,21 @@
 //! periods carry it until the next approved change. No amount comes from RPC.
 use super::replay::{array, cents, digest, fields, id, text};
 use super::*;
-use fpline_books::tax::{EndingBase, Excess, GasBalances, Regime};
+use fpline_books::tax::{EndingBase, Excess, FuelBalances, GasBalances, Regime};
 use fpline_fa_bridge::parse_civil_date_strict;
 use fpline_money::UsdMoney;
 use fpline_time::Month;
 use std::collections::BTreeSet;
 
 const MISMATCH: &str = "513 ending rate base does not reconcile";
+
+struct Fuel {
+    system: String,
+    policy: String,
+    valuation: Digest,
+    balances: FuelBalances,
+    closing: transport::Quantities,
+}
 
 pub(super) struct Basis {
     source: Digest,
@@ -19,6 +27,7 @@ pub(super) struct Basis {
     opening_adit: UsdMoney,
     opening_excess: UsdMoney,
     balances: GasBalances,
+    fuel: Option<Fuel>,
     result: EndingBase,
 }
 
@@ -79,15 +88,17 @@ impl Basis {
         capital: &capital::Capital,
         change: Option<&Excess>,
         releases: Option<&regulatory::Releases>,
+        transport: Option<&transport::Binding>,
     ) -> Checked<Self> {
-        let input = fields(
-            value,
-            &[
-                "previous_workpaper_digest",
-                "tax_policies",
-                "working_capital_cents",
-            ],
-        )?;
+        let mut names = vec![
+            "previous_workpaper_digest",
+            "tax_policies",
+            "working_capital_cents",
+        ];
+        if transport.is_some() {
+            names.push("include_fuel_policy");
+        }
+        let input = fields(value, &names)?;
         let pin = match &input["previous_workpaper_digest"] {
             J::Null => None,
             value => Some(digest(value)?),
@@ -111,6 +122,32 @@ impl Basis {
         };
         let rows = array(&input["tax_policies"])?;
         let history = policies(rows, paper.period, previous)?;
+        // The true-up is an ending quantity, already inclusive of its
+        // opening. Carry only the tax credit across periods. Require fresh
+        // approval for the same fuel population, even for a rounded zero.
+        let fuel = if let Some(link) = transport {
+            let policy = id(&input["include_fuel_policy"])?;
+            if !policy.as_str().starts_with("pol_") {
+                return Err("invalid fuel inclusion policy");
+            }
+            let empty = transport::Quantities::new();
+            let opening = previous.map(|(_, b)| b.fuel.as_ref().map_or(&empty, |f| &f.closing));
+            let (system, valuation, balances, closing) = link.closing_fuel(opening)?;
+            Some(Fuel {
+                system: system.into(),
+                policy: policy.to_string(),
+                valuation,
+                balances,
+                closing,
+            })
+        } else {
+            None
+        };
+        if let Some(old) = previous.and_then(|(_, b)| b.fuel.as_ref())
+            && fuel.as_ref().map(|f| &f.system) != Some(&old.system)
+        {
+            return Err("missing or changed ending fuel system");
+        }
         let (opening_adit, opening_excess) = match previous {
             Some((_, old)) => (old.balances.adit, old.balances.excess),
             None => (
@@ -136,7 +173,11 @@ impl Basis {
             working_capital: cents(&input["working_capital_cents"])?,
         };
         let result = balances
-            .ending_base(paper.period, &history)
+            .ending_base_with_fuel(
+                paper.period,
+                &history,
+                fuel.as_ref().map_or(FuelBalances::ZERO, |f| f.balances),
+            )
             .map_err(|_| "invalid ending rate base or tax history")?;
         Ok(Self {
             source: paper.source_digest,
@@ -146,6 +187,7 @@ impl Basis {
             opening_adit,
             opening_excess,
             balances,
+            fuel,
             result,
         })
     }
@@ -169,23 +211,49 @@ impl Basis {
         self.result.rate_base
     }
 
-    /// Plant and reserve are checked by Capital::reconcile. Prove the two
-    /// remaining balances against actual debits, credits and reversals.
+    /// Capital checks plant and reserve. The release schedule checks only
+    /// tax activity in 254. Tie the entire register back to both sources,
+    /// including the expense offset and any reversals of obsolete prices.
     pub(super) fn reconcile(
         &self,
         fold: &ShadowFold,
         entity: &str,
         scheduled: i128,
     ) -> Checked<()> {
-        for (account, opening, closing) in [
-            ("282", self.opening_adit, self.balances.adit),
-            ("254", self.opening_excess, self.balances.excess),
+        let fuel = self
+            .fuel
+            .as_ref()
+            .map_or(FuelBalances::ZERO, |f| f.balances);
+        let combined = self
+            .balances
+            .excess
+            .checked_add(fuel.liability)
+            .map_err(|_| MISMATCH)?;
+        let offset = fuel
+            .liability
+            .checked_sub(fuel.asset)
+            .map_err(|_| MISMATCH)?;
+        for (account, expected_debit) in [
+            (
+                "282",
+                self.opening_adit
+                    .checked_sub(self.balances.adit)
+                    .map_err(|_| MISMATCH)?,
+            ),
+            (
+                "254",
+                self.opening_excess
+                    .checked_sub(combined)
+                    .map_err(|_| MISMATCH)?,
+            ),
+            ("182.3", fuel.asset),
+            ("854", offset),
         ] {
             let debit = fold
                 .balance(entity, account, "USD")
                 .net_debit_minor()
                 .map_err(|_| MISMATCH)?;
-            if opening.minor().checked_sub(debit) != Some(closing.minor()) {
+            if debit != expected_debit.minor() {
                 return Err(MISMATCH);
             }
         }
@@ -196,7 +264,7 @@ impl Basis {
     }
 
     pub(super) fn detail(&self) -> J {
-        obj([
+        let mut detail = obj([
             (
                 "previous_workpaper_digest",
                 self.previous.map_or(J::Null, |d| J::string(d.to_hex())),
@@ -225,6 +293,19 @@ impl Basis {
                 money(self.balances.working_capital.minor()),
             ),
             ("rate_base_cents", money(self.result.rate_base.minor())),
-        ])
+        ]);
+        if let (Some(f), J::Object(out)) = (&self.fuel, &mut detail) {
+            out.insert(
+                "fuel".into(),
+                obj([
+                    ("system", J::string(&f.system)),
+                    ("policy", J::string(&f.policy)),
+                    ("valuation_digest", J::string(f.valuation.to_hex())),
+                    ("asset_cents", money(f.balances.asset.minor())),
+                    ("liability_cents", money(f.balances.liability.minor())),
+                ]),
+            );
+        }
+        detail
     }
 }

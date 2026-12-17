@@ -415,6 +415,11 @@ per tracker. The shadow records a shortfall in 182.3 or an excess in 254.
 Agreements sharing a meter boundary contribute to one deferral. This step can
 precede cash collection.
 
+To see the effect on both return measures, [include the priced fuel position
+in the ending rate base](crates/fpline-books/CONTRACT.md#include-fuel-in-the-ending-rate-base).
+The example follows a March credit into an April shortfall and separates
+the shipper credit from excess deferred tax in account 254.
+
 For a synthetic rate refund, inspect `data.transport.refund_state` and
 `refund_candidate` in close status. [Approve the month-end provision](crates/fpline-books/CONTRACT.md#approve-a-month-end-refund-provision)
 with the matching collections. Account 229 then shows the liability by
