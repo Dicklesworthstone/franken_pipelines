@@ -22,10 +22,10 @@ pub struct Judgment {
     pub recovery: Recovery,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ReleaseMethod {
     Aram,
-    Ordered,
+    Ordered(ScopeId),
 }
 
 /// One vintage of a Part 201 account 254 excess-ADIT item. Its workpaper
@@ -42,10 +42,14 @@ impl RegItem {
         origin: &super::Workpaper,
         judgment: Judgment,
         start: Month,
-        method: ReleaseMethod,
         excess: &Excess,
     ) -> Result<Self> {
         origin.check_identity()?;
+        if let ReleaseMethod::Ordered(order) = &excess.method
+            && order != &origin.policy
+        {
+            return Err(Error::Invalid("settlement order does not match workpaper"));
+        }
         if origin.book.part != "201"
             || !judgment.item.as_str().starts_with("rga_")
             || judgment.origin_lf.digest().as_bytes() == &[0; 32]
@@ -58,7 +62,7 @@ impl RegItem {
         Ok(Self {
             judgment,
             origin: origin.clone(),
-            method,
+            method: excess.method.clone(),
             releases: excess.roll_forward(start)?,
         })
     }
@@ -104,6 +108,9 @@ pub enum Amortization {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Excess {
+    // Two orders (or ARAM and an order) can yield identical cash flows.
+    // Keep their provenance at the point the amounts are calculated.
+    method: ReleaseMethod,
     pub old: UsdMoney,
     pub revised: UsdMoney,
     pub liability_254: UsdMoney,
@@ -174,8 +181,8 @@ pub fn remeasure(
     let old = deferred(diff, old_bps)?;
     let revised = deferred(diff, new_bps)?;
     let liability_254 = old.checked_sub(revised).map_err(|_| Error::Arithmetic)?;
-    let (weights, denominator, protected) = match policy {
-        Amortization::Protected(v) => (v, diff.minor(), true),
+    let (weights, denominator, method) = match policy {
+        Amortization::Protected(v) => (v, diff.minor(), ReleaseMethod::Aram),
         Amortization::Ordered {
             order,
             installments,
@@ -183,7 +190,11 @@ pub fn remeasure(
             if !order.as_str().starts_with("pol_") {
                 return Err(Error::Invalid("missing settlement policy"));
             }
-            (installments, liability_254.minor(), false)
+            (
+                installments,
+                liability_254.minor(),
+                ReleaseMethod::Ordered(order),
+            )
         }
     };
     if weights.is_empty() || weights.len() > 1200 {
@@ -203,7 +214,7 @@ pub fn remeasure(
         }
         // Round the cumulative entitlement and difference adjacent endpoints.
         // This carries fractional cents forward and never invents a last-period plug.
-        let end = if protected {
+        let end = if matches!(method, ReleaseMethod::Aram) {
             scale(
                 liability_254.minor(),
                 Rational::new(cumulative, denominator as u128).map_err(|_| Error::Arithmetic)?,
@@ -218,6 +229,7 @@ pub fn remeasure(
         return Err(Error::Invalid("incomplete amortization schedule"));
     }
     Ok(Excess {
+        method,
         old,
         revised,
         liability_254,
@@ -228,6 +240,59 @@ pub fn remeasure(
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn equal_installments_do_not_make_settlement_orders_interchangeable() {
+        use fpline_core::hash::hash;
+        let usd = UsdMoney::new;
+        let id = |s| ScopeId::parse(s).unwrap();
+        let origin = crate::Workpaper {
+            locator: id("wkp_order"),
+            approval: id("approval_order"),
+            policy: id("pol_current"),
+            ledger: hash(b"ledger"),
+            book: crate::books()
+                .unwrap()
+                .into_iter()
+                .find(|b| b.id == "bk_gas")
+                .unwrap(),
+            period: Month::new(2024, 12).unwrap(),
+            source_digest: hash(b"workpaper"),
+            generation: 0,
+            replaces: None,
+        };
+        let judgment = Judgment {
+            item: id("rga_order"),
+            origin_lf: fpline_claim::LegalFactId::parse(&format!("lf_{}", hash(b"order").to_hex()))
+                .unwrap(),
+            principal: id("controller"),
+            evidence: hash(b"decision"),
+            recovery: Recovery::Probable,
+        };
+        let ordered = |order| {
+            remeasure(
+                usd(100),
+                usd(0),
+                3500,
+                2100,
+                Amortization::Ordered {
+                    order,
+                    installments: vec![usd(7), usd(7)],
+                },
+            )
+            .unwrap()
+        };
+        let start = Month::new(2025, 1).unwrap();
+        let current = ordered(origin.policy.clone());
+        let other = ordered(id("pol_other"));
+        assert_eq!(current.installments, other.installments);
+        let item = RegItem::excess_adit(&origin, judgment.clone(), start, &current).unwrap();
+        assert_eq!(item.method, ReleaseMethod::Ordered(origin.policy.clone()));
+        assert!(matches!(
+            RegItem::excess_adit(&origin, judgment, start, &other),
+            Err(Error::Invalid("settlement order does not match workpaper"))
+        ));
+    }
 
     #[test]
     fn dated_aram_conserves_the_rounded_liability_across_years() {

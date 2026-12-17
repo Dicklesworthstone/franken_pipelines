@@ -19,7 +19,6 @@ impl Schedules {
         &mut self,
         p: &Workpaper,
         value: &J,
-        method: ReleaseMethod,
         excess: &Excess,
     ) -> Checked<ScopeId> {
         let r = fields(
@@ -54,7 +53,7 @@ impl Schedules {
                 _ => return Err("unknown regulatory recovery state"),
             },
         };
-        let source = RegItem::excess_adit(p, judgment, start, method, excess)
+        let source = RegItem::excess_adit(p, judgment, start, excess)
             .map_err(|_| "unqualified regulatory liability")?;
         let versions = self.0.entry(item.clone()).or_default();
         if p.generation != versions.len() as u64
@@ -292,9 +291,9 @@ pub(super) fn replay(
                 ),
                 (
                     "method",
-                    J::string(match source.method {
+                    J::string(match &source.method {
                         ReleaseMethod::Aram => "ARAM",
-                        ReleaseMethod::Ordered => "ordered",
+                        ReleaseMethod::Ordered(_) => "ordered",
                     }),
                 ),
                 (
@@ -427,9 +426,7 @@ mod tests {
             ("recovery_state", J::string("Probable")),
             ("start", J::string("2025-01")),
         ]);
-        schedules
-            .register(&origin, &judgment, ReleaseMethod::Aram, &excess)
-            .unwrap();
+        schedules.register(&origin, &judgment, &excess).unwrap();
         let refs = J::Array(vec![obj([
             ("item", J::string("rga_test")),
             ("workpaper", J::string(origin.locator.to_string())),

@@ -3,7 +3,7 @@
 use super::*;
 use fpline_books::{
     check_budget,
-    tax::{Amortization, Excess, ReleaseMethod, deferred, remeasure},
+    tax::{Amortization, Excess, deferred, remeasure},
 };
 use fpline_claim::ScopeId;
 use fpline_core::hash::hash;
@@ -669,11 +669,6 @@ fn replay_month(
                     intake.schedules.register(
                         &paper,
                         value,
-                        if detail.contains_key("aram_cents") {
-                            ReleaseMethod::Aram
-                        } else {
-                            ReleaseMethod::Ordered
-                        },
                         excess
                             .as_ref()
                             .ok_or("regulatory origin requires gas excess ADIT")?,
