@@ -42,12 +42,13 @@ Use the actual world from `fpline world show` in the key.
 ```sh
 WORLD=sho.deplocal.1
 sha=$(shasum -a 256 < "$RSS" | cut -d ' ' -f 1)
+key=$(printf '%s:%s:raw:ecollection:%s.%s:NT:g0' fpline1 "$WORLD" "$sha" "$OBSERVED")
 stage="$DATA_DIR/ops/ecollection"
 mkdir -p -m 700 "$stage"
 (set -C; umask 077; cat "$RSS" > "$stage/$sha.xml") &&
 fpline --json filing ingest --record-kind ecollection_rss \
   --staged-rss-sha256 "$sha" --retrieved-at-unix-secs "$OBSERVED" \
-  --key "fpline1:$WORLD:raw:ecollection:$sha.$OBSERVED:NT:g0"
+  --key "$key"
 
 fpline --human ratebase screen --recipe ecollection_feed \
   --cid C000633 --form-filter 6q --year 2026 --only-eligible-downloads
@@ -62,6 +63,10 @@ For an XML file small enough for a **1 MiB encoded request**, substitute
 `--raw-rss-file "$RSS" --expected-sha256 "$sha"` for the staged option.
 The checked-in [one-item excerpt](../fpline-harvest/tests/fixtures/ecollection/README.md)
 illustrates filing 393407. Its file hash identifies only that excerpt.
+For that excerpt and an illustrative timestamp of `1796256000`, the
+expanded example key is
+`fpline1:sho.deplocal.1:raw:ecollection:84eb363ce308dbe9a1b305c7a60071bde70ac2f92104b540dfd10cbdb998ba1e.1796256000:NT:g0`.
+Use the capture's own retrieval time for an actual ingest.
 
 Read `data.submissions[].documents` for the official public XBRL and HTML
 descriptors. Repeat the same selection with `--cursor TOKEN` until

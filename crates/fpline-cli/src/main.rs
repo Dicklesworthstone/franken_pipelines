@@ -187,7 +187,7 @@ fn invoke(
             let human = format!("{human}\n\nSynthetic meters (m1)\n  fpline prover fuel show --system sys_demo --period 2025-03\n  fpline prover lauf-posterior run --system sys_demo --period 2025-03 --level E1 [--as-of ANCHOR]");
             let human = format!("{human}\n  fpline prover ppa check|prepare --point-or-meter ID --production-month PMyyyy-mm --source-vintage CLAIM --expect-predecessor CLAIM [--key KEY]\n  Prepare requires a ppa key. Adoption is a separate meas.vintage.commit with ppa_ref.");
             let human = format!("{human}\n\nSimulated billing (m1)\n  fpline tariff true-up check|prepare --trk ID --period PMyyyy-mm [--key KEY]\n  fpline tariff bill check|prepare --system SYS --shipper ID --agreement sa_ID --month PMyyyy-mm [--adjustment-of bil_ID --source-vintage CLAIM] [--key KEY]\n  Prepare requires a key. Receipts do not issue an invoice or post money.");
-            let human = format!("{human}\n\nSimulation docket (m1)\n  fpline effect list --awaiting-release [--family bill|trueup] [--since anc_ID]\n  fpline effect status eff_ID|KEY\n  fpline effect withdraw eff_ID --expect-digest DIGEST --key fpline1:WORLD:withdraw:SCOPE:eff_ID:NT:g0\n  After withdrawal, prepare the next generation with --supersede OLD_KEY and --key NEW_KEY.");
+            let human = format!("{human}\n\nSimulation docket (m1)\n  fpline effect list --awaiting-release [--family bill|trueup] [--since anc_ID]\n  fpline effect status eff_ID|KEY\n  fpline effect withdraw eff_ID --expect-digest DIGEST --key KEY\n  See fpline effect withdraw --help for complete examples. Use the preparation's world, scope and effect ID.\n  After withdrawal, prepare the next generation with --supersede OLD_KEY and --key NEW_KEY.");
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
         }
@@ -338,6 +338,21 @@ fn main() -> process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn withdrawal_help_leads_to_the_documented_catalog_example() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let cat = catalog::build(&snapshot).unwrap();
+        let root = invoke(&[], &["--help"], &cat, &snapshot).unwrap();
+        assert!(root.human.contains("fpline effect withdraw --help"));
+        assert!(!root.human.contains("fpline1:WORLD:"));
+        let help = invoke(&[], &["effect", "withdraw", "--help"], &cat, &snapshot).unwrap();
+        let example = include_str!("../../fpline-authz/CONTRACT.md")
+            .lines()
+            .find(|s| s.starts_with("fpline effect withdraw eff_") && s.contains("fpline1:sim."))
+            .unwrap();
+        assert!(help.human.lines().any(|line| line.trim() == example));
+    }
 
     #[test]
     fn embedded_command_catalog_builds_without_error() {

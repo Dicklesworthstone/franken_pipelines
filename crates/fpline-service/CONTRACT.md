@@ -1164,9 +1164,14 @@ series returns `no_matched_series`.
 
 ### Gas boundary coverage (BD-059)
 
-Run `fpline survey coverage show main --company-id C001060 --year 2025 --as-of "$CUT"`
-with operator access to a filing deployment. These example selectors refer
-to the synthetic test panel. The system name is the exact case system ID.
+Run `fpline survey coverage show <system>` with operator access to a filing
+deployment. Use the exact case system ID. For the synthetic test panel,
+set `CUT` to the retained anchor and select `main` as follows.
+
+```sh
+fpline survey coverage show main --company-id C001060 --year 2025 --as-of "$CUT"
+```
+
 Omit the CID or filing case year only when the remaining selectors identify
 one installed CER comparison. The declaration determines the last complete
 year, which can differ from the filing case year. The service checks source

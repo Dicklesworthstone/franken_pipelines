@@ -70,8 +70,14 @@ For a known gap, use a choice such as
 `{"cid":"C000627","years":[2024,2025],"disposition":"download_denied"}`.
 Unchosen rows stay in the plan with a null disposition. Complete each one,
 check the dates and service, attach any reviewed cash references, and set
-the registered tolerance, policy digest and outcome boundary before running
-`fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas`.
+the registered tolerance, policy digest and outcome boundary. Run the
+review binary supplied by the `fpline-service` package with both `m0` and
+`m1` features enabled.
+
+```sh
+fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas
+```
+
 Keep the canonical NDJSON private.
 Use `Page520KnownAnswer::with_fuel_manifest` before `capture_handles()` to
 attach governed captures of the exact NDJSON, its tolerance registry and

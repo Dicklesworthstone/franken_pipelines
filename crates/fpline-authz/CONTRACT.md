@@ -145,10 +145,17 @@ fpline effect list --awaiting-release [--family bill|trueup] [--since anc_ID]
 fpline effect status eff_ID
 fpline effect status PREPARATION_KEY
 fpline effect check withdraw --body '{"target":"eff_ID","expect_digest":"DIGEST"}'
-fpline effect withdraw eff_ID --expect-digest DIGEST --key fpline1:WORLD:withdraw:SCOPE:eff_ID:NT:g0
+fpline effect withdraw eff_ID --expect-digest DIGEST --key KEY
 ```
 
 Use the preparation's world and authority scope. Status returns the digest.
+Here is the fully expanded SYS-A example from the CLI catalog. Substitute
+the actual digest, world, scope and effect ID, including the ID in the key.
+
+```sh
+fpline effect withdraw eff_1111111111111111111111111111111111111111111111111111111111111111 --expect-digest 1111111111111111111111111111111111111111111111111111111111111111 --key fpline1:sim.w7kq2ma.3e81c0d9:withdraw:SYS-A:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g0
+```
+
 The list groups pending effects by family. A retained anchor limits the list to
 new preparations and those whose relevant meter evidence changed since that
 cut. A proposal alone does not change the witness. The first adopted

@@ -308,7 +308,9 @@ Use `data.steps[].envelope.data` to inspect the supporting evidence.
   receipts. The corrected tax posting is active. Its close task still
   waits on the missing Prover period close.
 * **Q-FA-04** uses `metrics@1` by default. The example yields $14 EBITDA,
-  $12 DCF, 2.4× coverage and 2× leverage. Each step preserves its named
+  $12 DCF, 2.4× coverage and a 2× ratio of debt to trailing twelve-month
+  adjusted EBITDA ($60 / $30 under `debt-over-ltm-adjusted`).
+  Each step preserves its named
   definition, exact fraction, units and calculation. The final step
   explains a $730,000 decrease in contract revenue. It does not attribute
   the change in DCF. Both schedules must exist on the same approval.

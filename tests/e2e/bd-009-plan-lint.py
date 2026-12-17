@@ -77,6 +77,14 @@ def sha256_file(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def lint_failure(status: int, errors: list[dict[str, Any]], context: str) -> str:
+    """Keep a failing run valid under the 512-byte FMT-TESTLOG-1 reason limit."""
+    first = errors[0] if errors else {}
+    message = (f"rc={status} errors={len(errors)} first={first.get('check')} "
+               f"{first.get('file')}:{first.get('line')} {context} {first.get('msg', '')}")
+    return message.encode("utf-8")[:512].decode("utf-8", errors="ignore")
+
+
 def invoke_linter(argv_tail: list[str]) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], float, list[dict[str, Any]], dict[str, Any] | None]:
     if use_override_bin:
         cmd = [str(pathlib.Path(lint_bin_s).resolve())] + argv_tail
@@ -322,7 +330,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok_docs else "FAIL",
     decision="accepted" if ok_docs else "refused",
-    reason=None if ok_docs else f"rc={proc.returncode} errs={errs[:3]} markers={live_markers}",
+    reason=None if ok_docs else lint_failure(proc.returncode, errs, f"markers={live_markers}"),
     refusal=None,
     fault=None,
     exec_rec=ex,
@@ -698,7 +706,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok_sc else "FAIL",
     decision="accepted" if ok_sc else "refused",
-    reason=None if ok_sc else f"rc={proc_sc.returncode} finds={finds_sc[:3]}",
+    reason=None if ok_sc else lint_failure(proc_sc.returncode, finds_sc, "scope"),
     refusal=None,
     fault=None,
     exec_rec=ex_sc,
