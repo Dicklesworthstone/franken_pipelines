@@ -297,6 +297,41 @@ Omitting an approved valuation or withdrawing one that still reconciles
 is refused. Retirement leaves the tracker task missing. It requires no
 payment and supplies no corrected tariff true-up.
 
+## Approve a month-end refund provision
+
+For a linked synthetic gas month, run `books close status` before approving
+collections. Inspect `data.transport.refund_state` alongside the agreements.
+
+* `ineligible` includes a `refund_gap`. Each exposed agreement needs one filing
+  and an original bill with an unpaid provision through the last day of
+  service month. The plan's collections must fall inside that agreement's
+  service interval, with payment after month end. An August illustration on
+  a March bill leaves the exposure visible and supplies no March amount.
+* `unapproved` includes a `refund_candidate`. Compare its agreement keys,
+  shipper, bill root, filing, cutoff, method and amounts against the original
+  `bil_` records. Check the citations for 496 and 229. To accept the entire
+  set, include the unchanged candidate as `transport.settlement.refund_provision`
+  on the same approved workpaper as the full collections. Keep the anchor
+  and input digest from that cut. Approving cash alone accrues nothing.
+* `approved` means the shadow register has a `close-refund` entry. Inspect
+  `books slot check` for its source workpaper and `refund_provision.items`.
+  Use `books trial-balance explain` on accounts 496 and 229 to trace each
+  debit and credit to its `party`, including reversals. The summary supports
+  up to 16 shippers. The close task waits for earlier missing evidence.
+* `stale` withholds the prior fold and its refund witness. A measurement
+  correction requires a new refund basis. When the old provision is no
+  longer eligible, approve the corrected collections with
+  `"refund_provision": {"withdraw": true}` to reverse it explicitly. This
+  leaves the task missing. A silent omission or withdrawal of an eligible
+  provision is refused.
+
+The linked fixture collects 1,000,000 excess cents each on March 30 and 31.
+Under the synthetic inclusive ACT/365 convention, the March liability is
+2,000,000 principal plus 658 interest. The April 2 payment illustration
+includes another 822 cents. Only the March amount enters the March fold.
+This workflow neither settles refunds nor qualifies an order, calendar or
+interest convention for production.
+
 ## Known gaps
 
 The file describes monthly workpapers. It does not

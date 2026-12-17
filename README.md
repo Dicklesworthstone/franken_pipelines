@@ -377,6 +377,7 @@ fpline books slot check --book bk_gas --period 2027-03
 fpline books trial-balance show --book bk_gas --period 2027-03
 fpline books trial-balance explain --book bk_gas --period 2027-03 --account 489.2
 fpline books trial-balance explain --book bk_gas --period 2027-03 --account 182.3
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 229
 ```
 
 Close status shows missing bills and corrections before any collections are approved.
@@ -391,6 +392,11 @@ an [approved index document](crates/fpline-books/CONTRACT.md#value-compressor-fu
 per tracker. The shadow records a shortfall in 182.3 or an excess in 254.
 Agreements sharing a meter boundary contribute to one deferral. This step can
 precede cash collection.
+
+For a synthetic rate refund, inspect `data.transport.refund_state` and
+`refund_candidate` in close status. [Approve the month-end provision](crates/fpline-books/CONTRACT.md#approve-a-month-end-refund-provision)
+with the matching collections. Account 229 then shows the liability by
+shipper. A future payment illustration alone leaves the amount unresolved.
 
 ## Reconcile a synthetic pipeline month
 
