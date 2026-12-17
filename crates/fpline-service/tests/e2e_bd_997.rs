@@ -90,7 +90,30 @@ fn agent_reconciles_only_against_the_authorized_movement() {
     ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let log = dir.join("freight.ndjson");
-    let mut s = fixture::paired(Case::default(), None).0;
+    let (initial, pct) = fixture::with_pct(Case::default());
+    let mut s = initial.reopen();
+    // Recheck the original declaration and both independent source objects
+    // after restart, before the agent can request a monetary comparison.
+    let resolved = s.selected();
+    assert_eq!(resolved.view.movement, pct.spec.movement);
+    assert!(
+        resolved
+            .notice
+            .as_ref()
+            .unwrap()
+            .terms
+            .iter()
+            .any(|term| term.span.source == s.notice_source
+                && s.source_roots.contains(&term.cas_root))
+    );
+    let prior = resolved
+        .rates
+        .iter()
+        .find(|r| r.role == CeilingPriceRole::PriorRate)
+        .unwrap();
+    assert_eq!(prior.source_sha256, s.rate_source);
+    assert!(s.source_roots.contains(&prior.cas_root));
+    s.rig.node.cas().get_verified(prior.cas_root).unwrap();
     reader(&mut s, &dir.join("reader"));
     let heads = s.rig.node.ledger().all_heads();
     let roots = s.rig.node.cas().published_roots().clone();
