@@ -779,6 +779,22 @@ workpaper still names the accounting book `bk_gas` and period `2027-03`.
    The boundary shows the latest close and the original billing close
    separately. A later statement must advance the vintage under the same
    policy. The physical task needs current tickets and a zero residual.
+
+   For correction review, both close status and `Q-FA-03` expose
+   `data.correction_windows` keyed by physical boundary. Each retained
+   close counts once across shared agreements. An empty map means there
+   is no retained close to review. Check `points` under the boundary for
+   the governing rule, window pin, `as_of`, `submission` and `deadlines`.
+   Times are Unix seconds. Both cutoffs are exclusive. A submission at
+   `submit_before` is already late, even when another point is still open.
+
+   `open_corrections` and `commercial_disputes` count duties across the
+   month's tickets at the selected measurement cut. Each point's
+   `affected_days` lists only gas days with an outstanding correction
+   or dispute and gives both counts for that day. A proposal alone
+   preserves the approved input digest. Adoption changes the effective
+   tickets and requires adjustment review. Neither a clear queue nor
+   elapsed time proves final settlement.
 3. When `eligible` is true, compare the full population with independently
    supplied synthetic collection receipts. In the next approved vintage,
    replace null with an object like the following. Use the envelope anchor

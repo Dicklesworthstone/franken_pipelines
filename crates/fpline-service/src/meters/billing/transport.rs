@@ -1,7 +1,7 @@
 //! Replay a complete system/month from the two retained context heads.
 //! Prices, rounded lines and compensations come from the bill writer alone.
 use super::*;
-use crate::books::{FuelPosition, RefundQuote, TransportInputs};
+use crate::books::{FuelPosition, RefundQuote, TransportInputs, windows};
 use fpline_books::transport::Charge;
 use fpline_claim::ScopeId;
 use fpline_money::UsdMoney;
@@ -200,18 +200,18 @@ impl ServiceNode {
         period: &str,
         close: &Close,
         cap: u64,
-    ) -> Result<(bool, J, Parity)> {
+    ) -> Result<(bool, J, Parity, J)> {
         let b = p
             .periods
             .get(&(a.boundary.clone(), period.into()))
             .ok_or(Refusal(542))?;
-        let tickets = |cut| -> Result<(Parity, String)> {
+        let tickets = |cut| -> Result<(Parity, String, Map)> {
             let (parity, raw) = self.read_tickets(b, cut).map_err(|_| Refusal(542))?;
-            let (_, digest) = measurement_identity(p, &a.boundary, period, &b.basis, raw)
+            let (data, digest) = measurement_identity(p, &a.boundary, period, &b.basis, raw)
                 .map_err(|_| Refusal(542))?;
-            Ok((parity, digest.to_hex()))
+            Ok((parity, digest.to_hex(), data))
         };
-        let (_, original) = tickets(close.cut)?;
+        let (_, original, _) = tickets(close.cut)?;
         if original != close.tickets {
             return Err(Refusal(542));
         }
@@ -221,11 +221,29 @@ impl ServiceNode {
         {
             return Err(Refusal(542));
         }
-        let (current, digest) = tickets(cap)?;
+        let (current, digest, data) = tickets(cap)?;
         let balanced = latest.balanced
             && close.ordered
             && digest == latest.tickets
             && current.residual == Q::ZERO;
+        let mut review = windows::Review::read(
+            latest.windows.as_ref().ok_or(Refusal(542))?,
+            data.get("tickets").ok_or(Refusal(542))?,
+            &b.days,
+        )
+        .ok_or(Refusal(542))?;
+        let month = format!("PM{period}");
+        for point in &b.points {
+            let id = point.strip_prefix("pt_syn_").ok_or(Refusal(542))?;
+            let rule = p
+                .corrections
+                .get(&(id.to_owned(), month.clone()))
+                .ok_or(Refusal(542))?;
+            review.bind(id, &rule.window, rule.at).ok_or(Refusal(542))?;
+        }
+        let windows = review
+            .finish(&latest.deadline, latest.vintage, latest.root, balanced)
+            .ok_or(Refusal(542))?;
         Ok((
             balanced,
             J::Object(Map::from([
@@ -245,6 +263,7 @@ impl ServiceNode {
                 ("balanced_current_close".into(), J::Bool(balanced)),
             ])),
             current,
+            windows,
         ))
     }
 
@@ -293,6 +312,7 @@ impl ServiceNode {
         let mut first_gap = None;
         let mut measured = true;
         let mut boundaries = Map::new();
+        let mut correction_windows = Map::new();
         let mut physical = BTreeMap::new();
         let mut revised = false;
         for ((id, pm), a) in &p.billing.agreements {
@@ -318,9 +338,10 @@ impl ServiceNode {
             // corrected. A fresh balance alone cannot rebase the true-up.
             revised |= !changes.is_empty() || close.tickets != close.latest.tickets;
             if !boundaries.contains_key(&a.boundary) {
-                let (balanced, boundary, parity) =
+                let (balanced, boundary, parity, windows) =
                     self.transport_boundary(p, a, period, &close, cap(MEAS))?;
                 measured &= balanced;
+                correction_windows.insert(a.boundary.clone(), windows);
                 physical.insert(a.boundary.clone(), parity);
                 boundaries.insert(a.boundary.clone(), boundary);
             }
@@ -532,6 +553,7 @@ impl ServiceNode {
         data.insert("fuel_true_ups".into(), J::Object(true_ups));
         Ok(TransportInputs {
             progress,
+            correction_windows,
             digest,
             data,
             prover,

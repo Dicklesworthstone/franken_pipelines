@@ -139,6 +139,7 @@ impl Plan {
 struct Statement {
     vintage: u32,
     deadline: String,
+    windows: Option<J>,
     policy: String,
     balanced: bool,
     seq: u64,
@@ -234,6 +235,7 @@ impl ServiceNode {
                     let statement = Statement {
                         vintage: record.vintage,
                         deadline: field(&m, "correction_deadline")?.to_owned(),
+                        windows: m.get("windows").cloned(),
                         policy: record.close_policy_id,
                         balanced: record.physical_status == CloseComponentStatus::Provisional
                             && record.evidence_status == CloseComponentStatus::Closed

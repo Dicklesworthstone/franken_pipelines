@@ -21,6 +21,7 @@ mod refund;
 mod regulatory;
 mod replay;
 mod transport;
+pub(crate) mod windows;
 pub(crate) use refund::RefundQuote;
 type Checked<T> = Result<T, &'static str>;
 type Map = BTreeMap<String, J>;
@@ -49,6 +50,7 @@ struct Period {
 }
 pub(crate) struct TransportInputs {
     pub(crate) progress: String,
+    pub(crate) correction_windows: Map,
     pub(crate) digest: Digest,
     pub(crate) data: Map,
     pub(crate) prover: Option<Digest>,
@@ -375,6 +377,12 @@ impl ServiceNode {
                 }
             }
             transport_progress = Some(inputs.progress);
+            if verb == "books.close.status" {
+                data.insert(
+                    "correction_windows".into(),
+                    J::Object(inputs.correction_windows),
+                );
+            }
             if !stale && link.approved() {
                 billing = Some(inputs.digest);
             }
@@ -884,6 +892,19 @@ impl ServiceNode {
             }
             _ => return usage(),
         };
+        if let Some(review) = data.get("correction_windows") {
+            let Some(text) = windows::describe(review) else {
+                return self.reply_refusal(
+                    verb,
+                    542,
+                    "InvalidTransportEvidence",
+                    "Check the retained correction windows.",
+                    ExitCode::Degraded,
+                    vec![],
+                );
+            };
+            summary.push_str(&text);
+        }
         if data.contains_key("corrections") {
             summary.push_str(&p.history.latest_summary);
         }

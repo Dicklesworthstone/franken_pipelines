@@ -96,6 +96,10 @@ fn close_answer(status: &J, slots: &J, fields: &mut Fields, summary: &mut String
     if !missing.is_empty() {
         write!(summary, "\nMissing inputs · {}", missing.join(", ")).ok()?;
     }
+    if let Some(review) = status.get("correction_windows") {
+        summary.push_str(&crate::books::windows::describe(review)?);
+        fields.insert("correction_windows".into(), review.clone());
+    }
     if let Some(diff) = status
         .get("basis_bridge")
         .and_then(|b| b.get("first_difference"))

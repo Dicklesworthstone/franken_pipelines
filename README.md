@@ -453,6 +453,12 @@ entries. After a correction, inspect close status again to see what changed befo
 approving the next vintage. The balance and account views stay blocked while the
 approval is stale. These are synthetic, uncertified monthly balances.
 
+To check whether a meter correction is still timely, run
+`fpline question run Q-FA-03 --book bk_gas --period 2027-03 --human`.
+For a linked transport month, the answer and close status show the point's
+tariff clock, exclusive submission and rebuttal deadlines in UTC, open
+corrections and commercial disputes. A balanced month can still be provisional.
+
 For in-kind compressor fuel, check `data.transport.tracker_state` in close status.
 An `ineligible` result includes the reason in `tracker_gap`. For `unpriced`, add
 an [approved index document](crates/fpline-books/CONTRACT.md#value-compressor-fuel-before-or-alongside-collections)

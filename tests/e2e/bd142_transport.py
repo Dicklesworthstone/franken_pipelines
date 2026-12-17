@@ -596,6 +596,36 @@ def cost_return(d, metric):
             and (d["numerator"], d["denominator"]) == (str(expected.numerator), str(expected.denominator)))
 
 
+def window_ok(data, design, close, month_row, *, vintage=0, pending=0, disputes=0, balanced=True):
+    """Rebuild the four point pins and compare the operator view to the actual close."""
+    month, _, submit, rebuttal = month_row
+    rows = {r["point"]: r for r in design["correction_windows"]
+            if r["period"] == month and r["point"] in close["windows"]}
+    points = {}
+    for axis in range(4):
+        point = f"PT-{100 + axis}"
+        row, retained = rows[point], close["windows"][point]
+        at = row["as_of"]
+        pin = tl.blake3_hex(meters.encode([design["world"], row, meters.BASIS, axis == 3]))
+        if not (meters.matches_window(retained, [month, at, submit, rebuttal])
+                and retained["window_pin"] == pin and retained["scope"] == row["scope"]
+                and retained["basis"] == "synthetic_tariff" and retained["verified_until"] == row["verified_until"]):
+            return False
+        terms = {k: v for k, v in retained.items() if not k.startswith("sensitivity_")}
+        counts = dict(open_corrections=pending if axis == 0 else 0, commercial_disputes=disputes if axis == 0 else 0)
+        affected = {meters.DAY: counts} if any(counts.values()) else {}
+        points[point] = dict(terms, submission="open" if at < submit else "late", affected_days=affected, **counts)
+    expected = dict(close_root=close["cas_root"], close_vintage=vintage, finality="provisional",
+                    balanced_current_close=balanced, open_corrections=pending,
+                    commercial_disputes=disputes, points=points)
+    boundary = data["transport"]["boundaries"]["sys_clock"]
+    return (set(close["windows"]) == set(points) and close["production_month"] == month
+            and boundary["close_root"] == close["cas_root"] and boundary["close_vintage"] == vintage
+            and boundary["balanced_current_close"] is balanced and boundary["correction_deadline"] == "2027-09-30"
+            and boundary["settlement_status"] == "provisional"
+            and meters.encode(data["correction_windows"]) == meters.encode({"sys_clock": expected}))
+
+
 def linked_question(env, qid, anchor, first, second):
     """Compare the complete question evidence with the independently checked direct reads."""
     reader, verbs = QUESTION_STEPS[qid]
@@ -617,7 +647,7 @@ def linked_question(env, qid, anchor, first, second):
         return (data["account_balance"] == dict(account="254", debit_cents="2000000000",
                     credit_cents="5600000000", net_debit_cents="-3600000000")
                 and data["register_lines"] == 2 and data["reversal_lines"] == 0)
-    return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs"))
+    return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs", "correction_windows"))
             and data["active_keys"] == second["active_keys"] and "first_difference" not in data)
 
 
@@ -668,7 +698,7 @@ def main():
         return rpc("meas.vintage.commit", args)
 
     def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None):
-        verb = ".".join(words[:3] if words[0] in ("tariff", "books") else words[:2]).replace("-", "_")
+        verb = ".".join(words[:3] if words[0] in ("tariff", "books", "prover") else words[:2]).replace("-", "_")
         stderr = bytearray()
         rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key,
             extra_cli=["--human"] if human or absent else None, stderr_out=stderr)
@@ -680,7 +710,8 @@ def main():
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
                                                   "operating_accruals", "basis_bridge", "capital_reconciliation",
-                                                  "financials", "calculation", "dcf_status")))
+                                                  "financials", "calculation", "dcf_status", "correction_windows",
+                                                  "ppa_ref")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -776,7 +807,11 @@ def main():
         case = json.loads(FIX.read_bytes())
         flags = {row["name"] for row in tomllib.loads(FLAGS.read_text())["flag"]}
         world, month = case["world"], case["month"]
-        spec = plan(case, json.loads(meters.FIXTURE.read_bytes()))
+        windows = json.loads(meters.FIXTURE.read_bytes())
+        spec = plan(case, windows)
+        march_window = next(row for row in windows["months"] if row[0] == month)
+        timing = ("submission open as of 2027-04-11 14:00:00 UTC", "submit before 2027-10-01 14:00:00 UTC",
+                  "rebut before 2028-01-01 15:00:00 UTC")
         # One complete contract population. Exclude the intentionally unpriceable
         # controls from the distinct BD-126 plan before hashing this plan.
         spec["billing"]["agreements"] = [a for a in spec["billing"]["agreements"] if a["agreement"] == "sa_A"]
@@ -828,12 +863,14 @@ def main():
         base["determinant"]["share"] = "1/2"
         shared["billing"]["agreements"].append(dict(base, agreement="sa_split",
             determinant=dict(base["determinant"], agreement="sa_split")))
-        preview = install(through_april(shared))
-        close_month()
+        shared_design = through_april(shared)
+        preview = install(shared_design)
+        shared_close = close_month()
         credit = cli("shared.tracker", track, key=tkey, predicate=lambda d: d["closing_dth"] == "130200"
                      and set(d["agreement_closes"]) == {"sa_A", "sa_split"})
         shared_inputs = cli("shared.scope", status, predicate=lambda d: d["transport"]["tracker_state"] == "unpriced"
                             and len(d["transport"]["agreements"]) == 2
+                            and window_ok(d, shared_design, shared_close, march_window)
                             and list(d["transport"]["fuel_true_ups"]) == ["trk_billing"]
                             and d["transport"]["fuel_true_ups"]["trk_billing"]["recovery_dth"] == "595200")
         cut = dict(anchor=client.current_anchor(op), input_digest=shared_inputs["transport"]["input_digest"])
@@ -982,11 +1019,13 @@ def main():
 
         preview = install(spec)
         cli("role", status, user=owner, expect=(7, 306))
-        cli("before.close", status, predicate=lambda d: state(d, "missing_close") and
+        cli("before.close", status, human=("No retained meter close",), absent=timing,
+            predicate=lambda d: state(d, "missing_close") and d["correction_windows"] == {} and
             "prover_period_close" in d["missing_inputs"])
         close = close_month()
         emit("close", close["ticket_cut"] == 124 and close["settlement_status"] == "provisional")
-        cli("before.tracker", status, predicate=lambda d: state(d, "missing_true_up") and
+        cli("before.tracker", status, human=timing, predicate=lambda d: state(d, "missing_true_up") and
+            window_ok(d, spec, close, march_window) and
             d["tasks"][0]["state"] == "complete" and "tracker_valuation" in d["missing_inputs"])
         t = cli("tracker", track, key=tkey, predicate=lambda d: d["filed"] is False and d["closing_dth"] == "-286440")
         cli("before.bill", status, predicate=lambda d: state(d, "missing_bill") and
@@ -995,7 +1034,8 @@ def main():
                 and not d["issued"] and not d["posted"])
         refreshed = rpc("meas.close.commit", dict(system="sys_clock", period="2027-03", vintage=1,
                                                  title_status="closed", imbalance_mantissa="0"))
-        cli("fresh.close", status, predicate=lambda d: d["tasks"][0]["state"] == "complete"
+        cli("fresh.close", status, human=("provisional meter close v1", *timing),
+            predicate=lambda d: d["tasks"][0]["state"] == "complete" and window_ok(d, spec, refreshed, march_window, vintage=1)
             and refreshed["cas_root"] != close["cas_root"] and
             d["transport"]["boundaries"]["sys_clock"]["close_root"] == refreshed["cas_root"] and
             d["transport"]["boundaries"]["sys_clock"]["billing_close_root"] == close["cas_root"] and
@@ -1365,7 +1405,7 @@ def main():
             predicate=lambda d: d["workpaper_digest"] == march_work["approved_digest"],
             verify=lambda env: linked_question(env, "Q-FA-01", cut, linked_trial, linked_register))
         cli("question.linked.close", [*ask_close, "--as-of", cut],
-            human=("11 active slots", "metrics_and_regscreen"),
+            human=("11 active slots", "metrics_and_regscreen", *timing),
             predicate=lambda d: d["missing_inputs"] == ["metrics_and_regscreen"],
             verify=lambda env: linked_question(env, "Q-FA-03", cut, linked, linked_slots))
         rate = Fraction(1999966997, 27375000000 + 93164610)
@@ -1431,6 +1471,9 @@ def main():
                            accounts=[dict(account=k, net_debit_cents=str(v)) for k, v in net.items()])
         history_gross = 7 * 5600000000 + 5 * 634880000 + 2 * 93164610 + 71681610 + 3 * 2000658
         launch("prior-to-adjustments", history, comparison=identity)
+        before = cli("window.before", status, human=timing,
+                     predicate=lambda d: window_ok(d, spec, refreshed, march_window, vintage=1)
+                     and d["tasks"][0]["state"] == "complete" and d["transport"]["settlement_state"] == "approved")
         prior = a
         for i, change in enumerate(case["signed_adjustments"], 1):
             source = change["source"]
@@ -1442,6 +1485,14 @@ def main():
                 cli("proposal", trial_balance, human=("FERC and GAAP movements reconciled", "8 accounts"),
                     absent=("CostOfRemovalReclass",), predicate=lambda d: revised_balance(d)
                     and basis_ok(d, identity, history_gross) and d["fold_digest"] == fuel_result["fold_digest"])
+                pending = cli("window.pending", status,
+                              human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1 · commercial disputes 0"),
+                              predicate=lambda d: window_ok(d, spec, refreshed, march_window, vintage=1, pending=1)
+                              and all(d[k] == before[k] for k in ("transport", "fold_digest", "close_run", "tasks",
+                                                                "task_evidence", "basis_bridge")))
+                cli("window.question", ask_close, human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1"),
+                    predicate=lambda d: d["correction_windows"] == pending["correction_windows"]
+                    and d["steps"][0]["envelope"]["data"] == pending and d["close_run"] == before["close_run"])
             prior_cut = client.current_anchor(op)
             applied = rpc("meas.vintage.commit", {"ppa_ref": proposal["ppa_ref"]})
             cli(f"stale.{i}", trial_balance, expect=(6, 561))
@@ -1452,10 +1503,11 @@ def main():
                 env["anchor"] != prior_cut and question_failure(env, "Q-FA-03", 6, 561, None, "gym"))
             cli(f"question.stale.{i}", ask_close, expect=(6, 561), absent=("ShadowUncertified", "active slots"),
                 verify=lambda env: question_failure(env, "Q-FA-03", 6, 561, 1, "gym"))
-            cli(f"missing.adjustment.{i}", status, human=("ShadowUncertified",),
+            cli(f"missing.adjustment.{i}", status, human=("ShadowUncertified", "balance needs review", "open corrections 0"),
                 absent=("FERC and GAAP", "gross debits", "CostOfRemovalReclass", "metrics ready",
                         "Workpaper correction", "next missing input"),
                 predicate=lambda d: state(d, "missing_adjustment")
+                and window_ok(d, spec, refreshed, march_window, vintage=1, balanced=False)
                 and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
@@ -1514,6 +1566,26 @@ def main():
         cli("withdrawn.status", status, predicate=lambda d: state(d, "missing_adjustment") and
             d["transport"]["settlement_state"] == "stale" and "fold_digest" not in d and "collections" not in d["transport"] and
             [b["delta_cents"] for b in d["transport"]["agreements"][0]["bills"]] == ["634880000", "-51898"])
+        # At the exclusive instant just PT-100 is late. Its dispute must
+        # survive the refusal without rewriting any effective ticket.
+        late = dict(spec, correction_windows=[
+            dict(row, as_of=march_window[2]) if (row["point"], row["period"]) == ("PT-100", month) else row
+            for row in spec["correction_windows"]])
+        install(late)
+        booked = close_month()
+        split = ("PT-100 · submission late", "PT-101, PT-102, PT-103 · submission open", *timing[1:])
+        cutoff = cli("window.cutoff", status, human=split,
+                     predicate=lambda d: window_ok(d, late, booked, march_window) and d["tasks"][0]["state"] == "complete")
+        change = case["signed_adjustments"][0]
+        source = change["source"]
+        stage(1, 0, change["reading"], source, 1)
+        cli("window.late", ["prover", "ppa", "prepare", "--point-or-meter", "PT-100",
+            "--production-month", month, "--source-vintage", source, "--expect-predecessor", meters.V0],
+            key=f"fpline1:{world}:ppa:CTR-42:PT-100.{source}:{month}:g0", expect=(3, 142))
+        cli("window.dispute", status,
+            human=(*split, "PT-100 · gas day 2027-03-01 · open corrections 0 · commercial disputes 1"),
+            predicate=lambda d: window_ok(d, late, booked, march_window, disputes=1)
+            and all(d[k] == cutoff[k] for k in ("transport", "tasks", "close_run", "fold_digest")))
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError,
             subprocess.SubprocessError) as error:
         if not log.step_fail:

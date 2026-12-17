@@ -265,7 +265,10 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "basis.omitted",
         "basis.unexplained",
         "basis.limit",
+        "window.before",
         "proposal",
+        "window.pending",
+        "window.question",
         "stale.1",
         "question.older.1",
         "question.stale.1",
@@ -291,6 +294,9 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "withdraw",
         "withdrawn.balance",
         "withdrawn.status",
+        "window.cutoff",
+        "window.late",
+        "window.dispute",
         "run.end",
     ];
     assert_eq!(rows.len(), expected.len());
