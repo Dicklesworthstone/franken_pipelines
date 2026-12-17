@@ -2,46 +2,8 @@
 #![cfg(unix)]
 use super::*;
 
-type Args = BTreeMap<String, JsonValue>;
+include!("packet_fixture.rs");
 
-fn deploy(rig: Rig, input: &KeystoneInput) -> Rig {
-    deploy_with_input(rig, Some(input))
-}
-
-fn deploy_with_input(rig: Rig, input: Option<&KeystoneInput>) -> Rig {
-    let mut owner = owner_config::bundle(&world(), rig.fixture.disclosure.epoch(), &Label::public(),
-        &rig.fixture.entitlements, &rig.fixture.current_rights, &rig.scope, &rig.fixture.usage);
-    let fields = owner_config::map(&mut owner);
-    fields.insert("schema".into(), JsonValue::string("fpline.filing-deployment/4"));
-    fields.insert("registry".into(), unit_registry());
-    fields.insert("return_mappings".into(), JsonValue::Array(vec![]));
-    fields.insert("cross_schedule_inputs".into(), JsonValue::Array(vec![]));
-    fields.insert("keystone_inputs".into(), JsonValue::Array(input.into_iter().map(|input|
-        json::parse(&encode_keystone_input(input).unwrap()).unwrap()).collect()));
-    let owner = FilingDeploymentConfig::parse(&json::encode(&owner).unwrap()).unwrap();
-    let epoch = owner.policy_epoch();
-    let Rig { dir, node, fixture, plan, scope, clock, .. } = rig; drop(node);
-    let mut node = ServiceNode::open_with_clock(ProcessRole::Daemon, &dir, world(), [72; 32],
-        None, Box::new(clock.clone())).unwrap();
-    node.install_filing_deployment(owner).unwrap();
-    assert_eq!(node.sessions().policy_epoch(), epoch);
-    let credential = node.sessions_mut().issue("reader", BTreeSet::from([
-        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite,
-    ]), CallerSurface::Service, "fplined", 501);
-    Rig { dir, node, fixture, plan, scope, clock, credential }
-}
-fn args(anchor: &str) -> Args { BTreeMap::from([
-    ("recipe".into(), JsonValue::string("keystone")), ("company_id".into(), JsonValue::string("C001060")),
-    ("year".into(), JsonValue::unsigned(2025)), ("as_of".into(), JsonValue::string(anchor)),
-    ("vintage".into(), JsonValue::string("latest-at-cut")),
-]) }
-fn call(rig: &mut Rig, verb: &str, args: Args, key: Option<&str>) -> ServiceReply {
-    rig.node.dispatch(ServiceRequest { credential: rig.credential.clone(), peer_uid: 501,
-        audience: "fplined".into(), verb: verb.into(), args, idempotency_key: key.map(str::to_owned) })
-}
-fn ok(reply: &ServiceReply) {
-    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human); assert!(reply.envelope.refusal().is_none());
-}
 fn refused(reply: &ServiceReply, code: u16) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
     assert_eq!(reply.envelope.refusal().unwrap().code(), code, "{}", reply.human);
@@ -53,53 +15,106 @@ fn hidden(reply: &ServiceReply) {
         assert!(!reply.envelope.data().contains_key(key), "hidden Keystone evidence disclosed {key}");
     }
 }
-fn array(value: &JsonValue) -> &[JsonValue] {
-    let JsonValue::Array(values) = value else { panic!("array required") }; values
-}
-fn key(family: &str, subject: &str) -> String { format!("fpline1:{}:{family}:C001060:{subject}:FY2025:g0", world()) }
-fn scoped_key_digest(key: &str) -> Digest {
-    let world = world().to_string(); hash(format!("{}:{world}:6:reader:{key}", world.len()).as_bytes())
-}
-fn screen_body(reply: &ServiceReply, key: &str) -> Args {
-    let mut body = reply.envelope.data().clone();
-    for name in ["untrusted", "disclosure_policy_epoch", "disclosure_policy_digest"] { body.remove(name); }
-    body.insert("report_year".into(), body["year"].clone());
-    body.insert("cut_anchor_id".into(), body["input_anchor"].clone());
-    body.insert("cut_anchor_digest".into(), body["input_anchor_digest"].clone());
-    body.insert("write_key_digest".into(), JsonValue::string(scoped_key_digest(key).to_hex())); body
-}
-fn permit_and_deploy(mut rig: Rig, input: &KeystoneInput, body: &Args) -> Rig {
-    let digest = hash(&json::encode(&JsonValue::Object(body.clone())).unwrap());
-    for grant in &mut rig.fixture.current_rights { grant.byte_objects.insert(digest); }
-    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1); deploy(rig, input)
-}
 fn packet_args(screen: &str) -> Args { BTreeMap::from([
     ("kind".into(), JsonValue::string("ratebase")), ("company_id".into(), JsonValue::string("C001060")),
     ("screen_ref".into(), JsonValue::string(screen)),
 ]) }
-fn packet_body(screen: &ServiceReply, key: &str) -> Args {
-    let data = screen.envelope.data();
-    let mut body = BTreeMap::from([
-        ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
-        ("status".into(), JsonValue::string("screen-only-internal-draft")),
-        ("anchor".into(), data["cut_anchor_id"].clone()), ("cut_anchor_digest".into(), data["cut_anchor_digest"].clone()),
-        ("cell_fil_seq".into(), data["cell_fil_seq"].clone()), ("company_id".into(), data["company_id"].clone()),
-        ("report_year".into(), data["report_year"].clone()), ("prepared_by".into(), JsonValue::string("reader")),
-        ("summary_note".into(), JsonValue::string("Preliminary ratebase screen assembled from admitted filing facts; screen-only evidence.")),
-        ("fact_count".into(), JsonValue::unsigned(array(&data["filing_inputs"]).len() as u64)),
-        ("facts".into(), data["filing_inputs"].clone()), ("fact_scope".into(), JsonValue::string("declared_keystone_six_year_panel")),
-        ("source_evidence_schema".into(), JsonValue::string("fpline.keystone-source/1")),
-        ("recipe".into(), JsonValue::string("keystone")), ("screen_ref".into(), data["screen_id"].clone()),
-        ("screen_cell_scr_seq".into(), data["cell_scr_seq"].clone()), ("screen_cas_blake3".into(), data["screen_cas_blake3"].clone()),
-        ("write_key_digest".into(), JsonValue::string(scoped_key_digest(key).to_hex())),
-    ]);
-    for name in ["state", "years", "denominators", "provenance", "declaration_digest", "calculation_digest",
-        "all_within_one_percent", "mapping_source_sha256", "filed_basis", "reporting_utc_offset_seconds",
-        "evidence_digests", "owner_interpretation_witnesses", "assured", "slot_promoted", "known_answer_qualified"] {
-        body.insert(name.into(), data[name].clone());
+
+fn preview(rig: &mut Rig, request: &Args, key: Option<&str>, code: Option<u16>) {
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let reply = call(rig, "packet.check", request.clone(), key);
+    ok(&reply);
+    let data = reply.envelope.data();
+    assert_eq!(data["policy_epoch"], JsonValue::unsigned(rig.fixture.disclosure.epoch()));
+    assert_eq!(data["ready"], JsonValue::Bool(code.is_none()), "{data:?}");
+    let actions = reply.envelope.next_actions();
+    if let Some(code) = code {
+        assert!(actions.is_empty());
+        let expected = JsonValue::string(format!("FPLINE-REF-{code:03}"));
+        assert!(array(&data["preconditions"]).iter().any(|p| p.get("code") == Some(&expected)
+            && p.get("status").and_then(JsonValue::as_str) == Some("fail")), "{data:?}");
+    } else {
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].args(), request);
     }
-    body
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
 }
+
+#[test]
+fn exact_draft_requires_live_authority_even_after_successful_preview() {
+    let (mut rig, input, screen, expected) = registered_control();
+    let packet_key = key("pkt", &screen);
+    let mut request = packet_args(&screen);
+    let current = call(&mut rig, "anchor.show", Args::new(), None);
+    ok(&current);
+    request.insert("expect_anchor".into(), current.envelope.data()["anchor_id"].clone());
+    preview(&mut rig, &request, None, Some(201));
+    preview(&mut rig, &request, Some(&packet_key), Some(270));
+    let mut rig = permit_and_deploy(rig, &input, &expected);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    preview(&mut rig, &request, Some(&packet_key), None);
+    for wrong in [packet_key.replace("FY2025", "FY2024"), packet_key.replace("C001060", "C001061"),
+        key("pkt", "rsc_0000000000000000")] {
+        preview(&mut rig, &request, Some(&wrong), Some(201));
+        refused(&call(&mut rig, "packet.prepare", request.clone(), Some(&wrong)), 201);
+    }
+    for (name, value) in [("year", JsonValue::unsigned(2024)), ("company_id", JsonValue::string("C001061")),
+        ("movement", JsonValue::string("borrowed")), ("vintage", JsonValue::string("corrected")),
+        ("basis", JsonValue::string("borrowed")), ("screen_ref", JsonValue::string("rsc_0000000000000000")),
+        ("as_of", current.envelope.data()["anchor_id"].clone())] {
+        let mut changed = request.clone();
+        changed.insert(name.into(), value);
+        preview(&mut rig, &changed, Some(&packet_key), Some(201));
+        refused(&call(&mut rig, "packet.prepare", changed, Some(&packet_key)), 201);
+    }
+    let authorized = rig.credential.clone();
+    rig.credential = rig.node.sessions_mut().issue("reader", BTreeSet::from([
+        ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead,
+    ]), CallerSurface::Service, "fplined", 501);
+    for verb in ["packet.check", "packet.prepare"] {
+        refused(&call(&mut rig, verb, request.clone(), Some(&packet_key)), 306);
+    }
+    rig.credential = authorized;
+    preview(&mut rig, &request, Some(&packet_key), None);
+    let bytes = json::encode(&JsonValue::Object(expected.clone())).unwrap();
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.remove(&hash(&bytes)); }
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let mut rig = deploy(rig, &input);
+    refused(&call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)), 270);
+    preview(&mut rig, &request, Some(&packet_key), Some(270));
+    let mut rig = permit_and_deploy(rig, &input, &expected);
+    preview(&mut rig, &request, Some(&packet_key), None);
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let mut rig = deploy_with_input(rig, None);
+    refused(&call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)), 561);
+    preview(&mut rig, &request, Some(&packet_key), Some(561));
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let mut rig = deploy(rig, &input);
+    let before = rig.node.ledger().head(ContextId::CellScr).seq;
+    let first = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key));
+    ok(&first);
+    assert_eq!(rig.node.ledger().head(ContextId::CellScr).seq, before + 1);
+    let root = Digest::parse_hex(first.envelope.data()["cas_blake3"].as_str().unwrap()).unwrap();
+    assert_eq!(rig.node.cas().get_verified(root).unwrap().1, bytes);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    preview(&mut rig, &request, Some(&packet_key), None);
+    let retry = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key));
+    ok(&retry);
+    assert_eq!(retry.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(retry.envelope.data()["packet_id"], first.envelope.data()["packet_id"]);
+    request.insert("title".into(), JsonValue::string("Edited internal review"));
+    preview(&mut rig, &request, Some(&packet_key), Some(560));
+    refused(&call(&mut rig, "packet.prepare", request, Some(&packet_key)), 560);
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
 struct Archives {
     screen_id: String, packet_id: String, screen_key: String, packet_key: String,
     screen_root: Digest, packet_root: Digest, screen: Args, packet: Args,

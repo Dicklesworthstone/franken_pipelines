@@ -1003,8 +1003,20 @@ impl ServiceNode {
             if matches!(step.class.as_str(), "prepare" | "record") {
                 let previous = step_results.last().and_then(|step: &JsonValue| step.get("envelope"))
                     .and_then(|env| env.get("data"));
-                let mut stop = match self.question_write_action(session, &step.verb, &step_args,
-                    pinned_anchor.as_deref(), previous) {
+                let mut stop = if card.id == "Q-RATES-02" && step.verb == "packet.prepare" {
+                    let (code, title, guard, why) = self.movement_packet_stop(session, &step_args,
+                        pinned_anchor.as_deref(), previous);
+                    BTreeMap::from([
+                        ("class".into(), JsonValue::string(&step.class)),
+                        ("disposition".into(), JsonValue::string("await_outcome")),
+                        ("callable".into(), JsonValue::Bool(false)),
+                        ("guard".into(), JsonValue::string(guard)),
+                        ("code".into(), JsonValue::string(format!("FPLINE-REF-{code:03}"))),
+                        ("title".into(), JsonValue::string(title)),
+                        ("why".into(), JsonValue::string(why)),
+                    ])
+                } else { match self.question_write_action(session, &step.verb, &step_args,
+                    pinned_anchor.as_deref()) {
                     Ok(action) => {
                         let JsonValue::Object(fields) = action.to_value() else {
                             return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
@@ -1019,7 +1031,7 @@ impl ServiceNode {
                         ("disposition".into(), JsonValue::string("await_outcome")),
                         ("why".into(), JsonValue::string(why)),
                     ]),
-                };
+                }};
                 stop.insert("verb".into(), JsonValue::string(&step.verb));
                 stop.insert("step_index".into(), JsonValue::unsigned(idx as u64));
                 stop.insert("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string));
@@ -1244,6 +1256,12 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        if card.id == "Q-RATES-02" && let Some(stop) = data.get("next_action")
+            && let (Some(code), Some(why)) = (stop.get("code").and_then(JsonValue::as_str),
+                stop.get("why").and_then(JsonValue::as_str))
+        {
+            human.push_str(&format!("\nPacket unavailable ({code}). {why}"));
+        }
         #[cfg(feature = "m1")]
         if card.is_books() {
             let Some((fields, summary)) = books::answer(card, &data, &slot_values) else {
@@ -1316,9 +1334,50 @@ impl ServiceNode {
         }).ok()
     }
 
+    /// Q-RATES-02 ends on a PCT diagnostic. A different eligible screen can
+    /// never stand in for this comparison, even when its displayed gap agrees.
+    fn movement_packet_stop(
+        &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>,
+        cut: Option<&str>, previous: Option<&JsonValue>,
+    ) -> (u16, &'static str, &'static str, &'static str) {
+        if self.mode == Mode::Gym || !session.roles.contains(&ServiceRoleCap::FilingWrite) {
+            return (306, "RoleNotHeld", "G-AUTH", "Submission requires FilingWrite in Shadow or Live.");
+        }
+        let Some(screen) = args.get("screen_ref").and_then(JsonValue::as_str) else {
+            return (201, "ScreenRequired", "G-UU",
+                "Review this diagnostic and its sources. A packet check needs a committed screen reference.");
+        };
+        let unavailable = (201, "UnknownScreenRef", "G-FILE",
+            "Select a visible screen for this movement at the pinned cut.");
+        let Some(evidence) = previous else { return unavailable; };
+        let Some(at) = cut.and_then(|id| self.anchor_at(id)) else { return unavailable; };
+        let cap = at.contexts.get(&ContextId::CellScr).map_or(0, |head| head.seq);
+        let Some((_, _, body)) = self.find_committed_screen_at(session, screen, cap) else { return unavailable; };
+        // Registration advances CELL-SCR. Compare the underlying authority
+        // heads and exact evidence, not a digest containing the newer anchor.
+        if body.get("company_id") != args.get("company_id") || body.get("report_year") != evidence.get("year")
+            || !["company_id", "recipe", "source_evidence_schema", "movement_id", "movement", "declaration_digest",
+                "function_digest", "vintage", "cell_fil_seq", "cell_reg_seq", "gap_pp_exact", "disposition",
+                "rate_tokens", "filing_inputs"].iter().all(|&k| evidence.get(k).is_some_and(|v| body.get(k) == Some(v)))
+        {
+            return (201, "ScreenScopeMismatch", "G-FILE",
+                "Use this comparison's exact movement, basis, vintage and filing evidence. Refresh the screen if its inputs changed.");
+        }
+        if !Self::supports_ratebase_packet(body.get("recipe").and_then(JsonValue::as_str)) {
+            let why = if evidence.get("disposition").and_then(JsonValue::as_str) == Some("undecidable") {
+                "Inspect the undecidable PCT reasons. This diagnostic cannot supply the required RateBasis join."
+            } else {
+                "This PCT diagnostic lacks the admitted RateBasis join required for a packet. Review the filing inputs."
+            };
+            return (272, "RateBasisJoinMissing", "G-BASIS", why);
+        }
+        // This recipe is fixed to PCT. Fail closed if the registry changes
+        // under it, instead of preparing an unrelated packet.
+        (542, "UnexpectedScreenRecipe", "G-FILE", "The movement question requires its own PCT diagnostic.")
+    }
+
     fn question_write_action(
         &self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>, anchor: Option<&str>,
-        previous: Option<&JsonValue>,
     ) -> Result<Action, &'static str> {
         let cut = anchor.ok_or("A published anchor is required.")?;
         if self.mode == Mode::Gym || !session.roles.contains(&ServiceRoleCap::FilingWrite) {
@@ -1335,36 +1394,6 @@ impl ServiceNode {
                 let year = args.get("year").and_then(crate::daemon::json_u64).ok_or("Select the filing year.")?;
                 bound.insert("vintage".into(), JsonValue::string("latest-at-cut"));
                 ("rsc", recipe, year, "Review the source screen and current Artifact grants before registering it at this witness.")
-            }
-            "packet.prepare" => {
-                // The packet route accepts a write witness and an immutable
-                // screen reference. It has no independent as_of selector.
-                bound.remove("as_of");
-                let unavailable = "Select a visible screen for this company at the pinned cut.";
-                let evidence = previous.ok_or(unavailable)?;
-                if evidence.get("disposition").and_then(JsonValue::as_str) == Some("undecidable") {
-                    return Err("The PCT screen was undecidable. Review its reasons before preparing a packet.");
-                }
-                if !Self::supports_ratebase_packet(evidence.get("recipe").and_then(JsonValue::as_str)) {
-                    return Err("FPLINE-REF-272. This screen lacks an admitted RateBasis join for packet preparation.");
-                }
-                let screen = args.get("screen_ref").and_then(JsonValue::as_str)
-                    .ok_or("Select a committed screen before preparing a packet.")?;
-                let at = self.anchor_at(cut).ok_or(unavailable)?;
-                let cap = at.contexts.get(&ContextId::CellScr).map_or(0, |head| head.seq);
-                let (_, _, body) = self.find_committed_screen_at(session, screen, cap).ok_or(unavailable)?;
-                // Registering the screen advances the anchor. Compare the
-                // immutable inputs and outcome, not a digest that includes that cut.
-                if body.get("company_id").and_then(JsonValue::as_str) != Some(cid)
-                    || body.get("report_year") != evidence.get("year")
-                    || !["recipe", "source_evidence_schema", "movement_id", "movement", "declaration_digest",
-                        "function_digest", "gap_pp_exact", "disposition", "rate_tokens", "filing_inputs"].iter().all(|&k|
-                        evidence.get(k).is_some_and(|v| body.get(k) == Some(v)))
-                {
-                    return Err(unavailable);
-                }
-                let year = body.get("report_year").and_then(crate::daemon::json_u64).ok_or(unavailable)?;
-                ("pkt", screen, year, "Review the committed screen and current packet witness before submitting.")
             }
             _ => return Err("The owning write verb is unavailable."),
         };

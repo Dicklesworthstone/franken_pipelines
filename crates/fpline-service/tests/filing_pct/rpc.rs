@@ -142,6 +142,21 @@ fn source_pct_archives_require_exact_body_grants_and_replay_the_original_declara
     assert_eq!(registered.envelope.data()["already_prepared"], JsonValue::Bool(false));
     assert_diff_visibility(&mut setup, &from, &screen, true);
     let heads = setup.rig.node.ledger().all_heads(); let roots = setup.rig.node.cas().published_roots().clone();
+    let packet_key = format!("fpline1:{}:pkt:C001060:{screen}:FY2026:g0", world());
+    let packet = BTreeMap::from([
+        ("kind".into(), JsonValue::string("ratebase")), ("company_id".into(), JsonValue::string("C001060")),
+        ("screen_ref".into(), JsonValue::string(&screen)),
+    ]);
+    let check = call(&mut setup, "packet.check", packet.clone(), Some(&packet_key));
+    ok(&check);
+    assert_eq!(check.envelope.data()["ready"], JsonValue::Bool(false));
+    assert!(check.envelope.next_actions().is_empty());
+    assert!(matches!(&check.envelope.data()["preconditions"], JsonValue::Array(guards)
+        if guards.iter().any(|p| p.get("guard").and_then(JsonValue::as_str) == Some("G-BASIS")
+            && p.get("code").and_then(JsonValue::as_str) == Some("FPLINE-REF-272"))));
+    refused(&call(&mut setup, "packet.prepare", packet, Some(&packet_key)), 272);
+    assert_eq!(setup.rig.node.ledger().all_heads(), heads);
+    assert_eq!(setup.rig.node.cas().published_roots(), &roots);
     let replay = call(&mut setup, "ratebase.screen.register", request.clone(), Some(&key)); ok(&replay);
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
     assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(&screen));

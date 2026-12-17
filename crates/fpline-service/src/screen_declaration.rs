@@ -90,8 +90,7 @@ impl ServiceNode {
     ) -> Option<()> {
         // Replay observes the same recipe boundary as packet preparation.
         // Source-screen availability alone cannot qualify another recipe's packet.
-        if !matches!(screen.get("recipe")?.as_str()?,
-            "ror_interval" | "cross_schedule_fuel" | "keystone") { return None; }
+        if !Self::supports_ratebase_packet(screen.get("recipe").and_then(JsonValue::as_str)) { return None; }
         if screen_ref.context != ContextId::CellScr { return None; }
         let batches = self.ledger.batches_for(ContextId::CellScr);
         let index = batches.binary_search_by_key(&screen_ref.seq, |batch| batch.seq).ok()?;

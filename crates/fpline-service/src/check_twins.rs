@@ -365,7 +365,7 @@ impl ServiceNode {
                 ]))]),
             ),
             ("owning_prepare".into(), JsonValue::string(owning_prepare)),
-            ("policy_epoch".into(), JsonValue::unsigned(1)),
+            ("policy_epoch".into(), JsonValue::unsigned(self.sessions.policy_epoch())),
             (
                 "preconditions".into(),
                 JsonValue::Array(preconditions.iter().map(DaemonPrecond::to_json).collect()),
@@ -565,7 +565,7 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
-    ) -> Vec<DaemonPrecond> {
+    ) -> (Vec<DaemonPrecond>, bool) {
         let anchor = self.check_anchor_id();
         let mut out = Vec::new();
 
@@ -589,17 +589,47 @@ impl ServiceNode {
         }
 
         // G-FILE + G-BASIS
+        // Only disclose replay/conflict state for the caller's visible screen
+        // and visible packet. Otherwise avoid probing the idempotency table.
+        let mut key_guard = match idem_key.and_then(|k| IdempotencyKey::parse(k.trim()).ok()) {
+            Some(parsed) if parsed.world() == self.sessions.active_world() && parsed.family() == "pkt" =>
+                DaemonPrecond::indeterminate("G-KEY"),
+            _ => self.readonly_key_precond(session, "packet.prepare", "pkt", args, idem_key),
+        };
+        let mut committed = false;
         if let (Some(cid), Some(sref)) = (cid_opt.as_deref().filter(|c| is_cid_token(c)), sref_opt.as_deref()) {
             if let Some((_, _, screen)) = self.find_committed_screen(session, sref) {
-                let scope_ok = screen.get("company_id").and_then(JsonValue::as_str) == Some(cid)
-                    && screen.get("report_year").is_some();
-                if scope_ok {
+                if let Some(year) = screen.get("report_year").and_then(crate::daemon::json_u64)
+                    .filter(|_| screen.get("company_id").and_then(JsonValue::as_str) == Some(cid))
+                {
                     out.push(DaemonPrecond::pass("G-FILE", "Committed CELL-SCR screen matches company and year."));
-                    let basis_ok = matches!(
-                        screen.get("recipe").and_then(JsonValue::as_str),
-                        Some("ror_interval" | "cross_schedule_fuel" | "keystone")
-                    );
-                    if basis_ok {
+                    if let Some(key) = idem_key {
+                        match self.screen_write_key(session, "packet.prepare", Some(key),
+                            ["pkt", cid, sref, &format!("FY{year}")]) {
+                            Ok(scoped) => {
+                                key_guard = self.readonly_key_precond(session, "packet.prepare", "pkt", args, idem_key);
+                                if let Some(packet) = self.idempotency.status_ref(&scoped) {
+                                    committed = self.source_packet_visible(session, packet);
+                                    if !committed {
+                                        key_guard = DaemonPrecond::fail("G-KEY", 201, "RecordNotFound",
+                                            "The packet is unavailable under current archive permissions.",
+                                            ExitCode::DomainLaw, Vec::new());
+                                    }
+                                }
+                            }
+                            Err(reply) if key_guard.code != Some(305) => {
+                                key_guard = DaemonPrecond::fail("G-KEY", 201, "InvalidIdempotencyKey",
+                                    reply.envelope.refusal().map_or("Check the packet key.", |r| r.why()),
+                                    ExitCode::Usage, Vec::new());
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if key_guard.title == "RecordNotFound" {
+                        // Even a retained unsupported packet must stay hidden.
+                        // Do not promote a basis error ahead of its 201.
+                        out.push(DaemonPrecond::indeterminate("G-BASIS"));
+                    } else if Self::supports_ratebase_packet(screen.get("recipe").and_then(JsonValue::as_str)) {
                         out.push(DaemonPrecond::pass("G-BASIS", "RateBasis screen join satisfied."));
                     } else {
                         out.push(DaemonPrecond::fail(
@@ -638,8 +668,11 @@ impl ServiceNode {
             out.push(DaemonPrecond::indeterminate("G-BASIS"));
         }
 
-        // G-TIME: expect_anchor freshness
+        // A committed key can only replay or conflict. A successful append
+        // has itself advanced the witness and must not mask either result.
         match optional_opt_str_arg(args, "expect_anchor") {
+            Ok(_) if committed => out.push(DaemonPrecond::pass("G-TIME",
+                "A committed request cannot append a second draft.")),
             Ok(Some(exp)) if exp.trim() != anchor => {
                 out.push(DaemonPrecond::fail(
                     "G-TIME",
@@ -679,8 +712,8 @@ impl ServiceNode {
         }
 
         // G-KEY: read-only check
-        out.push(self.readonly_key_precond(session, "packet.prepare", "pkt", args, idem_key));
-        out
+        out.push(key_guard);
+        (out, committed)
     }
 
     pub(crate) fn handle_packet_check(
@@ -693,19 +726,43 @@ impl ServiceNode {
             return self.reply_auth_err("packet.check", &e);
         }
         let anchor = self.check_anchor_id();
-        let preconds = self.eval_packet_guards(session, args, idem_key);
-        let next = self
-            .build_prepare_continuation(
+        let (mut preconds, committed) = self.eval_packet_guards(session, args, idem_key);
+        // The action is a new explicit request. Bind its write witness even
+        // when the user did not supply one. Never rewrite a replay's body.
+        let mut bound = args.clone();
+        if !committed && matches!(bound.get("expect_anchor"), None | Some(JsonValue::Null)) {
+            bound.insert("expect_anchor".into(), JsonValue::string(&anchor));
+        }
+        if preconds.iter().all(|p| p.status == "pass") {
+            let guard = match idem_key {
+                None => DaemonPrecond::fail("G-PACKET", 201, "InvalidIdempotencyKey",
+                    "Supply the exact packet key to check the bytes covered by the archive grant.",
+                    ExitCode::Usage, Vec::new()),
+                Some(key) => match self.packet_candidate_refusal(session, &bound, key) {
+                    None => DaemonPrecond::pass("G-PACKET", "Exact packet bytes or a visible committed replay authorized."),
+                    Some(reply) => {
+                        let refusal = reply.envelope.refusal();
+                        let code = refusal.map_or(542, |r| r.code());
+                        DaemonPrecond::fail("G-PACKET", code, "PacketUnavailable",
+                            refusal.map_or("The packet is unavailable.", |r| r.why()), reply.exit,
+                            if code == 561 { self.refresh_anchor_action(session) } else { Vec::new() })
+                    }
+                }
+            };
+            preconds.push(guard);
+        }
+        let next = idem_key.filter(|_| preconds.iter().all(|p| p.status == "pass"))
+            .and_then(|key| self.build_prepare_continuation(
                 session,
                 "packet.prepare",
                 "pkt",
                 "packet",
                 vec![Mode::Shadow, Mode::Live],
                 &anchor,
-                args.clone(),
-                idem_key,
+                bound,
+                Some(key),
                 "Submit checked packet.prepare request.",
-            )
+            ))
             .into_iter()
             .collect();
         self.finish_check_reply("packet.check", "packet.prepare", anchor, preconds, next)
@@ -717,7 +774,7 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
     ) -> Option<ServiceReply> {
-        let preconds = self.eval_packet_guards(session, args, idem_key);
+        let (preconds, _) = self.eval_packet_guards(session, args, idem_key);
         let mut failed: Vec<DaemonPrecond> = preconds.into_iter().filter(|p| p.status == "fail").collect();
         // INV-RB-02: banned regulatory-conclusion wording (618) always takes primary refusal
         // precedence over usage checks, while preserving all co-failing guards in `also_failing[]`.

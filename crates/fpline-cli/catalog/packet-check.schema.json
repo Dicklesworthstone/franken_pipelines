@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:packet.check:output:1",
+  "title": "Packet preconditions under the current disclosure policy",
+  "description": "Result data only. The envelope carries actions. A ready check neither reserves a key nor writes a draft.",
+  "type": "object",
+  "required": ["verb", "owning_prepare", "ready", "anchor", "policy_epoch", "witnesses", "preconditions", "budget_assumptions"],
+  "properties": {
+    "verb": {"const": "packet.check"},
+    "owning_prepare": {"const": "packet.prepare"},
+    "ready": {"type": "boolean"},
+    "anchor": {"type": "string", "pattern": "^anc_[0-9]{16,}$"},
+    "policy_epoch": {"type": "integer", "minimum": 1},
+    "witnesses": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["id", "kind", "digest"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^anc_[0-9]{16,}$"},
+          "kind": {"const": "anchor"},
+          "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "budget_assumptions": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["kind", "limit", "observed"],
+        "properties": {
+          "kind": {"const": "attention_units"},
+          "limit": {"const": "bounded_compute"},
+          "observed": {"const": "0_domain_writes"}
+        }
+      }
+    },
+    "preconditions": {
+      "type": "array", "minItems": 6,
+      "items": {
+        "type": "object", "required": ["guard", "status", "code", "reason", "fix"],
+        "properties": {
+          "guard": {"enum": ["G-UU", "G-FILE", "G-BASIS", "G-TIME", "G-LEGAL", "G-KEY", "G-PACKET"]},
+          "status": {"enum": ["pass", "fail", "indeterminate"]},
+          "reason": {"type": "string", "minLength": 1},
+          "fix": {
+            "type": "array",
+            "items": {
+              "type": "object", "required": ["verb_id", "args", "disposition"],
+              "properties": {
+                "verb_id": {"const": "anchor.show"},
+                "args": {"type": "object"},
+                "disposition": {"const": "read_or_compute"}
+              }
+            }
+          }
+        },
+        "if": {"properties": {"status": {"const": "fail"}}},
+        "then": {"properties": {"code": {"type": "string", "pattern": "^FPLINE-REF-[0-9]{3}$"}}},
+        "else": {"properties": {"code": {"type": "null"}}}
+      },
+      "allOf": [
+        {"contains": {"properties": {"guard": {"const": "G-UU"}}}, "maxContains": 1},
+        {"contains": {"properties": {"guard": {"const": "G-FILE"}}}, "maxContains": 1},
+        {"contains": {"properties": {"guard": {"const": "G-BASIS"}}}, "maxContains": 1},
+        {"contains": {"properties": {"guard": {"const": "G-TIME"}}}, "maxContains": 1},
+        {"contains": {"properties": {"guard": {"const": "G-LEGAL"}}}, "maxContains": 1},
+        {"contains": {"properties": {"guard": {"const": "G-KEY"}}}, "maxContains": 1}
+      ]
+    }
+  },
+  "if": {"properties": {"ready": {"const": true}}},
+  "then": {
+    "properties": {
+      "preconditions": {
+        "items": {"properties": {"status": {"const": "pass"}}},
+        "contains": {"properties": {"guard": {"const": "G-PACKET"}}}, "maxContains": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "preconditions": {"contains": {"properties": {"status": {"enum": ["fail", "indeterminate"]}}}}
+    }
+  }
+}

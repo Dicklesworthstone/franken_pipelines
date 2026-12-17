@@ -12,20 +12,7 @@ fn configure(setup: &mut Setup, declaration: bool) {
     )])).unwrap().with_ceiling_inputs(if declaration { vec![setup.input.clone()] } else { vec![] }).unwrap();
     setup.rig.node.configure_filing_reads(config).unwrap();
 }
-fn args(setup: &Setup) -> Args { BTreeMap::from([
-    ("recipe".into(), JsonValue::string("ceiling")), ("company_id".into(), JsonValue::string("C001060")),
-    ("movement".into(), JsonValue::string(setup.input.spec.id.as_str())),
-    ("index_year".into(), JsonValue::unsigned(2025)), ("year".into(), JsonValue::unsigned(2025)),
-    ("as_of".into(), JsonValue::string(&setup.anchor)), ("vintage".into(), JsonValue::string("latest-at-cut")),
-]) }
-fn tariff_args(setup: &Setup) -> Args {
-    let mut request = args(setup); request.remove("recipe"); request.remove("year"); request
-}
-fn call(setup: &mut Setup, verb: &str, args: Args, key: Option<&str>) -> ServiceReply {
-    setup.rig.node.dispatch(ServiceRequest { credential: setup.rig.credential.clone(), peer_uid: 501,
-        audience: "fplined".into(), verb: verb.into(), args, idempotency_key: key.map(str::to_owned) })
-}
-fn ok(reply: &ServiceReply) { assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human); assert!(reply.envelope.refusal().is_none()); }
+include!("packet_fixture.rs");
 fn refused(reply: &ServiceReply, code: u16) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
     assert_eq!(reply.envelope.refusal().unwrap().code(), code, "{}", reply.human);
@@ -62,15 +49,6 @@ fn assert_quarantine(setup: &Setup, reply: &ServiceReply) {
     for source in clauses.iter().chain(terms) {
         assert!(source.get("text").is_none()); assert!(source.get("untrusted_source_text").is_none());
     }
-}
-fn archive_body(reply: &ServiceReply, key: &str) -> Args {
-    let mut body = reply.envelope.data().clone();
-    for name in ["disclosure_policy_epoch", "disclosure_policy_digest"] { body.remove(name); }
-    body.insert("report_year".into(), body["year"].clone());
-    body.insert("cut_anchor_id".into(), body["input_anchor"].clone());
-    body.insert("cut_anchor_digest".into(), body["input_anchor_digest"].clone());
-    let world = world().to_string(); let scoped = format!("{}:{world}:6:reader:{key}", world.len());
-    body.insert("write_key_digest".into(), JsonValue::string(hash(scoped.as_bytes()).to_hex())); body
 }
 fn assert_diff_visibility(setup: &mut Setup, from: &str, screen: &str, visible: bool) {
     let reply = call(setup, "anchor.diff", BTreeMap::from([
@@ -148,6 +126,52 @@ fn installed_movement_sources_drive_both_routes_and_keep_text_and_authority_clai
     let mut index_only = request; index_only.remove("year");
     ok(&call(&mut setup, "ratebase.screen", index_only, None));
     assert_eq!(setup.rig.node.ledger().all_heads(), heads); assert_eq!(setup.rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn equal_pct_values_do_not_make_movement_archives_interchangeable() {
+    let (mut s, question, screens) = movement_pair();
+    let heads = s.rig.node.ledger().all_heads();
+    let roots = s.rig.node.cas().published_roots().clone();
+    for (screen, title, code, guard) in [
+        (None, "ScreenRequired", 201, "G-UU"),
+        (Some("rsc_0000000000000000"), "UnknownScreenRef", 201, "G-FILE"),
+        (Some(screens[1].as_str()), "ScreenScopeMismatch", 201, "G-FILE"),
+        (Some(screens[0].as_str()), "RateBasisJoinMissing", 272, "G-BASIS"),
+    ] {
+        let mut request = question.clone();
+        if let Some(screen) = screen { request.insert("screen_ref".into(), JsonValue::string(screen)); }
+        let answer = call(&mut s, "question.run", request, None);
+        ok(&answer);
+        let data = answer.envelope.data();
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        assert_eq!(data["steps_executed"], JsonValue::unsigned(2));
+        let stop = &data["next_action"];
+        assert_eq!(stop.get("verb").and_then(JsonValue::as_str), Some("packet.prepare"));
+        assert_eq!(stop.get("code"), Some(&JsonValue::string(format!("FPLINE-REF-{code}"))));
+        assert_eq!(stop.get("title").and_then(JsonValue::as_str), Some(title));
+        assert_eq!(stop.get("guard").and_then(JsonValue::as_str), Some(guard));
+        assert_eq!(stop.get("callable"), Some(&JsonValue::Bool(false)));
+        assert!(stop.get("args").is_none() && stop.get("idempotency_key").is_none());
+        assert!(answer.envelope.next_actions().is_empty());
+        if code == 272 {
+            assert!(stop.get("why").and_then(JsonValue::as_str).unwrap().contains("undecidable"));
+        }
+    }
+    for screen in &screens {
+        let key = format!("fpline1:{}:pkt:C001060:{screen}:FY2025:g0", world());
+        let packet = BTreeMap::from([("company_id".into(), JsonValue::string("C001060")),
+            ("screen_ref".into(), JsonValue::string(screen))]);
+        let check = call(&mut s, "packet.check", packet.clone(), Some(&key));
+        ok(&check);
+        assert_eq!(check.envelope.data()["ready"], JsonValue::Bool(false));
+        assert!(check.envelope.next_actions().is_empty());
+        refused(&call(&mut s, "packet.prepare", packet, Some(&key)), 272);
+    }
+    assert!(!s.rig.node.ledger().batches_for(ContextId::CellScr).iter()
+        .flat_map(|batch| &batch.deltas).any(|delta| delta.kind == "packet.ratebase"));
+    assert_eq!(s.rig.node.ledger().all_heads(), heads);
+    assert_eq!(s.rig.node.cas().published_roots(), &roots);
 }
 
 #[test]

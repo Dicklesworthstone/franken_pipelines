@@ -322,6 +322,18 @@ fn parse_daemon_command_opt(
         i = 1;
     }
     while i < rest.len() {
+        if matches!(verb, "packet.check" | "packet.prepare")
+            && let Some(flag) = rest[i].strip_prefix("--")
+        {
+            let field = match flag {
+                "screen" => "screen_ref".to_owned(),
+                "cid" => "company_id".to_owned(),
+                _ => flag.replace('-', "_"),
+            };
+            if args.contains_key(&field) {
+                return Err("supply each packet argument once, including aliases");
+            }
+        }
         if xwalk && let Some(flag) = rest[i].strip_prefix("--")
             && args.contains_key(&flag.replace('-', "_"))
         {
@@ -2786,6 +2798,28 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn packet_check_and_submit_preserve_identical_selectors_and_refuse_duplicates() {
+        let key = "fpline1:sho.local.1:pkt:C001060:rsc_0123456789abcdef:FY2025:g0";
+        let parse = |verb: &str, extra: &[&str]| {
+            let mut words = vec!["packet", verb, "--kind", "ratebase", "--cid", "C001060",
+                "--screen", "rsc_0123456789abcdef", "--year", "2025", "--key", key,
+                "--expect-anchor", "anc_0000000000000001", "--title", "Internal review"];
+            words.extend_from_slice(extra);
+            parse_daemon_command(&words)
+        };
+        let check = parse("check", &[]).unwrap().unwrap();
+        let write = parse("prepare", &[]).unwrap().unwrap();
+        assert_eq!(check.args, write.args);
+        assert_eq!(check.idempotency_key.as_deref(), Some(key));
+        assert_eq!(check.idempotency_key, write.idempotency_key);
+        for verb in ["check", "prepare"] {
+            for option in ["--company-id", "--screen-ref", "--title", "--year", "--kind", "--expect-anchor"] {
+                assert!(parse(verb, &[option, "2024"]).is_err());
+            }
+        }
     }
 
     #[test]

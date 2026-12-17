@@ -1,4 +1,5 @@
 use super::*;
+use fpline_service::pct_inputs::{PctInput, PctSpec, PCT_RATE_FIELD};
 use notice::Notice;
 use tariff::Tariff;
 
@@ -35,7 +36,14 @@ impl Setup {
     pub fn reopen(self) -> Self { Self { rig: self.rig.reopen(), ..self } }
 }
 
-pub(super) fn setup(case: Case) -> Setup {
+// The movement question needs the *same* admitted tariff records on both
+// sides. Add the preceding Form 6 only for this joint fixture.
+pub(super) fn with_pct(case: Case) -> (Setup, PctInput) {
+    let (setup, pct) = paired(case, Some(filing_support::Filing::new(2023, "100.00", "9")));
+    (setup, pct.unwrap())
+}
+
+pub(super) fn paired(case: Case, earlier: Option<filing_support::Filing>) -> (Setup, Option<PctInput>) {
     let notice = Notice::new(case.recent, case.published);
     let filing = filing_support::Filing::new(2024, "100.00", "9");
     let mut tariffs = vec![
@@ -50,7 +58,15 @@ pub(super) fn setup(case: Case) -> Setup {
     let mut bytes = vec![MAPPING, NOTICE_MAPPING, notice.raw.as_bytes(), notice.bls.as_bytes(), notice.witness.as_bytes()];
     for tariff in &tariffs { bytes.push(tariff.raw.as_bytes()); bytes.push(tariff.witness.as_bytes()); }
     let filing_source = bytes.len(); bytes.push(filing.raw.as_bytes()); bytes.push(filing.witness.as_bytes());
+    if let Some(prior) = &earlier {
+        bytes.extend([prior.raw.as_bytes(), prior.witness.as_bytes()]);
+    }
     let mut rig = Rig::new(&bytes);
+    if earlier.is_some() {
+        for grant in &mut rig.fixture.current_rights { grant.fields.insert(id(PCT_RATE_FIELD)); }
+        for permission in &mut rig.fixture.spec.permissions { permission.rights.fields.insert(id(PCT_RATE_FIELD)); }
+        for usage in rig.fixture.usage.sources.values_mut() { usage.fields.insert(id(PCT_RATE_FIELD)); }
+    }
     let validity = span(-86_400, date(2100, 1, 1).unix_seconds());
     for grant in &mut rig.fixture.current_rights {
         grant.validity = validity; grant.fields.extend([id(CEILING_SOURCE_FIELD), id(NOTICE_TEXT_FIELD)]);
@@ -67,6 +83,9 @@ pub(super) fn setup(case: Case) -> Setup {
     let inputs = rig.inputs(&bytes);
     let mut scope = rig.scope.clone(); scope.context = id("CELL-FIL");
     let first = 400;
+    if let Some(prior) = &earlier {
+        prior.admit(&mut rig, &scope, &inputs[filing_source + 2], &inputs[filing_source + 3], first - 10);
+    }
     filing.admit(&mut rig, &scope, &inputs[filing_source], &inputs[filing_source + 1], first);
     let mut facts = Vec::new();
     for (index, tariff) in tariffs.iter().enumerate() {
@@ -103,8 +122,21 @@ pub(super) fn setup(case: Case) -> Setup {
         notice: Some(notice.input(&scope, &cut, &notice_fact, &inputs[1], &inputs[2], &inputs[3])),
     };
     let input = CeilingInput::from_captured(spec, Label::public(), &inputs[0]).unwrap();
+    let pct = earlier.map(|prior| {
+        let spec = PctSpec {
+            id: input.spec.id.clone(), scope: scope.clone(), cut: cut.clone(),
+            policy: FilingVintagePolicy::LatestAsKnownAt(cut.at()), admission: input.spec.admission.clone(),
+            index_year: input.spec.index_year, reporting_utc_offset_seconds: 0,
+            movement: input.spec.basis.movement.clone(),
+            earlier_total: prior.slot_at(&rig, &scope, &anchor, last),
+            later_total: filing.slot_at(&rig, &scope, &anchor, last),
+            prior_rate: Some(tariffs[3].rate_binding(&facts[3])),
+            proposed_rate: input.spec.proposed_rate.clone(),
+        };
+        PctInput::from_captured(spec, Label::public(), &inputs[0]).unwrap()
+    });
     let source_roots = inputs.iter().map(|capture| capture.receipt().raw.as_ref().unwrap().cas_root).collect();
     rig.time(last + 10);
-    Setup { rig, scope, input, anchor, source_roots,
-        notice_source: sha(notice.raw.as_bytes()), rate_source: sha(tariffs[3].raw.as_bytes()) }
+    (Setup { rig, scope, input, anchor, source_roots,
+        notice_source: sha(notice.raw.as_bytes()), rate_source: sha(tariffs[3].raw.as_bytes()) }, pct)
 }

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:packet.prepare:output:1",
+  "title": "Internal draft receipt or currently visible replay",
+  "description": "Result data only. The cut identifies the original filing inputs. The two CELL-SCR sequences identify the screen and its separate draft.",
+  "type": "object",
+  "required": ["kind", "status", "packet_id", "already_prepared", "cas_blake3", "cell_scr_seq", "screen_ref", "screen_cell_scr_seq", "cut_anchor_id", "cut_anchor_digest", "cell_fil_seq", "fact_count"],
+  "properties": {
+    "kind": {"const": "ratebase"},
+    "status": {"const": "screen-only-internal-draft"},
+    "packet_id": {"type": "string", "pattern": "^pkt_[0-9a-f]{16}$"},
+    "already_prepared": {"type": "boolean"},
+    "cas_blake3": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "cell_scr_seq": {"type": "integer", "minimum": 1},
+    "screen_ref": {"type": "string", "pattern": "^rsc_[0-9a-f]{16}$"},
+    "screen_cell_scr_seq": {"type": "integer", "minimum": 1},
+    "cut_anchor_id": {"type": "string", "pattern": "^anc_[0-9]{16,}$"},
+    "cut_anchor_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "cell_fil_seq": {"type": "integer", "minimum": 0},
+    "fact_count": {"type": "integer", "minimum": 0},
+    "decision_header_id": {"type": "string", "minLength": 1},
+    "decision_header_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "status_ref": {"type": "string", "pattern": "^pkt_[0-9a-f]{16}$"},
+    "outcome_json": {"type": "string", "minLength": 2, "contentMediaType": "application/json"}
+  },
+  "dependentRequired": {
+    "decision_header_id": ["decision_header_digest"],
+    "decision_header_digest": ["decision_header_id"]
+  },
+  "if": {"properties": {"already_prepared": {"const": true}}},
+  "then": {"required": ["status_ref", "outcome_json"]},
+  "else": {"not": {"anyOf": [{"required": ["status_ref"]}, {"required": ["outcome_json"]}]}}
+}

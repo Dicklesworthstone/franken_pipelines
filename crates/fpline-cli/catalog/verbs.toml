@@ -197,7 +197,7 @@ key_family = "pkt"
 modes = ["S", "L"]
 input_schema = "urn:fpline:packet.prepare:input:1"
 output_schema = "urn:fpline:packet.prepare:output:1"
-refusals = [201, 272, 305, 306, 307, 505, 542, 560, 561, 618]
+refusals = [201, 270, 272, 305, 306, 307, 505, 542, 560, 561, 618]
 idempotency = "required"
 examples = [
   { description = "Prepare the FY2025 packet. Replace SCREEN_ID_2025 in both positions with data.screen_id returned by the FY2025 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2025:FY2025:g0"] },
@@ -217,7 +217,7 @@ refusals = [201, 272, 301, 302, 303, 305, 306, 307, 505, 542, 561, 618]
 idempotency = "none"
 examples = [
   { description = "Check preconditions for preparing a Ratebase evidence packet without claiming any key", argv = ["fpline", "packet", "check", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025"] },
-  { description = "Check packet preconditions against an explicit expected write-head anchor", argv = ["fpline", "packet", "check", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2024", "--expect-anchor", "anc_0000000000000001"] },
+  { description = "Check the exact packet and archive grant. Replace both SCREEN_ID_2024 values with the same committed screen and supply the current witness.", argv = ["fpline", "packet", "check", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2024", "--expect-anchor", "anc_0000000000000001", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2024:FY2024:g0"] },
 ]
 mcp_cluster = "packet"
 tui_view = "packet"

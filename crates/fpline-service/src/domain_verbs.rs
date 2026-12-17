@@ -97,6 +97,28 @@ fn open_item_base_fields(row: &fpline_registry::open_queue::OpenRow, eval: &Open
     ])
 }
 
+enum PacketPlan {
+    /// Either a refusal or an already-committed, still-visible replay.
+    Terminal(ServiceReply),
+    Ready(Box<PacketDraft>),
+}
+
+struct PacketDraft {
+    packet_bytes: Vec<u8>,
+    packet_map: BTreeMap<String, JsonValue>,
+    scoped_key: String,
+    req_digest: String,
+    evidence: fpline_time::TimeEvidence,
+    witness: HeadWitness,
+    screen_commit: ContextRef,
+    sref: String,
+    cut_id: String,
+    cut_digest: String,
+    cut_seq: u64,
+    fact_count: usize,
+    decision_hdr_meta: Option<(String, String, JsonValue)>,
+}
+
 impl ServiceNode {
     fn explain_not_found(&self, session: Option<&VerifiedSession>) -> ServiceReply {
         let msg = "Requested record was not found or is not visible at the caller's authority level.";
@@ -822,7 +844,7 @@ impl ServiceNode {
         None
     }
 
-    fn screen_write_key(&self, session: &VerifiedSession, verb: &str, raw: Option<&str>, coords: [&str; 4]) -> Result<String, Box<ServiceReply>> {
+    pub(crate) fn screen_write_key(&self, session: &VerifiedSession, verb: &str, raw: Option<&str>, coords: [&str; 4]) -> Result<String, Box<ServiceReply>> {
         let Some((raw, key)) = raw.and_then(|s| IdempotencyKey::parse(s).ok().map(|key| (s, key))) else {
             return Err(Box::new(self.reply_refusal(verb, 201, "InvalidIdempotencyKey", "Supply --key fpline1:<world>:<family>:<cid>:<subject>:FY<year>:g0.", ExitCode::Usage, vec![])));
         };
@@ -904,7 +926,7 @@ impl ServiceNode {
         None
     }
 
-    fn source_packet_visible(&self, session: &VerifiedSession, packet_id: &str) -> bool {
+    pub(crate) fn source_packet_visible(&self, session: &VerifiedSession, packet_id: &str) -> bool {
         self.find_committed_packet_at(session, packet_id, self.ledger.head(ContextId::CellScr).seq).is_some()
     }
 
@@ -953,46 +975,44 @@ impl ServiceNode {
         matches!(recipe, Some("ror_interval" | "cross_schedule_fuel" | "keystone"))
     }
 
-    /// Assemble a wording-checked internal draft from a committed screen and its filing cut.
-    pub(crate) fn handle_packet_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+    /// Build and authorize the exact bytes without publishing a CAS object,
+    /// claiming a key or appending a ledger batch. Submission repeats this
+    /// under the caller's current credentials and disclosure policy.
+    fn packet_plan(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> PacketPlan {
         let verb = "packet.prepare";
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err(verb, &e); }
-        if let Some(refusal_reply) = self.packet_prepare_preflight_refusal(session, args, idem_key) {
-            return refusal_reply;
-        }
-        let kind = match optional_str_arg(args, "kind", "ratebase") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidKind", msg, ExitCode::Usage, vec![]) };
-        if kind != "ratebase" { return self.reply_refusal(verb, 201, "UnsupportedPacketKind", "M0 packet prepare supports --kind ratebase.", ExitCode::Usage, vec![]); }
-        let company_id = match optional_opt_str_arg(args, "company_id") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidCompanyId", msg, ExitCode::Usage, vec![]) };
-        let summary_note = match optional_str_arg(args, "summary_note", "Preliminary ratebase screen assembled from admitted filing facts; screen-only evidence.") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidSummaryNote", msg, ExitCode::Usage, vec![]) };
-        let title_opt = match optional_opt_str_arg(args, "title") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidTitle", msg, ExitCode::Usage, vec![]) };
-        let screen_ref = match optional_opt_str_arg(args, "screen_ref") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![]) };
+        let kind = match optional_str_arg(args, "kind", "ratebase") { Ok(v) => v, Err(msg) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidKind", msg, ExitCode::Usage, vec![])) };
+        if kind != "ratebase" { return PacketPlan::Terminal(self.reply_refusal(verb, 201, "UnsupportedPacketKind", "M0 packet prepare supports --kind ratebase.", ExitCode::Usage, vec![])); }
+        let company_id = match optional_opt_str_arg(args, "company_id") { Ok(v) => v, Err(msg) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidCompanyId", msg, ExitCode::Usage, vec![])) };
+        let summary_note = match optional_str_arg(args, "summary_note", "Preliminary ratebase screen assembled from admitted filing facts; screen-only evidence.") { Ok(v) => v, Err(msg) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidSummaryNote", msg, ExitCode::Usage, vec![])) };
+        let title_opt = match optional_opt_str_arg(args, "title") { Ok(v) => v, Err(msg) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidTitle", msg, ExitCode::Usage, vec![])) };
+        let screen_ref = match optional_opt_str_arg(args, "screen_ref") { Ok(v) => v, Err(msg) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![])) };
         // Enforce unified wording lint (`BD-019` / `INV-RB-02`) before admitting packet prose!
         for authored in [Some(summary_note), title_opt.as_deref()].into_iter().flatten() {
-            if let Some(reply) = self.check_wording_text(verb, authored) { return reply; }
+            if let Some(reply) = self.check_wording_text(verb, authored) { return PacketPlan::Terminal(reply); }
         }
-        let Some(cid) = company_id.as_deref().filter(|id| is_cid(id)) else { return self.reply_refusal(verb, 201, "InvalidCompanyId", "Packet requires --cid C followed by six digits.", ExitCode::Usage, vec![]); };
-        let Some(sref) = screen_ref.as_deref() else { return self.reply_refusal(verb, 201, "ScreenRequired", "Select a committed --screen rsc_ record.", ExitCode::Usage, vec![]); };
-        let Some((screen_commit, screen_cas, screen)) = self.find_committed_screen(session, sref) else { return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "UnknownScreenRef", "Select an available committed CELL-SCR screen.", ExitCode::DomainLaw, vec![]); };
+        let Some(cid) = company_id.as_deref().filter(|id| is_cid(id)) else { return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidCompanyId", "Packet requires --cid C followed by six digits.", ExitCode::Usage, vec![])); };
+        let Some(sref) = screen_ref.as_deref() else { return PacketPlan::Terminal(self.reply_refusal(verb, 201, "ScreenRequired", "Select a committed --screen rsc_ record.", ExitCode::Usage, vec![])); };
+        let Some((screen_commit, screen_cas, screen)) = self.find_committed_screen(session, sref) else { return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "UnknownScreenRef", "Select an available committed CELL-SCR screen.", ExitCode::DomainLaw, vec![])); };
         let scope_error = || self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "ScreenScopeMismatch", "Select a screen committed for the requested company and filing year.", ExitCode::DomainLaw, vec![]);
         let Some(year) = screen.get("report_year").and_then(json_u64) else {
-            return scope_error();
+            return PacketPlan::Terminal(scope_error());
         };
-        if screen.get("company_id").and_then(JsonValue::as_str) != Some(cid) { return scope_error(); }
+        if screen.get("company_id").and_then(JsonValue::as_str) != Some(cid) { return PacketPlan::Terminal(scope_error()); }
         let scoped_key = match self.screen_write_key(session, verb, idem_key, ["pkt", cid, sref, &format!("FY{year}")]) {
             Ok(key) => key,
-            Err(reply) => return *reply,
+            Err(reply) => return PacketPlan::Terminal(*reply),
         };
         let req_digest = match request_fingerprint(&session.principal_id, verb, args) {
             Ok(digest) => digest,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![]),
+            Err(m) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![])),
         };
         let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
                 if !self.source_packet_visible(session, &rec.status_ref) {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                    return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                         201, "RecordNotFound", "The packet is unavailable under current source and archive permissions.",
-                        ExitCode::DomainLaw, vec![]);
+                        ExitCode::DomainLaw, vec![]));
                 }
                 let mut data = match fpline_envelope::json::parse(rec.outcome_json.as_bytes()) {
                     Ok(JsonValue::Object(map)) => map,
@@ -1001,7 +1021,7 @@ impl ServiceNode {
                 data.insert("already_prepared".into(), JsonValue::Bool(true));
                 data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                 data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                return self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
+                return PacketPlan::Terminal(self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref)));
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
                 let visible = match self.idempotency.check(&scoped_key, &existing_digest) {
@@ -1009,13 +1029,23 @@ impl ServiceNode {
                     _ => false,
                 };
                 if !visible {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                    return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                         201, "RecordNotFound", "The packet is unavailable under current source and archive permissions.",
-                        ExitCode::DomainLaw, vec![]);
+                        ExitCode::DomainLaw, vec![]));
                 }
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different packet payload.", ExitCode::Conflict, vec![]);
+                return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different packet payload.", ExitCode::Conflict, vec![]));
             }
             IdempotencyDecision::Fresh => {}
+        }
+        // The committed screen is the only source of evidence. Older clients
+        // may echo its year. Never silently ignore conflicting selectors.
+        if args.get("year").is_some_and(|value| json_u64(value) != Some(year))
+            || args.keys().any(|key| !matches!(key.as_str(), "kind" | "company_id" | "screen_ref"
+                | "year" | "as_of" | "expect_anchor" | "title" | "summary_note" | "decision_header"))
+        {
+            return PacketPlan::Terminal(self.reply_refusal(verb, 201, "ScreenScopeMismatch",
+                "Use the committed screen's year and reference. Additional evidence selectors cannot override its inputs.",
+                ExitCode::Usage, vec![]));
         }
         let cut_error = || self.reply_refusal_for(
             Some(session), Some("CELL-FIL"), verb, 201, "ScreenCutUnavailable",
@@ -1023,42 +1053,53 @@ impl ServiceNode {
             ExitCode::DomainLaw, vec![],
         );
         let Some(cut_id) = cut_id else {
-            return cut_error();
+            return PacketPlan::Terminal(cut_error());
         };
         let Some(anchor) = self.anchor_at(cut_id) else {
-            return cut_error();
+            return PacketPlan::Terminal(cut_error());
         };
-        if args.get("as_of").is_some_and(|cut| cut.as_str() != Some(cut_id)) { return cut_error(); }
+        if args.get("as_of").is_some_and(|cut| cut.as_str() != Some(cut_id)) { return PacketPlan::Terminal(cut_error()); }
         let cut_digest = anchor.digest().to_hex();
         let cut_seq = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
         if screen.get("cut_anchor_digest").and_then(JsonValue::as_str) != Some(cut_digest.as_str())
             || screen.get("cell_fil_seq").and_then(json_u64) != Some(cut_seq)
         {
-            return cut_error();
+            return PacketPlan::Terminal(cut_error());
         }
         if !Self::supports_ratebase_packet(screen.get("recipe").and_then(JsonValue::as_str)) {
-            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
-                "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]);
+            return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
+                "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]));
+        }
+        // A visible historical screen is not authority for a new draft after
+        // its owner has replaced or withdrawn the exact basis declaration.
+        // Already-committed drafts were handled above under current grants.
+        #[cfg(feature = "m0")]
+        if matches!(screen.get("recipe").and_then(JsonValue::as_str), Some("keystone" | "cross_schedule_fuel"))
+            && self.screen_declaration_bytes(session, &screen).is_none()
+        {
+            return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                561, "StaleAnchor", "Refresh the source screen with the current owner declaration before preparing a draft.",
+                ExitCode::Conflict, vec![]));
         }
         let witness = match self.screen_head_witness(session, verb, args) {
             Ok(witness) => witness,
-            Err(refusal) => return *refusal,
+            Err(refusal) => return PacketPlan::Terminal(*refusal),
         };
         let current_screen_head = self.ledger.head(ContextId::CellScr);
         if witness.expected_seq != current_screen_head.seq || witness.expected_digest != current_screen_head.digest {
-            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 561, "StaleAnchor",
-                "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]);
+            return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 561, "StaleAnchor",
+                "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]));
         }
         let decision_hdr_meta = match args.get("decision_header") {
             None | Some(JsonValue::Null) => None,
             Some(hv @ JsonValue::Object(_)) => {
-                let Ok(hb) = json::encode(hv) else { return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "cannot encode decision_header JSON.", ExitCode::Usage, vec![]); };
-                let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) { Ok(h) => h, Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]) };
-                let (Ok(cid_h), Ok(cdig_h), Ok(canon_b)) = (hdr.content_id(), hdr.content_digest(), hdr.to_canonical_json_bytes()) else { return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing canonical validated decision_header.", ExitCode::Degraded, vec![]); };
-                let Ok(canon_v) = json::parse(&canon_b) else { return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed parsing canonical decision_header.", ExitCode::Degraded, vec![]); };
+                let Ok(hb) = json::encode(hv) else { return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidDecisionHeader", "cannot encode decision_header JSON.", ExitCode::Usage, vec![])); };
+                let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) { Ok(h) => h, Err(e) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![])) };
+                let (Ok(cid_h), Ok(cdig_h), Ok(canon_b)) = (hdr.content_id(), hdr.content_digest(), hdr.to_canonical_json_bytes()) else { return PacketPlan::Terminal(self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing canonical validated decision_header.", ExitCode::Degraded, vec![])); };
+                let Ok(canon_v) = json::parse(&canon_b) else { return PacketPlan::Terminal(self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed parsing canonical decision_header.", ExitCode::Degraded, vec![])); };
                 Some((cid_h, hex_bytes(&cdig_h), canon_v))
             }
-            Some(_) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![]),
+            Some(_) => return PacketPlan::Terminal(self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![])),
         };
         let is_witness_ror = screen.get("source_evidence_schema").is_none()
             && !self.has_filing_reads()
@@ -1072,12 +1113,12 @@ impl ServiceNode {
             if cut_seq != 0 && !batches.iter().any(|batch| {
                 batch.seq == cut_seq && Some(batch.digest()) == anchor.contexts.get(&ContextId::CellFil).map(|head| head.digest)
             }) {
-                return cut_error();
+                return PacketPlan::Terminal(cut_error());
             }
             let mut facts_map = BTreeMap::new();
             for batch in batches.iter().take_while(|batch| batch.seq <= cut_seq) {
                 for delta in batch.deltas.iter().filter(|delta| delta.kind == "filing.fact") {
-                    let Some(row) = decode_filing_delta(batch.seq, delta) else { return cut_error(); };
+                    let Some(row) = decode_filing_delta(batch.seq, delta) else { return PacketPlan::Terminal(cut_error()); };
                     facts_map.insert(row.fact_id.clone(), row);
                 }
             }
@@ -1085,7 +1126,7 @@ impl ServiceNode {
                 .filter(|row| row.company_id == cid && u64::from(row.report_year) <= year)
                 .collect();
             if facts.is_empty() {
-                return self.reply_refusal(verb, 201, "NoAdmittedFacts", "Cannot prepare a ratebase evidence packet with zero admitted filing facts.", ExitCode::DomainLaw, vec![]);
+                return PacketPlan::Terminal(self.reply_refusal(verb, 201, "NoAdmittedFacts", "Cannot prepare a ratebase evidence packet with zero admitted filing facts.", ExitCode::DomainLaw, vec![]));
             }
             let fact_refs: Vec<JsonValue> = facts.iter().map(|r| JsonValue::Object(BTreeMap::from([
                 ("fact_id".into(), JsonValue::string(&r.fact_id)), ("company_id".into(), JsonValue::string(&r.company_id)),
@@ -1119,14 +1160,14 @@ impl ServiceNode {
             let fact_scope = if fuel { "declared_cross_schedule_systems" }
                 else if keystone { "declared_keystone_six_year_panel" } else { "declared_return_population" };
             let Some(JsonValue::Array(facts)) = screen.get("filing_inputs") else {
-                return cut_error();
+                return PacketPlan::Terminal(cut_error());
             };
             if facts.is_empty()
                 || screen.get("source_evidence_schema").and_then(JsonValue::as_str) != Some(source_schema)
             {
-                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
+                return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
                     "FilingIncomplete", "The screen has no retained source-derived filing evidence.",
-                    ExitCode::DomainLaw, vec![]);
+                    ExitCode::DomainLaw, vec![]));
             }
             let fact_refs = facts.clone();
             let count = fact_refs.len();
@@ -1147,7 +1188,7 @@ impl ServiceNode {
             ]);
             if fuel {
                 for name in ["state", "cases", "comparison_counts", "declaration_digest", "calculation_digest"] {
-                    let Some(value) = screen.get(name) else { return cut_error(); };
+                    let Some(value) = screen.get(name) else { return PacketPlan::Terminal(cut_error()); };
                     map.insert(name.into(), value.clone());
                 }
                 map.insert("recipe".into(), JsonValue::string("cross_schedule_fuel"));
@@ -1156,7 +1197,7 @@ impl ServiceNode {
                 for name in ["state", "years", "denominators", "provenance", "declaration_digest", "calculation_digest",
                     "all_within_one_percent", "mapping_source_sha256", "filed_basis", "reporting_utc_offset_seconds",
                     "evidence_digests", "owner_interpretation_witnesses", "assured", "slot_promoted", "known_answer_qualified"] {
-                    let Some(value) = screen.get(name) else { return cut_error(); };
+                    let Some(value) = screen.get(name) else { return PacketPlan::Terminal(cut_error()); };
                     map.insert(name.into(), value.clone());
                 }
                 map.insert("recipe".into(), JsonValue::string("keystone"));
@@ -1179,11 +1220,11 @@ impl ServiceNode {
         }
         let packet_bytes = match json::encode(&JsonValue::Object(packet_map.clone())) {
             Ok(b) => b,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "PacketEncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            Err(e) => return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "PacketEncodeFailed", &e.to_string(), ExitCode::Degraded, vec![])),
         };
         let evidence = match self.record_time_for_write(session, ContextId::CellScr, verb) {
             Ok(evidence) => evidence,
-            Err(reply) => return *reply,
+            Err(reply) => return PacketPlan::Terminal(*reply),
         };
         if !is_witness_ror {
             let archive_permitted = {
@@ -1193,11 +1234,38 @@ impl ServiceNode {
                 { false }
             };
             if !archive_permitted {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270,
+                return PacketPlan::Terminal(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270,
                     "FilingIncomplete", "The source-derived packet body is unavailable under current archive permissions.",
-                    ExitCode::DomainLaw, vec![]);
+                    ExitCode::DomainLaw, vec![]));
             }
         }
+        PacketPlan::Ready(Box::new(PacketDraft {
+            packet_bytes, packet_map, scoped_key, req_digest, evidence, witness,
+            screen_commit, sref: sref.to_owned(), cut_id: cut_id.to_owned(), cut_digest, cut_seq,
+            fact_count, decision_hdr_meta,
+        }))
+    }
+
+    pub(crate) fn packet_candidate_refusal(&self, session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>, key: &str) -> Option<ServiceReply> {
+        match self.packet_plan(session, args, Some(key)) {
+            PacketPlan::Terminal(reply) if reply.exit != ExitCode::Ok => Some(reply),
+            PacketPlan::Ready(_) | PacketPlan::Terminal(_) => None,
+        }
+    }
+
+    /// The first write is deliberately below the complete, repeatable preflight.
+    pub(crate) fn handle_packet_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        let verb = "packet.prepare";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err(verb, &e); }
+        if let Some(refusal) = self.packet_prepare_preflight_refusal(session, args, idem_key) { return refusal; }
+        let draft = match self.packet_plan(session, args, idem_key) {
+            PacketPlan::Terminal(reply) => return reply,
+            PacketPlan::Ready(draft) => draft,
+        };
+        let PacketDraft { packet_bytes, mut packet_map, scoped_key, req_digest, evidence, witness,
+            screen_commit, sref, cut_id, cut_digest, cut_seq, fact_count, decision_hdr_meta } = *draft;
+        let kind = "ratebase";
         let (cas_manifest, _) = match self.cas.put_bytes(&packet_bytes) {
             Ok(m) => m,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),

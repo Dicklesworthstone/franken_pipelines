@@ -467,11 +467,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "packet.prepare",
         "packet_prepare",
-        "Assemble an anchor-pinned, wording-lint-checked Ratebase evidence packet in CAS and CELL-SCR.",
+        "Prepare one internal draft from the exact screen and current archive grant. Submit the checked arguments and key unchanged for replay. A PCT diagnostic cannot authorize a draft.",
         vec![
             str_arg("kind", "Packet kind (ratebase).", false),
             str_arg("company_id", "CID bound to the committed screen.", true),
             str_arg("screen_ref", "Committed CELL-SCR rsc_ reference. In the examples, substitute the registration's data.screen_id in both --screen and --key.", true),
+            number_arg("year", "If supplied, must match the registered filing year."),
+            str_arg("as_of", "Original input anchor of the screen.", false),
+            str_arg("summary_note", "Authored packet summary subject to wording and archive checks.", false),
+            str_arg("title", "Optional title covered by the packet grant.", false),
+            object_arg("decision_header", "Validated decision header supplied via --decision-header-json or --decision-header-file."),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         Some("prepare"),
@@ -479,11 +484,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "packet.check",
         "packet_check",
-        "Read-only IW-10 precondition check twin for packet.prepare (evaluates all visible guards without stopping or claiming a key).",
+        "Read-only check for packet.prepare. Supply the intended --key to verify the exact archive grant and receive a callable action. A keyless check reports diagnostics only. No key is claimed.",
         vec![
             str_arg("kind", "Packet kind (ratebase).", false),
             str_arg("company_id", "CID bound to the committed screen.", false),
             str_arg("screen_ref", "Committed CELL-SCR rsc_ reference.", false),
+            number_arg("year", "If supplied, must match the registered filing year."),
+            str_arg("as_of", "Original input anchor of the screen.", false),
+            object_arg("decision_header", "Validated decision header supplied via --decision-header-json or --decision-header-file."),
             str_arg("summary_note", "Optional authored packet summary note screened by wording lint.", false),
             str_arg("title", "Optional authored packet title screened by wording lint.", false),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
@@ -1569,6 +1577,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     for output in &mut outputs {
         if output.id == "urn:fpline:explain.id:output:1" {
             output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:packet.check:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/packet-check.schema.json"))?;
+        } else if output.id == "urn:fpline:packet.prepare:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/packet-prepare.schema.json"))?;
         } else if output.id == "urn:fpline:forecast.show:output:1" {
             output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
         } else if output.id == "urn:fpline:filing.query:output:1" {
@@ -1596,6 +1608,34 @@ mod tests {
     use crate::client::parse_daemon_command;
     use fpline_verbs::DocsFilter;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn packet_output_contracts_reach_the_installed_catalog() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let catalog = build(&snapshot).unwrap();
+        for (verb, schema, fields) in [
+            ("packet.check", include_bytes!("../catalog/packet-check.schema.json").as_slice(),
+                ["ready", "preconditions", "policy_epoch", "witnesses"]),
+            ("packet.prepare", include_bytes!("../catalog/packet-prepare.schema.json").as_slice(),
+                ["packet_id", "already_prepared", "screen_ref", "cas_blake3"]),
+        ] {
+            let output = catalog.output_schema(verb).unwrap();
+            assert_eq!(output, &json::parse(schema).unwrap());
+            let (_, action) = verb.split_once('.').unwrap();
+            let offline = crate::invoke(&[], &["packet", action, "--schema"], &catalog, &snapshot).unwrap();
+            assert_eq!(offline.data.get("schema"), Some(output));
+            let docs = json::parse(&catalog.robot_docs(DocsFilter::Verb(verb)).unwrap()).unwrap();
+            assert!(matches!(docs.get("verbs"), Some(JsonValue::Array(rows)) if rows.len() == 1
+                && rows[0].get("output_schema") == Some(output)
+                && rows[0].get("mcp_cluster").and_then(JsonValue::as_str) == Some("packet")));
+            for field in fields {
+                assert!(matches!(output.get("required"), Some(JsonValue::Array(keys))
+                    if keys.contains(&JsonValue::string(field))));
+                assert!(output.get("properties").unwrap().get(field).is_some());
+            }
+            assert!(output.get("then").is_some() && output.get("else").is_some());
+        }
+    }
 
     #[test]
     fn installed_meter_tariff_coverage_and_book_examples_reach_daemon_routes() {
