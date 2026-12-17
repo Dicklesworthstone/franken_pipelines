@@ -46,6 +46,57 @@ def financials(period):
         reported_dcf_cents="1201" if period == "2024-07" else "1200")
 
 
+def calculation_ok(data, metric, f):
+    """Rebuild each operating subtotal and the inputs to the final ratio."""
+    steps = []
+    total = 0
+
+    def cash(name, operation="add", index=None):
+        nonlocal total
+        amount = f[name] if index is None else f[name][index]["amount_cents"]
+        total += {"add": 1, "subtract": -1, "exclude": 0}[operation] * int(amount)
+        steps.append(dict(input=name, operation=operation, index=index,
+                          amount_cents=amount, subtotal_cents=str(total)))
+
+    def divide(name, amount, divisor):
+        n = Fraction(amount)
+        steps.append(dict(operation="divide", numerator_input=name,
+                          numerator_cents=dict(numerator=str(n.numerator), denominator=str(n.denominator)),
+                          denominator_input=divisor, denominator_cents=f[divisor]))
+        return n / int(f[divisor])
+
+    if metric not in ("DCF", "Coverage") and "dcf_status" in data:
+        return False
+    if metric == "Leverage":
+        result = divide("debt_cents", f["debt_cents"], "ltm_adjusted_cents")
+    elif metric == "ROIC":
+        nopat = int(f["ebit_cents"]) * Fraction(10000 - f["tax_bps"], 10000)
+        result = divide("nopat_cents", nopat, "average_invested_cents")
+    else:
+        cash("operating_income_cents")
+        cash("da_cents")
+        if metric != "EBITDA":
+            for index in range(len(f["adjustments"])):
+                cash("adjustments", index=index)
+        if metric in ("DCF", "Coverage"):
+            for index, line in enumerate(f["capex"]):
+                kind = line["qualification"]["kind"]
+                cash("capex", "subtract" if kind == "existing_service" else "exclude", index)
+            for name in ("cash_interest_cents", "cash_taxes_cents", "preferred_cents", "nci_cents"):
+                cash(name, "subtract")
+            for index in range(len(f["dcf_items"])):
+                cash("dcf_items", index=index)
+            declared = f["reported_dcf_cents"]
+            if declared is not None and declared != str(total):
+                return False
+            if data.get("dcf_status") != ("unreported" if declared is None else "matched"):
+                return False
+        result = divide("dcf_cents", total, "declared_cents") if metric == "Coverage" else Fraction(total)
+    return (encode(data.get("calculation")) == encode(steps)
+            and data.get("numerator") == str(result.numerator)
+            and data.get("denominator") == str(result.denominator))
+
+
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
@@ -875,7 +926,8 @@ def main():
                     status, code = expected_error or (2, 201)
                     ok = (ok and rc == status and env["event"] == "refusal"
                           and env["refusal"]["code"] == f"FPLINE-REF-{code}"
-                          and "numerator" not in (env.get("data") or {}))
+                          and not {"numerator", "denominator", "calculation", "dcf_status",
+                                   "capital_reconciliation", "financials"}.intersection(env.get("data") or {}))
                 else:
                     data = env["data"]
                     if verb in ("slot.check", "slot.show"):
@@ -1078,6 +1130,7 @@ def main():
                 check("metric.run", "metric." + metric, lambda d: d["metric"] == metric
                       and d["definition"] == definition and d["rules_version"] == "metrics@1"
                       and d["unit"] == unit and d["financials"] == financials("2024-05")
+                      and "capital_reconciliation" not in d and calculation_ok(d, metric, financials("2024-05"))
                       and [d["numerator"], d["denominator"]] == [str(num), str(den)]
                       and (metric not in ("DCF", "Coverage") or d["capex_rules"] == "capex_class@1"),
                       months[8], gate="KA-FA-08", metric=metric, definition=definition)

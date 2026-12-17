@@ -105,6 +105,23 @@ uses these approved classifications without verifying external documents.
 It also reports leverage of 2 and ROIC of 1/10. The monetary metrics
 use `USD_cents` and the others use `ratio`.
 
+For those six metrics, read `data.calculation` in order. Each cash step
+names an `input` in `data.financials`. For adjustments, capex and DCF
+items, `index` locates the project or reason in that array, starting at
+zero. Start at zero cents and apply `add` or `subtract` to the signed
+`amount_cents`. An `exclude` step shows a growth project and leaves the
+subtotal unchanged. Check each result against `subtotal_cents`.
+
+For example, the May DCF calculation reaches 1,450 cents after the
+adjustment, falls to 1,350 after maintenance, stays there through expansion
+and ends at 1,200. Coverage adds a `divide` step with the original 1,200
+and 500 cent inputs. Leverage uses debt and trailing adjusted EBITDA.
+The numerator is an exact fraction of a cent so ROIC can preserve
+fractional after-tax earnings. DCF and coverage carry `dcf_status` set to
+`matched` when the calculated DCF equals the reported one, or `unreported`
+when the workpaper omits a reported value. A refusal withholds the
+calculation. These figures describe synthetic books only.
+
 Try the same DCF or coverage command for June and July. June lacks
 project evidence (521) and July has a one-cent DCF discrepancy (520).
 Both withhold the affected value. The independent tax folds remain readable.

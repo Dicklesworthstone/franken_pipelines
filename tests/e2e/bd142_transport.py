@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
-from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, encode, return_on_base
+from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, return_on_base
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -289,6 +289,7 @@ def plant_metric_ok(d, row, metric, *, withdrawn=False):
     return (d["metric"] == metric and d["definition"] == definition and d["unit"] == unit
             and d["rules_version"] == "metrics@1" and d["financials"] == p["financials"]
             and d["capital_reconciliation"] == link
+            and calculation_ok(d, metric, p["financials"])
             and (d["numerator"], d["denominator"]) == (str(expected.numerator), str(expected.denominator)))
 
 
@@ -597,7 +598,7 @@ def main():
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
                                                   "operating_accruals", "basis_bridge", "capital_reconciliation",
-                                                  "financials")))
+                                                  "financials", "calculation", "dcf_status")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -1133,7 +1134,11 @@ def main():
             predicate=lambda d: plant_metric_ok(d, corrected, "AdjustedEBITDA"))
         plant_dcf = cli("plant.dcf", plant_read("DCF"), predicate=lambda d: plant_metric_ok(d, corrected, "DCF"),
                         human=("maintenance deducted 60000000 USD cents", "growth excluded 140000000 USD cents"))
-        cli("plant.coverage", plant_read("Coverage"), predicate=lambda d: plant_metric_ok(d, corrected, "Coverage"))
+        cli("plant.coverage", plant_read("Coverage"), predicate=lambda d: plant_metric_ok(d, corrected, "Coverage"),
+            human=("reported DCF matched 1564967497 USD cents", "distributions declared 1000000000 USD cents"))
+        cli("plant.leverage", plant_read("Leverage"), human=("debt 60000000000 / LTM adjusted EBITDA 31500000000 USD cents",),
+            predicate=lambda d: calculation_ok(d, "Leverage", corrected["workpaper"]["financials"])
+            and (d["numerator"], d["denominator"]) == ("40", "21") and "capital_reconciliation" not in d)
         plant_slots = cli("plant.slots", slots, predicate=lambda d: plant_slots_ok(d, plant))
         cli("plant.register", trial_balance, predicate=lambda d: balance(
             d, vintages=2, depreciation=(125250000, 125250000),
@@ -1178,6 +1183,19 @@ def main():
         cli("plant.gap", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, gap, "EBITDA"))
         cli("plant.gap.dcf", plant_read("DCF"), expect=(8, 520))
         cli("plant.gap.coverage", plant_read("Coverage"), expect=(8, 520))
+        # Nonzero, signed adjustments cancel across two distinct stages.
+        # A computed DCF without a reported amount must stay unreported.
+        adjusted = change_fin(corrected, reported_dcf_cents=None,
+            adjustments=[dict(reason="non_cash", amount_cents="21"), dict(reason="asset_gain", amount_cents="-25")],
+            dcf_items=[dict(reason="settlement", amount_cents="4")])
+        launch("signed-items", [original, adjusted])
+        cli("plant.unreported", plant_read("Coverage"), predicate=lambda d: plant_metric_ok(d, adjusted, "Coverage"),
+            human=("no reported DCF supplied",), absent=("reported DCF matched",))
+        dup = dict(reason="reserve", amount_cents="1")
+        duplicate = change_fin(corrected, dcf_items=[dup, dict(dup, amount_cents="-1")])
+        launch("duplicate-items", [original, duplicate])
+        cli("plant.duplicate", plant_read("DCF"), expect=(8, 520))
+        cli("plant.duplicate.coverage", plant_read("Coverage"), expect=(8, 520))
 
         example = basis_package(world)["months"][0]
         approved = example["basis_bridge"]

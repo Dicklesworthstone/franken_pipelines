@@ -168,16 +168,175 @@ pub struct Drivers {
     pub tax_bps: u16,
     pub average_invested: UsdMoney,
 }
-fn apply_named(mut total: i128, items: &[(ScopeId, UsdMoney)]) -> Result<i128> {
+/// One step in the named calculation. An index addresses the approved
+/// workpaper array (adjustments, capex or dcf_items) in input order.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum CalculationStep {
+    Cash {
+        input: &'static str,
+        index: Option<usize>,
+        operation: Operation,
+        amount_cents: i128,
+        subtotal_cents: i128,
+    },
+    Divide {
+        numerator: &'static str,
+        numerator_cents: Rational,
+        denominator: &'static str,
+        denominator_cents: i128,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Operation {
+    Add,
+    Subtract,
+    Exclude,
+}
+
+/// Keep the arithmetic and explanation on the same path. The scalar API
+/// discards steps without allocating a second copy of the workpaper.
+fn evaluate(
+    id: Metric,
+    version: &str,
+    definition: &str,
+    d: &Drivers,
+    reported_dcf: Option<Rational>,
+    mut record: impl FnMut(CalculationStep),
+) -> Result<Value> {
+    named(id, version, definition)?;
+    if id == Metric::Coverage && reported_dcf.is_some() {
+        // The report is against the registered DCF definition, before
+        // division by distributions. Require that definition to exist.
+        Metric::Dcf.definition()?;
+    }
+    let q = Rational::from_integer;
+    let divide = |record: &mut dyn FnMut(CalculationStep), numerator, n, denominator, cents| {
+        let result = ratio(n, q(cents))?;
+        record(CalculationStep::Divide {
+            numerator,
+            numerator_cents: n,
+            denominator,
+            denominator_cents: cents,
+        });
+        Ok::<_, Error>(result)
+    };
+    let value = match id {
+        Metric::ReturnOnRateBase | Metric::EarnedEquityReturn => {
+            return return_metric(id, version, definition, d.returns);
+        }
+        Metric::Leverage => divide(
+            &mut record,
+            "debt_cents",
+            q(d.debt.minor()),
+            "ltm_adjusted_cents",
+            d.ltm_adjusted.minor(),
+        )?,
+        Metric::Roic => {
+            let keep = 10000u16
+                .checked_sub(d.tax_bps)
+                .ok_or(Error::Invalid("tax rate"))?;
+            let nopat = q(d.ebit.minor())
+                .checked_mul(rate(keep)?)
+                .map_err(|_| Error::Arithmetic)?;
+            divide(
+                &mut record,
+                "nopat_cents",
+                nopat,
+                "average_invested_cents",
+                d.average_invested.minor(),
+            )?
+        }
+        _ => {
+            let mut total = 0i128;
+            let mut apply = |input, index, operation, amount: UsdMoney| {
+                let n = amount.minor();
+                total = match operation {
+                    Operation::Add => total.checked_add(n),
+                    Operation::Subtract => total.checked_sub(n),
+                    Operation::Exclude => Some(total),
+                }
+                .ok_or(Error::Arithmetic)?;
+                record(CalculationStep::Cash {
+                    input,
+                    index,
+                    operation,
+                    amount_cents: n,
+                    subtotal_cents: total,
+                });
+                Ok::<_, Error>(())
+            };
+            apply(
+                "operating_income_cents",
+                None,
+                Operation::Add,
+                d.operating_income,
+            )?;
+            apply(
+                "da_cents",
+                None,
+                Operation::Add,
+                d.depreciation_amortization,
+            )?;
+            if id != Metric::Ebitda {
+                apply_named("adjustments", &d.adjustments, &mut apply)?;
+            }
+            if matches!(id, Metric::Dcf | Metric::Coverage) {
+                for (i, (project, amount)) in d.capex.iter().enumerate() {
+                    let class = project.as_ref().ok_or(Error::CapexClassMissing)?.class();
+                    if amount.minor() < 0 {
+                        return Err(Error::Invalid("negative capital spending"));
+                    }
+                    let operation = match class {
+                        Capex::Maintenance => Operation::Subtract,
+                        Capex::Growth => Operation::Exclude,
+                    };
+                    apply("capex", Some(i), operation, *amount)?;
+                }
+                for (input, amount) in [
+                    ("cash_interest_cents", d.cash_interest),
+                    ("cash_taxes_cents", d.cash_taxes),
+                    ("preferred_cents", d.preferred_distributions),
+                    ("nci_cents", d.distributions_to_nci),
+                ] {
+                    apply(input, None, Operation::Subtract, amount)?;
+                }
+                apply_named("dcf_items", &d.dcf_items, &mut apply)?;
+                if reported_dcf.is_some_and(|r| r != q(total)) {
+                    return Err(Error::MetricGap);
+                }
+            }
+            if id == Metric::Coverage {
+                divide(
+                    &mut record,
+                    "dcf_cents",
+                    q(total),
+                    "declared_cents",
+                    d.declared.minor(),
+                )?
+            } else {
+                q(total)
+            }
+        }
+    };
+    Ok(Value { id, value })
+}
+
+fn apply_named(
+    input: &'static str,
+    items: &[(ScopeId, UsdMoney)],
+    apply: &mut impl FnMut(&'static str, Option<usize>, Operation, UsdMoney) -> Result<()>,
+) -> Result<()> {
     let mut names = BTreeSet::new();
-    for (reason, amount) in items {
+    for (index, (reason, amount)) in items.iter().enumerate() {
         if !names.insert(reason) {
             return Err(Error::MetricGap);
         }
-        total = total.checked_add(amount.minor()).ok_or(Error::Arithmetic)?;
+        apply(input, Some(index), Operation::Add, *amount)?;
     }
-    Ok(total)
+    Ok(())
 }
+
 pub fn metric(
     id: Metric,
     version: &str,
@@ -185,64 +344,11 @@ pub fn metric(
     d: &Drivers,
     reported: Option<Rational>,
 ) -> Result<Value> {
-    named(id, version, definition)?;
-    let q = Rational::from_integer;
-    let value = match id {
-        Metric::ReturnOnRateBase | Metric::EarnedEquityReturn => {
-            return_metric(id, version, definition, d.returns)?.value
-        }
-        Metric::Leverage => ratio(q(d.debt.minor()), q(d.ltm_adjusted.minor()))?,
-        Metric::Roic => {
-            let keep = 10000u16
-                .checked_sub(d.tax_bps)
-                .ok_or(Error::Invalid("tax rate"))?;
-            ratio(
-                q(d.ebit.minor())
-                    .checked_mul(rate(keep)?)
-                    .map_err(|_| Error::Arithmetic)?,
-                q(d.average_invested.minor()),
-            )?
-        }
-        _ => {
-            let mut total = d
-                .operating_income
-                .minor()
-                .checked_add(d.depreciation_amortization.minor())
-                .ok_or(Error::Arithmetic)?;
-            if id != Metric::Ebitda {
-                total = apply_named(total, &d.adjustments)?;
-            }
-            if matches!(id, Metric::Dcf | Metric::Coverage) {
-                for (project, amount) in &d.capex {
-                    let class = project.as_ref().ok_or(Error::CapexClassMissing)?.class();
-                    if amount.minor() < 0 {
-                        return Err(Error::Invalid("negative capital spending"));
-                    }
-                    if class == Capex::Maintenance {
-                        total = total.checked_sub(amount.minor()).ok_or(Error::Arithmetic)?;
-                    }
-                }
-                for amount in [
-                    d.cash_interest,
-                    d.cash_taxes,
-                    d.preferred_distributions,
-                    d.distributions_to_nci,
-                ] {
-                    total = total.checked_sub(amount.minor()).ok_or(Error::Arithmetic)?;
-                }
-                total = apply_named(total, &d.dcf_items)?;
-            }
-            if id == Metric::Coverage {
-                ratio(q(total), q(d.declared.minor()))?
-            } else {
-                q(total)
-            }
-        }
-    };
-    if reported.is_some_and(|r| r != value) {
+    let value = evaluate(id, version, definition, d, None, |_| {})?;
+    if reported.is_some_and(|r| r != value.value) {
         return Err(Error::MetricGap);
     }
-    Ok(Value { id, value })
+    Ok(value)
 }
 
 /// Reconcile DCF before either publishing it or using it in coverage.
@@ -254,25 +360,19 @@ pub fn financial_metric(
     d: &Drivers,
     reported_dcf: Option<Rational>,
 ) -> Result<Value> {
-    named(id, version, definition)?;
-    if id == Metric::Coverage && reported_dcf.is_some() {
-        metric(
-            Metric::Dcf,
-            version,
-            Metric::Dcf.definition()?,
-            d,
-            reported_dcf,
-        )?;
-    }
-    metric(
-        id,
-        version,
-        definition,
-        d,
-        if id == Metric::Dcf {
-            reported_dcf
-        } else {
-            None
-        },
-    )
+    evaluate(id, version, definition, d, reported_dcf, |_| {})
+}
+
+/// Withhold the entire calculation on a missing classification, duplicate
+/// adjustment, invalid denominator or unreconciled DCF.
+pub fn financial_calculation(
+    id: Metric,
+    version: &str,
+    definition: &str,
+    d: &Drivers,
+    reported_dcf: Option<Rational>,
+) -> Result<(Value, Vec<CalculationStep>)> {
+    let mut steps = Vec::new();
+    let value = evaluate(id, version, definition, d, reported_dcf, |s| steps.push(s))?;
+    Ok((value, steps))
 }

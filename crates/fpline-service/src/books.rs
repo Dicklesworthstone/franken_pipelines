@@ -74,6 +74,56 @@ fn obj<const N: usize>(values: [(&str, J); N]) -> J {
 fn money(cents: i128) -> J {
     J::string(cents.to_string())
 }
+
+fn calculation_step(step: metrics::CalculationStep) -> J {
+    use metrics::{CalculationStep, Operation};
+    match step {
+        CalculationStep::Cash {
+            input,
+            index,
+            operation,
+            amount_cents,
+            subtotal_cents,
+        } => obj([
+            ("input", J::string(input)),
+            ("index", index.map_or(J::Null, |i| J::unsigned(i as u64))),
+            (
+                "operation",
+                J::string(match operation {
+                    Operation::Add => "add",
+                    Operation::Subtract => "subtract",
+                    Operation::Exclude => "exclude",
+                }),
+            ),
+            ("amount_cents", money(amount_cents)),
+            ("subtotal_cents", money(subtotal_cents)),
+        ]),
+        CalculationStep::Divide {
+            numerator,
+            numerator_cents,
+            denominator,
+            denominator_cents,
+        } => obj([
+            ("operation", J::string("divide")),
+            ("numerator_input", J::string(numerator)),
+            (
+                "numerator_cents",
+                obj([
+                    (
+                        "numerator",
+                        J::string(numerator_cents.numerator().to_string()),
+                    ),
+                    (
+                        "denominator",
+                        J::string(numerator_cents.denominator().to_string()),
+                    ),
+                ]),
+            ),
+            ("denominator_input", J::string(denominator)),
+            ("denominator_cents", money(denominator_cents)),
+        ]),
+    }
+}
 fn arguments(args: &Map, names: &[&str]) -> bool {
     args.len() == names.len()
         && names.iter().all(|k| {
@@ -473,6 +523,7 @@ impl ServiceNode {
                 let is_return = matches!(id, Metric::ReturnOnRateBase | Metric::EarnedEquityReturn);
                 let result = if is_return {
                     metrics::return_metric(id, metrics::VERSION, definition, p.returns)
+                        .map(|v| (v, Vec::new()))
                 } else {
                     let Some(fin) = &p.financials else {
                         return missing();
@@ -481,7 +532,7 @@ impl ServiceNode {
                         data.insert("capex_rules".into(), J::string(metrics::CAPEX_VERSION));
                     }
                     data.insert("financials".into(), fin.source.clone());
-                    metrics::financial_metric(
+                    metrics::financial_calculation(
                         id,
                         metrics::VERSION,
                         definition,
@@ -489,30 +540,31 @@ impl ServiceNode {
                         fin.reported_dcf,
                     )
                 };
-                let value = match result.and_then(|v| v.for_basis(id)) {
-                    Ok(q) => q,
-                    Err(fpline_books::Error::CapexClassMissing) => {
-                        return self.reply_refusal(
-                            verb,
-                            521,
-                            "CapexClassMissing",
-                            "Every capex line requires capex_class@1 project evidence.",
-                            ExitCode::Verification,
-                            vec![],
-                        );
-                    }
-                    Err(fpline_books::Error::MetricGap) => {
-                        return self.reply_refusal(
-                            verb,
-                            520,
-                            "MetricGapUndecomposed",
-                            "Reconcile the reported amount with unique named items.",
-                            ExitCode::Verification,
-                            vec![],
-                        );
-                    }
-                    Err(_) => return missing(),
-                };
+                let (value, steps) =
+                    match result.and_then(|(v, steps)| v.for_basis(id).map(|q| (q, steps))) {
+                        Ok(q) => q,
+                        Err(fpline_books::Error::CapexClassMissing) => {
+                            return self.reply_refusal(
+                                verb,
+                                521,
+                                "CapexClassMissing",
+                                "Every capex line requires capex_class@1 project evidence.",
+                                ExitCode::Verification,
+                                vec![],
+                            );
+                        }
+                        Err(fpline_books::Error::MetricGap) => {
+                            return self.reply_refusal(
+                                verb,
+                                520,
+                                "MetricGapUndecomposed",
+                                "Reconcile the reported amount with unique named items.",
+                                ExitCode::Verification,
+                                vec![],
+                            );
+                        }
+                        Err(_) => return missing(),
+                    };
                 let unit = match id {
                     Metric::Ebitda | Metric::Adjusted | Metric::Dcf => "USD_cents",
                     _ => "ratio",
@@ -557,8 +609,39 @@ impl ServiceNode {
                     value.denominator(),
                     get("definition")
                 );
-                if let Some(link) = p.financials.as_ref().and_then(|fin| fin.capital.as_ref()) {
-                    link.project(id, &mut data, &mut summary);
+                if !is_return && let Some(fin) = &p.financials {
+                    data.insert(
+                        "calculation".into(),
+                        J::Array(steps.into_iter().map(calculation_step).collect()),
+                    );
+                    if let Some(link) = &fin.capital {
+                        link.project(id, &mut data, &mut summary);
+                    }
+                    if matches!(id, Metric::Dcf | Metric::Coverage) {
+                        let status = if let Some(reported) = fin.reported_dcf {
+                            summary.push_str(&format!(
+                                " · reported DCF matched {} USD cents",
+                                reported.numerator()
+                            ));
+                            "matched"
+                        } else {
+                            summary.push_str(" · no reported DCF supplied");
+                            "unreported"
+                        };
+                        data.insert("dcf_status".into(), J::string(status));
+                    }
+                    if id == Metric::Coverage {
+                        summary.push_str(&format!(
+                            " · distributions declared {} USD cents",
+                            fin.drivers.declared.minor()
+                        ));
+                    } else if id == Metric::Leverage {
+                        summary.push_str(&format!(
+                            " · debt {} / LTM adjusted EBITDA {} USD cents",
+                            fin.drivers.debt.minor(),
+                            fin.drivers.ltm_adjusted.minor()
+                        ));
+                    }
                 }
                 if is_return && let Some(base) = p.endings.last() {
                     summary.push_str(&format!(

@@ -260,6 +260,118 @@ fn metric_gap_520() {
     );
 }
 #[test]
+fn named_cash_flow_shows_signed_subtotals_and_the_unreduced_coverage_inputs() {
+    let mut d = drivers();
+    d.adjustments.push((id("remove_gain"), usd(-25)));
+    d.dcf_items = vec![(id("settlement"), usd(15)), (id("reserve"), usd(-10))];
+    let calculate = |d: &Drivers, m: Metric, reported| {
+        financial_calculation(m, VERSION, m.definition().unwrap(), d, reported)
+    };
+    let report = Some(Rational::from_integer(980));
+    let (value, mut steps) = calculate(&d, Metric::Coverage, report).unwrap();
+    assert_eq!(
+        value.for_basis(Metric::Coverage).unwrap(),
+        Rational::new(49, 25).unwrap()
+    );
+    assert_eq!(
+        steps.pop(),
+        Some(CalculationStep::Divide {
+            numerator: "dcf_cents",
+            numerator_cents: Rational::from_integer(980),
+            denominator: "declared_cents",
+            denominator_cents: 500,
+        })
+    );
+    let (dcf, cash) = calculate(&d, Metric::Dcf, report).unwrap();
+    assert_eq!(dcf, run(&d, Metric::Dcf, report).unwrap());
+    assert_eq!(steps, cash);
+    use Operation::{Add, Exclude, Subtract};
+    let expected = [
+        ("operating_income_cents", None, Add, 1000, 1000),
+        ("da_cents", None, Add, 200, 1200),
+        ("adjustments", Some(0), Add, 50, 1250),
+        ("adjustments", Some(1), Add, -25, 1225),
+        ("capex", Some(0), Subtract, 100, 1125),
+        ("capex", Some(1), Exclude, 200, 1125),
+        ("cash_interest_cents", None, Subtract, 50, 1075),
+        ("cash_taxes_cents", None, Subtract, 75, 1000),
+        ("preferred_cents", None, Subtract, 10, 990),
+        ("nci_cents", None, Subtract, 15, 975),
+        ("dcf_items", Some(0), Add, 15, 990),
+        ("dcf_items", Some(1), Add, -10, 980),
+    ]
+    .map(
+        |(input, index, operation, amount_cents, subtotal_cents)| CalculationStep::Cash {
+            input,
+            index,
+            operation,
+            amount_cents,
+            subtotal_cents,
+        },
+    );
+    assert_eq!(steps, expected);
+    assert_eq!(
+        calculate(&d, Metric::Ebitda, report).unwrap().1,
+        expected[..2]
+    );
+    assert_eq!(
+        calculate(&d, Metric::Adjusted, report).unwrap().1,
+        expected[..4]
+    );
+    d.declared = usd(0);
+    assert_eq!(
+        calculate(&d, Metric::Coverage, report),
+        Err(Error::Invalid("nonpositive denominator"))
+    );
+    // Reported DCF must reconcile even when the denominator is unusable.
+    assert_eq!(
+        calculate(&d, Metric::Coverage, Some(Rational::from_integer(981))),
+        Err(Error::MetricGap)
+    );
+    d.capex[1].0 = None;
+    assert_eq!(
+        calculate(&d, Metric::Coverage, report),
+        Err(Error::CapexClassMissing)
+    );
+    assert!(calculate(&d, Metric::Ebitda, report).is_ok());
+}
+
+#[test]
+fn exact_ratio_steps_do_not_round_nopat_or_substitute_monthly_ebitda() {
+    let mut d = drivers();
+    d.ebit = usd(1001);
+    for (m, n, den, top, bottom) in [
+        (
+            Metric::Roic,
+            Rational::new(4004, 5).unwrap(),
+            8000,
+            "nopat_cents",
+            "average_invested_cents",
+        ),
+        (
+            Metric::Leverage,
+            Rational::from_integer(6000),
+            3000,
+            "debt_cents",
+            "ltm_adjusted_cents",
+        ),
+    ] {
+        let (v, steps) =
+            financial_calculation(m, VERSION, m.definition().unwrap(), &d, None).unwrap();
+        assert_eq!(v, run(&d, m, None).unwrap());
+        assert_eq!(
+            steps,
+            [CalculationStep::Divide {
+                numerator: top,
+                numerator_cents: n,
+                denominator: bottom,
+                denominator_cents: den,
+            }]
+        );
+    }
+}
+
+#[test]
 fn ferc_gaap_unreasoned_514() {
     assert_eq!(
         reconcile(usd(10), usd(20), &[]).unwrap_err().code(),
