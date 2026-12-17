@@ -220,6 +220,100 @@ def operating_package(world=km.WORLD):
                 months=[dict(book="bk_gas", period="2027-03", vintages=vintages)])
 
 
+REMOVAL = "CostOfRemovalReclass"
+REASONS = ROOT / "registries/basis_reasons.toml"
+
+
+def gaap_schedule(row, *, linked):
+    """Hand-transcribed comparison. Neither receipts nor a FERC response are inputs."""
+    p = row["workpaper"]
+    amounts = {"282": 5600000000, "254": -5600500000, "403": 125000000, "108": -124500000,
+               "864": 11500, "923": 8000, "232": -19500, "853": 1502, "920": 1500, "242": -3002,
+               "408.1": 10001, "236": -10001}
+    if linked:
+        amounts.update({"254": -3600500000, "407.4": -2000000000, "864": 12000, "232": -20000,
+                        "131": 634880000, "489.2": -634880000, "182.3": 93164610, "854": -93164610,
+                        "496": 2000658, "229": -2000658})
+    assert sum(amounts.values()) == 0
+    label = b"linked" if linked else b"corrected"
+    return cost_item(dict(book=p["book"], period=p["period"], ledger=p["ledger"],
+                          policy="pol_gas_presentation_v1", reviewer="synthetic_reviewer",
+                          approval="approval_gaap_march", workpaper_digest=row["approved_digest"],
+                          source_digest=tl.blake3_hex(label + b" synthetic GAAP activity"),
+                          accounts=[dict(account=k, net_debit_cents=str(v)) for k, v in amounts.items()],
+                          adjustments=[dict(reason=REMOVAL, amount_cents="500000",
+                                            source_digest=tl.blake3_hex(label + b" removal allowance"))]))
+
+
+def basis_package(world=km.WORLD):
+    """Generate an offline, corrected gas month with a separate presentation schedule."""
+    package = operating_package(world)
+    month = package["months"][0]
+    vintages = []
+    for row in month["vintages"]:
+        capital = with_ending_base(row)["workpaper"]["capital"]
+        previous = vintages[-1]["approved_digest"] if vintages else None
+        vintages.append(approve(dict(row["workpaper"], replaces=previous, capital=capital)))
+    month.update(vintages=vintages, basis_bridge=gaap_schedule(vintages[-1], linked=False))
+    return package
+
+
+def paired_periods(first):
+    """February closes at March's opening reserve and ADIT. Its entire excess is due in March."""
+    p = first["workpaper"]
+    base = p["returns"]["ending_rate_base"]
+    policies = [dict(base["tax_policies"][0], effective="2027-02")]
+    group = dict(p["capital"]["groups"][0], opening_reserve_cents="9875000000")
+    origin = dict(p["regulatory_origin"], item="rga_feb", origin_lf="lf_" + tl.blake3_hex(b"february ARAM"),
+                  evidence=tl.blake3_hex(b"february recovery"), start="2027-03")
+    opening = dict(previous_workpaper_digest=None, working_capital_cents="1500000000", tax_policies=policies)
+    feb = approve(dict(book=p["book"], world=p["world"], period="2027-02", locator="wkp_feb", policy="pol_feb",
+                       ledger=tl.blake3_hex(b"february ledger"), generation=0, replaces=None,
+                       tax=dict(p["tax"], old_bps=4000, new_bps=3500, reversals_cents=["40000000000"]),
+                       regulatory_origin=origin, capital=dict(p["capital"], groups=[group]),
+                       returns=dict(p["returns"], ending_rate_base=opening)))
+    release = dict(item="rga_feb", workpaper="wkp_feb", workpaper_digest=feb["approved_digest"])
+    current = dict(base, previous_workpaper_digest=feb["approved_digest"], tax_policies=policies)
+    march = approve(dict(p, regulatory_releases=[release], returns=dict(p["returns"], ending_rate_base=current)))
+    return feb, march
+
+
+def basis_ok(data, comparison, gross=None):
+    doc = comparison["document"]
+    expected = {k: doc[k] for k in ("policy", "workpaper_digest", "reviewer", "approval", "source_digest")}
+    expected.update(digest=comparison["digest"], fold_digest=data["fold_digest"],
+                    reasons_digest=tl.blake3_hex(REASONS.read_bytes()))
+    if gross is None:
+        expected.update(status="unreconciled", refusal="FPLINE-REF-514",
+                        first_difference=dict(kind="unexplained_movement", account="864"))
+    else:
+        rows = []
+        for r in sorted(doc["accounts"], key=lambda x: x["account"]):
+            account = r["account"]
+            change = {"108": 500000, "254": -500000}.get(account, 0) if doc["adjustments"] else 0
+            rows.append(dict(account=account, ferc_net_debit_cents=str(int(r["net_debit_cents"]) - change),
+                             adjustments={REMOVAL: str(change)} if change else {},
+                             gaap_net_debit_cents=r["net_debit_cents"]))
+        expected.update(status="reconciled", gross_debit_cents=str(gross), gross_credit_cents=str(gross),
+                        accounts=rows, adjustments=doc["adjustments"])
+    return data["workpaper_digest"] == doc["workpaper_digest"] and data["basis_bridge"] == expected
+
+
+def linked_close(data, reconciled):
+    names = ["prover_period_close", "tracker_valuation", "billing", "accruals", "in_service", "afudc",
+             "depreciation", "aro", "regulatory_amortization", "refund_provision", "adit", "other_taxes",
+             "gaap_layer", "trial_balance_and_bridge", "metrics_and_regscreen", "stamp"]
+    deferred = {"aro": "M4", "gaap_layer": "M3", "stamp": "M2"}
+    missing = names[14:15] if reconciled else names[13:15]
+    tasks = [dict(task=k, reason=deferred.get(k),
+                  state="deferred" if k in deferred else "missing" if k in missing else "complete") for k in names]
+    return (data["tasks"] == tasks and data["missing_inputs"] == missing and data["status"] == "incomplete"
+            and data["stage"] == "provisional" and data["tax_workpaper_replayed"] is True
+            and data["excess_adit"] == dict(opening_cents="2000000000", recognized_cents="5600000000",
+                                            released_cents="2000000000", closing_cents="5600000000",
+                                            closing_by_item_cents={"rga_feb": "0", "rga_plant": "5600000000"}))
+
+
 def april_costs(march):
     """A new set of unpaid items and the same annual property assessment."""
     p = march["workpaper"]
@@ -383,7 +477,7 @@ def main():
             ok = (rc == expect[0] and refusal.get("code") == f"FPLINE-REF-{expect[1]}"
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
-                                                  "operating_accruals")))
+                                                  "operating_accruals", "basis_bridge")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -425,7 +519,7 @@ def main():
         return rpc("meas.close.commit", dict(system="sys_clock", period=period,
                                              title_status="closed", imbalance_mantissa="0"))
 
-    def launch(name, vintages, reject=None, *, following=None):
+    def launch(name, vintages, reject=None, *, following=None, previous=None, comparison=None):
         nonlocal proc, sock, op, owner, client, credential, package_pin
         km._stop_daemon(proc)
         proc = None
@@ -434,6 +528,10 @@ def main():
         sock, op, owner = run / "s", run / "op", run / "owner"
         path = run / "books.json"
         months = [dict(book="bk_gas", period="2027-03", vintages=vintages)]
+        if comparison is not None:
+            months[0]["basis_bridge"] = comparison
+        if previous is not None:
+            months.append(dict(book="bk_gas", period="2027-02", vintages=[previous]))
         if following:
             months.append(dict(book="bk_gas", period="2027-04", vintages=[following]))
         path.write_bytes(encode(dict(schema="fpline.books-replay/1", world=world, months=months)))
@@ -893,7 +991,98 @@ def main():
         launch("reject.costs.stale", [first, amended_item(revised, 1, source_digest=items[1]["document"]["source_digest"])],
                "reused operating evidence")
         launch("reject.costs.budget", [amended_costs(first, items=items*22)], "516 EntryBudgetExceeded")
-        launch("prior-to-adjustments", history)
+
+        example = basis_package(world)["months"][0]
+        approved = example["basis_bridge"]
+        launch("basis-example", example["vintages"], comparison=approved)
+        # Both original and reversal contribute to turnover. Only the
+        # replacement contributes to the independent GAAP comparison.
+        turnover = 2 * (5600000000 + 125000000 + 33003) + 5600000000 + 125000000 + 32503
+        cli("basis.example", trial_balance, predicate=lambda d: basis_ok(d, approved, turnover)
+            and balance(d, vintages=2, depreciation=(125000000, 125000000), expenses=charges))
+        cli("basis.corrected", slots, predicate=lambda d: basis_ok(d, approved, turnover)
+            and len(d["receipts"]) == 12 and len(d["active_keys"]) == 6
+            and all(k.endswith(":g1") for k in d["active_keys"]))
+
+        feb_work, march_work = paired_periods(first)
+        schedule = gaap_schedule(march_work, linked=True)
+        doc = schedule["document"]
+        adjustment = doc["adjustments"][0]
+        gross = 5600000000 + 2000000000 + 634880000 + 93164610 + 2000658 + 125000000 + 33003
+        launch("before-basis", [march_work], previous=feb_work)
+        before = cli("basis.before", status, predicate=lambda d: linked_close(d, False) and "basis_bridge" not in d)
+        launch("linked-basis", [march_work], previous=feb_work, comparison=schedule)
+        linked = cli("basis.close", status, predicate=lambda d: linked_close(d, True) and basis_ok(d, schedule, gross)
+                     and d["close_run"] != before["close_run"] and d["fold_digest"] == before["fold_digest"]
+                     and d["ending_rate_base"]["previous_workpaper_digest"] == feb_work["approved_digest"]
+                     and d["regulatory"]["release_cents"] == "2000000000")
+        cli("basis.balance", trial_balance, predicate=lambda d: basis_ok(d, schedule, gross)
+            and balance(d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1,
+                        depreciation=(125000000,), releases=(2000000000,),
+                        expenses=[(dr, cr, amounts[:1]) for dr, cr, amounts in charges]))
+        cli("basis.slots", slots, predicate=lambda d: basis_ok(d, schedule, gross)
+            and len(d["receipts"]) == len(d["active_keys"]) == 11
+            and {r["key"] for r in d["receipts"]} == set(d["active_keys"])
+            and sum(int(r["amount_cents"]) for r in d["receipts"]) == gross)
+        cli("basis.explain", ["books", "trial-balance", "explain", "--account", "254"] + suffix,
+            predicate=lambda d: basis_ok(d, schedule, gross) and d["account"] == "254"
+            and [(r["side"], r["amount_cents"], r["reversed"]) for r in d["lines"]]
+            == [("credit", "5600000000", False), ("debit", "2000000000", False)])
+        rate = Fraction(1999966997, 27375000000 + 93164610)
+        cli("basis.return", metric_command(total), predicate=lambda d: d["driver_source"] == "reconciled_ending_base"
+            and d["income_cents"] == "1999966997" and d["rate_base_cents"] == "27468164610"
+            and (d["numerator"], d["denominator"]) == (str(rate.numerator), str(rate.denominator)))
+        launch("basis-restart", [march_work], previous=feb_work, comparison=schedule)
+        cli("basis.restart", status, predicate=lambda d: d == linked)
+
+        # Always re-pin the containing package. Each rejection must come
+        # from the particular inner comparison invariant under test.
+        def changed(**values):
+            return cost_item(dict(doc, **values))
+
+        launch("reject.basis.digest", [march_work], "basis comparison digest mismatch",
+               previous=feb_work, comparison=dict(schedule, digest=feb_work["approved_digest"]))
+        launch("reject.basis.stale", [march_work], "stale or mis-scoped basis comparison",
+               previous=feb_work, comparison=changed(workpaper_digest=first["approved_digest"]))
+        launch("reject.basis.ledger", [march_work], "stale or mis-scoped basis comparison",
+               previous=feb_work, comparison=changed(ledger=feb_work["workpaper"]["ledger"]))
+        launch("reject.basis.duplicate", [march_work], "duplicate basis comparison account",
+               previous=feb_work, comparison=changed(accounts=doc["accounts"] + doc["accounts"][:1]))
+        launch("reject.basis.evidence", [march_work], "duplicate basis adjustment evidence", previous=feb_work,
+               comparison=changed(adjustments=[dict(adjustment, source_digest=doc["source_digest"])]))
+
+        def shifted(deltas):
+            return [dict(r, net_debit_cents=str(int(r["net_debit_cents"]) + deltas.get(r["account"], 0)))
+                    for r in doc["accounts"]]
+
+        # The signed sum and the gross sides still agree after a one-cent
+        # expense swap. Keep FERC diagnostics, but withhold the witness.
+        mismatch = changed(accounts=shifted({"864": -1, "923": 1}))
+        launch("basis-swap", [march_work], previous=feb_work, comparison=mismatch)
+        cli("basis.unreconciled", status, predicate=lambda d: linked_close(d, False) and basis_ok(d, mismatch)
+            and d["fold_digest"] == before["fold_digest"] and d["close_run"] == before["close_run"])
+        cli("basis.refused", slots, expect=(8, 514))
+        launch("basis-plug", [march_work], previous=feb_work,
+               comparison=changed(adjustments=[dict(adjustment, reason="plug")]))
+        cli("basis.plug", slots, expect=(8, 514))
+        launch("basis-omitted", [march_work], previous=feb_work,
+               comparison=changed(accounts=[r for r in doc["accounts"] if r["account"] not in ("131", "489.2")]))
+        cli("basis.omitted", slots, expect=(8, 514))
+        launch("basis-unexplained", [march_work], previous=feb_work, comparison=changed(adjustments=[]))
+        cli("basis.unexplained", slots, expect=(8, 514))
+        launch("basis-limit", [march_work], previous=feb_work,
+               comparison=changed(accounts=shifted({"108": 124500001, "254": -124500001}),
+                                  adjustments=[dict(adjustment, amount_cents="125000001")]))
+        cli("basis.limit", slots, expect=(8, 514))
+        # No presentation difference on this earlier, transport-only cut.
+        # A PPA proposal preserves the comparison. Adoption must hide it.
+        net = {"282": 5600000000, "254": -5600000000, "131": 634880000, "489.2": -634880000,
+               "182.3": 71681610, "854": -71681610, "496": 2000658, "229": -2000658}
+        identity = changed(workpaper_digest=repriced["approved_digest"], ledger=repriced["workpaper"]["ledger"],
+                           source_digest=tl.blake3_hex(b"transport-only presentation"), adjustments=[],
+                           accounts=[dict(account=k, net_debit_cents=str(v)) for k, v in net.items()])
+        history_gross = 7 * 5600000000 + 5 * 634880000 + 2 * 93164610 + 71681610 + 3 * 2000658
+        launch("prior-to-adjustments", history, comparison=identity)
         prior = a
         for i, change in enumerate(case["signed_adjustments"], 1):
             source = change["source"]
@@ -902,14 +1091,16 @@ def main():
                            source_vintage=source, expect_predecessor=f"clm_mar_v{i-1}"),
                            f"fpline1:{world}:ppa:CTR-42:PT-100.{source}:{month}:g0")
             if i == 1:
-                cli("proposal", trial_balance, predicate=revised_balance)
+                cli("proposal", trial_balance, predicate=lambda d: revised_balance(d)
+                    and basis_ok(d, identity, history_gross) and d["fold_digest"] == fuel_result["fold_digest"])
             applied = rpc("meas.vintage.commit", {"ppa_ref": proposal["ppa_ref"]})
             cli(f"stale.{i}", trial_balance, expect=(6, 561))
             cli(f"missing.adjustment.{i}", status, predicate=lambda d: state(d, "missing_adjustment")
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
                 and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]
-                and d["tasks"][9]["state"] == "missing"
+                and d["tasks"][9]["state"] == "missing" and "basis_bridge" not in d
+                and d["tasks"][13] == dict(task="trial_balance_and_bridge", state="missing", reason=None)
                 and d["transport"]["agreements"][0]["adoptions"][-1]["ppa_ref"] == applied["ppa_ref"])
             prior = cli(f"adjust.{i}", bill + ["sa_A", "--adjustment-of", a["reference"], "--source-vintage", source],
                         key=akey.replace(":sa_A:", f":sa_A.ppa.{source}:"),

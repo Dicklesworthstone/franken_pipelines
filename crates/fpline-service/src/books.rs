@@ -12,6 +12,7 @@ use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
 mod accruals;
+mod basis;
 mod bridge;
 mod capital;
 mod ending;
@@ -30,6 +31,7 @@ pub(crate) struct Replay {
 }
 struct Period {
     has_tax: bool,
+    comparison: Option<basis::Comparison>,
     costs: Option<accruals::Costs>,
     excess_adit: Option<J>,
     releases: Option<regulatory::Releases>,
@@ -278,6 +280,28 @@ impl ServiceNode {
         ]);
         if stale {
             data.remove("fold_digest");
+        }
+        if !stale && let Some(comparison) = &p.comparison {
+            if verb == "books.slot.check" && comparison.witness.is_none() {
+                return self.reply_refusal(
+                    verb,
+                    514,
+                    "FercGaapUnreasoned",
+                    "Inspect basis_bridge.first_difference in books trial-balance show for this month. Correct the comparison and supply the approved reason for each difference.",
+                    ExitCode::Verification,
+                    vec![],
+                );
+            }
+            if matches!(
+                verb,
+                "books.close.status"
+                    | "books.trial_balance.show"
+                    | "books.trial_balance.explain"
+                    | "books.slot.show"
+                    | "books.slot.check"
+            ) {
+                data.insert("basis_bridge".into(), comparison.detail.clone());
+            }
         }
         if let Some(liability) = &p.excess_adit {
             data.insert("excess_adit".into(), liability.clone());
@@ -567,6 +591,13 @@ impl ServiceNode {
                             .filter(|c| c.includes_tax())
                             .map(|_| current.source_digest),
                     ),
+                    (
+                        Task::TrialBalance,
+                        p.comparison
+                            .as_ref()
+                            .filter(|_| !stale)
+                            .and_then(|c| c.witness),
+                    ),
                 ] {
                     if let Some(evidence) = witness {
                         receipts.insert(
@@ -634,6 +665,13 @@ impl ServiceNode {
                 }
                 if p.capital.is_some() {
                     summary.push_str(" · plant, AFUDC and group depreciation replayed");
+                }
+                if !stale && let Some(c) = &p.comparison {
+                    summary.push_str(if c.witness.is_some() {
+                        " · FERC and GAAP movements reconciled"
+                    } else {
+                        " · FERC and GAAP movements unresolved (514)"
+                    });
                 }
                 summary
             }

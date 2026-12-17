@@ -1,0 +1,3 @@
+# Supported gas presentation changes. Fields are debit, credit and limit.
+# The removal component cannot exceed the period's net credit to 108.
+CostOfRemovalReclass = "108|254|bounded_by_source_credit"

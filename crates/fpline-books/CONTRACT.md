@@ -529,6 +529,68 @@ The standalone example leaves the close incomplete because it supplies
 no measurement, tracker or billing receipts. The linked transport test
 exercises the first seven tasks together.
 
+## Compare FERC and GAAP activity
+
+Run the [corrected invoice example](#trace-a-corrected-invoice-and-payroll)
+with `example.basis_package()` in place of `example.operating_package()`.
+This adds plant depreciation and a separate GAAP schedule. Start the
+daemon under [Inputs](#inputs) and use the operator shell under
+[Outputs](#outputs).
+
+```sh
+fpline books slot check --book bk_gas --period 2027-03
+fpline books trial-balance show --book bk_gas --period 2027-03
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 108
+fpline books close status --book bk_gas --period 2027-03
+```
+
+Inspect `data.basis_bridge`. The original, reversal and replacement each
+contribute to gross activity. The corrected month has twelve receipts,
+six active entries and 17,175,098,509 cents on each gross side. The GAAP
+schedule reclassifies $5,000 of the $1,250,000 depreciation credit.
+Signed amounts below use debit-positive USD cents.
+
+| Account | FERC movement | CostOfRemovalReclass | GAAP movement |
+| --- | ---: | ---: | ---: |
+| 108 | -125000000 | 500000 | -124500000 |
+| 254 | -5600000000 | -500000 | -5600500000 |
+
+All other movements match one to one. The FERC register, ending rate
+base and returns stay unchanged. This check covers period activity in
+the synthetic gas book. It neither posts GAAP entries nor certifies an
+ending balance sheet.
+
+To supply a comparison, put `basis_bridge` beside `vintages` on the
+month. Wrap its `document` with the canonical BLAKE3 `digest` of that
+document and pin the complete package. The document contains
+`book`, `period`, the current `ledger` and `workpaper_digest`, policy
+`pol_gas_presentation_v1`, a `reviewer`, a separate `approval` and
+the comparison's `source_digest`. Supply two arrays of up to 128 rows each.
+
+* In `accounts`, include each `account` and its `net_debit_cents` once.
+  Include every account with turnover, even if it nets to zero, and any
+  new adjustment destination.
+* In `adjustments`, supply a `reason`, positive `amount_cents` and
+  distinct `source_digest` for each change. Use an empty array for an
+  identity comparison. The [reason registry](../../registries/basis_reasons.toml)
+  currently supports one removal reclassification bounded by the
+  net credit to 108. The operator supplies the removal component.
+  The service never derives it from a difference.
+
+Bad pins, repeated accounts or stale workpaper links prevent startup.
+A well-formed schedule that disagrees with the fold keeps the FERC reads
+available. `books slot check` returns `FPLINE-REF-514` with exit 8.
+Read `basis_bridge.first_difference` in the trial balance for the cause
+and, when applicable, the account. Reapprove and repin after correction.
+A stale transport cut hides the comparison until the cut is current.
+
+The standalone example lacks upstream transport receipts, so its
+reconciled comparison waits in the close sequence. The linked transport
+test adds a February origin and March release alongside the current
+tax recognition, refund and costs. That case supplies task 14 and still
+leaves `metrics_and_regscreen` missing. A monthly return alone cannot
+satisfy the shared annual screen.
+
 ## Link a gas month to transportation receipts
 
 Use the M1 daemon with `--simulation-world`, `--meter-plan FILE PIN` and

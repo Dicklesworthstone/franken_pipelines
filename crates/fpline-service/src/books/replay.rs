@@ -840,6 +840,7 @@ fn replay_month(
     }
     Ok(Period {
         has_tax,
+        comparison: None,
         costs,
         excess_adit: None,
         releases,
@@ -896,7 +897,11 @@ impl ServiceNode {
         let mut ordered = months.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|m| m.get("period").and_then(J::as_str).unwrap_or_default());
         for month in ordered {
-            let m = fields(month, &["book", "period", "vintages"])?;
+            let m = if month.get("basis_bridge").is_some() {
+                fields(month, &["book", "period", "vintages", "basis_bridge"])?
+            } else {
+                fields(month, &["book", "period", "vintages"])?
+            };
             let name = text(&m["book"])?;
             let book = registry
                 .iter()
@@ -908,7 +913,7 @@ impl ServiceNode {
                 parse_civil_date_strict(&format!("{period}-01")).map_err(|_| "invalid period")?;
             let ym = Month::new(first.year(), first.month()).map_err(|_| "invalid period")?;
             let chart = if book.part == "201" { &gas } else { &oil };
-            let result = replay_month(
+            let mut result = replay_month(
                 book,
                 ym,
                 periods.values().rev().find(|p| p.current.book == book),
@@ -918,6 +923,14 @@ impl ServiceNode {
                 chart,
                 &mut intake,
             )?;
+            if let Some(input) = m.get("basis_bridge") {
+                result.comparison = Some(basis::compare(
+                    input,
+                    &result.current,
+                    &result.fold,
+                    &result.receipts,
+                )?);
+            }
             if periods
                 .insert((book.id.to_owned(), period.to_owned()), result)
                 .is_some()

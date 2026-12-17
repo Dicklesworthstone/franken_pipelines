@@ -396,6 +396,15 @@ after-tax income. Inspect payroll by worker and cost center and see how
 the monthly property tax reconciles to an annual levy. The standalone
 example uses synthetic workpapers and needs no metering simulation.
 
+## Reconcile FERC and GAAP activity
+
+Use the [corrected gas month](crates/fpline-books/CONTRACT.md#compare-ferc-and-gaap-activity)
+to follow a $5,000 removal allowance from account 108 to 254 in the
+GAAP presentation. Inspect the original FERC entries, the reversal and
+the signed difference on each account. An unexplained cent blocks the
+comparison and identifies the first affected account. This example
+compares synthetic monthly activity and leaves the posting book unchanged.
+
 ## Trace a bill into the shadow books
 
 In a simulation with a pinned meter plan and [linked gas workpaper](crates/fpline-books/CONTRACT.md#link-a-gas-month-to-transportation-receipts),
