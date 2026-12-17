@@ -525,7 +525,15 @@ pub(super) fn append_summary(
     let doc = OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")?;
     if matches!(
         doc.body.key.slot_kind(),
-        "capex" | "inservice" | "close-afudc" | "close-depr" | "close-regamort"
+        "capex"
+            | "inservice"
+            | "close-afudc"
+            | "close-depr"
+            | "close-regamort"
+            | "om-transmission"
+            | "om-ag"
+            | "payroll-accrual"
+            | "close-advalorem"
     ) && doc
         .encode_json()
         .map_err(|_| "invalid summary outbox")?
@@ -567,6 +575,7 @@ struct Intake<'a> {
     seen: BTreeSet<ScopeId>,
     collections: transport::Collections,
     schedules: regulatory::Schedules,
+    operating: accruals::Sources,
 }
 
 fn replay_month(
@@ -590,6 +599,7 @@ fn replay_month(
     let mut releases = None;
     let mut transport = None;
     let mut capital = None;
+    let mut costs = None;
     let mut endings = Vec::new();
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
@@ -620,7 +630,11 @@ fn replay_month(
         if source.get("capital").is_some() {
             names.push("capital");
         }
-        for field in ["regulatory_origin", "regulatory_releases"] {
+        for field in [
+            "regulatory_origin",
+            "regulatory_releases",
+            "operating_accruals",
+        ] {
             if source.get(field).is_some() {
                 names.push(field);
             }
@@ -747,6 +761,19 @@ fn replay_month(
         } else if capital.is_some() {
             return Err("cannot drop capital evidence on correction");
         }
+        if let Some(value) = r.get("operating_accruals") {
+            costs = Some(intake.operating.replay(
+                value,
+                &paper,
+                world,
+                costs,
+                &mut log,
+                secret,
+                &mut receipts,
+            )?);
+        } else if costs.is_some() {
+            return Err("cannot drop operating accruals on correction");
+        }
         check_budget(receipts.len()).map_err(|_| "516 EntryBudgetExceeded")?;
         if let Some(input) = basis {
             endings.push(ending::Basis::derive(
@@ -766,15 +793,34 @@ fn replay_month(
             .get("financials")
             .map(|v| parse_financials(v, returns))
             .transpose()?;
+        if let Some(c) = &costs {
+            if c.income != returns.income
+                || financials
+                    .as_ref()
+                    .is_some_and(|f| f.drivers.operating_income != c.operating_income)
+            {
+                return Err("513 operating income does not reconcile");
+            }
+        }
         latest = Some((paper, returns, financials, bridge));
     }
     let (current, returns, financials, bridge) = latest.ok_or("no approved workpapers")?;
     ending::Basis::check_chain(&endings, previous)?;
+    let operating_chart = costs
+        .as_ref()
+        .map(|_| ChartOfAccounts::part201_accruals())
+        .transpose()
+        .map_err(|_| "gas operating chart")?;
+    let chart = operating_chart.as_ref().unwrap_or(chart);
     let fold = ShadowExecutor::new(chart, BTreeMap::new())
         .fold(log.documents(), secret)
         .map_err(|_| "invalid shadow fold")?;
     let has_tax = previous_key.is_some();
     let mut expected: Vec<_> = previous_key.into_iter().collect();
+    if let Some(c) = &mut costs {
+        c.reconcile(book.entity, &fold)?;
+        expected.extend(c.active_keys());
+    }
     if let Some(rows) = &releases {
         rows.reconcile(&fold)?;
         expected.extend(rows.active_key().cloned());
@@ -794,6 +840,7 @@ fn replay_month(
     }
     Ok(Period {
         has_tax,
+        costs,
         excess_adit: None,
         releases,
         capital,
@@ -843,6 +890,7 @@ impl ServiceNode {
             seen: BTreeSet::new(),
             collections: BTreeMap::new(),
             schedules: regulatory::Schedules::default(),
+            operating: accruals::Sources::default(),
         };
         // A later release may occur earlier in the package's input array.
         let mut ordered = months.iter().collect::<Vec<_>>();
@@ -878,6 +926,7 @@ impl ServiceNode {
             }
         }
         capital::check_periods(&periods)?;
+        accruals::check_assessments(&periods)?;
         intake.schedules.check_coverage(&periods)?;
         intake.schedules.reconcile_balances(&mut periods)?;
         self.books_replay = Some(Replay {

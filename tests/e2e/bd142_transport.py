@@ -1,5 +1,6 @@
-"""BD-142. Replay fuel valuation, collections and synthetic refund provisions."""
+"""BD-142. Replay fuel valuation, collections, refunds and operating accruals."""
 import calendar
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ def flags_ok(envelope, names):
             and all(value is False for value in flags.values()))
 
 
-def balance(data, *settled, fuel=(), refunds=(), vintages=None, depreciation=(), releases=()):
+def balance(data, *settled, fuel=(), refunds=(), vintages=None, depreciation=(), releases=(), expenses=()):
     """Independently reconstruct both sides, including every supersession."""
     expected = {}
 
@@ -40,6 +41,8 @@ def balance(data, *settled, fuel=(), refunds=(), vintages=None, depreciation=(),
         pair("254", "407.4", releases)
     if depreciation:
         pair("403", "108", depreciation)
+    for debit, credit, amounts in expenses:
+        pair(debit, credit, amounts)
     if settled:
         pair("131", "489.2", settled)
     if refunds:
@@ -158,6 +161,175 @@ def ending_ok(data, row, fuel, metric=None):
             and (metric is None or return_on_base(data, metric, total)))
 
 
+def cost_item(doc):
+    return dict(document=doc, digest=tl.blake3_hex(encode(doc)))
+
+
+def operating_paper(row, prior=None, *, tax=True):
+    """Two work orders in one posting, separate A&G bill, both payroll ties."""
+    def item(name, kind, party, center, **amount):
+        evidence = name + (" revised" if prior and name == "wo_a" else "")
+        return cost_item(dict(id=name, kind=kind, party=party, cost_center=center,
+                              date="2027-03-31", due="2027-04-15",
+                              source_digest=tl.blake3_hex(evidence.encode()), **amount))
+
+    items = [
+        item("wo_b", "compressor_maintenance", "vendor_parts", "cc_station", invoice_cents="2000"),
+        item("wo_a", "compressor_maintenance", "vendor_parts", "cc_station", invoice_cents="9500" if prior else "10000"),
+        item("bill", "professional_services", "vendor_audit", "cc_office", invoice_cents="8000"),
+        item("time_a", "compressor_payroll", "staff_a", "cc_station", hourly_cents="3003", minutes=30),
+        item("time_b", "admin_payroll", "staff_b", "cc_office", hourly_cents="3001", minutes=30),
+    ]
+    controls = {"om-transmission": "11500" if prior else "12000", "om-ag": "8000", "payroll-accrual": "3002"}
+    if tax:
+        # Half-even cumulative March 30,002 less February 20,001.
+        items.append(item("levy_march", "ad_valorem", "county", "cc_station",
+                          assessment="parcel_a", annual_net_levy_cents="120006"))
+        controls["close-advalorem"] = "10001"
+    costs = dict(policy="pol_gas_operations_v1", income_before_cents="2500000000", income_tax_cents="500000000",
+                 other_tax_scope="ad_valorem_only" if tax else None, controls=controls, items=items)
+    income = 2000000000 - sum(map(int, controls.values()))
+    # Income before this schedule already includes the depreciation charge.
+    # The fixed tax provision is a separate approved workpaper input.
+    operating = str(income + 500000000)
+    financials = dict(operating_income_cents=operating, da_cents="125000000", adjustments=[], capex=[],
+                      cash_interest_cents="500000000", cash_taxes_cents="500000000", preferred_cents="0",
+                      nci_cents="0", dcf_items=[], declared_cents="1000000000", debt_cents="60000000000",
+                      ltm_adjusted_cents="31500000000", ebit_cents=operating, tax_bps=2000,
+                      average_invested_cents="100000000000", reported_dcf_cents=None)
+    p = row["workpaper"]
+    return approve(dict(p, operating_accruals=costs, financials=financials,
+                        replaces=prior["approved_digest"] if prior else None,
+                        returns=dict(p["returns"], income_cents=str(income))))
+
+
+def operating_package(world=km.WORLD):
+    """A standalone shadow-operator example with an externally supplied rate base."""
+    if tl.blake3_file(str(FIXTURE)) != PIN:
+        raise ValueError("unexpected tax fixture")
+    gas = json.loads(FIXTURE.read_bytes())["gas"]
+    vintages = []
+    for generation in (0, 1):
+        stem = f"march_costs_{generation}"
+        row = dict(world=world, locator="wkp_" + stem, policy="pol_gas_operations_v1",
+                   ledger=tl.blake3_hex(stem.encode()), generation=generation,
+                   period="2027-03", book="bk_gas", tax=gas,
+                   returns=dict(rate_base_cents="27375000000", equity_bps=5000, debt_return_cents="500000000"))
+        vintages.append(operating_paper(dict(workpaper=row), vintages[0] if generation else None))
+    return dict(schema="fpline.books-replay/1", world=world,
+                months=[dict(book="bk_gas", period="2027-03", vintages=vintages)])
+
+
+def april_costs(march):
+    """A new set of unpaid items and the same annual property assessment."""
+    p = march["workpaper"]
+    rows = []
+    for item in p["operating_accruals"]["items"]:
+        name = "april_" + item["document"]["id"]
+        rows.append(cost_item(dict(item["document"], id=name, source_digest=tl.blake3_hex(name.encode()),
+                                   date="2027-04-30", due="2027-05-15")))
+    # April 40,002 less March 30,002. Use a distinct synthetic tax cohort.
+    controls = dict(p["operating_accruals"]["controls"], **{"close-advalorem": "10000"})
+    return approve(dict(p, generation=0, replaces=None, period="2027-04", ledger=tl.blake3_hex(b"April costs"),
+                        locator="wkp_april_costs", policy="pol_april_gas",
+                        operating_accruals=dict(p["operating_accruals"], items=rows, controls=controls),
+                        financials=dict(p["financials"], operating_income_cents="2499967498", ebit_cents="2499967498"),
+                        returns=dict(p["returns"], income_cents="1999967498")))
+
+
+def amended_item(paper, index, **changes):
+    costs = paper["workpaper"]["operating_accruals"]
+    items = list(costs["items"])
+    items[index] = cost_item(dict(items[index]["document"], **changes))
+    return amended_costs(paper, items=items)
+
+
+def amended_costs(paper, **changes):
+    p = paper["workpaper"]
+    return approve(dict(p, operating_accruals=dict(p["operating_accruals"], **changes)))
+
+
+def operating_close(d, tax):
+    tasks = d["tasks"]
+    names = ["prover_period_close", "tracker_valuation", "billing", "accruals", "in_service", "afudc", "depreciation"]
+    return (d["status"] == "incomplete" and len(tasks) == 16
+            and tasks[:7] == [dict(task=name, state="complete", reason=None) for name in names]
+            and tasks[7] == dict(task="aro", state="deferred", reason="M4")
+            and tasks[8] == dict(task="regulatory_amortization", state="missing", reason=None)
+            and tasks[11] == dict(task="other_taxes", state="waiting" if tax else "missing",
+                                 reason="regulatory_amortization" if tax else None)
+            and d["operating_accruals"]["expense_cents"] == ("33003" if tax else "23002")
+            and d["operating_accruals"]["income_cents"] == ("1999966997" if tax else "1999976998"))
+
+
+def cost_root(row, ids):
+    """Independent one- or two-leaf mountain, always in lexical id order."""
+    docs = {i["document"]["id"]: i["digest"] for i in row["workpaper"]["operating_accruals"]["items"]}
+    if len(ids) == 2:
+        peak = tl.blake3_hex(b"fpline.mmr.v1.node\0\x01" + bytes.fromhex(docs[ids[0]] + docs[ids[1]]))
+    else:
+        peak = docs[ids[0]]
+    return tl.blake3_hex(b"fpline.mmr.v1.bag\0" + len(ids).to_bytes(8, "little")
+                         + bytes([len(ids) - 1]) + bytes.fromhex(peak))
+
+
+def cost_legs(data, account, first, revised):
+    """Gross register per party and center. A transfer between payees cannot hide in net payables."""
+    expected = {
+        "232": [("vendor_parts", "cc_station", 12000, 11500), ("vendor_audit", "cc_office", 8000, 8000)],
+        "242": [("staff_a", "cc_station", 1502, 1502), ("staff_b", "cc_office", 1500, 1500)],
+    }
+    sources = {"vendor_parts": ("om-transmission", ["wo_a", "wo_b"]), "vendor_audit": ("om-ag", ["bill"]),
+               "staff_a": ("payroll-accrual", ["time_a"]), "staff_b": ("payroll-accrual", ["time_b"])}
+    rows = []
+    for party, center, old, new in expected[account]:
+        slot, ids = sources[party]
+        prefix = f"fpline1:{first['workpaper']['world']}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g"
+        for side, amount, rev, gen, source in [("credit", old, False, 0, first), ("debit", old, True, 1, first),
+                                               ("credit", new, False, 1, revised)]:
+            rows.append((party, center, side, str(amount), rev, prefix + str(gen),
+                         prefix + str(source["workpaper"]["generation"]), source["approved_digest"],
+                         ids, cost_root(source, ids)))
+    return (data["account"] == account and sorted(rows) == sorted(
+        (r["party"], r["cost_center"], r["side"], r["amount_cents"], r["reversed"], r["key"],
+         r["source_key"], r["source_workpaper_digest"], r["items"], r["source_root"])
+        for r in data["lines"]))
+
+
+def cost_slots(d, first, second):
+    if len(d["receipts"]) != 20 or len(d["active_keys"]) != 10:
+        return False
+    for slot, old, new in [("om-transmission", "12000", "11500"), ("om-ag", "8000", "8000"),
+                           ("payroll-accrual", "3002", "3002"), ("close-advalorem", "10001", "10001")]:
+        rows = [r for r in d["receipts"] if r.get("slot") == slot]
+        if len(rows) != 2:
+            return False
+        for r, amount, active, row in zip(rows, (old, new), (False, True), (first, second)):
+            key = f"fpline1:{row['workpaper']['world']}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g{int(active)}"
+            if (r["key"] != key or r["amount_cents"] != amount or (key in d["active_keys"]) != active
+                    or r["workpaper_digest"] != row["approved_digest"] or r["effective_date"] != "2027-03-31"):
+                return False
+            if slot == "om-transmission" and not (
+                    len(r["legs"]) == 2 and {leg["account"] for leg in r["legs"]} == {"864", "232"}
+                    and all(leg["source_root"] == cost_root(row, ["wo_a", "wo_b"]) and leg["items"] == ["wo_a", "wo_b"]
+                            and leg["amount_cents"] == amount for leg in r["legs"])):
+                return False
+    return d["operating_accruals"]["items"]["wo_a"]["document"]["invoice_cents"] == "9500"
+
+
+def cost_return(d, metric):
+    base = 27375000000 + 71681610
+    income = 1999967497
+    expected = (Fraction(income, base) if metric == "ReturnOnRateBase"
+                else Fraction((income - 500000000) * 2, base))
+    return (d["metric"] == metric and d["definition"] == METRICS[metric]
+            and d["driver_source"] == "reconciled_ending_base" and d["rate_base_cents"] == str(base)
+            and d["operating_accruals"]["operating_income_cents"] == "2499967497"
+            and d["operating_accruals"]["income_tax_cents"] == "500000000"
+            and d["income_cents"] == str(income)
+            and (d["numerator"], d["denominator"]) == (str(expected.numerator), str(expected.denominator)))
+
+
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
@@ -210,7 +382,8 @@ def main():
         if expect:
             ok = (rc == expect[0] and refusal.get("code") == f"FPLINE-REF-{expect[1]}"
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
-                                                  "ending_rate_base", "rate_base_cents", "numerator", "denominator")))
+                                                  "ending_rate_base", "rate_base_cents", "numerator", "denominator",
+                                                  "operating_accruals")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -642,6 +815,84 @@ def main():
         cli("base.repriced.equity", metric_command(equity), predicate=lambda d: ending_ok(d, lower, -71681610, equity))
         launch("base-restart", [short, lower])
         cli("base.restart", metric_command(total), predicate=lambda d: d == live)
+        # Exercise the standalone example in this daemon's world, then its next month.
+        standalone = operating_package(world)["months"][0]["vintages"]
+        april = april_costs(standalone[-1])
+        launch("cost-example", standalone, following=april)
+        cli("costs.example", trial_balance, predicate=lambda d: balance(
+            d, vintages=2, expenses=[("864", "232", (12000, 11500)), ("923", "232", (8000, 8000)),
+                                      ("853", "242", (1502, 1502)), ("920", "242", (1500, 1500)),
+                                      ("408.1", "236", (10001, 10001))]))
+        cli("costs.april", trial_balance[:-1] + ["2027-04"], predicate=lambda d: balance(
+            d, vintages=1, expenses=[("864", "232", (11500,)), ("923", "232", (8000,)),
+                                      ("853", "242", (1502,)), ("920", "242", (1500,)),
+                                      ("408.1", "236", (10000,))]))
+        launch("reject.costs.period", standalone, "duplicate operating item",
+               following=amended_item(april, 0, id="wo_b"))
+        # Both annual levies yield the same April charge. A cents-only guard misses this.
+        launch("reject.costs.annual", standalone, "inconsistent annual property assessments",
+               following=amended_item(april, 5, annual_net_levy_cents="120007"))
+        # The same operating package with and without a complete property-tax scope.
+        launch("without-tax", [operating_paper(short, tax=False)])
+        cli("costs.untaxed", status, predicate=lambda d: operating_close(d, False))
+        first = operating_paper(short)
+        revised = operating_paper(lower, first)
+        launch("with-costs", [first])
+        cli("costs.close", status, predicate=lambda d: operating_close(d, True))
+        charges = [("864", "232", (12000, 11500)), ("923", "232", (8000, 8000)),
+                   ("853", "242", (1502, 1502)), ("920", "242", (1500, 1500)),
+                   ("408.1", "236", (10001, 10001))]
+        cli("costs.balance", trial_balance, predicate=lambda d: balance(
+            d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1, depreciation=(125000000,),
+            expenses=[(dr, cr, amounts[:1]) for dr, cr, amounts in charges]))
+        launch("cost-correction", [first, revised])
+        cli("costs.corrected", trial_balance, predicate=lambda d: balance(
+            d, 634880000, 634880000, fuel=(-93164610, -71681610), refunds=(2000658, 2000658),
+            vintages=2, depreciation=(125000000, 125000000), expenses=charges))
+        corrected_slots = cli("costs.slots", slots, predicate=lambda d: cost_slots(d, first, revised))
+        cli("costs.payable", ["books", "trial-balance", "explain", "--account", "232"] + suffix,
+            predicate=lambda d: cost_legs(d, "232", first, revised))
+        cli("costs.payroll", ["books", "trial-balance", "explain", "--account", "242"] + suffix,
+            predicate=lambda d: cost_legs(d, "242", first, revised))
+        cli("costs.total", metric_command(total), predicate=lambda d: cost_return(d, total))
+        cli("costs.equity", metric_command(equity), predicate=lambda d: cost_return(d, equity))
+        cli("costs.ebitda", ["books", "metric", "run"] + suffix +
+            ["--metric", "EBITDA", "--definition", "ferc-operating-income-plus-da"],
+            predicate=lambda d: d["unit"] == "USD_cents" and d["metric"] == "EBITDA"
+            and d["financials"]["operating_income_cents"] == "2499967497"
+            and d["numerator"] == "2624967497" and d["denominator"] == "1")
+        launch("cost-restart", [first, revised])
+        cli("costs.restart", slots, predicate=lambda d: d == corrected_slots)
+
+        # Re-pin the outer package even when breaking an inner invariant.
+        costs = first["workpaper"]["operating_accruals"]
+        items = costs["items"]
+        wrong_leaf = [dict(items[0], digest="f"*64)] + items[1:]
+        launch("reject.costs.digest", [amended_costs(first, items=wrong_leaf)], "operating document digest mismatch")
+        launch("reject.costs.duplicate", [amended_costs(first, items=items+items[:1])], "duplicate operating item")
+        launch("reject.costs.evidence", [amended_item(first, 0, source_digest=items[1]["document"]["source_digest"])],
+               "reused operating evidence")
+        launch("reject.costs.date", [amended_item(first, 0, date="2027-02-28")], "operating date outside current unpaid scope")
+        launch("reject.costs.due", [amended_item(first, 1, due="2027-03-31")], "operating date outside current unpaid scope")
+        launch("reject.costs.hours", [amended_item(first, 4, minutes=1440, party="staff_a")], "excess daily payroll minutes")
+        launch("reject.costs.account", [amended_item(first, 0, account="107")], "unexpected or missing field")
+        launch("reject.costs.tax", [amended_costs(first, other_tax_scope="all_taxes")], "unsupported other tax scope")
+        launch("reject.costs.control", [amended_costs(first, controls=dict(costs["controls"], **{"om-ag": "8001"}))],
+               "513 operating control mismatch")
+        launch("reject.costs.income", [amended_costs(first, income_tax_cents="500000001")],
+               "513 operating income does not reconcile")
+        wrong_basis = dict(first["workpaper"]["financials"], operating_income_cents="1999966997")
+        launch("reject.costs.basis", [approve(dict(first["workpaper"], financials=wrong_basis))],
+               "513 operating income does not reconcile")
+        launch("reject.costs.missing", [amended_costs(first, items=items[:3]+items[5:])],
+               "incomplete or unexpected operating population")
+        launch("reject.costs.dropped", [first, amended_costs(revised, items=items[1:])],
+               "cannot drop operating items or change tax scope")
+        launch("reject.costs.omitted", [first, approve(dict(lower["workpaper"], replaces=first["approved_digest"]))],
+               "cannot drop operating accruals on correction")
+        launch("reject.costs.stale", [first, amended_item(revised, 1, source_digest=items[1]["document"]["source_digest"])],
+               "reused operating evidence")
+        launch("reject.costs.budget", [amended_costs(first, items=items*22)], "516 EntryBudgetExceeded")
         launch("prior-to-adjustments", history)
         prior = a
         for i, change in enumerate(case["signed_adjustments"], 1):

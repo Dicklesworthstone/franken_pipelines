@@ -7,6 +7,7 @@ use fpline_money::{Rational, RoundingMode, UsdMoney};
 use fpline_time::Month;
 use std::collections::BTreeSet;
 
+pub mod accruals;
 pub mod close;
 pub mod metrics;
 pub mod tax;

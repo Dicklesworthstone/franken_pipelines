@@ -10,7 +10,7 @@
 ## Purpose
 
 Compute synthetic plant activity, construction allowances, depreciation,
-deferred tax, fuel deferrals, transport collections, refund provisions,
+operating accruals, deferred tax, fuel deferrals, transport collections, refund provisions,
 named metrics and period-close readiness. The M1 service passes USD summaries through
 the existing BD-090 outbox and shadow executor. Neither Books nor the bridge
 depends on the other. The default service and M0 do not enable this adapter.
@@ -440,6 +440,94 @@ This synthetic convention covers cash-funded additions and first-day
 transfers only. The source and study identifiers record the operator's
 approved inputs. The service does not independently authenticate them.
 Missing earlier close tasks keep these receipts waiting.
+
+## Trace a corrected invoice and payroll
+
+From the project root, prepare a synthetic gas month with two approved
+vintages. The [example builder](../../tests/e2e/bd142_transport.py) uses
+the pinned tax fixture and an explicit ending rate base. It needs no
+meter plan. Start the M1 daemon as described under [Inputs](#inputs).
+
+```sh
+demo_dir=$(mktemp -d /tmp/fpl-costs.XXXXXXXX) || exit 1
+pin=$(python3 -I -B - "$demo_dir/my-books.json" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tests/e2e").resolve()))
+import bd142_transport as example
+raw = example.encode(example.operating_package())
+with open(sys.argv[1], "xb") as output:
+    output.write(raw)
+print(example.tl.blake3_hex(raw))
+PY
+) || exit 1
+printf 'Example directory %s\nPackage digest %s\n' "$demo_dir" "$pin"
+```
+
+In the second shell, use the credentials described under [Outputs](#outputs).
+
+```sh
+fpline books slot check --book bk_gas --period 2027-03
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 232
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 242
+fpline books metric run --book bk_gas --period 2027-03 --metric EBITDA --definition ferc-operating-income-plus-da
+fpline books close status --book bk_gas --period 2027-03
+```
+
+The two station work orders first total $120. Correcting `wo_a` from
+$100 to $95 reverses $120 and credits $115. The $80 professional bill
+still belongs to the other vendor. Account 232 therefore ends with
+$195 payable. Account 242 carries $30.02 of earned, unpaid wages.
+March's share of a $1,200.06 annual net property levy is $100.01.
+Total expense falls from $330.03 to $325.03. The approved income-tax
+provision stays fixed, so both EBITDA and after-tax income rise by $5.
+
+The optional `workpaper.operating_accruals` object selects
+`pol_gas_operations_v1`. Each `items` entry holds a `document` and its
+canonical BLAKE3 `digest`. The document names a unique monthly line
+`id`, `source_digest`, `party`, `cost_center`, `kind`, service `date`
+in the period and `due` within 365 days after month-end.
+The [Part 201](https://www.law.cornell.edu/cfr/text/18/part-201)
+account pairs below are choices for this synthetic policy.
+
+| Kind | Additional inputs | Debit | Credit | Control in cents |
+| --- | --- | --- | --- | --- |
+| `compressor_maintenance` | `invoice_cents` | 864 | 232 | `om-transmission` |
+| `professional_services` | `invoice_cents` | 923 | 232 | `om-ag` |
+| `compressor_payroll` | `hourly_cents`, integer `minutes` | 853 | 242 | `payroll-accrual` |
+| `admin_payroll` | `hourly_cents`, integer `minutes` | 920 | 242 | `payroll-accrual` |
+| `ad_valorem` | `assessment`, `annual_net_levy_cents` | 408.1 | 236 | `close-advalorem` |
+
+The `controls` object must reconcile all three operating slots. Each
+charge must be positive. Round each time record half-even. Use
+`other_tax_scope: null` to leave other taxes missing. The only supported
+complete scope, `"ad_valorem_only"`, requires the fourth control and
+one month-end record per assessment. Use stable annual assessments and
+distinct monthly evidence. The charge equals the difference between
+rounded year-to-date shares of the net levy.
+
+Subtract these expenses from `income_before_cents` to get statutory
+operating income. If present, `financials.operating_income_cents` must
+agree. Subtract the separately approved `income_tax_cents` provision
+to obtain `returns.income_cents`. The provision is an input to this
+reconciliation. It creates no additional posting.
+
+Start the schedule at generation zero. A correction must retain previous
+item IDs and tax scope, supply fresh source evidence for changed items and
+replace each summary in full. The service checks every reversal and
+replacement by account, party and cost center. Each receipt leg lists
+the contributing IDs in lexical order and their Merkle mountain range
+root, also sealed in the posting memo. On a reversal, `key` names the
+correcting entry. Follow `source_key` and `source_workpaper_digest`
+to the prior receipt and its historical documents in the input file.
+The replacement line carries its own root and item IDs.
+
+The adapter refuses schedules above 128 lines, entries above 32 legs or
+8 KiB, and months above 20 receipts including corrections. It does not
+split oversized entries, pay bills or authenticate external evidence.
+The standalone example leaves the close incomplete because it supplies
+no measurement, tracker or billing receipts. The linked transport test
+exercises the first seven tasks together.
 
 ## Link a gas month to transportation receipts
 

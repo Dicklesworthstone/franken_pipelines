@@ -11,6 +11,7 @@ use fpline_envelope::{ExitCode, JsonValue as J};
 use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
+mod accruals;
 mod bridge;
 mod capital;
 mod ending;
@@ -29,6 +30,7 @@ pub(crate) struct Replay {
 }
 struct Period {
     has_tax: bool,
+    costs: Option<accruals::Costs>,
     excess_adit: Option<J>,
     releases: Option<regulatory::Releases>,
     capital: Option<capital::Capital>,
@@ -253,6 +255,12 @@ impl ServiceNode {
         if p.releases.is_some() {
             scope.push("close-regamort");
         }
+        if let Some(costs) = &p.costs {
+            scope.push("operating_accruals");
+            if !stale {
+                data.insert("operating_accruals".into(), costs.detail.clone());
+            }
+        }
         data.extend([
             ("scope".into(), overview(&current.book)),
             ("period".into(), J::string(current.period.to_string())),
@@ -299,7 +307,11 @@ impl ServiceNode {
                     "active_keys".into(),
                     J::Array(f.active_keys.iter().map(J::string).collect()),
                 );
-                if p.transport.is_some() || p.capital.is_some() || p.releases.is_some() {
+                if p.transport.is_some()
+                    || p.capital.is_some()
+                    || p.releases.is_some()
+                    || p.costs.is_some()
+                {
                     format!(
                         "{} shadow receipts, {} active",
                         p.receipts.len(),
@@ -337,6 +349,7 @@ impl ServiceNode {
                     (refund.is_some(), "refund provisions"),
                     (p.capital.is_some(), "capital activity"),
                     (p.releases.is_some(), "regulatory releases"),
+                    (p.costs.is_some(), "operating accruals"),
                 ] {
                     if present {
                         parts.push(label);
@@ -356,7 +369,7 @@ impl ServiceNode {
             }
             "books.trial_balance.explain" => {
                 let account = get("account");
-                let lines: Vec<_> = f
+                let lines = f
                     .register
                     .iter()
                     .filter(|line| line.account == account)
@@ -371,12 +384,21 @@ impl ServiceNode {
                         if let Some(party) = line.dimensions.get("party") {
                             row.insert("party".into(), J::string(party));
                         }
+                        if let Some(center) = line.dimensions.get("cost_center") {
+                            row.insert("cost_center".into(), J::string(center));
+                            if p.costs.is_some() {
+                                accruals::explain(line, &p.receipts, &mut row)?;
+                            }
+                        }
                         if let Some(project) = line.dimensions.get("project") {
                             row.insert("project".into(), J::string(project));
                         }
-                        J::Object(row)
+                        Ok(J::Object(row))
                     })
-                    .collect();
+                    .collect::<Checked<Vec<_>>>();
+                let Ok(lines) = lines else {
+                    return missing();
+                };
                 if lines.is_empty() {
                     return missing();
                 }
@@ -525,6 +547,10 @@ impl ServiceNode {
                     (Task::Prover, prover),
                     (Task::Tracker, tracker),
                     (Task::Billing, billing),
+                    (
+                        Task::Accruals,
+                        p.costs.as_ref().map(|_| current.source_digest),
+                    ),
                     (Task::Plant, capital),
                     (Task::Afudc, capital),
                     (Task::Depreciation, capital),
@@ -534,6 +560,13 @@ impl ServiceNode {
                     ),
                     (Task::Refund, refund),
                     (Task::Tax, p.has_tax.then_some(current.source_digest)),
+                    (
+                        Task::OtherTax,
+                        p.costs
+                            .as_ref()
+                            .filter(|c| c.includes_tax())
+                            .map(|_| current.source_digest),
+                    ),
                 ] {
                     if let Some(evidence) = witness {
                         receipts.insert(

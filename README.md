@@ -388,6 +388,14 @@ project, then follow depreciation, retirements, removal costs and salvage
 through account 108. February's corrected workpaper reverses the financing
 allowance after the last project enters service.
 
+## Trace an operating expense correction
+
+The [March gas example](crates/fpline-books/CONTRACT.md#trace-a-corrected-invoice-and-payroll)
+follows a $5 invoice correction through vendor payables, EBITDA and
+after-tax income. Inspect payroll by worker and cost center and see how
+the monthly property tax reconciles to an annual levy. The standalone
+example uses synthetic workpapers and needs no metering simulation.
+
 ## Trace a bill into the shadow books
 
 In a simulation with a pinned meter plan and [linked gas workpaper](crates/fpline-books/CONTRACT.md#link-a-gas-month-to-transportation-receipts),
