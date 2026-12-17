@@ -1,12 +1,14 @@
 //! Read-only, agent-supplied base transport lines. The only price input
 //! comes from a freshly authorized, source-backed movement calculation.
+use crate::ceiling_inputs::{CeilingInput, ResolvedCeiling};
 use fpline_claim::rate_basis::RateBasisKind;
 use fpline_core::hash::hash;
 use fpline_core::rate_basis::RateBasisInterval;
 use fpline_envelope::{JsonValue as J, json};
-use fpline_tariff::{CeilingComparison, MovementCeilingView};
+use fpline_tariff::CeilingComparison;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod component;
 mod tickets;
 
 type Map = BTreeMap<String, J>;
@@ -158,7 +160,13 @@ impl Amounts {
     }
 }
 
-pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> Result<J> {
+pub(super) fn screen(
+    input: &CeilingInput,
+    resolved: &ResolvedCeiling,
+    evidence: &Map,
+    batch: &J,
+) -> Result<J> {
+    let view = &resolved.view;
     let ceiling = view
         .calculation
         .as_ref()
@@ -177,25 +185,26 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     {
         return Err("A higher grandfathered floor needs a separate service review.");
     }
-    let reconcile = match batch.get("schema").and_then(J::as_str) {
-        Some("fpline.freight-invoices/1") => false,
-        Some("fpline.freight-invoices/2") => true,
+    let (version, reconcile) = match batch.get("schema").and_then(J::as_str) {
+        Some("fpline.freight-invoices/1") => (1, false),
+        Some("fpline.freight-invoices/2") => (2, true),
+        Some("fpline.freight-invoices/3") => (3, batch.get("tickets").is_some()),
         _ => return Err(INVALID),
     };
-    let request = fields(
-        batch,
-        &[
-            "schema",
-            "calculation_digest",
-            "company_id",
-            "movement_id",
-            "index_year",
-            "basis_id",
-            "currency",
-            "lines",
-        ],
-        reconcile.then_some("tickets"),
-    )?;
+    let mut keys = vec![
+        "schema",
+        "calculation_digest",
+        "company_id",
+        "movement_id",
+        "index_year",
+        "basis_id",
+        "currency",
+        "lines",
+    ];
+    if version == 3 {
+        keys.push("rate_reference");
+    }
+    let request = fields(batch, &keys, reconcile.then_some("tickets"))?;
     if string(request, "currency")? != "USD"
         || string(request, "basis_id")? != ceiling.basis().id().as_str()
         || [
@@ -227,6 +236,10 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     let period = view.movement.effective;
     let mut manifest = reconcile
         .then(|| tickets::Manifest::new(request, period))
+        .transpose()?;
+    let mut rate = request
+        .get("rate_reference")
+        .map(|pin| component::Screen::new(input, resolved, pin, ceiling.units(), reconcile))
         .transpose()?;
     for item in lines {
         let row = fields(
@@ -260,8 +273,19 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
             whole(string(row, "base_transport_cents")?)?,
         )?;
         totals.add(&comparison)?;
+        let rate_above = rate
+            .as_mut()
+            .map(|screen| screen.line(invoice, line, quantity, &comparison))
+            .transpose()?;
         if let Some(tickets) = &mut manifest {
-            tickets.bill(id(row, "ticket_id")?, sha, service, quantity, &comparison)?;
+            tickets.bill(
+                id(row, "ticket_id")?,
+                sha,
+                service,
+                quantity,
+                &comparison,
+                rate_above,
+            )?;
         }
         let status = if comparison.above > 0 {
             flagged += 1;
@@ -286,11 +310,7 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     let mut output = Map::from([
         (
             "schema".into(),
-            J::string(if reconcile {
-                "fpline.freight-screen/2"
-            } else {
-                "fpline.freight-screen/1"
-            }),
+            J::string(format!("fpline.freight-screen/{version}")),
         ),
         ("batch_digest".into(), J::string(digest.to_hex())),
         (
@@ -316,7 +336,13 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
         ),
     ]);
     if let Some(tickets) = manifest {
-        output.insert("ticket_screen".into(), tickets.finish(ceiling.units())?);
+        output.insert(
+            "ticket_screen".into(),
+            tickets.finish(ceiling.units(), rate.as_mut())?,
+        );
+    }
+    if let Some(screen) = rate {
+        output.insert("rate_screen".into(), screen.finish());
     }
     Ok(J::Object(output))
 }

@@ -495,6 +495,39 @@ fetch evidence for each `missing_ticket` and replay the full batch.
 Completeness only measures ticket coverage. Neither the supplied documents
 nor a claim for repayment have been verified.
 
+### Find component charges that pass the ceiling check
+
+An agent checking a single tariff component can use
+`fpline.freight-invoices/3` with the same pinned command. In the synthetic
+test, one million barrels billed at $1.40 each pass a $1.4184 ceiling.
+The selected component is $1.25 per barrel, so the agent flags $150,000
+for review.
+
+1. In the original movement result, find the entry in `data.legal_inputs`
+   with `role == "proposed_rate"`. Match the invoice to the schedule and
+   component in each `selection.segments[].legal_fact.payload`. Compare
+   only that component's base charge. Never compare a bundled charge with
+   one of its components.
+2. Add `rate_reference` to the batch. Set `selection_digest` to
+   `selection.fingerprint` and copy `schedule` and `component` from the
+   matched payload. Supply the same lines as version 1, or include the
+   tickets and line ticket IDs from version 2 to reconcile volume too.
+   The service reads the price itself. It requires final, unconditional
+   rate and basis evidence for the full movement. A pending filing, a
+   rate range or a missing current rate stops the comparison.
+3. Read `data.invoice_screen.rate_screen`. For `price_only`, follow
+   `lines` in descending `above_cents`. Otherwise follow `tickets` in
+   descending `known_review_cents`. Join to the original invoice screen
+   by invoice and line IDs or ticket ID for evidence. If `scope` is
+   `tickets_incomplete`, `review_cents` is null. Obtain missing tickets and
+   recompute the batch.
+
+`additional_review_cents` is the difference between the two known totals
+on identical evidence. The component total already includes the ceiling
+flags. Do not add the two totals or add the line flags to the ticket flags.
+The result identifies a discrepancy to investigate. The system has not
+determined the authorized charge, verified payment or assessed recovery.
+
 ## Which rate cases could use up the cash reserve?
 
 An agent can discover the refund contract with

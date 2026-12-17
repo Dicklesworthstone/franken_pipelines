@@ -131,7 +131,7 @@ impl ServiceNode {
         // Preserve the complete authorized refusal on a failed tariff rule.
         // An invoice comparison never enters a screen archive or its digest.
         if let Some(batch) = invoices && rules.is_ok() {
-            let screen = invoice::screen(&resolved.view, &data, batch)
+            let screen = invoice::screen(input, &resolved, &data, batch)
                 .map_err(|reason| Box::new(self.refuse_invoice_batch(session, verb, reason)))?;
             data.insert("invoice_screen".into(), screen);
         }

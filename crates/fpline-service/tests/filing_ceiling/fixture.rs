@@ -44,6 +44,10 @@ pub(super) fn with_pct(case: Case) -> (Setup, PctInput) {
 }
 
 pub(super) fn paired(case: Case, earlier: Option<filing_support::Filing>) -> (Setup, Option<PctInput>) {
+    with_proposal(case, earlier, false)
+}
+
+pub(super) fn with_proposal(case: Case, earlier: Option<filing_support::Filing>, filed_only: bool) -> (Setup, Option<PctInput>) {
     let notice = Notice::new(case.recent, case.published);
     let filing = filing_support::Filing::new(2024, "100.00", "9");
     let mut tariffs = vec![
@@ -53,7 +57,9 @@ pub(super) fn paired(case: Case, earlier: Option<filing_support::Filing>) -> (Se
         Tariff::rate("prior-rate", previous_span(), LegalKind::RateComponent, case.prior_rate),
     ];
     if let Some(proposed) = case.proposed {
-        tariffs.push(Tariff::rate("proposed-rate", current_span(), LegalKind::TariffRecord, proposed));
+        let mut price = Tariff::rate("proposed-rate", current_span(), LegalKind::TariffRecord, proposed);
+        if filed_only { price.mark_filed_only(); }
+        tariffs.push(price);
     }
     let mut bytes = vec![MAPPING, NOTICE_MAPPING, notice.raw.as_bytes(), notice.bls.as_bytes(), notice.witness.as_bytes()];
     for tariff in &tariffs { bytes.push(tariff.raw.as_bytes()); bytes.push(tariff.witness.as_bytes()); }

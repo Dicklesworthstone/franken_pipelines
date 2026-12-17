@@ -36,11 +36,12 @@
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
     "invoice_batch": {
       "title": "Value for invoice_batch or the contents of --invoice-batch-file",
-      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for price only. Use /2 to match each line by ticket_id to an independent billable quantity. Keep all splits for a ticket in the same batch. An explicit empty tickets array means missing evidence.",
+      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets. Keep all splits for a ticket together. An empty tickets array means missing evidence.",
       "type": "object", "additionalProperties": false,
       "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2"]}, "currency": {"const": "USD"},
+        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2", "fpline.freight-invoices/3"]}, "currency": {"const": "USD"},
+        "rate_reference": {"$ref": "#/$defs/rate_reference"},
         "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
         "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
         "basis_id": {"type": "string"},
@@ -48,9 +49,25 @@
         "lines": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
           "items": {"$ref": "#/$defs/line", "unevaluatedProperties": false}}
       },
-      "if": {"properties": {"schema": {"const": "fpline.freight-invoices/2"}}},
-      "then": {"required": ["tickets"], "properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
-      "else": {"not": {"required": ["tickets"]}, "properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}
+      "allOf": [
+        {"if": {"properties": {"schema": {"const": "fpline.freight-invoices/3"}}},
+         "then": {"required": ["rate_reference"]},
+         "else": {"not": {"required": ["rate_reference"]},
+           "if": {"properties": {"schema": {"const": "fpline.freight-invoices/2"}}},
+           "then": {"required": ["tickets"]}, "else": {"not": {"required": ["tickets"]}}}},
+        {"if": {"required": ["tickets"]},
+         "then": {"properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
+         "else": {"properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}}
+      ]
+    },
+    "rate_reference": {
+      "type": "object", "additionalProperties": false,
+      "description": "Match each line to just one current base component. Find legal_inputs with role proposed_rate. Copy selection.fingerprint into selection_digest and schedule and component from selection.segments[].legal_fact.payload. The role alone proves nothing. Require unconditional final current rate and basis for the entire movement. Never supply a price or substitute a prior rate.",
+      "required": ["selection_digest", "schedule", "component"],
+      "properties": {
+        "selection_digest": {"$ref": "#/$defs/hash"},
+        "schedule": {"type": "string", "minLength": 1}, "component": {"type": "string", "minLength": 1}
+      }
     },
     "quantity": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]{1,6})?$", "not": {"pattern": "^0([.]0+)?$"}},
     "document": {"$ref": "#/$defs/hash", "not": {"pattern": "^0{64}$"}},
@@ -92,7 +109,8 @@
       "required": ["schema", "batch_digest", "calculation_digest", "invoice_source", "recovery_assessed", "currency", "basis_id",
         "ceiling_units_per_bbl", "line_count", "invoice_count", "above_count", "quantity_microbbl", "totals", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2"]},
+        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2", "fpline.freight-screen/3"]},
+        "rate_screen": {"$ref": "#/$defs/rate_screen"},
         "ticket_screen": {"$ref": "#/$defs/ticket_screen"},
         "batch_digest": {"$ref": "#/$defs/hash"}, "calculation_digest": {"$ref": "#/$defs/hash"},
         "invoice_source": {"const": "caller_unverified"}, "recovery_assessed": {"const": false},
@@ -108,9 +126,59 @@
           "required": ["status"], "properties": {"status": {"enum": ["above_ceiling", "below_ceiling", "within_cent_rounding", "at_ceiling"]}}
         }}
       },
-      "if": {"properties": {"schema": {"const": "fpline.freight-screen/2"}}},
-      "then": {"required": ["ticket_screen"], "properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
-      "else": {"not": {"required": ["ticket_screen"]}, "properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}
+      "allOf": [
+        {"if": {"properties": {"schema": {"const": "fpline.freight-screen/3"}}},
+         "then": {"required": ["rate_screen"]},
+         "else": {"not": {"required": ["rate_screen"]},
+           "if": {"properties": {"schema": {"const": "fpline.freight-screen/2"}}},
+           "then": {"required": ["ticket_screen"]}, "else": {"not": {"required": ["ticket_screen"]}}}},
+        {"if": {"required": ["ticket_screen"]},
+         "then": {"properties": {"lines": {"items": {"required": ["ticket_id"]}}},
+           "if": {"properties": {"ticket_screen": {"properties": {"complete": {"const": true}}}}},
+           "then": {"properties": {"rate_screen": {"properties": {"scope": {"const": "tickets_complete"}}}}},
+           "else": {"properties": {"rate_screen": {"properties": {"scope": {"const": "tickets_incomplete"}}}}}},
+         "else": {"properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}},
+           "rate_screen": {"properties": {"scope": {"const": "price_only"}}}}}}
+      ]
+    },
+    "rate_screen": {
+      "type": "object", "additionalProperties": false,
+      "description": "Rank by known_review_cents on tickets, or above_cents on price-only lines. The component total includes the original ceiling flags. Never add either ceiling total. additional_review_cents is the difference between known totals for the same evidence. Recompute with missing tickets before using review_cents. No chargeability or recovery assessment.",
+      "required": ["rate_reference", "rate_units_per_bbl", "scope", "above_cents", "below_cents", "known_review_cents", "additional_review_cents", "review_cents", "lines", "tickets"],
+      "properties": {
+        "rate_reference": {"$ref": "#/$defs/rate_reference"},
+        "rate_units_per_bbl": {"$ref": "#/$defs/uint", "description": "USD 0.0001 per unit per barrel."},
+        "scope": {"enum": ["price_only", "tickets_complete", "tickets_incomplete"]},
+        "above_cents": {"$ref": "#/$defs/uint"}, "below_cents": {"$ref": "#/$defs/uint"},
+        "known_review_cents": {"$ref": "#/$defs/uint"}, "additional_review_cents": {"$ref": "#/$defs/uint"},
+        "review_cents": {}, "tickets": {},
+        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["invoice_id", "line_id", "rate_floor_cents", "rate_ceil_cents", "above_cents", "below_cents"],
+          "properties": {
+            "invoice_id": {"$ref": "#/$defs/id"}, "line_id": {"$ref": "#/$defs/id"},
+            "rate_floor_cents": {"$ref": "#/$defs/uint"}, "rate_ceil_cents": {"$ref": "#/$defs/uint"},
+            "above_cents": {"$ref": "#/$defs/uint"}, "below_cents": {"$ref": "#/$defs/uint"}
+          }
+        }}
+      },
+      "allOf": [
+        {"if": {"properties": {"scope": {"const": "price_only"}}},
+         "then": {"properties": {"tickets": {"type": "null"}}},
+         "else": {"properties": {"tickets": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"$ref": "#/$defs/rate_ticket"}}}}},
+        {"if": {"properties": {"scope": {"const": "tickets_incomplete"}}},
+         "then": {"properties": {"review_cents": {"type": "null"}, "tickets": {"contains": {"properties": {"volume_above_cents": {"type": "null"}}}}}},
+         "else": {"properties": {"review_cents": {"$ref": "#/$defs/uint"}, "tickets": {"items": {"properties": {"volume_above_cents": {"$ref": "#/$defs/uint"}}}}}}}
+      ]
+    },
+    "rate_ticket": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ticket_id", "price_above_cents", "volume_above_cents", "known_review_cents", "additional_review_cents"],
+      "properties": {
+        "ticket_id": {"$ref": "#/$defs/id"}, "price_above_cents": {"$ref": "#/$defs/uint"},
+        "volume_above_cents": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "known_review_cents": {"$ref": "#/$defs/uint"}, "additional_review_cents": {"$ref": "#/$defs/uint"}
+      }
     },
     "count": {"type": "integer", "minimum": 0, "maximum": 256},
     "ticket_screen": {

@@ -1,5 +1,6 @@
 //! Reconcile each billable ticket once across the whole batch. The ticket
 //! and invoice hashes identify caller evidence, never a verified payment.
+use super::component::Screen;
 use super::{
     Amounts, BTreeMap, BTreeSet, INVALID, J, Map, RANGE, RateBasisInterval, Result, document,
     fields, id, interval, microbarrels, string,
@@ -15,6 +16,7 @@ struct Group<'a> {
     service: (i64, i64),
     ticket: Option<(&'a str, i128)>,
     billing: Billing,
+    rate_above: i128,
 }
 
 #[derive(Default)]
@@ -96,6 +98,7 @@ impl<'a> Manifest<'a> {
                 service: interval(row, period)?,
                 ticket: Some((sha, quantity)),
                 billing: Billing::default(),
+                rate_above: 0,
             };
             if !documents.insert(sha) || groups.insert(key, group).is_some() {
                 return Err("Supply one independent document per unique ticket.");
@@ -111,6 +114,7 @@ impl<'a> Manifest<'a> {
         service: (i64, i64),
         quantity: i128,
         amount: &Amounts,
+        rate_above: Option<i128>,
     ) -> Result<()> {
         if self.documents.contains(invoice_sha) {
             return Err("A ticket cannot reuse an invoice document.");
@@ -119,14 +123,19 @@ impl<'a> Manifest<'a> {
             service,
             ticket: None,
             billing: Billing::default(),
+            rate_above: 0,
         });
         if group.service != service {
             return Err("All lines for a ticket must match its exact service interval.");
         }
+        group.rate_above = group
+            .rate_above
+            .checked_add(rate_above.unwrap_or(0))
+            .ok_or(RANGE)?;
         group.billing.add(quantity, amount)
     }
 
-    pub(super) fn finish(self, units: i128) -> Result<J> {
+    pub(super) fn finish(self, units: i128, mut rate: Option<&mut Screen>) -> Result<J> {
         let mut ranked = Vec::with_capacity(self.groups.len());
         let mut missing = 0;
         let mut excess = 0;
@@ -143,6 +152,7 @@ impl<'a> Manifest<'a> {
                 service,
                 ticket,
                 billing,
+                rate_above,
             },
         ) in self.groups
         {
@@ -206,6 +216,18 @@ impl<'a> Manifest<'a> {
                     row.insert(name.into(), J::Null);
                 }
             }
+            if let Some(screen) = rate.as_deref_mut() {
+                // Reconcile the same quantity and splits independently at both
+                // prices. One dollar can move from volume to price on repricing.
+                let at_rate = Billing {
+                    price_above: rate_above,
+                    ..billing
+                };
+                let extra = ticket
+                    .map(|(_, q)| at_rate.compare(screen.units(), q).map(|(_, v)| v))
+                    .transpose()?;
+                screen.ticket(key, known, rate_above, extra)?;
+            }
             row.insert("status".into(), J::string(status));
             row.insert("known_review_cents".into(), decimal(known));
             ranked.push(((Reverse(known), key), J::Object(row)));
@@ -264,6 +286,43 @@ mod tests {
                 assert!(billing.charged <= cap);
                 assert_eq!((billing.price_above, volume), (0, 0));
                 assert_eq!(billing.compare(rate, billing.quantity + 1).unwrap().1, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn repricing_cannot_stack_duplicate_ticket_dollars_on_top_of_price_flags() {
+        for quantity in [1, 250_000, 1_000_000, 1_999_999] {
+            for supported in [1, quantity, quantity * 2, quantity * 3] {
+                for lower in [0, 1, 12_500, 14_183, 14_184] {
+                    for charges in [[0, 0], [1, 1], [140, 140], [142, 0], [170, 280]] {
+                        let review = |units| {
+                            let mut bill = Billing::default();
+                            for charge in charges {
+                                bill.add(
+                                    quantity,
+                                    &Amounts::compare(units, quantity, charge).unwrap(),
+                                )
+                                .unwrap();
+                            }
+                            let known =
+                                bill.price_above + bill.compare(units, supported).unwrap().1;
+                            let ceil = |q| (units * q + SCALE - 1) / SCALE;
+                            let price = charges
+                                .into_iter()
+                                .map(|c| (c - ceil(quantity)).max(0))
+                                .sum::<i128>();
+                            assert_eq!(
+                                known,
+                                price.max(charges.iter().sum::<i128>() - ceil(supported) - 1)
+                            );
+                            known
+                        };
+                        let old = review(14_184);
+                        let new = review(lower);
+                        assert!(old <= new && new <= charges.iter().sum::<i128>());
+                    }
+                }
             }
         }
     }

@@ -70,16 +70,22 @@ fn reader(s: &mut Setup, path: &Path) {
 
 #[test]
 fn agent_reconciles_only_against_the_authorized_movement() {
-    run_freight(false);
+    run_freight("BD-997");
 }
 
 #[test]
 fn agent_reconciles_ticket_volume_across_invoices() {
-    run_freight(true);
+    run_freight("BD-998");
 }
 
-fn run_freight(tickets: bool) {
-    let bead = if tickets { "BD-998" } else { "BD-997" };
+#[test]
+fn agent_reconciles_the_matched_rate_below_the_ceiling() {
+    run_freight("BD-1000");
+}
+
+fn run_freight(bead: &str) {
+    let component = bead == "BD-1000";
+    let tickets = bead == "BD-998";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -100,7 +106,11 @@ fn run_freight(tickets: bool) {
     ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let log = dir.join("freight.ndjson");
-    let (initial, pct) = fixture::with_pct(Case::default());
+    let mut case = Case::default();
+    if component {
+        case.proposed = Some(12_500);
+    }
+    let (initial, pct) = fixture::with_pct(case);
     let mut s = initial.reopen();
     // Recheck the original declaration and both independent source objects
     // after restart, before the agent can request a monetary comparison.
@@ -124,6 +134,17 @@ fn run_freight(tickets: bool) {
     assert_eq!(prior.source_sha256, s.rate_source);
     assert!(s.source_roots.contains(&prior.cas_root));
     s.rig.node.cas().get_verified(prior.cas_root).unwrap();
+    if component {
+        let current = resolved
+            .rates
+            .iter()
+            .find(|r| r.role == CeilingPriceRole::ProposedRate)
+            .unwrap();
+        assert_eq!(current.token, "125.00");
+        assert_ne!(current.cas_root, prior.cas_root);
+        assert!(s.source_roots.contains(&current.cas_root));
+        s.rig.node.cas().get_verified(current.cas_root).unwrap();
+    }
     reader(&mut s, &dir.join("reader"));
     let heads = s.rig.node.ledger().all_heads();
     let roots = s.rig.node.cas().published_roots().clone();
@@ -172,6 +193,19 @@ fn run_freight(tickets: bool) {
             hash_binary_file(&root.join("tests/e2e/bd_998.py")).unwrap(),
         );
     }
+    if component {
+        for (key, path) in [
+            ("rate_cases", "tests/e2e/bd_1000.py"),
+            ("rate_script", "tests/e2e/bd-1000.sh"),
+            (
+                "xml",
+                "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml",
+            ),
+        ] {
+            ctx.expected_inputs
+                .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+        }
+    }
     // Capture the exact machine contract that the agent will consume.
     let discovery = Command::new(&cli)
         .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
@@ -184,11 +218,7 @@ fn run_freight(tickets: bool) {
     ctx.expected_inputs
         .insert("discovery".into(), hash_binary_file(&docs).unwrap());
     let mut child = Command::new("bash")
-        .arg(root.join(if tickets {
-            "tests/e2e/bd-998.sh"
-        } else {
-            "tests/e2e/bd-997.sh"
-        }))
+        .arg(root.join(format!("tests/e2e/{}.sh", bead.to_ascii_lowercase())))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_DIGEST", &ctx.expected_bin_digests["fpline"])
@@ -256,7 +286,37 @@ fn run_freight(tickets: bool) {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected: &[&str] = if tickets {
+    let expected: &[&str] = if component {
+        assert_eq!(report.counts, (24, 24, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "ceiling_only",
+            "component",
+            "inline",
+            "permutation",
+            "split_rounding",
+            "overlap",
+            "duplicates",
+            "rank",
+            "ticket_permutation",
+            "missing",
+            "no_evidence",
+            "maximum",
+            "prior_selection",
+            "schedule",
+            "component_mismatch",
+            "override",
+            "unbound",
+            "wrong_version",
+            "stale",
+            "missing_ticket_id",
+            "unexpected_ticket_id",
+            "unchanged",
+            "run.end",
+        ]
+    } else if tickets {
         assert_eq!(report.counts, (34, 34, 0, 0));
         &[
             "run.start",

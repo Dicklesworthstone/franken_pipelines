@@ -310,7 +310,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("as_of", "Retained input anchor for the legal, source and interpretation cuts.", false),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             bool_arg("require_rules", "Defaults to true. False retains an internal diagnostic for a breach, missed decrease or rounding tie."),
-            object_arg("invoice_batch", "Agent read. Use --invoice-batch-file PATH or inline JSON per output_schema.$defs.invoice_batch. Pin --as-of to input_anchor and keep strict rules. Compare USD base transport only. Use /1 for price or /2 for price and volume by ticket_id. Route missing_ticket rows for evidence. Results are review candidates."),
+            object_arg("invoice_batch", "Agent read. Use --invoice-batch-file PATH or inline JSON per output_schema.$defs.invoice_batch. Pin --as-of to input_anchor and keep strict rules. Compare USD base transport. Use /1 for ceiling, /2 for ceiling and tickets or /3 for a matched current tariff component with optional tickets. Use rate_screen.additional_review_cents to find flags missed by ceiling checks. Route missing_ticket rows for evidence."),
             str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (defaults to 0).", false),
             str_arg("movement_id", "Admitted CELL-FIL movement spec subject for fpline-tariff::movement::assess_movement.", false),
             str_arg("rollover_id", "Admitted CELL-FIL rollover inventory spec subject for fpline-tariff::rollover.", false),
@@ -1649,12 +1649,14 @@ mod tests {
         let schema = crate::invoke(&[], &["tariff", "ceiling", "run", "--schema"], &catalog, &snapshot).unwrap();
         assert_eq!(schema.data.get("schema"), Some(output));
         let defs = output.get("$defs").unwrap();
-        for name in ["invoice_batch", "invoice_screen", "line", "amounts", "ticket", "ticket_screen", "ticket_row"] {
+        for name in ["invoice_batch", "invoice_screen", "line", "amounts", "ticket", "ticket_screen", "ticket_row",
+            "rate_reference", "rate_screen", "rate_ticket"] {
             assert!(defs.get(name).unwrap().get("required").is_some());
         }
         let versions = defs.get("invoice_batch").unwrap().get("properties").unwrap().get("schema").unwrap();
         assert_eq!(versions.get("enum"), Some(&JsonValue::Array(vec![
             JsonValue::string("fpline.freight-invoices/1"), JsonValue::string("fpline.freight-invoices/2"),
+            JsonValue::string("fpline.freight-invoices/3"),
         ])));
         for code in [201, 272, 706, 707] { assert!(catalog.validate_refusal(id, code).is_ok()); }
     }

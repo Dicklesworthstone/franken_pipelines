@@ -32,6 +32,7 @@ def line(invoice, key, quantity, cents, period):
 
 
 def main(tickets, bead):
+    component = bead == "BD-1000"
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
     for name in bins:
@@ -41,6 +42,10 @@ def main(tickets, bead):
     pins.update({k: tl.blake3_file(path) for k, path in PATHS.items()})
     if tickets:
         pins["ticket_cases"] = tl.blake3_file("tests/e2e/bd_998.py")
+    if component:
+        pins["rate_cases"] = tl.blake3_file("tests/e2e/bd_1000.py")
+        pins["rate_script"] = tl.blake3_file("tests/e2e/bd-1000.sh")
+        pins["xml"] = tl.blake3_file("crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml")
     if "FREIGHT_FIXTURE_DIR" in os.environ:
         directory = Path(os.environ["FREIGHT_FIXTURE_DIR"])
         discovery = (directory / "discovery.json").read_bytes()
@@ -102,9 +107,12 @@ def main(tickets, bead):
             if batch is not None:
                 screen = d["invoice_screen"]
                 v2 = batch["schema"] == "fpline.freight-invoices/2"
+                v3 = batch["schema"] == "fpline.freight-invoices/3"
                 ok = (ok and screen["invoice_source"] == "caller_unverified" and not screen["recovery_assessed"]
-                      and screen["schema"] == ("fpline.freight-screen/2" if v2 else "fpline.freight-screen/1")
-                      and ("ticket_screen" in screen) == v2
+                      and screen["schema"] == ("fpline.freight-screen/3" if v3 else
+                                               "fpline.freight-screen/2" if v2 else "fpline.freight-screen/1")
+                      and ("ticket_screen" in screen) == (v2 or (v3 and "tickets" in batch))
+                      and ("rate_screen" in screen) == v3
                       and screen["batch_digest"] == digest.split(":")[1]
                       and screen["calculation_digest"] == d["calculation_digest"] == source["calculation_digest"]
                       and screen["line_count"] == len(batch["lines"]) == len(screen["lines"])
@@ -123,6 +131,7 @@ def main(tickets, bead):
         emit(contract["input_schema"]["properties"]["invoice_batch"]["type"] == "object"
              and contract["output_schema"] == json.loads(Path(PATHS["schema"]).read_bytes())
              and "invoice_batch" in contract["output_schema"]["$defs"]
+             and (not component or {"rate_reference", "rate_screen", "rate_ticket"} <= contract["output_schema"]["$defs"].keys())
              and (not tickets or {"ticket", "ticket_row", "ticket_screen"} <= contract["output_schema"]["$defs"].keys()))
         stage = "source"
         anchor = os.environ["FREIGHT_ANCHOR"]
@@ -135,7 +144,10 @@ def main(tickets, bead):
         period = source["movement"]["effective"]
         base = {k: source[k] for k in ("company_id", "index_year", "movement_id", "calculation_digest")}
         base.update(currency="USD", basis_id=source["ceiling"]["single"]["basis_id"])
-        if tickets:
+        if component:
+            import bd_1000
+            bd_1000.exercise(call, base, period, line, source)
+        elif tickets:
             import bd_998
             bd_998.exercise(call, base, period, line)
         else:
@@ -194,7 +206,7 @@ def main(tickets, bead):
 
 if __name__ == "__main__":
     use_tickets = sys.argv[1:] == ["--tickets"]
-    bead_id = "BD-998" if use_tickets else "BD-997"
+    bead_id = "BD-1000" if sys.argv[1:] == ["--component"] else "BD-998" if use_tickets else "BD-997"
     try:
         sys.exit(main(use_tickets, bead_id))
     except (AssertionError, KeyError, ValueError, OSError) as error:

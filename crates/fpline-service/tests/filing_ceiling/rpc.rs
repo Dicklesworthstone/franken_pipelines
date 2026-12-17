@@ -232,6 +232,23 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let screen = data.remove("invoice_screen").unwrap();
     assert_eq!(&data, source);
     assert_eq!(screen.get("ticket_screen").unwrap().get("review_cents"), Some(&JsonValue::string("79080000")));
+    let selected = s.selected();
+    let rate = &selected.legal[&CeilingPriceRole::ProposedRate].selection;
+    let mut component = ticket_batch.clone();
+    component.insert("schema".into(), JsonValue::string("fpline.freight-invoices/3"));
+    component.insert("rate_reference".into(), JsonValue::Object(Args::from([
+        ("selection_digest".into(), JsonValue::string(rate.fingerprint().to_hex())),
+        ("schedule".into(), JsonValue::string("schedule")),
+        ("component".into(), JsonValue::string("proposed-rate")),
+    ])));
+    let equal = submit(&mut s, component.clone());
+    ok(&equal);
+    let mut data = equal.envelope.data().clone();
+    let audit = data.remove("invoice_screen").unwrap();
+    assert_eq!(&data, source);
+    let at_rate = audit.get("rate_screen").unwrap();
+    assert_eq!(at_rate.get("additional_review_cents"), Some(&JsonValue::string("0")));
+    assert_eq!(at_rate.get("review_cents"), Some(&JsonValue::string("79080000")));
     let mut forged_ticket = ticket_batch.clone();
     forged_ticket.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
     let stale = submit(&mut s, forged_ticket);
@@ -271,8 +288,63 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let restricted_tickets = submit(&mut s, ticket_batch);
     hidden(&restricted_tickets);
     assert!(!restricted_tickets.envelope.data().contains_key("invoice_screen"));
+    let restricted_rate = submit(&mut s, component);
+    hidden(&restricted_rate);
+    assert!(!restricted_rate.envelope.data().contains_key("invoice_screen"));
     assert_eq!(s.rig.node.ledger().all_heads(), heads);
     assert_eq!(s.rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn freight_requires_current_final_evidence_even_when_the_mathematical_ceiling_passes() {
+    for (proposed, filed_only) in [(Some(12_500), true), (None, false), (Some(12_500), false)] {
+        let case = Case { proposed, ..Case::default() };
+        let mut s = fixture::with_proposal(case, None, filed_only).0.reopen();
+        configure(&mut s, true);
+        let mut req = tariff_args(&s);
+        for name in ["company_id", "vintage"] { req.remove(name); }
+        let source = call(&mut s, "tariff.ceiling", req.clone(), None);
+        ok(&source);
+        let selected = s.selected();
+        let role = if proposed.is_some() { CeilingPriceRole::ProposedRate } else { CeilingPriceRole::PriorRate };
+        let rate = &selected.legal[&role].selection;
+        if filed_only {
+            assert_eq!(rate.segments()[0].view().status(), LegalStatus::Filed);
+        }
+        let mut batch = Args::from([
+            ("schema".into(), JsonValue::string("fpline.freight-invoices/3")),
+            ("currency".into(), JsonValue::string("USD")),
+            ("basis_id".into(), JsonValue::string(barrel().id().as_str())),
+            ("rate_reference".into(), JsonValue::Object(Args::from([
+                ("selection_digest".into(), JsonValue::string(rate.fingerprint().to_hex())),
+                ("schedule".into(), JsonValue::string("schedule")),
+                ("component".into(), JsonValue::string(if proposed.is_some() { "proposed-rate" } else { "prior-rate" })),
+            ]))),
+            ("lines".into(), JsonValue::Array(vec![JsonValue::Object(Args::from([
+                ("invoice_id".into(), JsonValue::string("one")),
+                ("line_id".into(), JsonValue::string("single")),
+                ("document_sha256".into(), JsonValue::string("d".repeat(64))),
+                ("from_unix_seconds".into(), JsonValue::Number(current_span().start().unix_seconds().to_string())),
+                ("until_unix_seconds".into(), JsonValue::Number(current_span().end().unix_seconds().to_string())),
+                ("quantity_bbl".into(), JsonValue::string("1000000")),
+                ("base_transport_cents".into(), JsonValue::string("140000000")),
+            ]))])),
+        ]);
+        for key in ["company_id", "index_year", "movement_id", "calculation_digest"] {
+            batch.insert(key.into(), source.envelope.data()[key].clone());
+        }
+        req.insert("invoice_batch".into(), JsonValue::Object(batch));
+        let result = call(&mut s, "tariff.ceiling", req, None);
+        if filed_only || proposed.is_none() {
+            refused(&result, 201);
+            assert!(!result.envelope.data().contains_key("invoice_screen"));
+        } else {
+            ok(&result);
+            let screen = &result.envelope.data()["invoice_screen"];
+            assert_eq!(screen.get("above_count"), Some(&JsonValue::unsigned(0)));
+            assert_eq!(screen.get("rate_screen").unwrap().get("additional_review_cents"), Some(&JsonValue::string("15000000")));
+        }
+    }
 }
 
 #[test]

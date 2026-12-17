@@ -11,6 +11,7 @@ pub(super) struct Tariff {
     kind: LegalKind,
     units: Option<i128>,
     token: Option<String>,
+    status: LegalStatus,
 }
 impl Tariff {
     pub fn basis(name: &'static str, period: TimeInterval) -> Self {
@@ -32,12 +33,17 @@ impl Tariff {
             &format!("{}</record_plain_text>", decoded.replace('&', "&amp;")));
         let witness = format!("Synthetic independent issuer witness for {name}; final ICA input; raw source {}; clause {}; no official authority claim.",
             sha(raw.as_bytes()).to_hex(), sha(text.as_bytes()).to_hex());
-        Self { raw, witness, text, name, period, kind, units, token }
+        Self { raw, witness, text, name, period, kind, units, token,
+            status: LegalStatus::Final { judicial_review_pending: false } }
+    }
+    pub fn mark_filed_only(&mut self) {
+        self.status = LegalStatus::Filed;
+        self.witness = self.witness.replace("final ICA input", "filed ICA input pending review");
     }
     pub fn instrument(&self) -> ScopeId { id(&format!("ceiling-{}", self.name)) }
     pub fn fact(&self, source: &CapturedBytes, witness: &CapturedBytes, version: u64) -> LegalFact {
         let mut spec = legal_fixture::rate_spec(&[source], witness, version, 1, self.period,
-            LegalStatus::Final { judicial_review_pending: false });
+            self.status);
         spec.kind = self.kind; spec.issuer = Issuer::Transporter(id("C001060")); spec.jurisdiction = Jurisdiction::Ica;
         let locator = format!("synthetic/ceiling/{}", self.name);
         spec.instrument = LegalInstrument { identity: self.instrument(), version: id("v1"), locator: locator.clone() };
