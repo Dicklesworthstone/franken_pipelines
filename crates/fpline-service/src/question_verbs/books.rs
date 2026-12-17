@@ -36,6 +36,125 @@ fn reserve_answer(first: &J, second: &J, fields: &mut Fields, summary: &mut Stri
     Some(())
 }
 
+// A moved deadline leaves the trial balance unchanged. Check the dates
+// and running totals against the individual obligations before citing them.
+fn check_deadlines(row: &J) -> Option<()> {
+    let J::Object(accounts) = row.get("by_account")? else {
+        return None;
+    };
+    let mut days = BTreeMap::<&str, i128>::new();
+    for bucket in accounts.values() {
+        let mut subtotal = 0i128;
+        for item in array(bucket, "obligations")? {
+            let amount = cents(item, "amount_cents")?;
+            let date = item.get("due")?.as_str()?;
+            if amount <= 0 || date <= row.get("as_of")?.as_str()? {
+                return None;
+            }
+            let day = days.entry(date).or_default();
+            *day = day.checked_add(amount)?;
+            subtotal = subtotal.checked_add(amount)?;
+        }
+        if subtotal == 0 || subtotal != cents(bucket, "amount_cents")? {
+            return None;
+        }
+    }
+    let schedule = array(row, "by_due")?;
+    if days.is_empty() || days.len() != schedule.len() {
+        return None;
+    }
+    let mut running = 0i128;
+    for ((due, amount), day) in days.into_iter().zip(schedule) {
+        running = running.checked_add(amount)?;
+        if due != day.get("due")?.as_str()?
+            || amount != cents(day, "amount_cents")?
+            || running != cents(day, "cumulative_cents")?
+        {
+            return None;
+        }
+    }
+    (running == cents(row, "total_cents")?).then_some(())
+}
+
+fn payable_answer(
+    first: &J,
+    second: &J,
+    account: Option<(&str, i128)>,
+    fields: &mut Fields,
+    summary: &mut String,
+) -> Option<()> {
+    let full = first.get("operating_payables");
+    let selected = second.get("operating_payables");
+    if first.get("operating_accruals") != second.get("operating_accruals")
+        || first.get("operating_accruals").is_some() != full.is_some()
+    {
+        return None;
+    }
+    let Some(full) = full else {
+        return selected.is_none().then_some(());
+    };
+    if cents(full, "total_cents")? != cents(first.get("operating_accruals")?, "expense_cents")? {
+        return None;
+    }
+    check_deadlines(full)?;
+    if let Some((id, net)) = account {
+        let Some(bucket) = full.get("by_account")?.get(id) else {
+            return selected.is_none().then_some(());
+        };
+        let row = selected?;
+        let J::Object(accounts) = row.get("by_account")? else {
+            return None;
+        };
+        if accounts.len() != 1
+            || accounts.get(id) != Some(bucket)
+            || row.get("as_of")? != full.get("as_of")?
+            || cents(row, "total_cents")? != net.checked_neg()?
+        {
+            return None;
+        }
+        check_deadlines(row)?;
+    } else if Some(full) != selected {
+        return None;
+    }
+    let row = selected?;
+    summary.push_str(&crate::books::accruals::describe(row)?);
+    fields.insert("operating_payables".into(), row.clone());
+    Some(())
+}
+
+fn adit_answer(first: &J, second: &J, fields: &mut Fields, summary: &mut String) -> Option<()> {
+    let balance = first.get("excess_adit");
+    let schedule = first.get("excess_adit_schedule");
+    if balance != second.get("excess_adit") || schedule != second.get("excess_adit_schedule") {
+        return None;
+    }
+    let Some(balance) = balance else {
+        return schedule.is_none().then_some(());
+    };
+    let schedule = schedule?;
+    let (J::Object(amounts), J::Object(items)) = (balance.get("closing_by_item_cents")?, schedule)
+    else {
+        return None;
+    };
+    if items.is_empty() || items.len() != amounts.len() {
+        return None;
+    }
+    let mut total = 0i128;
+    for (key, item) in items {
+        if amounts.get(key)? != item.get("remaining_cents")? {
+            return None;
+        }
+        total = total.checked_add(cents(item, "remaining_cents")?)?;
+    }
+    if total != cents(balance, "closing_cents")? {
+        return None;
+    }
+    summary.push_str(&crate::books::regulatory::describe(schedule)?);
+    fields.insert("excess_adit".into(), balance.clone());
+    fields.insert("excess_adit_schedule".into(), schedule.clone());
+    Some(())
+}
+
 fn account_answer(
     trial: &J,
     detail: &J,
@@ -82,6 +201,10 @@ fn account_answer(
     if matches!(account, "229" | "496") {
         reserve_answer(trial, detail, fields, summary)?;
     }
+    payable_answer(trial, detail, Some((account, net)), fields, summary)?;
+    if matches!(account, "254" | "407.4") {
+        adit_answer(trial, detail, fields, summary)?;
+    }
     fields.insert("account_balance".into(), balance.clone());
     fields.insert("register_lines".into(), J::unsigned(lines.len() as u64));
     fields.insert("reversal_lines".into(), J::unsigned(reversals as u64));
@@ -96,6 +219,8 @@ fn close_answer(status: &J, slots: &J, fields: &mut Fields, summary: &mut String
         .collect::<Option<_>>()?;
     let active = array(slots, "active_keys")?;
     reserve_answer(status, slots, fields, summary)?;
+    payable_answer(status, slots, None, fields, summary)?;
+    adit_answer(status, slots, fields, summary)?;
     fields.extend(select(
         status,
         &["close_run", "stage", "status", "missing_inputs"],
@@ -311,6 +436,36 @@ mod tests {
     use fpline_core::{WorldId, hash::hash};
     use fpline_envelope::ExitCode;
     use fpline_registry::canonical::CanonicalQuestions;
+
+    #[test]
+    fn equal_net_payables_do_not_prove_the_due_dates_or_running_total() {
+        let input = r#"{
+            "as_of":"2027-03-31", "total_cents":"3002",
+            "by_account":{"242":{"amount_cents":"3002","obligations":[
+                {"amount_cents":"1502","due":"2027-04-01"},
+                {"amount_cents":"1500","due":"2027-04-08"}
+            ]}},
+            "by_due":[
+                {"due":"2027-04-01","amount_cents":"1502","cumulative_cents":"1502"},
+                {"due":"2027-04-08","amount_cents":"1500","cumulative_cents":"3002"}
+            ]
+        }"#;
+        let valid = |s: &str| {
+            check_deadlines(&fpline_envelope::json::parse(s.as_bytes()).unwrap()).is_some()
+        };
+        assert!(valid(input));
+        assert!(!valid(&input.replacen("2027-04-08", "2027-04-01", 1)));
+        assert!(!valid(&input.replace("2027-04-01", "2027-03-31")));
+        assert!(!valid(
+            &input
+                .replacen("1502", "1501", 1)
+                .replacen("1500", "1501", 1)
+        ));
+        assert!(!valid(&input.replace(
+            r#""cumulative_cents":"1502""#,
+            r#""cumulative_cents":"3002""#
+        )));
+    }
 
     #[test]
     fn signed_lines_and_display_rounding_must_explain_the_observed_change() {

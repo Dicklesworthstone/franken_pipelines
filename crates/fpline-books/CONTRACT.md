@@ -443,6 +443,16 @@ outstanding. On slot reads, account explanations and close status,
 `data.regulatory.items` shows only items due that month, including each
 source workpaper, evidence reference, policy, approval and installment.
 
+Use `data.excess_adit_schedule` on the same reads or the trial balance
+to look ahead from each month's closing balance. Q-FA-03 and Q-FA-01
+for 254 or 407.4 show the same schedule. In March, the corrected order's
+`next` release is zero in April. Its `next_positive` release is $46 million
+in June. After June both fields are null. These amounts follow the
+approved recognition workpaper even if later periods are absent from
+the replay. Future installments create no posting in the selected month.
+The schedule covers only identified excess ADIT. Other entries in 254,
+including fuel deferrals, stay separate.
+
 To track a gas liability, add `regulatory_origin` to its recognition
 workpaper. Include a unique `rga_` item ID in `item`, a legal fact ID in
 `origin_lf`, the named decision maker in `principal`, a nonzero evidence
@@ -582,6 +592,8 @@ In the second shell, use the credentials described under [Outputs](#outputs).
 fpline books slot check --book bk_gas --period 2027-03
 fpline books trial-balance explain --book bk_gas --period 2027-03 --account 232
 fpline books trial-balance explain --book bk_gas --period 2027-03 --account 242
+fpline question run Q-FA-01 --book bk_gas --period 2027-03 --account 232
+fpline question run Q-FA-03 --book bk_gas --period 2027-03
 fpline books metric run --book bk_gas --period 2027-03 --metric EBITDA --definition ferc-operating-income-plus-da
 fpline books close status --book bk_gas --period 2027-03
 ```
@@ -593,6 +605,26 @@ $195 payable. Account 242 carries $30.02 of earned, unpaid wages.
 March's share of a $1,200.06 annual net property levy is $100.01.
 Total expense falls from $330.03 to $325.03. The approved income-tax
 provision stays fixed, so both EBITDA and after-tax income rise by $5.
+
+The corrected March 31 snapshot splits the two station work orders
+across two dates even though they share a single posting.
+
+| Due in 2027 | Payees | Amount due | Cumulative |
+| --- | --- | ---: | ---: |
+| April 1 | Both employees | $30.02 | $30.02 |
+| April 15 | Parts vendor and auditor | $100.00 | $130.02 |
+| April 22 | Parts vendor, corrected invoice | $95.00 | $225.02 |
+| April 30 | County | $100.01 | $325.03 |
+
+Close status, slot reads, trial balance and Q-FA-03 include
+`operating_payables` for the approved month. Read `by_due` for daily
+and cumulative cents. Follow each `by_account` obligation's `source_key`
+to an active receipt and `items` to the documents in `operating_accruals`.
+Trial balance explanations and Q-FA-01 scope the schedule to the requested
+payable account. The service omits it for unrelated accounts, absent
+schedules and stale transportation evidence. These amounts cover the
+selected month's accruals only. Later payments and unpaid balances from
+earlier months are outside this view.
 
 The optional `workpaper.operating_accruals` object selects
 `pol_gas_operations_v1`. Each `items` entry holds a `document` and its

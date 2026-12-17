@@ -2,17 +2,107 @@
 //! The release month names the source vintage. It never supplies an amount.
 use super::replay::{append, array, digest, fields, id, text};
 use super::*;
-use fpline_books::tax::{Excess, Judgment, Recovery, RegItem, ReleaseMethod};
+use fpline_books::tax::{Excess, Judgment, Recovery, RegItem, Release, ReleaseMethod};
 use fpline_claim::{LegalFactId, ScopeId};
 use fpline_fa_bridge::{OutboxKey, OutboxLog, Side, parse_civil_date_strict};
 use fpline_formats::outbox::UsdTransfer;
 use fpline_time::Month;
+use std::fmt::Write;
 
 const MISMATCH: &str = "513 regulatory release does not reconcile";
 const OVERFLOW: &str = "regulatory amount overflow";
 
 #[derive(Default)]
 pub(super) struct Schedules(BTreeMap<ScopeId, Vec<RegItem>>);
+
+pub(super) struct Liability {
+    pub(super) balance: J,
+    pub(super) schedule: J,
+}
+
+fn installment(row: &Release) -> J {
+    obj([
+        ("period", J::string(row.period.to_string())),
+        ("release_cents", money(row.amount.minor())),
+        ("closing_cents", money(row.closing.minor())),
+    ])
+}
+
+// Read only the recognition workpaper's approved schedule. The next
+// calendar installment can be zero, even with a large liability outstanding.
+fn upcoming(item: &RegItem, start: usize, balance: i128) -> Checked<J> {
+    let future = item.releases.get(start..).ok_or(MISMATCH)?;
+    let next = future.first();
+    let positive = future.iter().find(|r| r.amount.minor() > 0);
+    if next.map_or(0, |r| r.opening.minor()) != balance
+        || positive.map_or(0, |r| r.opening.minor()) != balance
+    {
+        return Err(MISMATCH);
+    }
+    Ok(obj([
+        (
+            "method",
+            J::string(match &item.method {
+                ReleaseMethod::Aram => "ARAM",
+                ReleaseMethod::Ordered(_) => "ordered",
+            }),
+        ),
+        ("policy", J::string(item.origin.policy.to_string())),
+        ("workpaper", J::string(item.origin.locator.to_string())),
+        (
+            "workpaper_digest",
+            J::string(item.origin.source_digest.to_hex()),
+        ),
+        ("approval", J::string(item.origin.approval.to_string())),
+        ("remaining_cents", money(balance)),
+        ("remaining_periods", J::unsigned(future.len() as u64)),
+        (
+            "last_period",
+            J::string(item.releases.last().ok_or(MISMATCH)?.period.to_string()),
+        ),
+        ("next", next.map_or(J::Null, installment)),
+        ("next_positive", positive.map_or(J::Null, installment)),
+    ]))
+}
+
+pub(crate) fn describe(schedule: &J) -> Option<String> {
+    let J::Object(items) = schedule else {
+        return None;
+    };
+    let mut out = String::new();
+    for (id, item) in items {
+        write!(
+            out,
+            "\nExcess ADIT {id} · {} · {} USD cents remaining",
+            item.get("method")?.as_str()?,
+            item.get("remaining_cents")?.as_str()?
+        )
+        .ok()?;
+        let next = item.get("next")?;
+        if next == &J::Null {
+            out.push_str(" · schedule complete");
+            continue;
+        }
+        let amount = next.get("release_cents")?.as_str()?;
+        write!(
+            out,
+            " · scheduled {} {amount} cents",
+            next.get("period")?.as_str()?
+        )
+        .ok()?;
+        let positive = item.get("next_positive")?;
+        if amount == "0" && positive != &J::Null {
+            write!(
+                out,
+                " · next positive release {} {} cents",
+                positive.get("period")?.as_str()?,
+                positive.get("release_cents")?.as_str()?
+            )
+            .ok()?;
+        }
+    }
+    Some(out)
+}
 
 impl Schedules {
     pub(super) fn register(
@@ -113,6 +203,7 @@ impl Schedules {
         {
             let month = p.current.period;
             let mut remaining = Map::new();
+            let mut schedule = Map::new();
             let mut scheduled = 0i128;
             let mut recognized = 0i128;
             for (name, versions) in &self.0 {
@@ -145,17 +236,21 @@ impl Schedules {
                         return Err(MISMATCH);
                     }
                 }
-                let balance = if month < first.period {
-                    first.opening
+                let (balance, next) = if month < first.period {
+                    (first.opening, 0)
                 } else {
                     let index = current
                         .releases
                         .binary_search_by_key(&month, |r| r.period)
                         .map_err(|_| MISMATCH)?;
-                    current.releases[index].closing
+                    (
+                        current.releases.get(index).ok_or(MISMATCH)?.closing,
+                        index + 1,
+                    )
                 };
                 scheduled = scheduled.checked_add(balance.minor()).ok_or(OVERFLOW)?;
                 remaining.insert(name.to_string(), money(balance.minor()));
+                schedule.insert(name.to_string(), upcoming(current, next, balance.minor())?);
             }
             let released = p.releases.as_ref().map_or(0, |r| r.total);
             let closing = opening
@@ -169,13 +264,16 @@ impl Schedules {
                 base.reconcile(&p.fold, p.current.book.entity, closing)?;
             }
             if !remaining.is_empty() {
-                p.excess_adit = Some(obj([
-                    ("opening_cents", money(opening)),
-                    ("recognized_cents", money(recognized)),
-                    ("released_cents", money(released)),
-                    ("closing_cents", money(closing)),
-                    ("closing_by_item_cents", J::Object(remaining)),
-                ]));
+                p.excess_adit = Some(Liability {
+                    balance: obj([
+                        ("opening_cents", money(opening)),
+                        ("recognized_cents", money(recognized)),
+                        ("released_cents", money(released)),
+                        ("closing_cents", money(closing)),
+                        ("closing_by_item_cents", J::Object(remaining)),
+                    ]),
+                    schedule: J::Object(schedule),
+                });
             }
             opening = closing;
         }
@@ -433,7 +531,17 @@ mod tests {
             ("recovery_state", J::string("Probable")),
             ("start", J::string("2025-01")),
         ]);
-        schedules.register(&origin, &judgment, &excess).unwrap();
+        let id = schedules.register(&origin, &judgment, &excess).unwrap();
+        let cohort = schedules.0[&id].last().unwrap();
+        let next = upcoming(cohort, 1, 7).unwrap();
+        let installment = next.get("next").unwrap();
+        assert_eq!(installment.get("period"), Some(&J::string("2025-02")));
+        assert_eq!(installment.get("release_cents"), Some(&money(7)));
+        assert_eq!(installment.get("closing_cents"), Some(&money(0)));
+        assert_eq!(next.get("next_positive"), Some(installment));
+        assert_eq!(upcoming(cohort, 1, 14), Err(MISMATCH));
+        assert_eq!(upcoming(cohort, 2, 7), Err(MISMATCH));
+        assert_eq!(upcoming(cohort, 2, 0).unwrap().get("next"), Some(&J::Null));
         let refs = J::Array(vec![obj([
             ("item", J::string("rga_test")),
             ("workpaper", J::string(origin.locator.to_string())),

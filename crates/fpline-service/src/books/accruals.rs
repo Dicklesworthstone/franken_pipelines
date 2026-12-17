@@ -13,6 +13,7 @@ use fpline_formats::outbox::UsdSummary;
 use fpline_ledger::MmrAccumulator;
 use fpline_money::UsdMoney;
 use fpline_time::{CivilDate, Month};
+use std::fmt::Write;
 
 const TAX: &str = "close-advalorem";
 const OPERATIONS: [&str; 3] = ["om-transmission", "om-ag", "payroll-accrual"];
@@ -42,6 +43,15 @@ struct Summary {
 }
 type Register = BTreeMap<(String, bool), BTreeMap<Leg, i128>>;
 
+// One posted credit can cover several invoice deadlines. Keep the split
+// only for the current approval, separate from the gross reversal history.
+#[derive(Default)]
+struct Due {
+    cents: i128,
+    items: Vec<String>,
+}
+type Dues = BTreeMap<(CivilDate, Leg, &'static str), Due>;
+
 #[derive(Eq, PartialEq)]
 struct Assessment {
     party: ScopeId,
@@ -57,6 +67,7 @@ pub(super) struct Costs {
     assessments: BTreeMap<ScopeId, Assessment>,
     items: BTreeMap<ScopeId, Digest>,
     expected: Register,
+    dues: Dues,
 }
 
 #[derive(Default)]
@@ -65,6 +76,7 @@ struct Schedule {
     items: BTreeMap<ScopeId, Digest>,
     assessments: BTreeMap<ScopeId, Assessment>,
     minutes: BTreeMap<(ScopeId, CivilDate), u16>,
+    dues: Dues,
     detail: Map,
 }
 
@@ -198,6 +210,11 @@ impl Schedule {
             };
             let total = summary.legs.entry(leg.clone()).or_default();
             *total = checked_sum(*total, signed)?;
+            if signed < 0 {
+                let group = self.dues.entry((due, leg.clone(), slot)).or_default();
+                group.cents = checked_sum(group.cents, amount)?;
+                group.items.push(item.to_string());
+            }
             summary
                 .leaves
                 .entry(leg)
@@ -424,6 +441,7 @@ impl Sources {
         }
         Ok(Costs {
             detail,
+            dues: schedule.dues,
             income,
             operating_income,
             keys,
@@ -490,6 +508,16 @@ impl Costs {
     /// cannot mask a wrong counterparty, cost center, side or vintage.
     pub(super) fn reconcile(&mut self, entity: &str, fold: &ShadowFold) -> Checked<()> {
         let mut expected = std::mem::take(&mut self.expected);
+        let mut credits = BTreeMap::new();
+        let mut totals = BTreeMap::new();
+        for ((_, leg, slot), due) in &mut self.dues {
+            due.items.sort_unstable();
+            let key = self.keys.get(slot).ok_or(MISMATCH)?;
+            let credit = credits.entry((key.clone(), leg.clone())).or_default();
+            *credit = checked_sum(*credit, due.cents)?;
+            let total = totals.entry(leg.account.as_str()).or_default();
+            *total = checked_sum(*total, due.cents)?;
+        }
         for row in &fold.register {
             let key = OutboxKey::parse(&row.key).map_err(|_| MISMATCH)?;
             if key.slot_kind() != TAX && !OPERATIONS.contains(&key.slot_kind()) {
@@ -518,12 +546,120 @@ impl Costs {
             if entry.remove(&leg) != Some(signed) {
                 return Err(MISMATCH);
             }
+            if !row.reversed
+                && row.side == Side::Credit
+                && fold.active_keys.contains(&row.key)
+                && credits.remove(&(row.key.clone(), leg)) != Some(row.minor)
+            {
+                return Err(MISMATCH);
+            }
         }
-        if expected.values().any(|e| !e.is_empty()) {
+        if !credits.is_empty() || expected.values().any(|e| !e.is_empty()) {
             return Err(MISMATCH);
+        }
+        for (account, total) in totals {
+            let balance = fold.balance(entity, account, "USD");
+            if balance.credit_minor.checked_sub(balance.debit_minor) != Some(total) {
+                return Err(MISMATCH);
+            }
         }
         Ok(())
     }
+
+    /// A month-end snapshot, never a claim about subsequent settlement.
+    pub(super) fn payables(&self, end: CivilDate, account: Option<&str>) -> Checked<Option<J>> {
+        let mut dates = BTreeMap::new();
+        let mut accounts: BTreeMap<&str, (i128, Vec<J>)> = BTreeMap::new();
+        for ((due, leg, slot), group) in &self.dues {
+            if account.is_some_and(|a| a != leg.account) {
+                continue;
+            }
+            let amount = dates.entry(*due).or_default();
+            *amount = checked_sum(*amount, group.cents)?;
+            let (total, obligations) = accounts.entry(&leg.account).or_default();
+            *total = checked_sum(*total, group.cents)?;
+            obligations.push(obj([
+                ("due", J::string(due.to_string())),
+                ("party", J::string(&leg.party)),
+                ("cost_center", J::string(&leg.center)),
+                ("amount_cents", money(group.cents)),
+                (
+                    "source_key",
+                    J::string(self.keys.get(slot).ok_or(MISMATCH)?),
+                ),
+                (
+                    "items",
+                    J::Array(group.items.iter().map(J::string).collect()),
+                ),
+            ]));
+        }
+        if accounts.is_empty() {
+            return Ok(None);
+        }
+        let mut total = 0;
+        let mut by_due = Vec::new();
+        for (due, amount) in dates {
+            total = checked_sum(total, amount)?;
+            by_due.push(obj([
+                ("due", J::string(due.to_string())),
+                ("amount_cents", money(amount)),
+                ("cumulative_cents", money(total)),
+            ]));
+        }
+        let by_account = accounts
+            .into_iter()
+            .map(|(id, (amount, rows))| {
+                (
+                    id.to_owned(),
+                    obj([
+                        ("amount_cents", money(amount)),
+                        ("obligations", J::Array(rows)),
+                    ]),
+                )
+            })
+            .collect();
+        Ok(Some(obj([
+            ("as_of", J::string(end.to_string())),
+            ("total_cents", money(total)),
+            ("by_due", J::Array(by_due)),
+            ("by_account", J::Object(by_account)),
+        ])))
+    }
+}
+
+pub(crate) fn describe(row: &J) -> Option<String> {
+    let mut out = format!(
+        "\nOperating payables at {} · {} USD cents",
+        row.get("as_of")?.as_str()?,
+        row.get("total_cents")?.as_str()?
+    );
+    for day in array(row.get("by_due")?).ok()? {
+        write!(
+            out,
+            "\nDue {} · {} cents · {} cumulative",
+            day.get("due")?.as_str()?,
+            day.get("amount_cents")?.as_str()?,
+            day.get("cumulative_cents")?.as_str()?
+        )
+        .ok()?;
+    }
+    let J::Object(accounts) = row.get("by_account")? else {
+        return None;
+    };
+    for (account, bucket) in accounts {
+        for item in array(bucket.get("obligations")?).ok()? {
+            write!(
+                out,
+                "\n{account} · {} · {} cents due {} · {}",
+                item.get("party")?.as_str()?,
+                item.get("amount_cents")?.as_str()?,
+                item.get("due")?.as_str()?,
+                item.get("cost_center")?.as_str()?
+            )
+            .ok()?;
+        }
+    }
+    Some(out)
 }
 
 /// Annual straight-line allocation only applies to a stable assessment.
@@ -640,6 +776,45 @@ mod tests {
         assert_eq!(fold.balance(book.entity, "232", "USD").credit_minor, 750);
         assert_eq!(fold.register.len(), 6);
         let expected = costs.expected.clone();
+        costs.reconcile(book.entity, &fold).unwrap();
+        let end = p.period.end_inclusive();
+        let all = costs.payables(end, None).unwrap().unwrap();
+        assert_eq!(all.get("total_cents"), Some(&money(2252)));
+        assert_eq!(
+            all.get("by_due"),
+            Some(&J::Array(vec![obj([
+                ("due", J::string("2027-04-15")),
+                ("amount_cents", money(2252)),
+                ("cumulative_cents", money(2252)),
+            ])]))
+        );
+        let bills = costs.payables(end, Some("232")).unwrap().unwrap();
+        assert_eq!(bills.get("total_cents"), Some(&money(750)));
+        assert_eq!(costs.payables(end, Some("236")).unwrap(), None);
+        assert_eq!(costs.payables(end, Some("864")).unwrap(), None);
+        let mut wrong_trial = fold.clone();
+        for (key, row) in &mut wrong_trial.trial_balance {
+            if key.account == "232" {
+                row.credit_minor += 1;
+            }
+        }
+        costs.expected = expected.clone();
+        assert_eq!(costs.reconcile(book.entity, &wrong_trial), Err(MISMATCH));
+        // The same payee and same account total cannot cover a cent moved
+        // between the maintenance and professional services summaries.
+        for ((_, leg, slot), group) in &mut costs.dues {
+            if leg.account == "232" {
+                group.cents += if *slot == "om-ag" { 1 } else { -1 };
+            }
+        }
+        costs.expected = expected.clone();
+        assert_eq!(costs.reconcile(book.entity, &fold), Err(MISMATCH));
+        for ((_, leg, slot), group) in &mut costs.dues {
+            if leg.account == "232" {
+                group.cents -= if *slot == "om-ag" { 1 } else { -1 };
+            }
+        }
+        costs.expected = expected.clone();
         costs.reconcile(book.entity, &fold).unwrap();
         for dimension in ["party", "cost_center"] {
             costs.expected = expected.clone();

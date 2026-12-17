@@ -11,7 +11,7 @@ import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
 from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, readiness_ok, return_on_base
-from bd142_books import QUESTION_STEPS, question_failure, question_header
+from bd142_books import QUESTION_STEPS, adit_schedule, question_failure, question_header
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -208,8 +208,10 @@ def operating_paper(row, prior=None, *, tax=True):
     """Two work orders in one posting, separate A&G bill, both payroll ties."""
     def item(name, kind, party, center, **amount):
         evidence = name + (" revised" if prior and name == "wo_a" else "")
+        day = {"time_a": "01", "time_b": "01", "levy_march": "30",
+               "wo_a": "22" if prior else "15"}.get(name, "15")
         return cost_item(dict(id=name, kind=kind, party=party, cost_center=center,
-                              date="2027-03-31", due="2027-04-15",
+                              date="2027-03-31", due=f"2027-04-{day}",
                               source_digest=tl.blake3_hex(evidence.encode()), **amount))
 
     items = [
@@ -549,6 +551,61 @@ def amended_costs(paper, **changes):
     return approve(dict(p, operating_accruals=dict(p["operating_accruals"], **changes)))
 
 
+def payables(d, *, revised=False, tax=True, account=None, moved=False):
+    """Pin dates and allocation independently of the generated workpaper and register."""
+    def due(day, slot, party, center, cents, *ids):
+        key = f"fpline1:{d['world']}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g{int(revised)}"
+        return dict(due="2027-04-" + day, party=party, cost_center="cc_" + center,
+                    source_key=key, amount_cents=str(cents), items=list(ids))
+
+    vendor = "om-transmission", "vendor_parts", "station"
+    bills = [due("15", "om-ag", "vendor_audit", "office", 8000, "bill")]
+    if revised:
+        bills.append(due("15", *vendor, 2000, "wo_b"))
+        bills.append(due("22", *vendor, 9500, "wo_a"))
+    else:
+        bills.append(due("15", *vendor, 12000, "wo_a", "wo_b"))
+    # Within a day, the register orders legs by cost center then party.
+    station = due("01", "payroll-accrual", "staff_a", "station", 1502, "time_a")
+    office = due("08" if moved else "01", "payroll-accrual", "staff_b", "office", 1500, "time_b")
+    wages = [station, office] if moved else [office, station]
+    accounts = {"232": dict(amount_cents="19500" if revised else "20000", obligations=bills),
+                "242": dict(amount_cents="3002", obligations=wages)}
+    if tax:
+        levy = due("30", "close-advalorem", "county", "station", 10001, "levy_march")
+        accounts["236"] = dict(amount_cents="10001", obligations=[levy])
+    if account:
+        accounts = {account: accounts[account]}
+    days = []
+    total = 0
+    for day, amount, code in [
+        ("01", 1502 if moved else 3002, "242"), ("08", 1500 if moved else 0, "242"),
+        ("15", 10000 if revised else 20000, "232"), ("22", 9500 if revised else 0, "232"),
+        ("30", 10001, "236"),
+    ]:
+        if amount and code in accounts:
+            total += amount
+            days.append(dict(due="2027-04-" + day, amount_cents=str(amount), cumulative_cents=str(total)))
+    return d.get("operating_payables") == dict(as_of="2027-03-31", total_cents=str(total),
+                                               by_account=accounts, by_due=days)
+
+
+def payable_question(data, account, trial, detail):
+    net = {"232": "-19500", "242": "-3002", "236": "-10001"}[account]
+    steps = data.get("steps")
+    balances = [r for r in trial["accounts"] if r["account"] == account]
+    return (data.get("question_id") == "Q-FA-01" and isinstance(steps, list)
+            and data.get("steps_executed") == len(steps) == 2
+            and all(isinstance(step, dict) and isinstance(step.get("envelope"), dict)
+                    and step["envelope"].get("data") == direct for step, direct in zip(steps, (trial, detail)))
+            and payables(data, revised=True, account=account)
+            and data["operating_payables"] == detail["operating_payables"]
+            and len(balances) == 1 and data.get("account_balance") == balances[0]
+            and balances[0]["net_debit_cents"] == net
+            and data.get("register_lines") == len(detail["lines"]) == (3 if account == "236" else 6)
+            and data.get("reversal_lines") == (1 if account == "236" else 2))
+
+
 def operating_close(d, tax):
     tasks = d["tasks"]
     names = ["prover_period_close", "tracker_valuation", "billing", "accruals", "in_service", "afudc", "depreciation"]
@@ -559,6 +616,7 @@ def operating_close(d, tax):
             and tasks[11] == dict(task="other_taxes", state="waiting" if tax else "missing",
                                  reason="regulatory_amortization" if tax else None)
             and d["operating_accruals"]["expense_cents"] == ("33003" if tax else "23002")
+            and payables(d, tax=tax)
             and d["operating_accruals"]["income_cents"] == ("1999966997" if tax else "1999976998"))
 
 
@@ -677,12 +735,16 @@ def linked_question(env, qid, anchor, first, second):
                 and all(data[k] == direct[k] for k in ("package_digest", "scope", "scope_kind", "period",
                     "ledger", "workpaper_digest", "approval", "fold_digest", "basis_state", "world"))):
             return False
+    if not all(data[k] == first[k] == second[k] for k in ("excess_adit", "excess_adit_schedule")):
+        return False
     if qid == "Q-FA-01":
-        return ("refund_reserve" not in data and data["account_balance"] == dict(account="254", debit_cents="2000000000",
+        return ("refund_reserve" not in data and "operating_payables" not in data
+                and "operating_payables" not in second and data["account_balance"] == dict(account="254", debit_cents="2000000000",
                     credit_cents="5600000000", net_debit_cents="-3600000000")
                 and data["register_lines"] == 2 and data["reversal_lines"] == 0)
     return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs", "correction_windows"))
             and data["refund_reserve"] == first["refund_reserve"] == second["refund_reserve"]
+            and payables(data) and data["operating_payables"] == first["operating_payables"] == second["operating_payables"]
             and data["active_keys"] == second["active_keys"] and "first_difference" not in data)
 
 
@@ -744,7 +806,8 @@ def main():
             ok = (rc == expect[0] and refusal.get("code") == f"FPLINE-REF-{expect[1]}"
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
-                                                  "operating_accruals", "basis_bridge", "capital_reconciliation",
+                                                  "operating_accruals", "operating_payables", "excess_adit", "excess_adit_schedule",
+                                                  "basis_bridge", "capital_reconciliation",
                                                   "financials", "calculation", "dcf_status", "correction_windows",
                                                   "ppa_ref", "refund_reserve", "refund_components")))
         else:
@@ -997,10 +1060,12 @@ def main():
         launch("base-stale", [owed], following=carried)
         cli("base.stale", metric_command(total), expect=(6, 561))
         cli("base.stale.close", status, predicate=lambda d: d["transport"]["tracker_state"] == "stale"
+            and not {"excess_adit", "excess_adit_schedule", "capital", "regulatory"}.intersection(d)
             and "tracker_valuation" not in d["transport"] and "fold_digest" not in d
             and "ending_rate_base" not in d and "rate_base_cents" not in d)
         cli("base.april.stale", metric_command(equity, "2027-04"), expect=(6, 561))
         cli("base.april.blocked", april_status, predicate=lambda d: d["stale_fuel_period"] == "2027-03"
+            and not {"excess_adit", "excess_adit_schedule", "capital", "regulatory"}.intersection(d)
             and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
             and "ending_rate_base" not in d and "fold_digest" not in d and d["status"] == "incomplete")
         launch("reject.base.withdrawn", [owed, with_ending_base(paper(None, owed, tracker_valuation=retire))],
@@ -1215,6 +1280,7 @@ def main():
         lower = with_ending_base(paper(reserved, short, tracker_valuation=valuation(payment, t, cents_per_dth="1001/4")))
         launch("base-repriced", [short, lower])
         cli("base.repriced.balance", trial_balance, predicate=lambda d: ending_ok(d, lower, -71681610)
+            and "operating_payables" not in d
             and balance(d, 634880000, 634880000, fuel=(-93164610, -71681610), refunds=(2000658, 2000658),
                         vintages=2, depreciation=(125000000, 125000000)))
         cli("base.repriced.slots", slots, predicate=lambda d: ending_ok(d, lower, -71681610)
@@ -1229,12 +1295,16 @@ def main():
         standalone = operating_package(world)["months"][0]["vintages"]
         april = april_costs(standalone[-1])
         launch("cost-example", standalone, following=april)
-        cli("costs.example", trial_balance, predicate=lambda d: balance(
+        cli("costs.example", trial_balance, predicate=lambda d: payables(d, revised=True) and balance(
             d, vintages=2, expenses=[("864", "232", (12000, 11500)), ("923", "232", (8000, 8000)),
                                       ("853", "242", (1502, 1502)), ("920", "242", (1500, 1500)),
                                       ("408.1", "236", (10001, 10001))]))
-        cli("costs.april", trial_balance[:-1] + ["2027-04"], predicate=lambda d: balance(
-            d, vintages=1, expenses=[("864", "232", (11500,)), ("923", "232", (8000,)),
+        cli("costs.april", trial_balance[:-1] + ["2027-04"], predicate=lambda d:
+            d["operating_payables"]["as_of"] == "2027-04-30"
+            and d["operating_payables"]["total_cents"] == "32502"
+            and d["operating_payables"]["by_due"] == [
+                dict(due="2027-05-15", amount_cents="32502", cumulative_cents="32502")]
+            and balance(d, vintages=1, expenses=[("864", "232", (11500,)), ("923", "232", (8000,)),
                                       ("853", "242", (1502,)), ("920", "242", (1500,)),
                                       ("408.1", "236", (10000,))]))
         launch("reject.costs.period", standalone, "duplicate operating item",
@@ -1256,14 +1326,29 @@ def main():
             d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1, depreciation=(125000000,),
             expenses=[(dr, cr, amounts[:1]) for dr, cr, amounts in charges]))
         launch("cost-correction", [first, revised])
-        cli("costs.corrected", trial_balance, predicate=lambda d: balance(
-            d, 634880000, 634880000, fuel=(-93164610, -71681610), refunds=(2000658, 2000658),
-            vintages=2, depreciation=(125000000, 125000000), expenses=charges))
-        corrected_slots = cli("costs.slots", slots, predicate=lambda d: cost_slots(d, first, revised))
-        cli("costs.payable", ["books", "trial-balance", "explain", "--account", "232"] + suffix,
-            predicate=lambda d: cost_legs(d, "232", first, revised))
-        cli("costs.payroll", ["books", "trial-balance", "explain", "--account", "242"] + suffix,
-            predicate=lambda d: cost_legs(d, "242", first, revised))
+        corrected_costs = cli("costs.corrected", trial_balance,
+            human=("Operating payables at 2027-03-31 · 32503 USD cents", "Due 2027-04-15 · 10000 cents · 13002 cumulative"),
+            predicate=lambda d: payables(d, revised=True) and balance(
+                d, 634880000, 634880000, fuel=(-93164610, -71681610), refunds=(2000658, 2000658),
+                vintages=2, depreciation=(125000000, 125000000), expenses=charges))
+        corrected_slots = cli("costs.slots", slots, predicate=lambda d: cost_slots(d, first, revised)
+                              and payables(d, revised=True))
+        bills = cli("costs.payable", ["books", "trial-balance", "explain", "--account", "232"] + suffix,
+                    predicate=lambda d: cost_legs(d, "232", first, revised) and payables(d, revised=True, account="232"))
+        wages = cli("costs.payroll", ["books", "trial-balance", "explain", "--account", "242"] + suffix,
+                    predicate=lambda d: cost_legs(d, "242", first, revised) and payables(d, revised=True, account="242"))
+        levy = cli("costs.levy", ["books", "trial-balance", "explain", "--account", "236"] + suffix,
+                   predicate=lambda d: payables(d, revised=True, account="236") and d["account"] == "236"
+                   and sorted((r["side"], r["reversed"], r["amount_cents"]) for r in d["lines"])
+                   == [("credit", False, "10001"), ("credit", False, "10001"), ("debit", True, "10001")])
+        for account, detail, expected, unrelated in [
+            ("232", bills, "vendor_parts · 9500 cents due 2027-04-22", "staff_a"),
+            ("242", wages, "staff_a · 1502 cents due 2027-04-01", "vendor_parts"),
+            ("236", levy, "county · 10001 cents due 2027-04-30", "vendor_parts"),
+        ]:
+            cli(f"costs.question.{account}", ["question", "run", "Q-FA-01", *suffix, "--account", account],
+                human=("ShadowUncertified", "Account " + account, expected), absent=(unrelated,),
+                predicate=lambda d: payable_question(d, account, corrected_costs, detail))
         cli("costs.total", metric_command(total), predicate=lambda d: cost_return(d, total))
         cli("costs.equity", metric_command(equity), predicate=lambda d: cost_return(d, equity))
         cli("costs.ebitda", ["books", "metric", "run"] + suffix +
@@ -1273,6 +1358,15 @@ def main():
             and d["numerator"] == "2624967497" and d["denominator"] == "1")
         launch("cost-restart", [first, revised])
         cli("costs.restart", slots, predicate=lambda d: d == corrected_slots)
+        launch("reject.costs.deadline", [first, amended_item(revised, 4, due="2027-04-08")],
+               "reused operating evidence")
+        moved = amended_item(revised, 4, due="2027-04-08", source_digest=tl.blake3_hex(b"payroll deadline"))
+        launch("rescheduled-wages", [first, moved])
+        cli("costs.deadline", trial_balance,
+            human=("Due 2027-04-08 · 1500 cents · 3002 cumulative",),
+            predicate=lambda d: d["accounts"] == corrected_costs["accounts"]
+            and d["workpaper_digest"] == moved["approved_digest"] != revised["approved_digest"]
+            and payables(d, revised=True, moved=True))
 
         # Re-pin the outer package even when breaking an inner invariant.
         costs = first["workpaper"]["operating_accruals"]
@@ -1436,6 +1530,7 @@ def main():
             and all(k.endswith(":g1") for k in d["active_keys"]))
 
         feb_work, march_work = paired_periods(first)
+        upcoming = adit_schedule("2027-03", {"feb": feb_work, "mar": march_work})
         schedule = gaap_schedule(march_work, linked=True)
         doc = schedule["document"]
         adjustment = doc["adjustments"][0]
@@ -1444,6 +1539,7 @@ def main():
         before = cli("basis.before", status, predicate=lambda d: linked_close(d, False) and "basis_bridge" not in d)
         launch("linked-basis", [march_work], previous=feb_work, comparison=schedule)
         linked = cli("basis.close", status, predicate=lambda d: linked_close(d, True) and basis_ok(d, schedule, gross)
+                     and d["excess_adit_schedule"] == upcoming
                      and d["close_run"] != before["close_run"] and d["fold_digest"] == before["fold_digest"]
                      and d["ending_rate_base"]["previous_workpaper_digest"] == feb_work["approved_digest"]
                      and d["regulatory"]["release_cents"] == "2000000000")
@@ -1464,11 +1560,15 @@ def main():
         cut = client.current_anchor(op)
         ask_close = ["question", "run", "Q-FA-03", *suffix]
         cli("question.linked.account", ["question", "run", "Q-FA-01", *suffix, "--account", "254", "--as-of", cut],
-            human=("ShadowUncertified", "Account 254", "-3600000000 net debit", "no certificate"),
-            predicate=lambda d: d["workpaper_digest"] == march_work["approved_digest"],
+            human=("ShadowUncertified", "Account 254", "-3600000000 net debit", "no certificate",
+                   "Excess ADIT rga_plant · ARAM · 5600000000 USD cents remaining · scheduled 2027-04 1400000000 cents"),
+            predicate=lambda d: d["workpaper_digest"] == march_work["approved_digest"]
+            and d["excess_adit_schedule"] == upcoming,
             verify=lambda env: linked_question(env, "Q-FA-01", cut, linked_trial, linked_register))
         cli("question.linked.close", [*ask_close, "--as-of", cut],
-            human=("11 active slots", "metrics_and_regscreen", *timing),
+            human=("11 active slots", "metrics_and_regscreen", "Operating payables at 2027-03-31 · 33003 USD cents",
+                   "Due 2027-04-15 · 20000 cents · 23002 cumulative",
+                   "Excess ADIT rga_feb · ARAM · 0 USD cents remaining · schedule complete", *timing),
             predicate=lambda d: d["missing_inputs"] == ["metrics_and_regscreen"],
             verify=lambda env: linked_question(env, "Q-FA-03", cut, linked, linked_slots))
         rate = Fraction(1999966997, 27375000000 + 93164610)
@@ -1588,6 +1688,10 @@ def main():
                         [b["delta_cents"] for b in d["transport"]["agreements"][0]["bills"]] ==
                         ["634880000", "-51898", "1898"] and "prover_period_close" in d["missing_inputs"])
         replacement = settlement(corrected, 634830000, "cash_2")
+        launch("stale-costs", [first, revised])
+        cli("costs.stale", status, absent=("Operating payables", "vendor_parts"),
+            predicate=lambda d: d["transport"]["settlement_state"] == "stale"
+            and not {"operating_accruals", "operating_payables", "fold_digest"}.intersection(d))
         reassigned = dict(replacement, collections=[dict(replacement["collections"][0], receipt="cash_1")])
         launch("reassigned", [preview, approved, paper(reassigned, approved)], "reassigned collection receipt")
         launch("reject.index.drop", history + [paper(replacement, repriced)], "cannot discard approved fuel valuation")

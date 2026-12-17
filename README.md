@@ -409,8 +409,10 @@ allowance after the last project enters service.
 
 The [March gas example](crates/fpline-books/CONTRACT.md#trace-a-corrected-invoice-and-payroll)
 follows a $5 invoice correction through vendor payables, EBITDA and
-after-tax income. Inspect payroll by worker and cost center and see how
-the monthly property tax reconciles to an annual levy. The standalone
+after-tax income. Close status shows who is owed the remaining $325.03,
+when each payment falls due and how much comes due by each date.
+Inspect payroll by worker and cost center and see how the monthly
+property tax reconciles to an annual levy. The standalone
 example uses synthetic workpapers and needs no metering simulation.
 
 Use [close status](crates/fpline-books/CONTRACT.md#find-the-next-missing-close-input)

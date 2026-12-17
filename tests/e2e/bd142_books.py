@@ -663,13 +663,46 @@ def liability(period):
                 closing_cents=cents(opening + new - released), closing_by_item_cents=balances)
 
 
+# First release month and installments in millions, including both approvals.
+RELEASES = {("rga_aram", 0): (1, [14, 14, 28]),
+            ("rga_order", 0): (3, [10, 20, 10, 16]),
+            ("rga_order", 1): (3, [10, 0, 0, 46]),
+            ("rga_plant", 0): (2, [14, 42]),
+            ("rga_plant", 1): (2, [14, 42])}
+
+
+def adit_schedule(period, sources):
+    """Forecast from approved origins only, without consulting any later postings."""
+    items = {}
+    for vintage in sorted(sources.values(), key=lambda v: v["workpaper"]["generation"]):
+        p = vintage["workpaper"]
+        if p["period"] > period:
+            continue
+        item = p["regulatory_origin"]["item"]
+        if period.startswith("2027-"):
+            year, method = 2027, "ARAM"
+            start, values = {"rga_feb": (3, [20]), "rga_plant": (4, [14, 14, 28])}[item]
+        else:
+            start, values = RELEASES[item, p["generation"]]
+            year = 2024 if item == "rga_plant" else 2025
+            method = "ARAM" if item == "rga_aram" else "ordered"
+        dates = [f"{year}-{start + i:02}" for i in range(len(values))]
+        if dates[-1] < period:
+            continue
+        upcoming = [dict(period=date, release_cents=str(values[i] * 100000000),
+                         closing_cents=str(sum(values[i+1:]) * 100000000))
+                    for i, date in enumerate(dates) if date > period]
+        items[item] = dict(method=method, policy=p["policy"], workpaper=p["locator"],
+                           workpaper_digest=vintage["approved_digest"], approval=vintage["approval"],
+                           remaining_cents=str(sum(int(r["release_cents"]) for r in upcoming)),
+                           remaining_periods=len(upcoming), last_period=dates[-1],
+                           next=upcoming[0] if upcoming else None,
+                           next_positive=next((r for r in upcoming if int(r["release_cents"])), None))
+    return items
+
+
 def release_detail(p, sources):
     """Hand schedule independent of the compiler, including both January approvals."""
-    schedules = {("rga_aram", 0): (1, [14, 14, 28]),
-                 ("rga_order", 0): (3, [10, 20, 10, 16]),
-                 ("rga_order", 1): (3, [10, 0, 0, 46]),
-                 ("rga_plant", 0): (2, [14, 42]),
-                 ("rga_plant", 1): (2, [14, 42])}
     items = {}
     for ref in p["regulatory_releases"]:
         item = ref["item"]
@@ -677,7 +710,7 @@ def release_detail(p, sources):
         paper = vintage["workpaper"]
         origin = paper["regulatory_origin"]
         assert item == origin["item"] and ref["workpaper_digest"] == vintage["approved_digest"]
-        start, values = schedules[item, paper["generation"]]
+        start, values = RELEASES[item, paper["generation"]]
         i = int(p["period"][-2:]) - start
         assert 0 <= i < len(values)
         items[item] = dict(origin_lf=origin["origin_lf"], principal=origin["principal"],
@@ -901,7 +934,12 @@ def bound(d, month, pin, sources=None):
     if "regulatory_origin" in p or "regulatory_releases" in p:
         if d.get("excess_adit") != liability(month["period"]):
             return False
-    elif "excess_adit" in d:
+        if "metric" not in d and d.get("account", "254") in ("254", "407.4"):
+            if d.get("excess_adit_schedule") != adit_schedule(month["period"], sources):
+                return False
+        elif "excess_adit_schedule" in d:
+            return False
+    elif "excess_adit" in d or "excess_adit_schedule" in d:
         return False
     scope = ["close-adit"] if p["tax"] is not None else []
     if "capital" in p:

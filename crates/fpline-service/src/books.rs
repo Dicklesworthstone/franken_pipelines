@@ -11,14 +11,14 @@ use fpline_envelope::{ExitCode, JsonValue as J};
 use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
-mod accruals;
+pub(crate) mod accruals;
 mod basis;
 mod bridge;
 mod capital;
 mod ending;
 mod history;
 pub(crate) mod refund;
-mod regulatory;
+pub(crate) mod regulatory;
 mod replay;
 mod transport;
 pub(crate) mod windows;
@@ -37,7 +37,7 @@ struct Period {
     history: history::History,
     comparison: Option<basis::Comparison>,
     costs: Option<accruals::Costs>,
-    excess_adit: Option<J>,
+    excess_adit: Option<regulatory::Liability>,
     releases: Option<regulatory::Releases>,
     capital: Option<capital::Capital>,
     transport: Option<transport::Binding>,
@@ -399,6 +399,14 @@ impl ServiceNode {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
         }
+        let whole_period = matches!(
+            verb,
+            "books.close.status"
+                | "books.slot.check"
+                | "books.slot.show"
+                | "books.trial_balance.show"
+        );
+        let explained = (verb == "books.trial_balance.explain").then(|| get("account"));
         let mut scope = Vec::new();
         if p.has_tax {
             scope.push("close-adit");
@@ -416,6 +424,15 @@ impl ServiceNode {
             scope.push("operating_accruals");
             if !stale {
                 data.insert("operating_accruals".into(), costs.detail.clone());
+                if whole_period || explained.is_some() {
+                    match costs.payables(current.period.end_inclusive(), explained) {
+                        Ok(Some(row)) => {
+                            data.insert("operating_payables".into(), row);
+                        }
+                        Ok(None) => (),
+                        Err(_) => return missing(),
+                    }
+                }
             }
         }
         data.extend([
@@ -438,14 +455,7 @@ impl ServiceNode {
         }
         if !stale
             && let Some(reserve) = &p.reserve
-            && (matches!(
-                verb,
-                "books.close.status"
-                    | "books.slot.check"
-                    | "books.slot.show"
-                    | "books.trial_balance.show"
-            ) || (verb == "books.trial_balance.explain"
-                && matches!(get("account"), "229" | "496")))
+            && (whole_period || matches!(explained, Some("229" | "496")))
         {
             data.insert("refund_reserve".into(), reserve.detail.clone());
         }
@@ -460,14 +470,7 @@ impl ServiceNode {
                     vec![],
                 );
             }
-            if matches!(
-                verb,
-                "books.close.status"
-                    | "books.trial_balance.show"
-                    | "books.trial_balance.explain"
-                    | "books.slot.show"
-                    | "books.slot.check"
-            ) {
+            if whole_period || explained.is_some() {
                 data.insert("basis_bridge".into(), comparison.detail.clone());
             }
         }
@@ -482,19 +485,23 @@ impl ServiceNode {
                 J::Array(p.history.corrections.clone()),
             );
         }
-        if let Some(liability) = &p.excess_adit {
-            data.insert("excess_adit".into(), liability.clone());
+        if !stale && let Some(liability) = &p.excess_adit {
+            data.insert("excess_adit".into(), liability.balance.clone());
+            if whole_period || matches!(explained, Some("254" | "407.4")) {
+                data.insert("excess_adit_schedule".into(), liability.schedule.clone());
+            }
         }
         if !stale && let Some(base) = p.endings.last() {
             data.insert("ending_rate_base".into(), base.detail());
         }
-        if matches!(
-            verb,
-            "books.close.status"
-                | "books.slot.check"
-                | "books.slot.show"
-                | "books.trial_balance.explain"
-        ) || (verb == "books.metric.run" && !p.endings.is_empty())
+        if !stale
+            && (matches!(
+                verb,
+                "books.close.status"
+                    | "books.slot.check"
+                    | "books.slot.show"
+                    | "books.trial_balance.explain"
+            ) || (verb == "books.metric.run" && !p.endings.is_empty()))
         {
             if let Some(capital) = &p.capital {
                 data.insert("capital".into(), capital.detail.clone());
@@ -884,10 +891,10 @@ impl ServiceNode {
                 } else {
                     format!("period close {status}")
                 };
-                if p.releases.is_some() {
+                if !stale && p.releases.is_some() {
                     summary.push_str(" · regulatory releases replayed");
                 }
-                if p.capital.is_some() {
+                if !stale && p.capital.is_some() {
                     summary.push_str(" · plant, AFUDC and group depreciation replayed");
                 }
                 if !stale {
@@ -911,6 +918,18 @@ impl ServiceNode {
             }
             _ => return usage(),
         };
+        if let Some(schedule) = data.get("excess_adit_schedule") {
+            let Some(text) = regulatory::describe(schedule) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
+        if let Some(row) = data.get("operating_payables") {
+            let Some(text) = accruals::describe(row) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
         if let Some(reserve) = data.get("refund_reserve") {
             let Some(text) = refund::describe(reserve) else {
                 return missing();
