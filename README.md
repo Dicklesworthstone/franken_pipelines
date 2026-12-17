@@ -366,6 +366,13 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Follow an excess tax liability across months
+
+The [seven-month gas example](crates/fpline-books/CONTRACT.md#follow-excess-adit-through-the-last-installment)
+tracks two synthetic liabilities from recognition to the last installment.
+Check how much remains by item, trace an installment to its approved order,
+and compare April's reversed entry with May's scheduled zero.
+
 ## Trace construction costs into the shadow books
 
 The [two-month gas plant example](crates/fpline-books/CONTRACT.md#replay-gas-plant-and-construction-costs)

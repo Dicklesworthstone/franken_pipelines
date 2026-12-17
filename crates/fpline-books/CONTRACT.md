@@ -63,7 +63,7 @@ world, ledger vintage, policy, locator, zero-based generation, predecessor
 workpaper digest, tax inputs and return inputs. The first predecessor is
 null. Corrections must use new approvals and ledger vintages.
 
-Gas workpapers supply exactly one schedule. Use `reversals_cents` for
+Gas tax recognitions supply exactly one schedule. Use `reversals_cents` for
 protected underlying differences or `ordered_cents` for unprotected
 installments directed by the cited policy. The March 2024 example uses
 an order with a zero installment. The April oil example reduces a liability
@@ -175,8 +175,92 @@ BD-142 uses KA-FA-03 and KA-FA-08 hand values and the
 [public BD-090 vectors](../../fixtures/fa_bridge/ka_fa_smoke_vectors.toml)
 for KA-FA-01, KA-FA-02 and KA-FA-04. These vectors are unsealed.
 The CLI and daemon harness reconstructs body and fold digests separately
-from Rust, checks 48 tax book-months and two gas plant months with
-corrections, and verifies the log in CAS.
+from Rust, checks 48 tax book-months, two gas plant months and seven
+excess-ADIT months with corrections, and verifies the log in CAS.
+
+## Follow excess ADIT through the last installment
+
+This synthetic example records two $56 million excess deferred tax
+liabilities. The first follows the average rate assumption method (ARAM).
+An order sets the second schedule. Each release uses the installment
+calculated when the original liability was recognized.
+
+Generate the input from the repository root.
+
+```sh
+demo_dir=$(mktemp -d /tmp/fpl-releases.XXXXXXXX) || exit 1
+pin=$(python3 -I -B - "$demo_dir/my-books.json" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tests/e2e").resolve()))
+import bd142_books as example
+assert example.tl.blake3_file(str(example.FIXTURE)) == example.PIN
+raw = example.encode(example.regulatory_package(json.loads(example.FIXTURE.read_bytes())))
+with open(sys.argv[1], "xb") as output:
+    output.write(raw)
+print(example.tl.blake3_hex(raw))
+PY
+) || exit 1
+printf 'Example directory %s\nPackage digest %s\n' "$demo_dir" "$pin"
+```
+
+Run the [daemon command](#inputs) in this shell using the new directory
+and pin. In a second shell set `demo_dir` to the printed directory. When
+the socket and operator file appear, inspect the releases.
+
+```sh
+export FPLINE_SOCKET="${demo_dir:?}/s" FPLINE_CREDENTIAL_FILE="$demo_dir/operator"
+fpline books trial-balance show --book bk_gas --period 2025-01
+fpline books slot check --book bk_gas --period 2025-03
+fpline books trial-balance explain --book bk_gas --period 2025-04 --account 254
+fpline books slot show --book bk_gas --period 2025-05
+fpline books trial-balance explain --book bk_gas --period 2025-06 --account 407.4
+fpline books close status --book bk_gas --period 2025-06
+```
+
+Read `data.excess_adit` for the combined balance and its
+`closing_by_item_cents` field for the split. The API uses USD cents.
+The table uses millions of dollars and reflects the latest approvals.
+
+| Month | Opening | Recognized | Released | Closing |
+| --- | ---: | ---: | ---: | ---: |
+| Dec 2024 | 0 | 56 | 0 | 56 |
+| Jan 2025 | 56 | 56 | 14 | 98 |
+| Feb 2025 | 98 | 0 | 14 | 84 |
+| Mar 2025 | 84 | 0 | 38 | 46 |
+| Apr 2025 | 46 | 0 | 0 | 46 |
+| May 2025 | 46 | 0 | 0 | 46 |
+| Jun 2025 | 46 | 0 | 46 | 0 |
+
+March combines $28 million of ARAM with $10 million under the order.
+April retains the original $20 million debit and its reversal. May has an
+approved zero installment and no journal lines. Both leave $46 million
+outstanding. On slot reads, account explanations and close status,
+`data.regulatory.items` shows only items due that month, including each
+source workpaper, evidence reference, policy, approval and installment.
+
+To track a gas liability, add `regulatory_origin` to its recognition
+workpaper. Include a unique `rga_` item ID in `item`, a legal fact ID in
+`origin_lf`, the named decision maker in `principal`, a nonzero evidence
+digest in `evidence`, an explicit `recovery_state` of `Probable`, and
+`start` as a later YYYY-MM. The operator pin covers these synthetic
+assertions. The daemon does not authenticate the underlying decision.
+Uncertain or disallowed items require separate review and cannot use this
+release path.
+
+In each due month supply `regulatory_releases` with one reference per
+item. Each reference contains exactly `item`, `workpaper` and
+`workpaper_digest` from the recognition vintage. Set `tax` to `null` when
+the month has releases and no new tax recognition. The daemon sums the
+due installments into one `close-regamort` entry, debiting 254 and
+crediting 407.4. It checks the resulting register against the schedules
+and excludes unrelated fuel deferrals and untracked tax cohorts.
+
+Keep every installment through the latest gas month in the package,
+even when an order sets it to zero. A correction keeps the item identity,
+start and period count. Update all affected release references to the
+latest approved recognition. A replacement to zero withdraws a live
+entry. A release-only workpaper leaves the tax close task missing.
 
 ## Replay gas plant and construction costs
 
