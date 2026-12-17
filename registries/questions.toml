@@ -260,11 +260,12 @@ status = "active"
 [[question]]
 id = "Q-REGR-01"
 reader = "REGR"
-question = "What is the PCT screen for {company_id} on {movement} in {index_year}, and which captured bytes support {fact_id}?"
-slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "movement", kind = "movement", required = true }, { name = "index_year", kind = "year", required = true }, { name = "fact_id", kind = "fact_id", required = true }]
+question = "Which indexed movements cross the PCT threshold in {index_year}, and which captured bytes support each comparison?"
+slots = [{ name = "index_year", kind = "year", required = true }, { name = "company_id", kind = "company_id", required = false }, { name = "movement", kind = "movement", required = false }, { name = "fact_id", kind = "fact_id", required = false }, { name = "page_size", kind = "pct_page_size", required = false }, { name = "cursor", kind = "pct_cursor", required = false }]
+access = "Operator with filing disclosure rights. Start with --index-year alone for latest-at-cut screens. Use --page-size 1 to 16 and --cursor for more rows. To inspect one supporting fact, supply --company-id, --movement and --fact-id together at the returned --as-of anchor. These are preliminary screens."
 modes = ["G", "S", "L"]
 recipe = [{ verb = "ratebase.screen", class = "compute", args = { recipe = "pct", company_id = "{company_id}", movement = "{movement}", year = "{index_year}", vintage = "latest-at-cut" }, page_limit = 1 }, { verb = "filing.get", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }, { verb = "survey.provenance.show", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }]
-answer_fields = ["gap_pp_exact", "disposition", "filing_inputs", "fact_id", "source_sha256", "locator", "provenance_verified"]
+answer_fields = ["discovery", "gap_pp_exact", "disposition", "filing_inputs", "fact_id", "source_sha256", "locator", "provenance_verified"]
 expected_refusals = [221, 706]
 owner = "§19.8, §47"
 milestone = "M0"

@@ -7,6 +7,26 @@ use fpline_registry::canonical::{
 use fpline_registry::{ErrorKind, Registry, Rows};
 
 #[test]
+fn pct_discovery_requires_the_year_cut_and_exact_trace() {
+    let source = include_str!("../../../registries/questions.toml");
+    let start = source.find("id = \"Q-REGR-01\"").unwrap();
+    let card = CanonicalQuestions::embedded().get("Q-REGR-01").unwrap();
+    assert_eq!(card.slots.iter().filter(|slot| slot.required)
+        .map(|slot| slot.name.as_str()).collect::<Vec<_>>(), ["index_year"]);
+    for (from, to) in [
+        ("pct_cursor", "string"), ("pct_page_size", "year"),
+        ("required = true", "required = false"), ("required = false", "required = true"),
+        ("latest-at-cut", "arbitrary"), ("page_limit = 1", "page_limit = 2"),
+        ("survey.provenance.show", "filing.get"), ("{fact_id}", "{movement}"),
+        ("[221, 706]", "[221]"), ("discovery", "summary"),
+    ] {
+        let invalid = format!("{}{}", &source[..start], source[start..].replacen(from, to, 1));
+        assert_ne!(invalid, source);
+        assert!(CanonicalQuestions::load(&invalid).is_err(), "{from}");
+    }
+}
+
+#[test]
 fn ratebase_children_resolve_distinct_thresholds_without_adding_milestone_stages() {
     let gates = CanonicalGates::embedded();
     let rows = gates.ratebase_children();

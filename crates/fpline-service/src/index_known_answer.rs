@@ -64,10 +64,9 @@ impl ServiceNode {
                 || pin.is_some_and(|expected| expected != input.oracle.raw.source_sha256) { return None; }
             let mut ceilings: Vec<_> = config.ceiling_inputs().iter().filter(|declaration|
                 declaration.spec.scope == reader.scope && declaration.spec.index_year == year as i32).collect();
-            let mut pcts: Vec<_> = config.pct_inputs().iter().filter(|declaration|
-                declaration.spec.scope == reader.scope && declaration.spec.index_year == year as i32).collect();
+            let pcts: Vec<_> = crate::pct_inputs::pct_at_cut(config.pct_inputs(), &reader.scope,
+                year as i32, anchor).into_values().collect();
             ceilings.sort_by(|left, right| left.spec.id.cmp(&right.spec.id));
-            pcts.sort_by(|left, right| left.spec.id.cmp(&right.spec.id));
             resolve::resolve(self, input, &ceilings, &pcts, anchor, registry, context)
         });
         let result = match run {

@@ -60,7 +60,8 @@ impl ServiceNode {
                     let cid = data.get("company_id")?.as_str()?;
                     let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
                     let movement = data.get("movement_id")?.as_str()?;
-                    let input = self.configured_pct_input(reader, cid, year, movement)?;
+                    let anchor = self.anchor_at(data.get("input_anchor")?.as_str()?)?;
+                    let input = self.configured_pct_input(reader, cid, year, movement, anchor)?;
                     if input.fingerprint().ok()?.to_hex() != expected { return None; }
                     encode_pct_input(input).ok()
                 }

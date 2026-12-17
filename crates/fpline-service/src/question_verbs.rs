@@ -5,6 +5,9 @@
 mod books;
 mod company;
 mod provenance;
+#[cfg(feature = "m0")]
+#[path = "pct_discovery.rs"]
+mod pct_discovery;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -91,6 +94,8 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
         "ebb_pipeline" | "ebb_dataset" => value.strip_prefix("ebb.").is_some_and(|s|
             !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())),
         "retention_view" => matches!(value, "summary" | "evidence"),
+        "pct_page_size" => value.parse::<u8>().is_ok_and(|n| (1..=16).contains(&n) && value == n.to_string()),
+        "pct_cursor" => value.len() <= 16 * 1024 && value.is_ascii(),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
         "phmsa_opid" => value.parse::<fpline_core::Opid>().is_ok_and(|id| id.get() <= 99_999),
@@ -826,7 +831,7 @@ impl ServiceNode {
                     &format!("Question {} requires {} ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![]),
                 None => slot.default.as_deref(),
                 Some(JsonValue::String(s)) => Some(s.as_str()),
-                Some(JsonValue::Number(n)) if matches!(slot.kind.as_str(), "year" | "unix_seconds") => Some(n.as_str()),
+                Some(JsonValue::Number(n)) if matches!(slot.kind.as_str(), "year" | "unix_seconds" | "pct_page_size") => Some(n.as_str()),
                 Some(_) => None,
             };
             let Some(value) = value.filter(|s| valid_question_slot(&slot.name, &slot.kind, s)) else {
@@ -836,6 +841,22 @@ impl ServiceNode {
             slot_values.insert(slot.name.clone(), value.to_owned());
         }
 
+        if card.id == "Q-REGR-01" {
+            let selected = ["company_id", "movement", "fact_id"].iter()
+                .filter(|key| slot_values.contains_key(**key)).count();
+            if selected == 0 {
+                #[cfg(feature = "m0")]
+                return self.discover_pct(session, args, &slot_values, card);
+                #[cfg(not(feature = "m0"))]
+                return self.reply_refusal("question.run", 201, "StepUnavailable",
+                    "PCT discovery requires the M0 service.", ExitCode::DomainLaw, vec![]);
+            }
+            if selected != 3 || slot_values.contains_key("page_size") || slot_values.contains_key("cursor") {
+                return self.reply_refusal("question.run", 201, "InvalidQuestionSlot",
+                    "Use an index year to discover screens or supply company, movement and fact together without paging.",
+                    ExitCode::Usage, vec![]);
+            }
+        }
         // Pin ONE anchor cut for the entire recipe execution (mid-run appends cannot move the cut).
         let explicit_as_of = match optional_opt_str_arg(args, "as_of") {
             Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("question.run", 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),

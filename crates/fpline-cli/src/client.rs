@@ -1076,6 +1076,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--vintage" if i + 1 < rest.len() => {
+                if verb == "ratebase.screen" && args.contains_key("vintage") {
+                    return Err("supply one vintage");
+                }
                 let vintage = rest[i + 1];
                 let value = if vintage == "latest-at-cut" {
                     JsonValue::string(vintage)
@@ -2097,8 +2100,13 @@ fn parse_daemon_command_opt(
     }
     let feed = verb == "ratebase.screen" && matches!(args.get("recipe").and_then(JsonValue::as_str),
         Some("ecollection_feed" | "ecollection-feed"));
-    if verb == "ratebase.screen" && args.contains_key("cursor") && !feed {
-        return Err("--cursor on ratebase screen requires --recipe ecollection_feed");
+    let discovery = verb == "ratebase.screen" && args.get("recipe").and_then(JsonValue::as_str) == Some("pct_discovery");
+    if verb == "ratebase.screen" && args.contains_key("cursor") && !feed && !discovery {
+        return Err("--cursor on ratebase screen requires --recipe ecollection_feed or pct_discovery");
+    }
+    if discovery && (args.contains_key("record_screen") || args.contains_key("row_offset")
+        || args.get("limit").is_some_and(|v| !matches!(v, JsonValue::Number(n) if matches!(n.parse::<u64>(), Ok(1..=16))))) {
+        return Err("PCT discovery is read-only and uses --cursor with --limit 1 through 16");
     }
     if feed && (args.contains_key("row_offset") || args.get("limit")
         .is_some_and(|v| !matches!(v, JsonValue::Number(n) if matches!(n.parse::<u64>(), Ok(1..=100))))) {
@@ -2778,6 +2786,28 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn pct_discovery_has_typed_question_and_read_only_screen_selectors() {
+        let question = parse_daemon_command(&["question", "run", "Q-REGR-01", "--index-year", "2026",
+            "--page-size", "1", "--cursor", "resume"]).unwrap().unwrap();
+        let direct = ["ratebase", "screen", "run", "--recipe", "pct_discovery", "--year", "2026",
+            "--vintage", "latest-at-cut"];
+        let mut words = direct.to_vec();
+        words.extend(["--limit", "1", "--cursor", "resume"]);
+        let read = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(question.args["cursor"], read.args["cursor"]);
+        assert_eq!(question.args["index_year"], read.args["year"]);
+        assert_eq!(question.args["page_size"], JsonValue::unsigned(1));
+        for bad in [&["--limit", "0"][..], &["--limit", "17"], &["--cursor", ""],
+            &["--record-screen"], &["--vintage", "latest-at-cut"], &["--row-offset", "1"]] {
+            let mut words = direct.to_vec();
+            words.extend_from_slice(bad);
+            assert!(parse_daemon_command(&words).is_err(), "{bad:?}");
+        }
+        assert!(parse_daemon_command(&["ratebase", "screen", "run", "--recipe", "pct",
+            "--cursor", "resume"]).is_err());
     }
 
     #[test]

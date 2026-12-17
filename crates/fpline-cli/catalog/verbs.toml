@@ -141,10 +141,10 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [101, 103, 104, 180, 182, 201, 207, 208, 221, 247, 270, 271, 272, 306, 307, 505, 542, 618]
+refusals = [101, 103, 104, 180, 182, 201, 207, 208, 221, 247, 270, 271, 272, 305, 306, 307, 505, 542, 618]
 idempotency = "none"
 examples = [
-  { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
+  { description = "Find PCT exceptions and exclusions for an index year using the installed filing roster", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct_discovery", "--year", "2026", "--vintage", "latest-at-cut", "--limit", "8"] },
   { description = "Compute a return interval from an owner-installed filing population. Substitute its retained anchor; source amounts and comparison medians are not RPC inputs.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
   { description = "Compare station fuel, annual/quarterly filings and reported peak-day values using an owner-installed captured declaration.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
 ]
@@ -866,7 +866,7 @@ input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
 refusals = [201, 207, 208, 210, 221, 240, 241, 242, 245, 246, 247, 248, 254, 270, 301, 305, 306, 340, 342, 500, 520, 521, 542, 561, 614]
 idempotency = "none"
-examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }, { description = "Identify the sources for section 48.6 and check what blocks publication", argv = ["fpline", "question", "run", "Q-DATA-01", "--feeds", "48.6"] }]
+examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }, { description = "Identify the sources for section 48.6 and check what blocks publication", argv = ["fpline", "question", "run", "Q-DATA-01", "--feeds", "48.6"] }, { description = "Discover permitted PCT movements and the filing facts behind each screen, including exact threshold ties", argv = ["fpline", "question", "run", "Q-REGR-01", "--index-year", "2026", "--page-size", "8"] }]
 mcp_cluster = "question"
 tui_view = "question"
 

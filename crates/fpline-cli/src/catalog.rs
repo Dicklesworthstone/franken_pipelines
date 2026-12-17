@@ -372,7 +372,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery use --year and --vintage latest-at-cut.",
         vec![
             str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence.", false),
             str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
@@ -385,8 +385,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             choice_arg("purpose", "Fuel and Keystone screening support reported arithmetic; physical attribution requests refuse 104.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity", "measurement-quality", "hydraulics", "analysis"]),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             str_arg("oracle", "Expected SHA-256 of the independently captured Page 520 comparison panel.", false),
-            number_arg("limit", "Maximum Page 520 evidence keys or 1 to 100 eCollection filings. Tallies span the full selection."),
-            str_arg("cursor", "Continue ecollection_feed at the same cut with the same filters using next_cursor.", false),
+            number_arg("limit", "Maximum Page 520 evidence keys, 1 to 100 eCollection filings or 1 to 16 PCT movements. Tallies span the full selection."),
+            str_arg("cursor", "Continue ecollection_feed or pct_discovery with the original filters using next_cursor.", false),
             str_arg("form_filter", "Filter ecollection_feed by form, for example 3q-gas, 2a or 6q.", false),
             bool_arg("only_eligible_downloads", "Show eCollection filings with public in-scope XBRL or HTML descriptors."),
             number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),
@@ -1034,6 +1034,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "ebb_pipeline" => str_arg(&slot.name, "Q-DATA-05 source key, e.g. ebb.gtn.", false),
                 "ebb_dataset" => str_arg(&slot.name, "Q-DATA-05 installed archive feed, e.g. ebb.oac.", false),
                 "retention_view" => str_arg(&slot.name, "Q-DATA-05 summary (default) or evidence (operator offline replay only).", false),
+                "pct_page_size" => number_arg(&slot.name, "Q-REGR-01 visible movements per page (1 to 16, default 8). Start with --index-year alone."),
+                "pct_cursor" => str_arg(&slot.name, "Q-REGR-01 next_cursor. Repeat --index-year with the same reader to retain the original filing cut.", false),
                 "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
                 "fact_id" => str_arg(&slot.name, "Q-DATA-02 or Q-REGR-01 filing fact ID (ff_ and 64 lowercase hex digits).", false),
                 "unix_seconds" => number_arg(&slot.name, if slot.name == "cut_unix_secs" {

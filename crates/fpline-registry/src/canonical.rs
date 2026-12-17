@@ -763,6 +763,31 @@ fn valid_boundary_coverage(card: &QuestionCard) -> bool {
         })
 }
 
+fn valid_pct_question(card: &QuestionCard) -> bool {
+    let [screen, filing, trace] = card.recipe.as_slice() else { return false };
+    let slots = [
+        ("index_year", "year", true), ("company_id", "company_id", false),
+        ("movement", "movement", false), ("fact_id", "fact_id", false),
+        ("page_size", "pct_page_size", false), ("cursor", "pct_cursor", false),
+    ];
+    card.reader == "REGR" && card.fixture == "FIX-PUB-1"
+        && card.expected_refusals == [221, 706]
+        && card.answer_fields == ["discovery", "gap_pp_exact", "disposition", "filing_inputs",
+            "fact_id", "source_sha256", "locator", "provenance_verified"]
+        && card.slots.len() == slots.len()
+        && slots.iter().all(|&(name, kind, required)| card.slots.iter().any(|s|
+            s.name == name && s.kind == kind && s.required == required && s.default.is_none()))
+        && screen.verb == "ratebase.screen" && screen.class == "compute"
+        && screen.args.len() == 5
+        && [("recipe","pct"), ("company_id","{company_id}"), ("movement","{movement}"),
+            ("year","{index_year}"), ("vintage","latest-at-cut")].iter()
+            .all(|&(key, value)| screen.args.get(key).is_some_and(|v| v == value))
+        && filing.verb == "filing.get" && trace.verb == "survey.provenance.show"
+        && [filing, trace].iter().all(|s| s.class == "read" && s.args.len() == 1
+            && s.args.get("fact_id").is_some_and(|v| v == "{fact_id}"))
+        && card.recipe.iter().all(|s| s.page_limit == 1)
+}
+
 fn valid_retention(card: &QuestionCard) -> bool {
     let [step] = card.recipe.as_slice() else { return false };
     let bindings = [
@@ -1014,6 +1039,13 @@ impl CanonicalQuestions {
                     || card.recipe.iter().any(|s| s.verb == "survey.coverage.show")
                 {
                     return Err(invalid("only Q-DATA-04 may run the boundary coverage read"));
+                }
+                if card.id == "Q-REGR-01" {
+                    if !valid_pct_question(&card) {
+                        return Err(invalid("PCT discovery requires the bounded year selector and exact filing trace"));
+                    }
+                } else if card.slots.iter().any(|s| matches!(s.kind.as_str(), "pct_page_size" | "pct_cursor")) {
+                    return Err(invalid("PCT pagination is restricted to Q-REGR-01"));
                 }
                 if card.id == "Q-DATA-05" {
                     if !valid_retention(&card) {

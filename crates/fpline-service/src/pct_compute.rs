@@ -12,7 +12,7 @@ use crate::pct_inputs::{PctInput, decode_pct_input, resolve_pct};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.pct-source/1";
-const MAX_REPLY_BYTES: usize = 768 * 1024;
+pub(crate) const MAX_REPLY_BYTES: usize = 768 * 1024;
 
 struct PreparedPct {
     data: BTreeMap<String, JsonValue>,
@@ -58,7 +58,7 @@ impl ServiceNode {
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.pct_unavailable(session, verb); };
         let prepared = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
-            let input = self.configured_pct_input(reader, cid, year as i32, movement)
+            let input = self.configured_pct_input(reader, cid, year as i32, movement, anchor)
                 .ok_or_else(|| Box::new(self.pct_unavailable(session, verb)))?;
             self.prepare_pct(session, verb, input, anchor, registry, reader, context)
                 .map(|prepared| self.pct_reply(session, verb, prepared, require_complete))
@@ -67,11 +67,10 @@ impl ServiceNode {
     }
 
     pub(crate) fn configured_pct_input(
-        &self, reader: &FilingReader, cid: &str, year: i32, movement: &str,
+        &self, reader: &FilingReader, cid: &str, year: i32, movement: &str, anchor: &Anchor,
     ) -> Option<&PctInput> {
-        self.filing_reads.as_ref()?.pct_inputs().iter().find(|input|
-            input.spec.scope == reader.scope && input.spec.id.as_str() == movement
-                && input.spec.movement.carrier == cid && input.spec.index_year == year)
+        crate::pct_inputs::pct_at_cut(self.filing_reads.as_ref()?.pct_inputs(), &reader.scope, year, anchor)
+            .get(movement).copied().filter(|input| input.spec.movement.carrier == cid)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -127,7 +126,7 @@ impl ServiceNode {
         let anchor = self.anchor_at(data.get("input_anchor")?.as_str()?)?;
         self.with_filing_read_context(session, "ratebase.screen", |registry, reader, context, _, _| {
             let retained = declaration.map(decode_pct_input).transpose().ok()?;
-            let input = retained.as_ref().or_else(|| self.configured_pct_input(reader, cid, year, movement))?;
+            let input = retained.as_ref().or_else(|| self.configured_pct_input(reader, cid, year, movement, anchor))?;
             if input.spec.scope != reader.scope || input.spec.movement.carrier != cid
                 || input.spec.index_year != year || input.spec.id.as_str() != movement
                 || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? { return None; }

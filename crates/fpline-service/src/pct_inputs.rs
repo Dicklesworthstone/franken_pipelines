@@ -10,7 +10,7 @@ mod resolve;
 pub(crate) mod rates;
 
 pub use codec::{decode_pct_input, encode_pct_input, MAX_PCT_DECLARATION_BYTES};
-pub(crate) use resolve::resolve_pct;
+pub(crate) use resolve::{resolve_pct, pct_resolver};
 pub(crate) use resolve::preflight as guard_pct_input;
 
 use std::{collections::BTreeMap, fmt};
@@ -35,7 +35,7 @@ use crate::session::AuthError;
 
 pub const MAX_PCT_RATE_SOURCES: usize = 256;
 pub const PCT_RATE_FIELD: &str = "pct.etariff.rate";
-const MAX_INPUTS: usize = 256;
+pub(crate) const MAX_INPUTS: usize = 256;
 
 /// The printed denomination is an explicit owner interpretation of the source.
 /// Both variants resolve to exact USD/barrel arithmetic; neither chooses a legal
@@ -262,11 +262,49 @@ pub fn validate_pct_inputs(inputs: &[PctInput], readers: &BTreeMap<ScopeId, Fili
         if !readers.values().any(|reader| reader.scope == input.spec.scope) {
             return Err("PCT input requires a configured filing reader scope");
         }
-        if inputs[..index].iter().any(|previous| previous.spec.scope == input.spec.scope
-            && previous.spec.id == input.spec.id)
-        { return Err("ambiguous PCT movement declaration for one reader scope"); }
+        for previous in inputs[..index].iter().filter(|p| p.spec.scope == input.spec.scope
+            && p.spec.id == input.spec.id)
+        {
+            let (old, new) = if previous.spec.cut.sequence() < input.spec.cut.sequence() {
+                (&previous.spec, &input.spec)
+            } else { (&input.spec, &previous.spec) };
+            // Only a later, explicitly admitted revision of the same movement
+            // can reuse its ID. Both vintages retain their exact source pins.
+            if old.cut.sequence() >= new.cut.sequence() || old.cut.at() >= new.cut.at()
+                || old.admission.sequence >= new.admission.sequence
+                || new.admission.sequence != new.cut.sequence()
+                || !new.admission.available_to_decider.available_by(new.cut.at())
+                || !old.admission.available_to_decider.available_by(old.cut.at())
+                || old.index_year != new.index_year || old.movement != new.movement
+                || old.reporting_utc_offset_seconds != new.reporting_utc_offset_seconds
+            { return Err("ambiguous PCT movement declaration for one reader scope"); }
+        }
     }
     Ok(())
+}
+
+/// Select declarations before applying disclosure. Never fall back to a
+/// superseded declaration when the reader cannot see the latest revision.
+pub(crate) fn pct_at_cut<'a>(
+    inputs: &'a [PctInput], scope: &FilingDecisionScope, year: i32, anchor: &fpline_ledger::Anchor,
+) -> BTreeMap<&'a str, &'a PctInput> {
+    let at = anchor.record_time.observed_at();
+    let seq = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
+    let mut selected = BTreeMap::new();
+    for input in inputs {
+        let spec = &input.spec;
+        if &spec.scope != scope || spec.index_year != year { continue; }
+        let order = |s: &PctSpec| {
+            let current = s.cut.sequence() <= seq && s.cut.at() <= at;
+            // Preserve direct reads' lookahead refusal when no revision is
+            // old enough, independent of the order of the owner roster.
+            (current, if current { s.cut.sequence() } else { u64::MAX - s.cut.sequence() })
+        };
+        selected.entry(spec.id.as_str()).and_modify(|prior: &mut &PctInput| {
+            if order(spec) > order(&prior.spec) { *prior = input; }
+        }).or_insert(input);
+    }
+    selected
 }
 
 impl ServiceNode {
