@@ -1,0 +1,250 @@
+//! Drive the installed client against an actual authenticated service socket.
+//! The retained eTariff, notice and filing captures are synthetic controls.
+#![cfg(all(unix, feature = "m0"))]
+#![forbid(unsafe_code)]
+
+#[path = "../../fpline-claim/tests/common/mod.rs"]
+mod common;
+#[path = "filing_capture_plan/mod.rs"]
+mod filing_capture_plan;
+#[path = "../../fpline-claim/tests/records_common/mod.rs"]
+mod records_common;
+#[path = "../../fpline-harvest/tests/source_common/mod.rs"]
+mod source_common;
+include!("filing_ceiling/setup.rs");
+
+use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
+use fpline_envelope::{JsonValue as J, json};
+use fpline_service::{FilingReadConfig, FilingReader};
+use std::{
+    fs,
+    io::Write,
+    os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        net::UnixListener,
+    },
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn reader(s: &mut Setup, path: &Path) {
+    let config = FilingReadConfig::new(
+        registry(),
+        s.rig.fixture.disclosure.clone(),
+        BTreeMap::from([(
+            id("reader"),
+            FilingReader {
+                scope: s.scope.clone(),
+                purpose: id("analysis"),
+                usage: s.rig.fixture.usage.clone(),
+            },
+        )]),
+    )
+    .unwrap()
+    .with_ceiling_inputs(vec![s.input.clone()])
+    .unwrap();
+    s.rig.node.configure_filing_reads(config).unwrap();
+    let uid = fpline_runtime::current_euid().unwrap();
+    let cred = s.rig.node.sessions_mut().issue(
+        "reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead]
+            .into_iter()
+            .collect(),
+        CallerSurface::Service,
+        "fplined",
+        uid,
+    );
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    writeln!(
+        file,
+        r#"{{"credential_id":"{}","token":"{}","peer_uid":{}}}"#,
+        cred.credential_id, cred.token, uid
+    )
+    .unwrap();
+}
+
+#[test]
+fn agent_reconciles_only_against_the_authorized_movement() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_fplined"));
+    let cli = std::env::var_os("FPLINE_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| daemon.with_file_name("fpline"));
+    assert!(cli.is_file(), "supply same-candidate FPLINE_BIN");
+    let dir = PathBuf::from("/tmp").join(format!(
+        "fpl997-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let log = dir.join("freight.ndjson");
+    let mut s = fixture::paired(Case::default(), None).0;
+    reader(&mut s, &dir.join("reader"));
+    let heads = s.rig.node.ledger().all_heads();
+    let roots = s.rig.node.cas().published_roots().clone();
+    let socket = UnixListener::bind(dir.join("data")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+
+    let mut ctx = ValidationContext::default();
+    let bins = [("fpline", cli.as_path()), ("fplined", daemon)];
+    for (name, path) in bins {
+        ctx.expected_bin_digests
+            .insert(name.into(), hash_binary_file(path).unwrap());
+    }
+    for (key, path) in [
+        (
+            "fixtures",
+            "crates/fpline-service/tests/filing_ceiling/fixture.rs",
+        ),
+        (
+            "tariff",
+            "crates/fpline-service/tests/filing_ceiling/tariff.rs",
+        ),
+        (
+            "setup",
+            "crates/fpline-service/tests/filing_ceiling/setup.rs",
+        ),
+        (
+            "notice",
+            "crates/fpline-service/tests/filing_ceiling/notice.rs",
+        ),
+        ("client", "tests/e2e/keys_m0_matrix.py"),
+        ("registry", "crates/fpline-cli/catalog/verbs.toml"),
+        (
+            "schema",
+            "crates/fpline-cli/catalog/tariff-ceiling.schema.json",
+        ),
+        ("stack_lock", "franken-stack.lock"),
+        ("driver", "tests/e2e/bd_997.py"),
+        ("carrier", "crates/fpline-service/tests/e2e_bd_997.rs"),
+    ] {
+        ctx.expected_inputs
+            .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+    }
+    // Capture the exact machine contract that the agent will consume.
+    let discovery = Command::new(&cli)
+        .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(discovery.status.success(), "agent discovery refused");
+    let docs = dir.join("discovery.json");
+    fs::write(&docs, discovery.stdout).unwrap();
+    ctx.expected_inputs
+        .insert("discovery".into(), hash_binary_file(&docs).unwrap());
+    let mut child = Command::new("bash")
+        .arg(root.join("tests/e2e/bd-997.sh"))
+        .env("FPLINE_BIN", &cli)
+        .env("FPLINED_BIN", daemon)
+        .env("FPLINE_DIGEST", &ctx.expected_bin_digests["fpline"])
+        .env("FPLINED_DIGEST", &ctx.expected_bin_digests["fplined"])
+        .env("FPLINE_TESTLOG_OUT", &log)
+        .env("FREIGHT_FIXTURE_DIR", &dir)
+        .env(
+            "FREIGHT_DISCOVERY_DIGEST",
+            &ctx.expected_inputs["discovery"],
+        )
+        .env("FREIGHT_ANCHOR", &s.anchor)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(300) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("freight driver deadline");
+        }
+        match socket.accept() {
+            Ok((stream, _)) => fpline_service::handle_connection_with_timeout(
+                &mut s.rig.node,
+                stream,
+                Duration::from_secs(12),
+            )
+            .unwrap(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("socket failed: {e}"),
+        };
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(s.rig.node.ledger().all_heads(), heads);
+    assert_eq!(s.rig.node.cas().published_roots(), &roots);
+    for (name, path) in bins {
+        assert_eq!(
+            ctx.expected_bin_digests[name],
+            hash_binary_file(path).unwrap()
+        );
+    }
+    let raw = fs::read(&log).unwrap();
+    let mut cas = fpline_object::CasStore::open(dir.join("evidence")).unwrap();
+    let (manifest, _) = cas.put_bytes(&raw).unwrap();
+    let restored = cas.get_verified(manifest.root).unwrap().1;
+    assert_eq!(restored, raw);
+    let report = validate_log_bytes(&restored, &mut ctx);
+    assert!(report.valid, "{:?}", report.failures);
+    assert!(
+        output.status.success(),
+        "{log:?} {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json::parse(&output.stdout).unwrap();
+    assert_eq!(
+        result.get("log_digest").and_then(J::as_str),
+        Some(report.log_digest.as_str())
+    );
+    assert!(report.trace_digest.is_some());
+    assert_eq!(
+        result.get("trace_digest").and_then(J::as_str),
+        report.trace_digest.as_deref()
+    );
+    let expected = [
+        "run.start",
+        "discover",
+        "source",
+        "rank",
+        "inline",
+        "permutation",
+        "boundary",
+        "single_cent",
+        "maximum",
+        "duplicate",
+        "conflicting_document",
+        "alias",
+        "stale",
+        "currency",
+        "basis",
+        "extra",
+        "interval",
+        "precision",
+        "zero",
+        "negative",
+        "overflow",
+        "oversize",
+        "unchanged",
+        "run.end",
+    ];
+    assert_eq!(report.counts, (22, 22, 0, 0));
+    let rows = fpline_formats::testlog::decode(&restored).unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (row, step) in rows.iter().zip(expected) {
+        for (key, value) in [("step", step), ("bead", "BD-997"), ("verdict", "PASS")] {
+            assert_eq!(row.get(key).and_then(|v| v.as_str()), Some(value));
+        }
+    }
+}

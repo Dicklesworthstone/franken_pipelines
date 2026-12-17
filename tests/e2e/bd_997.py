@@ -1,0 +1,189 @@
+"""Agent contract, source cut, and conditional freight flags on synthetic evidence."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import keys_m0_matrix as km
+import testlog_v1 as tl
+
+PATHS = {
+    "fixtures": "crates/fpline-service/tests/filing_ceiling/fixture.rs",
+    "tariff": "crates/fpline-service/tests/filing_ceiling/tariff.rs",
+    "setup": "crates/fpline-service/tests/filing_ceiling/setup.rs",
+    "notice": "crates/fpline-service/tests/filing_ceiling/notice.rs",
+    "client": "tests/e2e/keys_m0_matrix.py",
+    "registry": "crates/fpline-cli/catalog/verbs.toml",
+    "schema": "crates/fpline-cli/catalog/tariff-ceiling.schema.json",
+    "stack_lock": "franken-stack.lock",
+    "driver": "tests/e2e/bd_997.py",
+    "carrier": "crates/fpline-service/tests/e2e_bd_997.rs"
+}
+VERB = "tariff.ceiling"
+
+
+def line(invoice, key, quantity, cents, period):
+    return dict(invoice_id=invoice, line_id=key, quantity_bbl=quantity,
+                document_sha256=hashlib.sha256(invoice.encode()).hexdigest(),
+                from_unix_seconds=period[0], until_unix_seconds=period[1],
+                base_transport_cents=str(cents))
+
+
+def main():
+    bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
+    pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
+    for name in bins:
+        expected = os.environ.get(name.upper() + "_DIGEST")
+        if "FREIGHT_FIXTURE_DIR" in os.environ and expected != pins["bin:" + name]:
+            raise ValueError("candidate binary changed")
+    pins.update({k: tl.blake3_file(path) for k, path in PATHS.items()})
+    if "FREIGHT_FIXTURE_DIR" in os.environ:
+        directory = Path(os.environ["FREIGHT_FIXTURE_DIR"])
+        discovery = (directory / "discovery.json").read_bytes()
+        pins["discovery"] = tl.blake3_bytes(discovery)
+        if pins["discovery"] != os.environ["FREIGHT_DISCOVERY_DIGEST"]:
+            raise ValueError("discovery bytes changed")
+    label, pins["commit"] = tl.commit_digest(str(Path.cwd()), list(pins.values()))
+    log = tl.TestlogWriter("BD-997", str(Path.cwd()), __file__, "m0", pins, label,
+                           replay_argv=["bash", "tests/e2e/bd-997.sh"])
+    stage = "discover"
+    failed = False
+
+    def emit(ok, execution=None, elapsed=0, refusal=None, input_digest=None):
+        nonlocal failed
+        log.emit(step=stage, inputs={"fixture": input_digest or pins["fixtures"]},
+                 expected={"t": "bool", "v": True, "src": "spec:BD-997/" + stage},
+                 observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
+                 decision="refused" if refusal else "measured", refusal=refusal, fault=None,
+                 reason=None if ok else stage + " failed", exec_rec=execution,
+                 elapsed_ms=elapsed, seed={"kind": "fixture", "value": "997"})
+        if not ok:
+            failed = True
+            raise RuntimeError(stage)
+
+    def call(name, batch=None, *, inline=False, reject=False, check=None):
+        nonlocal stage
+        stage = name
+        args = ["tariff", "ceiling", "run", "--movement=synthetic-ceiling-movement",
+                "--index-year=2025", "--as-of=" + anchor, "--json"]
+        digest = None
+        if batch is not None:
+            raw = json.dumps(batch, sort_keys=True, separators=(",", ":"))
+            digest = tl.blake3_bytes(raw.encode())
+            if inline:
+                args.append("--invoice-batch=" + raw)
+            else:
+                path = directory / (name + ".json")
+                path.write_text(raw, encoding="utf-8")
+                args.extend(["--invoice-batch-file", str(path)])
+        rc, frame, _, ex, ms = cli.invoke(reader, args, VERB, {}, None, anchor_before=head)
+        after = cli.current_anchor(reader)
+        ex["anchor_after"] = after
+        for i, token in enumerate(ex["argv"]):
+            if token in ("--credential-file", "--socket", "--invoice-batch-file"):
+                ex["argv"][i+1] = "<" + token[2:] + ">"
+            elif token.startswith("--invoice-batch="):
+                ex["argv"][i] = "--invoice-batch=<digest-bound-input>"
+        d, refusal = frame["data"], frame.get("refusal")
+        ok = (frame["verb"] == VERB and head == after and len(frame["flags"]) == 10
+              and all(v is False for v in frame["flags"].values()))
+        if reject:
+            ok = (ok and rc == 2 and frame["event"] == "refusal" and refusal
+                  and refusal["code"] == "FPLINE-REF-201" and "invoice_screen" not in d)
+        else:
+            ok = (ok and rc == 0 and frame["event"] == "result" and not refusal
+                  and frame["anchor"] == d["input_anchor"] == anchor and d["status"] == "screen-only"
+                  and d["charge_authority"] == "not_assessed" and not d["assured"])
+            if batch is not None:
+                screen = d["invoice_screen"]
+                ok = (ok and screen["invoice_source"] == "caller_unverified" and not screen["recovery_assessed"]
+                      and screen["batch_digest"] == digest.split(":")[1]
+                      and screen["calculation_digest"] == d["calculation_digest"] == source["calculation_digest"]
+                      and screen["line_count"] == len(batch["lines"]) == len(screen["lines"])
+                      and all(sum(int(row[k]) for row in screen["lines"]) == int(value)
+                              for k, value in screen["totals"].items()) and check(screen))
+            else:
+                ok = ok and "invoice_screen" not in d and d["ceiling"]["single"]["units"] == "14184"
+        observed = dict(code=refusal["code"], title=refusal["title"]) if refusal else None
+        emit(ok, ex, ms, observed, digest)
+        return d
+
+    try:
+        if "discovery" not in pins:
+            raise RuntimeError("requires the same-candidate Rust carrier")
+        contract, = json.loads(discovery)["data"]["catalog"]["verbs"]
+        emit(contract["input_schema"]["properties"]["invoice_batch"]["type"] == "object"
+             and contract["output_schema"] == json.loads(Path(PATHS["schema"]).read_bytes())
+             and "invoice_batch" in contract["output_schema"]["$defs"])
+        stage = "source"
+        anchor = os.environ["FREIGHT_ANCHOR"]
+        reader = directory / "reader"
+        cli = km.Client(directory / "data", bins["fpline"], pins["bin:fpline"])
+        head = cli.current_anchor(reader)
+        if not head:
+            raise ValueError("missing retained anchor")
+        source = call("source")
+        period = source["movement"]["effective"]
+        base = {k: source[k] for k in ("company_id", "index_year", "movement_id", "calculation_digest")}
+        rows = [line("C", "1", "1000000", 130000000, period),
+                line("B", "1", "100", 14284, period),
+                line("A", "2", "1000000", 150000000, period),
+                line("A", "1", "100", 14284, period)]
+        base.update(schema="fpline.freight-invoices/1", currency="USD",
+                    basis_id=source["ceiling"]["single"]["basis_id"], lines=rows)
+        result = call("rank", base, check=lambda s:
+                      s["invoice_count"] == 3 and s["above_count"] == 3
+                      and [(r["invoice_id"], r["line_id"]) for r in s["lines"]]
+                      == [("A", "2"), ("A", "1"), ("B", "1"), ("C", "1")]
+                      and s["totals"]["above_cents"] == "8160200" and s["totals"]["below_cents"] == "11840000"
+                      and s["quantity_microbbl"] == "2000200000000")["invoice_screen"]
+        call("inline", base, inline=True, check=lambda s: s == result)
+        call("permutation", dict(base, lines=rows[::-1]), check=lambda s:
+             s["lines"] == result["lines"] and s["totals"] == result["totals"]
+             and s["batch_digest"] != result["batch_digest"])
+        rounding = [line("D", str(i), "1.5", v, period) for i, v in enumerate([212, 213, 214])]
+        call("boundary", dict(base, lines=rounding), check=lambda s:
+             s["above_count"] == 1 and s["totals"]["above_cents"] == "1"
+             and [r["status"] for r in s["lines"]] == ["above_ceiling", "within_cent_rounding", "within_cent_rounding"])
+        call("single_cent", dict(base, lines=[line("E", "1", "0.000001", 1, period)]),
+             check=lambda s: s["totals"]["above_cents"] == "0" and s["totals"]["ceiling_ceil_cents"] == "1")
+        call("maximum", dict(base, lines=[line("F", str(i), "100", 14184, period) for i in range(256)]),
+             check=lambda s: s["above_count"] == 0 and all(r["status"] == "at_ceiling" for r in s["lines"]))
+        for name, edits in [
+            ("duplicate", dict(lines=rows+[rows[0]])),
+            ("conflicting_document", dict(lines=rows+[dict(rows[0], line_id="2", document_sha256="b"*64)])),
+            ("alias", dict(lines=rows+[dict(rows[0], invoice_id="G")])),
+            ("stale", dict(calculation_digest="0"*64)),
+            ("currency", dict(currency="CAD")),
+            ("basis", dict(basis_id="unrelated")),
+            ("extra", dict(ceiling_units_per_bbl="1")),
+            ("interval", dict(lines=[dict(rows[0], from_unix_seconds=period[0]-1)])),
+            ("precision", dict(lines=[dict(rows[0], quantity_bbl="1.0000001")])),
+            ("zero", dict(lines=[dict(rows[0], quantity_bbl="0")])),
+            ("negative", dict(lines=[dict(rows[0], base_transport_cents="-1")])),
+            ("overflow", dict(lines=[dict(rows[0], quantity_bbl=str(2**125))])),
+            ("oversize", dict(lines=[dict(rows[0], line_id=str(i)) for i in range(257)])),
+        ]:
+            call(name, dict(base, **edits), reject=True)
+        call("unchanged")
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"BD-997 {stage} failed ({type(exc).__name__})", file=sys.stderr)
+        if not failed:
+            log.emit(step=stage + ".unavailable", inputs={"fixture": pins["fixtures"]},
+                     expected={"t": "bool", "v": True, "src": "spec:BD-997/" + stage},
+                     observed={"t": "bool", "v": False}, cmp_op="eq", verdict="FAIL", decision="none",
+                     reason="missing input or invocation failure", refusal=None, fault=None,
+                     exec_rec=None, elapsed_ms=0, seed={"kind": "fixture", "value": "997"})
+    result = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (AssertionError, KeyError, ValueError, OSError) as error:
+        print(f"BD-997 invalid or missing evidence ({type(error).__name__})", file=sys.stderr)
+        sys.exit(8)

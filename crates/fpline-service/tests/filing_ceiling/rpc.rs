@@ -175,6 +175,77 @@ fn equal_pct_values_do_not_make_movement_archives_interchangeable() {
 }
 
 #[test]
+fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_request() {
+    let mut s = setup(Case::default());
+    configure(&mut s, true);
+    let mut req = tariff_args(&s);
+    for name in ["company_id", "vintage"] { req.remove(name); }
+    let heads = s.rig.node.ledger().all_heads();
+    let roots = s.rig.node.cas().published_roots().clone();
+    let base = call(&mut s, "tariff.ceiling", req.clone(), None);
+    ok(&base);
+    let source = base.envelope.data();
+    let row = JsonValue::Object(Args::from([
+        ("invoice_id".into(), JsonValue::string("invoice1")),
+        ("line_id".into(), JsonValue::string("1")),
+        ("document_sha256".into(), JsonValue::string("a".repeat(64))),
+        ("from_unix_seconds".into(), JsonValue::Number(current_span().start().unix_seconds().to_string())),
+        ("until_unix_seconds".into(), JsonValue::Number(current_span().end().unix_seconds().to_string())),
+        ("quantity_bbl".into(), JsonValue::string("1000000")),
+        ("base_transport_cents".into(), JsonValue::string("150000000")),
+    ]));
+    let mut batch = Args::from([
+        ("schema".into(), JsonValue::string("fpline.freight-invoices/1")),
+        ("currency".into(), JsonValue::string("USD")),
+        ("basis_id".into(), JsonValue::string(barrel().id().as_str())),
+        ("lines".into(), JsonValue::Array(vec![row.clone()])),
+    ]);
+    for key in ["company_id", "index_year", "movement_id", "calculation_digest"] {
+        batch.insert(key.into(), source[key].clone());
+    }
+    let submit = |s: &mut Setup, batch: Args| {
+        let mut request = req.clone();
+        request.insert("invoice_batch".into(), JsonValue::Object(batch));
+        call(s, "tariff.ceiling", request, None)
+    };
+    let result = submit(&mut s, batch.clone());
+    ok(&result);
+    let mut data = result.envelope.data().clone();
+    let audit = data.remove("invoice_screen").unwrap();
+    assert_eq!(&data, source);
+    assert_eq!(audit.get("totals").unwrap().get("above_cents"), Some(&JsonValue::string("8160000")));
+    for (name, bad) in [
+        ("basis_id", JsonValue::string("other")),
+        ("company_id", JsonValue::string("C000001")),
+        ("index_year", JsonValue::unsigned(2024)),
+        ("movement_id", JsonValue::string("wrong-movement")),
+        ("currency", JsonValue::string("CAD")),
+        ("calculation_digest", JsonValue::string("b".repeat(64))),
+        ("price", JsonValue::string("1")),
+        ("lines", JsonValue::Array(vec![row.clone(), row.clone()])),
+        ("lines", JsonValue::Array(vec![row; 257])),
+    ] {
+        let mut forged = batch.clone();
+        forged.insert(name.into(), bad);
+        let refusal = submit(&mut s, forged);
+        refused(&refusal, 201);
+        assert!(!refusal.envelope.data().contains_key("invoice_screen"));
+    }
+    for grant in &mut s.rig.fixture.current_rights {
+        if grant.source.source.as_bytes() == s.notice_source.as_bytes() {
+            grant.forms.remove(&DisclosureForm::FreeText);
+        }
+    }
+    s.rig.fixture.refresh_disclosure(s.rig.fixture.disclosure.epoch() + 1);
+    configure(&mut s, true);
+    let restricted = submit(&mut s, batch);
+    hidden(&restricted);
+    assert!(!restricted.envelope.data().contains_key("invoice_screen"));
+    assert_eq!(s.rig.node.ledger().all_heads(), heads);
+    assert_eq!(s.rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
 fn strict_tariff_defaults_and_optional_screen_rules_preserve_breach_and_missed_decrease_evidence() {
     for (case, code, state) in [
         (Case { prior_ceiling: 10_000, prior_rate: 10_000, proposed: Some(12_000),
@@ -188,6 +259,12 @@ fn strict_tariff_defaults_and_optional_screen_rules_preserve_breach_and_missed_d
         let screen = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&screen);
         assert_eq!(screen.envelope.data()["comparison"], JsonValue::string(state));
         let tariff = call(&mut setup, "tariff.ceiling", tariff_request.clone(), None); refused(&tariff, code);
+        let mut with_batch = tariff_request.clone();
+        for key in ["company_id", "vintage"] { with_batch.remove(key); }
+        with_batch.insert("invoice_batch".into(), JsonValue::Object(Args::new()));
+        let strict = call(&mut setup, "tariff.ceiling", with_batch, None);
+        refused(&strict, code);
+        assert!(!strict.envelope.data().contains_key("invoice_screen"));
         let mut question = tariff_request.clone();
         question.remove("vintage");
         question.insert("question_id".into(), JsonValue::string("Q-RATES-02"));
