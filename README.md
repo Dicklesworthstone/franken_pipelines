@@ -366,6 +366,13 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Trace a return to the gas books
+
+The [four-month gas example](crates/fpline-books/CONTRACT.md#derive-returns-from-the-ending-gas-balances)
+shows how placing plant in service, correcting a workpaper, changing the
+tax allowance and releasing customer credits affect both return measures.
+The CLI shows the ending rate base and the balances behind it.
+
 ## Follow an excess tax liability across months
 
 The [seven-month gas example](crates/fpline-books/CONTRACT.md#follow-excess-adit-through-the-last-installment)

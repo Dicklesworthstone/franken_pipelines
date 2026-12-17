@@ -80,6 +80,16 @@ pub(super) struct Capital {
 }
 
 impl Capital {
+    pub(super) fn closing_plant(&self) -> Checked<(UsdMoney, UsdMoney)> {
+        let mut gross = 0;
+        let mut reserve = 0;
+        for group in self.groups.values() {
+            gross = add(gross, group.closing.0)?;
+            reserve = add(reserve, group.closing.1)?;
+        }
+        Ok((UsdMoney::new(gross), UsdMoney::new(reserve)))
+    }
+
     pub(super) fn active_keys(&self) -> impl Iterator<Item = String> + '_ {
         self.slots
             .values()
@@ -230,7 +240,9 @@ fn financing(p: &Workpaper, doc: &Map) -> Checked<(BTreeMap<String, Project>, Af
             return Err("duplicate capital project");
         }
     }
-    if projects.is_empty() {
+    // An existing plant can keep depreciating after the last project
+    // enters service. check_periods still requires all open CWIP to carry.
+    if projects.is_empty() && array(&doc["groups"])?.is_empty() {
         return Err("missing capital project");
     }
     let result = compute_afudc(&input).map_err(|e| match e {

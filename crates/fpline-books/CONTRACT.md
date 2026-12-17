@@ -175,8 +175,101 @@ BD-142 uses KA-FA-03 and KA-FA-08 hand values and the
 [public BD-090 vectors](../../fixtures/fa_bridge/ka_fa_smoke_vectors.toml)
 for KA-FA-01, KA-FA-02 and KA-FA-04. These vectors are unsealed.
 The CLI and daemon harness reconstructs body and fold digests separately
-from Rust, checks 48 tax book-months, two gas plant months and seven
-excess-ADIT months with corrections, and verifies the log in CAS.
+from Rust, checks 48 tax book-months, two gas plant months, seven
+excess-ADIT months and a four-month return example with a restatement,
+and verifies the log in CAS.
+
+## Derive returns from the ending gas balances
+
+This synthetic example follows one gas plant and its deferred tax liability.
+The operator approves the income, debt return, equity share and working
+capital. The service computes the denominator for both return measures.
+The package cannot supply a second rate base.
+
+Generate the input from the repository root.
+
+```sh
+demo_dir=$(mktemp -d /tmp/fpl-ending.XXXXXXXX) || exit 1
+pin=$(python3 -I -B - "$demo_dir/my-books.json" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tests/e2e").resolve()))
+import bd142_books as example
+assert example.tl.blake3_file(str(example.FIXTURE)) == example.PIN
+assert example.tl.blake3_file(str(example.VECTORS)) == example.VECTORS_PIN
+raw = example.encode(example.ending_package(json.loads(example.FIXTURE.read_bytes())))
+with open(sys.argv[1], "xb") as output:
+    output.write(raw)
+print(example.tl.blake3_hex(raw))
+PY
+) || exit 1
+printf 'Example directory %s\nPackage digest %s\n' "$demo_dir" "$pin"
+```
+
+Run the [daemon command](#inputs) in that shell with this directory and pin.
+In a second shell, set `demo_dir` to the printed directory. Once the socket
+and credential file appear, compare February with March.
+
+```sh
+export FPLINE_SOCKET="${demo_dir:?}/s" FPLINE_CREDENTIAL_FILE="$demo_dir/operator"
+for month in 2024-02 2024-03; do
+  fpline books metric run --book bk_gas --period "$month" --metric ReturnOnRateBase --definition ferc-after-tax-ending-total
+  fpline books metric run --book bk_gas --period "$month" --metric EarnedEquityReturn --definition ferc-after-tax-ending-equity-net-of-debt
+done
+fpline books slot check --book bk_gas --period 2024-02
+fpline books trial-balance explain --book bk_gas --period 2024-03 --account 254
+fpline books close status --book bk_gas --period 2024-04
+```
+
+Read `data.ending_rate_base` for the calculation in USD cents. The table
+uses dollars. Subtract the accumulated depreciation reserve from gross
+in-service plant to get net plant. Subtract the applicable ADIT deduction
+and the remaining customer liability, then add $15 million working capital.
+Construction work in progress stays outside the calculation.
+
+| Month | Net plant | ADIT deduction | Customer liability | Ending rate base |
+| --- | ---: | ---: | ---: | ---: |
+| Jan 2024 | 398,958,333.33 | 84,000,000 | 56,000,000 | 273,958,333.33 |
+| Feb 2024 | 499,457,137.49 | Excluded | 42,000,000 | 472,457,137.49 |
+| Mar 2024 | 497,958,079.16 | 84,000,000 | 0 | 428,958,079.16 |
+| Apr 2024 | 496,459,020.83 | 84,000,000 | 0 | 427,459,020.83 |
+
+In February the no-allowance policy makes `adit_deduction_cents` null.
+The $84 million balance in account 282 remains visible. A $14 million
+release leaves $42 million in account 254. In March the approved addendum
+restores the deduction and the final release clears 254. In April the
+installed plant still depreciates. Carrying ADIT into April supplies no
+new tax close receipt.
+
+For total return, divide $20 million of after-tax operating income by the
+ending rate base. For equity return, subtract $5 million of debt return
+from income and divide by exactly half the base. The CLI preserves the
+fraction even when the equity base includes half a cent.
+
+### Workpaper requirements
+
+* Use `returns.ending_rate_base` in place of `returns.rate_base_cents`
+  throughout a contiguous gas series. Include signed `working_capital_cents`,
+  `tax_policies` and `previous_workpaper_digest`. The first predecessor is
+  null. Each later current approval names the previous month's current
+  workpaper digest. The separate `replaces` field links corrections within
+  the month. To inspect a January revision followed by reapproval of
+  February, use `example.restated_ending_package` in the builder above.
+* Start with a gas tax remeasurement and a [tracked origin](#follow-excess-adit-through-the-last-installment).
+  The old amount opens 282. Later cuts must carry the previous ending
+  ADIT. Use `tax: null` in months without a new cut and include each due
+  release, even a zero. The register must reconcile both 282 and 254.
+* Supply effective-dated tax policies in strictly increasing order.
+  Each row has a unique `pol_` ID in `policy`, an `effective` month,
+  a `regime` and an `addendum`. Use null for `Corporate` and
+  `PassThroughNoAllowance`. For `PassThroughWithAddendum`, name the
+  addendum with a `pol_` ID. Retain the history through the prior
+  approval. A new row takes effect in the current month.
+* Include the [capital schedule](#replay-gas-plant-and-construction-costs).
+  This calculation covers a single synthetic gas population whose only
+  regulatory balance is tracked excess ADIT. It refuses transport workpapers
+  because their fuel deferrals can also affect regulatory accounts.
+  It does not qualify a production rate case or complete the close.
 
 ## Follow excess ADIT through the last installment
 
@@ -323,7 +416,9 @@ The optional `capital` workpaper section follows these conventions.
   the amount placed in service (101 against 107). Both movements occur
   before computing the eligible average. Each project names its plant
   group, state and last milestone. Cancelled or overdue projects refuse
-  with 517. A zero eligible balance accrues nothing.
+  with 517. A zero eligible balance accrues nothing. Once all projects
+  are settled, use `projects: []` with the existing plant groups to keep
+  recording depreciation. Outstanding CWIP must still carry forward.
 * Supply one annual `funding` basis with a source, equity rate source,
   cessation window in months, and the four financing balances and rates.
   Use integer cent strings and reduced annual fractions such as `1/20`.

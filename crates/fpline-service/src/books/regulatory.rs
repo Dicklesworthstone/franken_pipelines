@@ -165,6 +165,9 @@ impl Schedules {
             if closing != scheduled {
                 return Err(MISMATCH);
             }
+            if let Some(base) = p.endings.last() {
+                base.reconcile(&p.fold, p.current.book.entity, closing)?;
+            }
             if !remaining.is_empty() {
                 p.excess_adit = Some(obj([
                     ("opening_cents", money(opening)),
@@ -188,6 +191,10 @@ pub(super) struct Releases {
 }
 
 impl Releases {
+    pub(super) fn released(&self) -> i128 {
+        self.total
+    }
+
     pub(super) fn active_key(&self) -> Option<&String> {
         self.last_key.as_ref().filter(|_| self.total > 0)
     }

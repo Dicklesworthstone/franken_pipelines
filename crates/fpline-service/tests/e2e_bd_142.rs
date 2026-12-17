@@ -238,6 +238,42 @@ fn two_books_twenty_four_tax_periods() {
             "reject.missing_tax",
             "reject.horizon",
             "reject.regression",
+            "ending.jan.balance",
+            "ending.jan.ReturnOnRateBase",
+            "ending.jan.EarnedEquityReturn",
+            "ending.feb.balance",
+            "ending.feb.ReturnOnRateBase",
+            "ending.feb.EarnedEquityReturn",
+            "ending.mar.balance",
+            "ending.mar.ReturnOnRateBase",
+            "ending.mar.EarnedEquityReturn",
+            "ending.apr.balance",
+            "ending.apr.ReturnOnRateBase",
+            "ending.apr.EarnedEquityReturn",
+            "ending.corrections",
+            "ending.close",
+            "ending.restart",
+            "ending.identical",
+            "ending.restated",
+            "ending.reapproved",
+            "reject.base_untracked",
+            "reject.base_missing",
+            "reject.base_transport",
+            "reject.base_no_plant",
+            "reject.base_empty",
+            "reject.base_manual",
+            "reject.base_zero",
+            "reject.base_overflow",
+            "reject.base_drop",
+            "reject.base_gap",
+            "reject.base_stale",
+            "reject.base_history",
+            "reject.base_future",
+            "reject.base_retro",
+            "reject.base_duplicate",
+            "reject.base_addendum",
+            "reject.base_opening",
+            "reject.base_regression",
             "run.end",
         ]
         .into_iter()
@@ -247,6 +283,13 @@ fn two_books_twenty_four_tax_periods() {
     assert_eq!(rows.len(), expected.len());
     for row in &rows {
         let name = row.get("step").and_then(|v| v.as_str()).unwrap();
+        if name.starts_with("ending.") || name.starts_with("reject.base_") {
+            assert_eq!(
+                row.get("gate").and_then(|v| v.as_str()),
+                Some("KA-FA-08"),
+                "{name}"
+            );
+        }
         if name.starts_with("reg.") {
             assert_eq!(
                 row.get("gate").and_then(|v| v.as_str()),

@@ -71,19 +71,26 @@ pub(super) fn cents(v: &J) -> Checked<UsdMoney> {
         .ok_or("expected integer USD cents string")
 }
 
-fn parse_returns(row: &J) -> Checked<ReturnInputs> {
+fn parse_returns(row: &J, ending: Option<&ending::Basis>) -> Checked<ReturnInputs> {
     let r = fields(
         row,
         &[
             "income_cents",
-            "rate_base_cents",
+            if ending.is_some() {
+                "ending_rate_base"
+            } else {
+                "rate_base_cents"
+            },
             "equity_bps",
             "debt_return_cents",
         ],
     )?;
     Ok(ReturnInputs {
         income: cents(&r["income_cents"])?,
-        rate_base: cents(&r["rate_base_cents"])?,
+        rate_base: match ending {
+            Some(base) => base.rate_base(),
+            None => cents(&r["rate_base_cents"])?,
+        },
         equity_bps: number(&r["equity_bps"])?,
         debt_return: cents(&r["debt_return_cents"])?,
     })
@@ -565,6 +572,7 @@ struct Intake<'a> {
 fn replay_month(
     book: Book,
     period: Month,
+    previous: Option<&Period>,
     vintages: &[J],
     world: &WorldId,
     secret: &str,
@@ -582,6 +590,7 @@ fn replay_month(
     let mut releases = None;
     let mut transport = None;
     let mut capital = None;
+    let mut endings = Vec::new();
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
     for v in vintages {
@@ -651,17 +660,25 @@ fn replay_month(
         paper
             .check(prior)
             .map_err(|_| "stale workpaper or correction")?;
-        let returns = parse_returns(&r["returns"])?;
         let bridge = r.get("revenue_bridge").map(bridge::parse).transpose()?;
-        let financials = r
-            .get("financials")
-            .map(|v| parse_financials(v, returns))
-            .transpose()?;
+        let basis = r["returns"].get("ending_rate_base");
+        if prior.is_some() && basis.is_none() != endings.is_empty()
+            || previous.is_some_and(|p| p.endings.is_empty() != basis.is_none())
+        {
+            return Err("ending rate base mode changed");
+        }
         let has_tax = r["tax"] != J::Null;
+        if basis.is_some()
+            && (book.id != "bk_gas"
+                || r.contains_key("transport")
+                || has_tax && !r.contains_key("regulatory_origin"))
+        {
+            return Err("ending rate base requires tracked gas ADIT and no transport");
+        }
         if prior.is_some() && has_tax != previous_key.is_some() {
             return Err("cannot change tax recognition on correction");
         }
-        if has_tax {
+        let change = if has_tax {
             let (t, mut detail, excess) =
                 compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
             if let Some(value) = r.get("regulatory_origin") {
@@ -681,9 +698,14 @@ fn replay_month(
             let (key, receipt) = append(&mut log, secret, t, detail, None)?;
             previous_key = Some(key);
             receipts.push(receipt);
-        } else if !r.contains_key("regulatory_releases") || r.contains_key("regulatory_origin") {
+            excess
+        } else if (basis.is_none() && !r.contains_key("regulatory_releases"))
+            || r.contains_key("regulatory_origin")
+        {
             return Err("missing tax recognition or regulatory releases");
-        }
+        } else {
+            None
+        };
         if let Some(value) = r.get("regulatory_releases") {
             releases = Some(regulatory::replay(
                 value,
@@ -725,9 +747,27 @@ fn replay_month(
             return Err("cannot drop capital evidence on correction");
         }
         check_budget(receipts.len()).map_err(|_| "516 EntryBudgetExceeded")?;
+        if let Some(input) = basis {
+            endings.push(ending::Basis::derive(
+                input,
+                &paper,
+                previous,
+                capital
+                    .as_ref()
+                    .ok_or("missing plant for ending rate base")?,
+                change.as_ref(),
+                releases.as_ref(),
+            )?);
+        }
+        let returns = parse_returns(&r["returns"], endings.last())?;
+        let financials = r
+            .get("financials")
+            .map(|v| parse_financials(v, returns))
+            .transpose()?;
         latest = Some((paper, returns, financials, bridge));
     }
     let (current, returns, financials, bridge) = latest.ok_or("no approved workpapers")?;
+    ending::Basis::check_chain(&endings, previous)?;
     let fold = ShadowExecutor::new(chart, BTreeMap::new())
         .fold(log.documents(), secret)
         .map_err(|_| "invalid shadow fold")?;
@@ -759,6 +799,7 @@ fn replay_month(
         current,
         receipts,
         returns,
+        endings,
         financials,
         bridge,
         transport,
@@ -794,7 +835,7 @@ impl ServiceNode {
         let oil = ChartOfAccounts::from_toml(OIL).map_err(|_| "oil chart")?;
         let registry = books().map_err(|_| "book registry")?;
         let secret = Digest::from_bytes(signing_key).to_hex();
-        let mut periods = BTreeMap::new();
+        let mut periods: BTreeMap<(String, String), Period> = BTreeMap::new();
         let mut intake = Intake {
             node: self,
             seen: BTreeSet::new(),
@@ -820,6 +861,7 @@ impl ServiceNode {
             let result = replay_month(
                 book,
                 ym,
+                periods.values().rev().find(|p| p.current.book == book),
                 array(&m["vintages"])?,
                 &world,
                 &secret,

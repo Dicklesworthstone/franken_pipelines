@@ -91,6 +91,53 @@ pub fn cos_adit(
     Ok((!matches!(p, Regime::PassThroughNoAllowance)).then_some(amount))
 }
 
+/// Ending balances for the synthetic gas book with only excess ADIT in
+/// regulatory liabilities. CWIP is outside in-service plant. Account 282
+/// and the unreturned credit in 254 are distinct after a remeasurement.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct GasBalances {
+    pub gross_plant: UsdMoney,
+    pub reserve: UsdMoney,
+    pub adit: UsdMoney,
+    pub excess: UsdMoney,
+    pub working_capital: UsdMoney,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct EndingBase {
+    pub net_plant: UsdMoney,
+    pub allowed_adit: Option<UsdMoney>,
+    pub rate_base: UsdMoney,
+}
+
+impl GasBalances {
+    /// The policy controls the ordinary ADIT deduction. Changing the
+    /// allowance cannot extinguish an outstanding customer obligation.
+    pub fn ending_base(self, at: Month, policies: &[(Month, Regime)]) -> Result<EndingBase> {
+        if self.gross_plant.minor() < 0 || self.adit.minor() < 0 || self.excess.minor() < 0 {
+            return Err(Error::Invalid("invalid ending balances"));
+        }
+        let net_plant = self
+            .gross_plant
+            .checked_sub(self.reserve)
+            .map_err(|_| Error::Arithmetic)?;
+        let allowed_adit = cos_adit(at, policies, self.adit)?;
+        let rate_base = net_plant
+            .checked_sub(allowed_adit.unwrap_or(UsdMoney::new(0)))
+            .and_then(|n| n.checked_sub(self.excess))
+            .and_then(|n| n.checked_add(self.working_capital))
+            .map_err(|_| Error::Arithmetic)?;
+        if rate_base.minor() <= 0 {
+            return Err(Error::Invalid("nonpositive ending rate base"));
+        }
+        Ok(EndingBase {
+            net_plant,
+            allowed_adit,
+            rate_base,
+        })
+    }
+}
+
 pub fn deferred(difference: UsdMoney, bps: u16) -> Result<UsdMoney> {
     Ok(UsdMoney::new(scale(difference.minor(), rate(bps)?)?))
 }
@@ -240,6 +287,71 @@ pub fn remeasure(
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn regime_changes_the_ending_base_without_forgiving_the_liability() {
+        let usd = UsdMoney::new;
+        let month = |n| Month::new(2024, n).unwrap();
+        let policies = [
+            (month(1), Regime::Corporate),
+            (month(2), Regime::PassThroughNoAllowance),
+            (
+                month(3),
+                Regime::PassThroughWithAddendum(ScopeId::parse("pol_order").unwrap()),
+            ),
+        ];
+        let balances = GasBalances {
+            gross_plant: usd(500),
+            reserve: usd(100),
+            adit: usd(84),
+            excess: usd(56),
+            working_capital: usd(-10),
+        };
+        let corporate = balances.ending_base(month(1), &policies).unwrap();
+        assert_eq!(corporate.net_plant, usd(400));
+        assert_eq!(corporate.allowed_adit, Some(usd(84)));
+        assert_eq!(corporate.rate_base, usd(250));
+        let excluded = balances.ending_base(month(2), &policies).unwrap();
+        assert_eq!(excluded.allowed_adit, None);
+        assert_eq!(excluded.rate_base, usd(334));
+        assert_eq!(
+            balances.ending_base(month(3), &policies).unwrap(),
+            corporate
+        );
+        let before = GasBalances {
+            adit: usd(140),
+            excess: usd(0),
+            ..balances
+        };
+        assert_eq!(
+            before.ending_base(month(1), &policies).unwrap().rate_base,
+            corporate.rate_base
+        );
+        let paid = GasBalances {
+            excess: usd(42),
+            ..balances
+        };
+        assert_eq!(
+            paid.ending_base(month(1), &policies).unwrap().rate_base,
+            usd(264)
+        );
+        for invalid in [
+            GasBalances {
+                excess: usd(-1),
+                ..balances
+            },
+            GasBalances {
+                working_capital: usd(-260),
+                ..balances
+            },
+            GasBalances {
+                working_capital: usd(i128::MAX),
+                ..balances
+            },
+        ] {
+            assert!(invalid.ending_base(month(1), &policies).is_err());
+        }
+    }
 
     #[test]
     fn equal_installments_do_not_make_settlement_orders_interchangeable() {

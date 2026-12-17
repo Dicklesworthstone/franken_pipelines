@@ -227,6 +227,10 @@ def capital_entries(p):
 
     jan = p["period"] == "2024-01"
     revised = p["generation"] == 1
+    if p["period"] in ("2024-03", "2024-04"):
+        # No more active construction. The installed mains still depreciate.
+        yield "close-depr", "Synthetic group depreciation and retirements", pair("403", "108", 149905833)
+        return
     if jan:
         # Public S<W vector. 3/5 and 2/5 of 30,333,333 borrowed cents,
         # assigning the residual cent to A. Equity divides evenly.
@@ -379,8 +383,182 @@ def regulatory_fault(hand, name):
     return data
 
 
+def ending_package(hand):
+    """Follow a single plant and tax population through four consecutive closes."""
+    data = capital_package(hand)
+    jan, feb = data["months"]
+    installed = feb["vintages"][-1]["workpaper"]["capital"]
+    for period, reserve in [("2024-03", "10016619584"), ("2024-04", "10166525417")]:
+        tag = "gas_operating_" + period
+        group = dict(installed["groups"][0], opening_plant_cents="59962333333",
+                     opening_reserve_cents=reserve, retirements_cents="0", removal_cost_cents="0", salvage_cents="0")
+        paper = dict(world=km.WORLD, book="bk_gas", period=period, policy="pol_cap", generation=0,
+                     ledger=tl.blake3_hex(tag.encode()), locator="wkp_" + tag, replaces=None,
+                     capital=dict(installed, projects=[], groups=[group]))
+        data["months"].append(dict(book="bk_gas", period=period, vintages=[dict(workpaper=paper)]))
+
+    policies = [
+        dict(effective="2024-01", policy="pol_corp", regime="Corporate", addendum=None),
+        dict(effective="2024-02", policy="pol_pass", regime="PassThroughNoAllowance", addendum=None),
+        dict(effective="2024-03", policy="pol_restored", regime="PassThroughWithAddendum", addendum="pol_exception"),
+    ]
+    previous = None
+    for index, month in enumerate(data["months"]):
+        vintages = []
+        for old in month["vintages"]:
+            p = old["workpaper"]
+            p["replaces"] = vintages[-1]["approved_digest"] if vintages else None
+            p["tax"] = None
+            if index == 0:
+                p["tax"] = dict(hand["gas"], ordered_cents=["1400000000", "4200000000"])
+                p["tax"].pop("reversals_cents")
+                p["policy"] = "pol_settlement"
+                p["regulatory_origin"] = dict(
+                    item="rga_plant", principal="synthetic_controller", recovery_state="Probable",
+                    origin_lf="lf_" + tl.blake3_hex(b"settlement"), evidence=tl.blake3_hex(b"judgment"),
+                    start="2024-02")
+            elif index < 3:
+                source = jan["vintages"][0]
+                p["regulatory_releases"] = [dict(item="rga_plant", workpaper=source["workpaper"]["locator"],
+                                                workpaper_digest=source["approved_digest"])]
+            p["returns"] = dict(
+                income_cents="2000000000", debt_return_cents="500000000", equity_bps=5000,
+                ending_rate_base=dict(previous_workpaper_digest=previous, working_capital_cents="1500000000",
+                                      tax_policies=[dict(v) for v in policies[:index + 1]]))
+            vintages.append(approve(p))
+        month["vintages"] = vintages
+        previous = vintages[-1]["approved_digest"]
+    return data
+
+
+def restated_ending_package(hand, regress=False):
+    # Preserve the original January and February workpapers. January's
+    # working capital is revised from $10M to $15M. Reapprove the dependent
+    # February return and customer credit against that exact vintage.
+    data = ending_package(hand)
+    jan, feb, mar, apr = (m["vintages"] for m in data["months"])
+    current = jan[0]["workpaper"]
+    prior_inputs = dict(current["returns"]["ending_rate_base"], working_capital_cents="1000000000")
+    old = dict(current, locator="wkp_initial", ledger=tl.blake3_hex(b"initial"),
+               returns=dict(current["returns"], ending_rate_base=prior_inputs))
+    jan[0] = approve(old)
+    jan.append(approve(dict(current, generation=1, replaces=jan[0]["approved_digest"])))
+    for i in range(2):
+        p = feb[i]["workpaper"]
+        p["returns"]["ending_rate_base"]["previous_workpaper_digest"] = jan[1-i if regress else i]["approved_digest"]
+        p["regulatory_releases"][0].update(workpaper=jan[i]["workpaper"]["locator"],
+                                           workpaper_digest=jan[i]["approved_digest"])
+        p["replaces"] = feb[0]["approved_digest"] if i else None
+        feb[i] = approve(p)
+    for rows, previous in [(mar, feb), (apr, mar)]:
+        p = rows[0]["workpaper"]
+        for ref in p.get("regulatory_releases", []):
+            ref["workpaper_digest"] = jan[-1]["approved_digest"]
+        p["returns"]["ending_rate_base"]["previous_workpaper_digest"] = previous[-1]["approved_digest"]
+        rows[0] = approve(p)
+    return data
+
+
+def ending_fault(hand, name):
+    if name == "base_regression":
+        return restated_ending_package(hand, regress=True)
+    data = ending_package(hand)
+    months = data["months"]
+    if name == "base_gap":
+        data["months"] = months[:2] + months[3:]
+    index = 0 if name in {"base_untracked", "base_missing", "base_transport", "base_no_plant",
+                          "base_empty", "base_manual", "base_zero", "base_overflow"} else 2
+    if name == "base_drop":
+        index = 1
+    if name == "base_gap":
+        index = -1
+    rows = data["months"][index]["vintages"]
+    p = rows[-1]["workpaper"]
+    r = p["returns"]
+    base = r["ending_rate_base"]
+    history = base["tax_policies"]
+    if name == "base_untracked":
+        p.pop("regulatory_origin")
+    elif name == "base_missing":
+        p.pop("regulatory_origin")
+        p["tax"] = None
+    elif name == "base_transport":
+        p["transport"] = {}
+    elif name == "base_no_plant":
+        p.pop("capital")
+    elif name == "base_empty":
+        p["capital"].update(projects=[], groups=[])
+    elif name == "base_manual":
+        r["rate_base_cents"] = "27395833333"
+    elif name == "base_zero":
+        base["working_capital_cents"] = "-25895833333"
+    elif name == "base_overflow":
+        base["working_capital_cents"] = str(2**127 - 1)
+    elif name == "base_drop":
+        r.pop("ending_rate_base")
+        r["rate_base_cents"] = "47245713749"
+    elif name in ("base_gap", "base_stale"):
+        # For the gap case use the current February pin so only the date is wrong.
+        prior = months[1]["vintages"][-1 if name == "base_gap" else 0]
+        base["previous_workpaper_digest"] = prior["approved_digest"]
+    elif name == "base_history":
+        history[0]["policy"] = "pol_rewritten"
+    elif name == "base_future":
+        history[-1]["effective"] = "2024-04"
+    elif name == "base_retro":
+        history[-1]["effective"] = "2024-02"
+    elif name == "base_duplicate":
+        history[-1]["policy"] = history[0]["policy"]
+    elif name == "base_addendum":
+        history[-1]["addendum"] = None
+    elif name == "base_opening":
+        p["tax"] = hand["gas"]
+        p["regulatory_origin"] = dict(months[0]["vintages"][0]["workpaper"]["regulatory_origin"],
+                                      item="rga_other", start="2024-04")
+    else:
+        raise ValueError(name)
+    rows[-1] = approve(p)
+    return data
+
+
+def ending_detail(p):
+    # Independent closing plant and reserve after the restatement. The last
+    # column is the hand-calculated total, independent of service output.
+    gross, reserve, deduction, excess, total = {
+        "2024-01": (50000000000, 10104166667, 8400000000, 5600000000, 27395833333),
+        "2024-02": (59962333333, 10016619584, None, 4200000000, 47245713749),
+        "2024-03": (59962333333, 10166525417, 8400000000, 0, 42895807916),
+        "2024-04": (59962333333, 10316431250, 8400000000, 0, 42745902083),
+    }[p["period"]]
+    base = p["returns"]["ending_rate_base"]
+    return dict(previous_workpaper_digest=base["previous_workpaper_digest"], tax_policy=base["tax_policies"][-1],
+                gross_plant_cents=str(gross), reserve_cents=str(reserve), net_plant_cents=str(gross - reserve),
+                opening_adit_cents="14000000000" if p["period"] == "2024-01" else "8400000000",
+                closing_adit_cents="8400000000", adit_deduction_cents=None if deduction is None else str(deduction),
+                excess_adit_cents=str(excess), working_capital_cents="1500000000", rate_base_cents=str(total))
+
+
+def ending_return(d, metric, month):
+    total = int(ending_detail(month["vintages"][-1]["workpaper"])["rate_base_cents"])
+    value = (Fraction(2000000000, total) if metric == "ReturnOnRateBase"
+             else Fraction(1500000000) / Fraction(total, 2))
+    return (d["metric"] == metric and d["definition"] == METRICS[metric] and d["rules_version"] == "metrics@1"
+            and d["driver_source"] == "reconciled_ending_base" and d["unit"] == "ratio"
+            and d["income_cents"] == "2000000000" and d["debt_return_cents"] == "500000000"
+            and d["equity_bps"] == 5000 and d["rate_base_cents"] == str(total)
+            and (d["numerator"], d["denominator"]) == (str(value.numerator), str(value.denominator)))
+
+
 def liability(period):
     """Expected cumulative balances, in millions, after all reversals."""
+    if period in ("2024-01", "2024-02", "2024-03"):
+        opening, new, released, closing = {
+            "2024-01": ("0", "5600000000", "0", "5600000000"),
+            "2024-02": ("5600000000", "0", "1400000000", "4200000000"),
+            "2024-03": ("4200000000", "0", "4200000000", "0"),
+        }[period]
+        return dict(opening_cents=opening, recognized_cents=new, released_cents=released,
+                    closing_cents=closing, closing_by_item_cents={"rga_plant": closing})
     opening, new, released, aram, ordered = {
         "2024-12": (0, 56, 0, 56, None),
         "2025-01": (56, 56, 14, 42, 56),
@@ -403,7 +581,9 @@ def release_detail(p, sources):
     """Hand schedule independent of the compiler, including both January approvals."""
     schedules = {("rga_aram", 0): (1, [14, 14, 28]),
                  ("rga_order", 0): (3, [10, 20, 10, 16]),
-                 ("rga_order", 1): (3, [10, 0, 0, 46])}
+                 ("rga_order", 1): (3, [10, 0, 0, 46]),
+                 ("rga_plant", 0): (2, [14, 42]),
+                 ("rga_plant", 1): (2, [14, 42])}
     items = {}
     for ref in p["regulatory_releases"]:
         item = ref["item"]
@@ -416,7 +596,8 @@ def release_detail(p, sources):
         assert 0 <= i < len(values)
         items[item] = dict(origin_lf=origin["origin_lf"], principal=origin["principal"],
                            evidence=origin["evidence"], recovery_state="Probable",
-                           method="ARAM" if item == "rga_aram" else "ordered", start=f"2025-{start:02}",
+                           method="ARAM" if item == "rga_aram" else "ordered",
+                           start=f"{2024 if item == 'rga_plant' else 2025}-{start:02}",
                            policy=paper["policy"], workpaper=paper["locator"],
                            workpaper_digest=vintage["approved_digest"], approval=vintage["approval"],
                            ledger=paper["ledger"], origin_period=paper["period"],
@@ -568,6 +749,11 @@ def bound(d, month, pin, sources=None):
     v = month["vintages"][-1]
     p = v["workpaper"]
     expected = oracle_fold(month, sources)
+    if "ending_rate_base" in p["returns"]:
+        if d.get("ending_rate_base") != ending_detail(p):
+            return False
+    elif "ending_rate_base" in d:
+        return False
     if "regulatory_origin" in p or "regulatory_releases" in p:
         if d.get("excess_adit") != liability(month["period"]):
             return False
@@ -661,7 +847,8 @@ def main():
                     raise
                 emit("reject." + name, "rc=2: invalid books replay: " + reject in str(e)
                      and not op.exists() and not sock.exists(), fault=name,
-                     gate="KA-FA-02" if name in {"future", "retroactive", "reserve", "group", "retirement"}
+                     gate="KA-FA-08" if name.startswith("base_")
+                     else "KA-FA-02" if name in {"future", "retroactive", "reserve", "group", "retirement"}
                      else "KA-FA-01" if "capital" in payload["months"][0]["vintages"][0]["workpaper"] else "KA-FA-03")
                 return
             if reject:
@@ -698,6 +885,43 @@ def main():
                 return env.get("data")
 
             months = payload["months"]
+            if name == "restated":
+                jan, feb = months[:2]
+                check("slot.check", "ending.restated", lambda d:
+                      len(d["receipts"]) == 6 and len(d["active_keys"]) == 3
+                      and d["ending_rate_base"]["rate_base_cents"] == "27395833333", jan, gate="KA-FA-08")
+                check("slot.check", "ending.reapproved", lambda d:
+                      [row["regulatory"]["items"]["rga_plant"]["workpaper_digest"]
+                       for row in d["receipts"] if "regulatory" in row]
+                      == [v["approved_digest"] for v in jan["vintages"]]
+                      and d["ending_rate_base"]["previous_workpaper_digest"] == jan["vintages"][1]["approved_digest"],
+                      feb, gate="KA-FA-08")
+                return
+            if name in ("ending", "ending-restart"):
+                ordered = sorted(months, key=lambda m: m["period"])
+                jan, feb, mar, apr = ordered
+
+                def outcome(step, month, metric):
+                    return check("metric.run", step, lambda d: ending_return(d, metric, month),
+                                 month, gate="KA-FA-08", metric=metric, definition=METRICS[metric])
+
+                if name == "ending-restart":
+                    return outcome("ending.restart", apr, "EarnedEquityReturn")
+                for label, month in zip(["jan", "feb", "mar", "apr"], ordered):
+                    check("trial-balance.show", f"ending.{label}.balance",
+                          lambda d: d["accounts"] == oracle_fold(month, sources).accounts, month, gate="KA-FA-08")
+                    for metric in METRICS:
+                        result = outcome(f"ending.{label}.{metric}", month, metric)
+                check("slot.check", "ending.corrections", lambda d:
+                      len(d["receipts"]) == 10 and len(d["active_keys"]) == 4
+                      and d["capital"]["groups"]["367"]["closing_plant_cents"] == "59962333333"
+                      and d["ending_rate_base"]["adit_deduction_cents"] is None
+                      and d["regulatory"]["closing_cents"] == "4200000000", feb, gate="KA-FA-08")
+                check("close.status", "ending.close", lambda d: d["status"] == "incomplete"
+                      and d["capital"]["projects"] == {} and d["capital"]["rates"] is None
+                      and "adit" in d["missing_inputs"] and "regulatory_amortization" in d["missing_inputs"]
+                      and d["ending_rate_base"]["closing_adit_cents"] == "8400000000", apr, gate="KA-FA-08")
+                return result
             if name in ("regulatory", "regulatory-restart"):
                 dec, jan, feb, mar, apr, may, jun = sorted(months, key=lambda m: m["period"])
                 if name == "regulatory-restart":
@@ -956,6 +1180,32 @@ def main():
                 ("horizon", "regulatory item or schedule horizon changed"),
                 ("regression", "regulatory correction drops or regresses a source")]:
             run(name, regulatory_fault(hand, name), reason)
+        ending = ending_package(hand)
+        first = run("ending", ending)
+        restarted = run("ending-restart", dict(ending, months=ending["months"][::-1]))
+        emit("ending.identical", first["package_digest"] != restarted["package_digest"]
+             and dict(first, package_digest=restarted["package_digest"]) == restarted, gate="KA-FA-08")
+        run("restated", restated_ending_package(hand))
+        for name, reason in [
+                ("base_untracked", "ending rate base requires tracked gas ADIT and no transport"),
+                ("base_missing", "missing opening ADIT workpaper"),
+                ("base_transport", "ending rate base requires tracked gas ADIT and no transport"),
+                ("base_no_plant", "missing plant for ending rate base"),
+                ("base_empty", "missing capital project"),
+                ("base_manual", "unexpected or missing field"),
+                ("base_zero", "invalid ending rate base or tax history"),
+                ("base_overflow", "invalid ending rate base or tax history"),
+                ("base_drop", "ending rate base mode changed"),
+                ("base_gap", "missing or stale ending base predecessor"),
+                ("base_stale", "missing or stale ending base predecessor"),
+                ("base_history", "tax policy history changed"),
+                ("base_future", "future or retrospective tax policy"),
+                ("base_retro", "future or retrospective tax policy"),
+                ("base_duplicate", "invalid or reused tax policy"),
+                ("base_addendum", "tax regime and addendum disagree"),
+                ("base_opening", "remeasurement does not carry prior ADIT"),
+                ("base_regression", "ending base correction regresses predecessor")]:
+            run(name, ending_fault(hand, name), reason)
     except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError, subprocess.SubprocessError) as exc:
         if not log.step_fail:
             emit("launch." + type(exc).__name__.lower(), False, stop=False)

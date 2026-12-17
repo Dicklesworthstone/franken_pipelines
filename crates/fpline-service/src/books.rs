@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 mod bridge;
 mod capital;
+mod ending;
 mod refund;
 mod regulatory;
 mod replay;
@@ -36,6 +37,7 @@ struct Period {
     receipts: Vec<J>,
     fold: ShadowFold,
     returns: ReturnInputs,
+    endings: Vec<ending::Basis>,
     financials: Option<Financials>,
     bridge: Option<bridge::Inputs>,
 }
@@ -250,13 +252,17 @@ impl ServiceNode {
         if let Some(liability) = &p.excess_adit {
             data.insert("excess_adit".into(), liability.clone());
         }
+        if let Some(base) = p.endings.last() {
+            data.insert("ending_rate_base".into(), base.detail());
+        }
         if matches!(
             verb,
             "books.close.status"
                 | "books.slot.check"
                 | "books.slot.show"
                 | "books.trial_balance.explain"
-        ) {
+        ) || (verb == "books.metric.run" && !p.endings.is_empty())
+        {
             if let Some(capital) = &p.capital {
                 data.insert("capital".into(), capital.detail.clone());
             }
@@ -392,8 +398,8 @@ impl ServiceNode {
                         vec![],
                     );
                 }
-                let result = if matches!(id, Metric::ReturnOnRateBase | Metric::EarnedEquityReturn)
-                {
+                let is_return = matches!(id, Metric::ReturnOnRateBase | Metric::EarnedEquityReturn);
+                let result = if is_return {
                     metrics::return_metric(id, metrics::VERSION, definition, p.returns)
                 } else {
                     let Some(fin) = &p.financials else {
@@ -448,7 +454,14 @@ impl ServiceNode {
                         "rules_digest".into(),
                         J::string(hash(metrics::DEFINITIONS.as_bytes()).to_hex()),
                     ),
-                    ("driver_source".into(), J::string("approved_workpaper")),
+                    (
+                        "driver_source".into(),
+                        J::string(if is_return && !p.endings.is_empty() {
+                            "reconciled_ending_base"
+                        } else {
+                            "approved_workpaper"
+                        }),
+                    ),
                     ("numerator".into(), J::string(value.numerator().to_string())),
                     (
                         "denominator".into(),
