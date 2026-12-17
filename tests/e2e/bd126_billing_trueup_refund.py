@@ -75,7 +75,7 @@ def adjustment_ok(b, original, prior, adopted, change):
             and line["fuel_dth"] == str(change["fuel"]) and line["measured_dth"] == str(change["dth"])
             and b["refund_exposures"] == original["refund_exposures"] and b["rates"] == original["rates"]
             and all(int(prior["cumulative"][k]) + int(v) == int(b["cumulative"][k]) for k, v in line.items())
-            and money_only(b, change["usage_cents"]))
+            and "refund_provision" not in b and money_only(b, change["usage_cents"]))
 
 
 def main():
@@ -171,6 +171,14 @@ def main():
         mismatch.mkdir(mode=0o700)
         linked = next(t for t in spec["billing"]["trackers"] if t["trk"] == "trk_billing")
         linked["actual_basis"] = str(int(linked["actual_basis"]) - 1)
+        # Independent, untracked agreement on this check-only plan. Its two
+        # March collections earn three principal-days through March 31. The
+        # April payment additionally earns two days at the next quarter's rate.
+        check_bill = next(a for a in spec["billing"]["agreements"] if a["agreement"] == "sa_B")
+        check_bill.update(tariff=case["schedule"], refund_illustration=dict(
+            start="2027-03-30", days=2, excess_cents_per_day="1000000", final_order="2027-03-31",
+            payment="2027-04-02", due=None, report_due=None, prime=[
+                dict(year=2027, quarter=1, rate="2/25"), dict(year=2027, quarter=2, rate="3/40")]))
         (mismatch / "plan").write_bytes(meters.encode(spec))
         proof["plan"] = tl.blake3_file(str(mismatch / "plan"))
         with meters.daemon(mismatch, "basis", bins, case["world"], proof["plan"].split(":")[1],
@@ -187,6 +195,11 @@ def main():
                  and len(frozen) == 125 and frozen[-1]["batch_digest"] == close["batch_digest"])
             before = history("CELL-POST")
             cli("tracker.wrong.basis", "trk_billing", expect=(3, 103))
+            cli("refund.month.end", "sa_B", check=True, predicate=lambda d: d["ready"]
+                and d["refund_exposures"] == ["TRF-FT-1"]
+                and d["refund_provision"] == dict(through="2027-03-31", principal_cents="2000000",
+                    interest_cents="658", total_cents="2000658", method="synthetic_act_365_inclusive")
+                and d["refund_illustration"]["total_cents"] == "2001480")
             emit("tracker.basis.no.writes", history("CELL-POST") == before, TRACK)
         proof["plan"] = tl.blake3_file(str(root / "plan"))
         pin = proof["plan"].split(":")[1]
@@ -219,7 +232,8 @@ def main():
                     and d["lines"]["fuel_dth"] == applied["recovery_dth"])
             b = cli("bill.b", "sa_B", predicate=lambda d: base_ok(d, case, "sa_B", close)
                     and not d["refund_exposures"] and "refund_illustration" not in d)
-            emit("refund", a["refund_exposures"] == ["TRF-FT-1"] and
+            emit("refund", a["refund_exposures"] == ["TRF-FT-1"]
+                 and "refund_provision" not in a and "refund_provision" not in b and
                  a["refund_illustration"] == case["refund_expected"], REFUND)
             cli("conflict", "sa_A", shipper="ship_two", expect=(6, 560))
             adopted = []

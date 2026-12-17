@@ -25,9 +25,23 @@ pub struct Refund {
     pub payment: CivilDate,
     pub accrued_at_quarter_end: BTreeMap<CivilDate, Q>,
 }
+
+/// Synthetic unpaid exposure through the named day, inclusive. The amount
+/// does not authorize payment or imply that settlement has occurred.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Accrual {
+    pub through: CivilDate,
+    pub principal: Money,
+    pub interest: Money,
+    pub total: Money,
+    pub accrued_at_quarter_end: BTreeMap<CivilDate, Q>,
+}
+
 impl Order {
-    pub fn calculate(&self) -> Result<Refund> {
-        let mut day = *self.collections.keys().next().ok_or(Refusal(201))?;
+    fn deadlines(&self) -> Result<(CivilDate, CivilDate)> {
+        if self.collections.is_empty() {
+            return Err(Refusal(201));
+        }
         let due = match self.due {
             Some(d) => d,
             None => self
@@ -48,6 +62,21 @@ impl Order {
             || report_due < self.payment
             || self.collections.keys().any(|d| *d > self.payment)
         {
+            return Err(Refusal(708));
+        }
+        Ok((due, report_due))
+    }
+
+    /// Use the same daily calculation as the payment illustration, without
+    /// pulling later collections or later quarters' rates into this cut.
+    pub fn accrue_through(&self, through: CivilDate) -> Result<Accrual> {
+        self.deadlines()?;
+        self.accrual(through)
+    }
+
+    fn accrual(&self, through: CivilDate) -> Result<Accrual> {
+        let mut day = *self.collections.keys().next().ok_or(Refusal(201))?;
+        if through < day || through > self.payment {
             return Err(Refusal(708));
         }
         let (mut principal, mut balance, mut accrued) = (Q::ZERO, Q::ZERO, Q::ZERO);
@@ -72,7 +101,7 @@ impl Order {
                 balance = balance.checked_add(accrued)?;
                 accrued = Q::ZERO;
             }
-            if day == self.payment {
+            if day == through {
                 break;
             }
             day = day.checked_add_days(1).map_err(|_| Refusal(103))?;
@@ -80,14 +109,26 @@ impl Order {
         let total = cents(balance.checked_add(accrued)?)?;
         let principal = cents(principal)?;
         let interest = total.checked_sub(principal).map_err(|_| Refusal(103))?;
-        Ok(Refund {
+        Ok(Accrual {
+            through,
             principal,
             interest,
             total,
+            accrued_at_quarter_end,
+        })
+    }
+
+    pub fn calculate(&self) -> Result<Refund> {
+        let (due, report_due) = self.deadlines()?;
+        let accrued = self.accrual(self.payment)?;
+        Ok(Refund {
+            principal: accrued.principal,
+            interest: accrued.interest,
+            total: accrued.total,
             due,
             report_due,
             payment: self.payment,
-            accrued_at_quarter_end,
+            accrued_at_quarter_end: accrued.accrued_at_quarter_end,
         })
     }
 }

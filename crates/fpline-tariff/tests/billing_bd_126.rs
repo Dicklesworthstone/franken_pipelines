@@ -338,6 +338,50 @@ fn refund_quarter_boundary() {
     assert_eq!(o.calculate(), Err(Refusal(201)));
 }
 #[test]
+fn accrual_stops_at_the_cut_and_preserves_fractional_quarter_interest() {
+    let mut o = order("2028-03-30", 3, 1000000, "2028-04-01", "2028-04-02");
+    o.prime.insert((2028, 1), Q::new(8, 100).unwrap());
+    o.prime.remove(&(2028, 2));
+    let end = date("2028-03-31");
+    let march = o.accrue_through(end).unwrap();
+    // Two collections, three principal-days, no April collection or rate.
+    assert_eq!(march.through, end);
+    assert_eq!(march.principal, usd(2000000));
+    assert_eq!(march.interest, usd(658));
+    assert_eq!(march.total, usd(2000658));
+    assert_eq!(
+        march.accrued_at_quarter_end[&end],
+        Q::new(240000, 365).unwrap()
+    );
+    assert_eq!(o.accrue_through(date("2028-04-01")), Err(Refusal(201)));
+    o.prime.insert((2028, 2), Q::new(75, 1000).unwrap());
+    assert_eq!(o.accrue_through(end).unwrap(), march);
+    let full = o.calculate().unwrap();
+    let payment = o.accrue_through(o.payment).unwrap();
+    assert_eq!(payment.total, usd(3001891));
+    assert_eq!(payment.total, full.total);
+    assert_eq!(payment.interest, full.interest);
+    assert_eq!(payment.principal, usd(3000000));
+    assert_eq!(payment.accrued_at_quarter_end, full.accrued_at_quarter_end);
+    for cut in ["2028-03-29", "2028-04-03"] {
+        assert_eq!(o.accrue_through(date(cut)), Err(Refusal(708)));
+    }
+    o.due = Some(date("2028-04-01"));
+    assert_eq!(o.accrue_through(end), Err(Refusal(708)));
+}
+
+#[test]
+fn partial_quarter_accrues_unpaid_days_without_daily_cent_rounding() {
+    let o = order("2028-02-27", 1, 1000, "2028-03-01", "2028-03-10");
+    let feb = o.accrue_through(date("2028-02-29")).unwrap();
+    assert_eq!(
+        (feb.principal, feb.interest, feb.total),
+        (usd(1000), usd(1), usd(1001))
+    );
+    assert!(feb.accrued_at_quarter_end.is_empty());
+}
+
+#[test]
 fn refund_leap_day() {
     assert_eq!(
         order("2028-02-28", 3, 1000000, "2028-03-01", "2028-03-01")

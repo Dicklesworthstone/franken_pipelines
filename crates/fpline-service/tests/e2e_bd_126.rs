@@ -72,6 +72,7 @@ fn billing_preparations_survive_restart() {
         "candidate",
         "close",
         "tracker.wrong.basis",
+        "refund.month.end",
         "tracker.basis.no.writes",
         "unprepared",
         "role",

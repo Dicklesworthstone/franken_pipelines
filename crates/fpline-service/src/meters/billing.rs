@@ -541,6 +541,30 @@ impl ServiceNode {
             }
             if adjustment.is_none() {
                 let r = order.calculate()?;
+                // A payment illustration can span other months. Attach a
+                // provision only when this agreement's service interval owns
+                // all of the collections and payment is still in the future.
+                let through = scope.month.end_inclusive();
+                if through < r.payment
+                    && order.collections.keys().all(|day| {
+                        *day >= scope.month.start()
+                            && *day <= through
+                            && *day >= a.terms.first
+                            && *day <= a.terms.last
+                    })
+                {
+                    let accrued = order.accrue_through(through)?;
+                    data.insert(
+                        "refund_provision".into(),
+                        J::Object(Map::from([
+                            ("through".into(), J::string(through.to_string())),
+                            ("principal_cents".into(), money(accrued.principal)),
+                            ("interest_cents".into(), money(accrued.interest)),
+                            ("total_cents".into(), money(accrued.total)),
+                            ("method".into(), J::string("synthetic_act_365_inclusive")),
+                        ])),
+                    );
+                }
                 data.insert(
                     "refund_illustration".into(),
                     J::Object(Map::from([
