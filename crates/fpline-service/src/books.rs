@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 mod bridge;
 mod capital;
 mod refund;
+mod regulatory;
 mod replay;
 mod transport;
 pub(crate) use refund::RefundQuote;
@@ -26,6 +27,9 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    has_tax: bool,
+    excess_adit: Option<J>,
+    releases: Option<regulatory::Releases>,
     capital: Option<capital::Capital>,
     transport: Option<transport::Binding>,
     current: Workpaper,
@@ -212,6 +216,19 @@ impl ServiceNode {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
         }
+        let mut scope = Vec::new();
+        if p.has_tax {
+            scope.push("close-adit");
+        }
+        if p.transport.is_some() {
+            scope.push("transport");
+        }
+        if p.capital.is_some() {
+            scope.push("capital");
+        }
+        if p.releases.is_some() {
+            scope.push("close-regamort");
+        }
         data.extend([
             ("scope".into(), overview(&current.book)),
             ("period".into(), J::string(current.period.to_string())),
@@ -225,29 +242,27 @@ impl ServiceNode {
             ("approval".into(), J::string(current.approval.to_string())),
             ("chart_digest".into(), J::string(&f.chart_digest)),
             ("fold_digest".into(), J::string(&f.fold_digest)),
-            (
-                "scope_kind".into(),
-                J::string(match (p.transport.is_some(), p.capital.is_some()) {
-                    (true, true) => "close-adit+transport+capital",
-                    (true, false) => "close-adit+transport",
-                    (false, true) => "close-adit+capital",
-                    (false, false) => "close-adit",
-                }),
-            ),
+            ("scope_kind".into(), J::string(scope.join("+"))),
         ]);
         if stale {
             data.remove("fold_digest");
         }
-        if let Some(capital) = &p.capital
-            && matches!(
-                verb,
-                "books.close.status"
-                    | "books.slot.check"
-                    | "books.slot.show"
-                    | "books.trial_balance.explain"
-            )
-        {
-            data.insert("capital".into(), capital.detail.clone());
+        if let Some(liability) = &p.excess_adit {
+            data.insert("excess_adit".into(), liability.clone());
+        }
+        if matches!(
+            verb,
+            "books.close.status"
+                | "books.slot.check"
+                | "books.slot.show"
+                | "books.trial_balance.explain"
+        ) {
+            if let Some(capital) = &p.capital {
+                data.insert("capital".into(), capital.detail.clone());
+            }
+            if let Some(rows) = &p.releases {
+                data.insert("regulatory".into(), rows.detail.clone());
+            }
         }
         let summary = match verb {
             "books.slot.check" | "books.slot.show" => {
@@ -256,7 +271,7 @@ impl ServiceNode {
                     "active_keys".into(),
                     J::Array(f.active_keys.iter().map(J::string).collect()),
                 );
-                if p.transport.is_some() || p.capital.is_some() {
+                if p.transport.is_some() || p.capital.is_some() || p.releases.is_some() {
                     format!(
                         "{} shadow receipts, {} active",
                         p.receipts.len(),
@@ -286,29 +301,28 @@ impl ServiceNode {
                     labels.push(format!("{} {net}", k.account));
                 }
                 data.insert("accounts".into(), J::Array(rows));
+                let mut parts = vec![];
+                for (present, label) in [
+                    (p.has_tax, "tax"),
+                    (tracker.is_some(), "fuel deferrals"),
+                    (billing.is_some(), "transportation collections"),
+                    (refund.is_some(), "refund provisions"),
+                    (p.capital.is_some(), "capital activity"),
+                    (p.releases.is_some(), "regulatory releases"),
+                ] {
+                    if present {
+                        parts.push(label);
+                    }
+                }
+                let activity = match parts.as_slice() {
+                    ["tax"] => "tax entries only".to_owned(),
+                    [head @ .., last] if !head.is_empty() => {
+                        format!("{} and {last}", head.join(", "))
+                    }
+                    _ => parts.join(", "),
+                };
                 format!(
-                    "{}{}{} · net debit in USD cents · {}",
-                    if tracker.is_some() && billing.is_some() {
-                        "tax, fuel deferrals and transportation collections"
-                    } else if tracker.is_some() {
-                        "tax and fuel deferrals"
-                    } else if billing.is_some() {
-                        "tax and transportation collections"
-                    } else if p.capital.is_some() {
-                        "tax"
-                    } else {
-                        "tax entries only"
-                    },
-                    if refund.is_some() {
-                        " and refund provisions"
-                    } else {
-                        ""
-                    },
-                    if p.capital.is_some() {
-                        " and capital activity"
-                    } else {
-                        ""
-                    },
+                    "{activity} · net debit in USD cents · {}",
                     labels.join(", ")
                 )
             }
@@ -463,15 +477,7 @@ impl ServiceNode {
                 // A partial tax fold is not a close. In particular, a zero
                 // trial balance cannot stand in for the Prover or billing.
                 use fpline_books::close::{self, Receipt, Stage, State, Task};
-                let mut receipts = BTreeMap::from([(
-                    Task::Tax,
-                    Receipt {
-                        book: current.book.id.into(),
-                        period: current.period,
-                        ledger: current.ledger,
-                        evidence: current.source_digest,
-                    },
-                )]);
+                let mut receipts = BTreeMap::new();
                 let capital = p.capital.as_ref().map(|_| current.source_digest);
                 for (task, witness) in [
                     (Task::Prover, prover),
@@ -480,7 +486,12 @@ impl ServiceNode {
                     (Task::Plant, capital),
                     (Task::Afudc, capital),
                     (Task::Depreciation, capital),
+                    (
+                        Task::RegAmort,
+                        p.releases.as_ref().map(|_| current.source_digest),
+                    ),
                     (Task::Refund, refund),
+                    (Task::Tax, p.has_tax.then_some(current.source_digest)),
                 ] {
                     if let Some(evidence) = witness {
                         receipts.insert(
@@ -536,9 +547,14 @@ impl ServiceNode {
                     format!(
                         "period close {status} · {progress} · transportation collections {state}"
                     )
-                } else {
+                } else if p.has_tax {
                     format!("period close {status} · tax workpaper replayed")
+                } else {
+                    format!("period close {status}")
                 };
+                if p.releases.is_some() {
+                    summary.push_str(" · regulatory releases replayed");
+                }
                 if p.capital.is_some() {
                     summary.push_str(" · plant, AFUDC and group depreciation replayed");
                 }

@@ -206,6 +206,38 @@ fn two_books_twenty_four_tax_periods() {
             "reject.group",
             "reject.omission",
             "reject.budget",
+            "reg.origin",
+            "reg.cross_year",
+            "reg.jan.balance",
+            "reg.feb.close",
+            "reg.mar.items",
+            "reg.mar.balance",
+            "reg.apr.withdraw",
+            "reg.apr.lines",
+            "reg.may.zero",
+            "reg.may.balance",
+            "reg.jun.final",
+            "reg.jun.credit",
+            "reg.restart",
+            "reg.identical",
+            "reject.uncertain",
+            "reject.disallowed",
+            "reject.principal",
+            "reject.fact",
+            "reject.start",
+            "reject.evidence",
+            "reject.source_pin",
+            "reject.source_locator",
+            "reject.stale_release",
+            "reject.missing_due",
+            "reject.zero_gap",
+            "reject.outside_schedule",
+            "reject.double_release",
+            "reject.injected_amount",
+            "reject.drop_origin",
+            "reject.missing_tax",
+            "reject.horizon",
+            "reject.regression",
             "run.end",
         ]
         .into_iter()
@@ -215,6 +247,13 @@ fn two_books_twenty_four_tax_periods() {
     assert_eq!(rows.len(), expected.len());
     for row in &rows {
         let name = row.get("step").and_then(|v| v.as_str()).unwrap();
+        if name.starts_with("reg.") {
+            assert_eq!(
+                row.get("gate").and_then(|v| v.as_str()),
+                Some("KA-FA-03"),
+                "{name}"
+            );
+        }
         if name.starts_with("capital.") {
             let gate = if name.ends_with(".reserve") || name.ends_with(".balance") {
                 "KA-FA-02"

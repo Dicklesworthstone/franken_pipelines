@@ -4,6 +4,66 @@ use fpline_claim::ScopeId;
 use fpline_money::{Rational, UsdMoney};
 use fpline_time::Month;
 
+/// An explicit, approved assessment. Recovery is never inferred from the
+/// presence of a tax schedule or a reference to an order.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum Recovery {
+    Probable,
+    Uncertain,
+    Disallowed,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Judgment {
+    pub item: ScopeId,
+    pub origin_lf: fpline_claim::LegalFactId,
+    pub principal: ScopeId,
+    pub evidence: fpline_core::Digest,
+    pub recovery: Recovery,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum ReleaseMethod {
+    Aram,
+    Ordered,
+}
+
+/// One vintage of a Part 201 account 254 excess-ADIT item. Its workpaper
+/// owns the approval, policy, ledger vintage and original ratemaking cut.
+pub struct RegItem {
+    pub judgment: Judgment,
+    pub origin: super::Workpaper,
+    pub method: ReleaseMethod,
+    pub releases: Vec<Release>,
+}
+
+impl RegItem {
+    pub fn excess_adit(
+        origin: &super::Workpaper,
+        judgment: Judgment,
+        start: Month,
+        method: ReleaseMethod,
+        excess: &Excess,
+    ) -> Result<Self> {
+        origin.check_identity()?;
+        if origin.book.part != "201"
+            || !judgment.item.as_str().starts_with("rga_")
+            || judgment.origin_lf.digest().as_bytes() == &[0; 32]
+            || judgment.evidence.as_bytes() == &[0; 32]
+            || judgment.recovery != Recovery::Probable
+            || start <= origin.period
+        {
+            return Err(Error::Invalid("unqualified regulatory liability"));
+        }
+        Ok(Self {
+            judgment,
+            origin: origin.clone(),
+            method,
+            releases: excess.roll_forward(start)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Regime {
     Corporate,
@@ -48,6 +108,54 @@ pub struct Excess {
     pub revised: UsdMoney,
     pub liability_254: UsdMoney,
     pub installments: Vec<UsdMoney>,
+}
+
+/// A dated movement of the original excess-ADIT liability, in credit cents.
+/// A zero installment still occupies its month in the order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Release {
+    pub period: Month,
+    pub opening: UsdMoney,
+    pub amount: UsdMoney,
+    pub closing: UsdMoney,
+}
+
+impl Excess {
+    /// Reuse the rounded schedule without rounding or remeasuring it again.
+    pub fn roll_forward(&self, start: Month) -> Result<Vec<Release>> {
+        let mut balance = self.liability_254;
+        if self.installments.is_empty()
+            || self.installments.len() > 1200
+            || balance.minor() <= 0
+            || self
+                .old
+                .checked_sub(self.revised)
+                .map_err(|_| Error::Arithmetic)?
+                != balance
+        {
+            return Err(Error::Invalid("inconsistent excess liability"));
+        }
+        let mut rows = Vec::with_capacity(self.installments.len());
+        for (i, &amount) in self.installments.iter().enumerate() {
+            if amount.minor() < 0 || amount.minor() > balance.minor() {
+                return Err(Error::Invalid("installment outside liability"));
+            }
+            let closing = balance.checked_sub(amount).map_err(|_| Error::Arithmetic)?;
+            rows.push(Release {
+                period: start
+                    .checked_add_months(i as i64)
+                    .map_err(|_| Error::Arithmetic)?,
+                opening: balance,
+                amount,
+                closing,
+            });
+            balance = closing;
+        }
+        if balance.minor() != 0 {
+            return Err(Error::Invalid("unreleased excess liability"));
+        }
+        Ok(rows)
+    }
 }
 
 pub fn remeasure(
@@ -115,4 +223,74 @@ pub fn remeasure(
         liability_254,
         installments,
     })
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn dated_aram_conserves_the_rounded_liability_across_years() {
+        let usd = UsdMoney::new;
+        let start = Month::new(2024, 12).unwrap();
+        let mut excess = remeasure(
+            usd(10),
+            usd(0),
+            5000,
+            0,
+            Amortization::Protected(vec![usd(1), usd(2), usd(3), usd(4)]),
+        )
+        .unwrap();
+        // Cumulative half-even entitlements are 0, 2, 3 and 5 cents.
+        let rows = excess.roll_forward(start).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (
+                    r.period.to_string(),
+                    r.opening.minor(),
+                    r.amount.minor(),
+                    r.closing.minor()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("2024-12".into(), 5, 0, 5),
+                ("2025-01".into(), 5, 2, 3),
+                ("2025-02".into(), 3, 1, 2),
+                ("2025-03".into(), 2, 2, 0)
+            ]
+        );
+        assert!(excess.roll_forward(Month::new(9999, 12).unwrap()).is_err());
+        for wrong in [-1, 1, 3] {
+            excess.installments[3] = usd(wrong);
+            assert!(excess.roll_forward(start).is_err());
+        }
+    }
+
+    #[test]
+    fn zero_ordered_month_is_not_a_gap_or_an_early_settlement() {
+        let usd = UsdMoney::new;
+        let excess = remeasure(
+            usd(100),
+            usd(0),
+            3500,
+            2100,
+            Amortization::Ordered {
+                order: ScopeId::parse("pol_directive").unwrap(),
+                installments: vec![usd(4), usd(0), usd(10)],
+            },
+        )
+        .unwrap();
+        let rows = excess.roll_forward(Month::new(2024, 1).unwrap()).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1],
+            Release {
+                period: Month::new(2024, 2).unwrap(),
+                opening: usd(10),
+                amount: usd(0),
+                closing: usd(10)
+            }
+        );
+        assert_eq!(rows[2].closing, usd(0));
+    }
 }

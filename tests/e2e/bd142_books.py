@@ -288,6 +288,146 @@ def capital_fault(hand, name):
     return data
 
 
+def regulatory_package(hand):
+    """Two approved gas liabilities. Include a corrected order and a zero month."""
+    months = []
+    sources = {}
+    for index, period in enumerate(["2024-12"] + [f"2025-{m:02}" for m in range(1, 7)]):
+        vintages = []
+        for gen in range(2 if index in (1, 4) else 1):
+            tag = f"reg_{period}_{gen}"
+            p = dict(world=km.WORLD, book="bk_gas", period=period, policy="pol_" + tag,
+                     locator="wkp_" + tag, generation=gen, ledger=tl.blake3_hex(tag.encode()),
+                     replaces=vintages[-1]["approved_digest"] if gen else None, tax=None,
+                     returns=hand["returns"])
+            if index < 2:
+                p["tax"] = dict(hand["gas"])
+                item = "rga_aram" if index == 0 else "rga_order"
+                if index == 1:
+                    p["tax"].pop("reversals_cents")
+                    p["tax"]["ordered_cents"] = (["1000000000", "0", "0", "4600000000"] if gen else
+                                                 ["1000000000", "2000000000", "1000000000", "1600000000"])
+                p["regulatory_origin"] = dict(
+                    item=item, principal="synthetic_controller", recovery_state="Probable",
+                    origin_lf="lf_" + tl.blake3_hex(("directive_" + tag).encode()),
+                    evidence=tl.blake3_hex(("approval_" + tag).encode()),
+                    start="2025-01" if index == 0 else "2025-03")
+            if index:
+                refs = []
+                if index >= 3:
+                    refs.append(sources["rga_order", gen if index == 4 else 1].copy())
+                if index <= 3:
+                    refs.append(sources["rga_aram", 0].copy())
+                p["regulatory_releases"] = refs
+            vintage = approve(p)
+            if index < 2:
+                sources[item, gen] = dict(item=item, workpaper=p["locator"],
+                                          workpaper_digest=vintage["approved_digest"])
+            vintages.append(vintage)
+        months.append(dict(book="bk_gas", period=period, vintages=vintages))
+    return dict(schema="fpline.books-replay/1", world=km.WORLD, months=months)
+
+
+def regulatory_fault(hand, name):
+    data = regulatory_package(hand)
+    months = data["months"]
+    if name == "zero_gap":
+        data["months"] = months[:5] + months[6:]
+        return data
+    origin_fault = dict(uncertain=("recovery_state", "Uncertain"), disallowed=("recovery_state", "Disallowed"),
+                        principal=("principal", ""), fact=("origin_lf", "lf_not_a_digest"),
+                        start=("start", "2024-12"), evidence=("evidence", "0" * 64))
+    index = 0 if name in origin_fault else 1 if name in ("horizon", "drop_origin") else 3
+    if name in ("stale_release", "regression"):
+        index = 4
+    rows = months[index]["vintages"]
+    p = rows[-1]["workpaper"]
+    refs = p.get("regulatory_releases")
+    if name in origin_fault:
+        field, value = origin_fault[name]
+        p["regulatory_origin"][field] = value
+    elif name == "source_pin":
+        refs[0]["workpaper_digest"] = "1" * 64
+    elif name == "source_locator":
+        refs[0]["workpaper"] = "wkp_other"
+    elif name == "stale_release":
+        p["regulatory_releases"] = rows[0]["workpaper"]["regulatory_releases"]
+    elif name == "missing_due":
+        p["regulatory_releases"] = refs[1:]
+    elif name == "outside_schedule":
+        rows = months[6]["vintages"]
+        p = rows[0]["workpaper"]
+        p["regulatory_releases"].append(refs[1])
+    elif name == "double_release":
+        refs.append(refs[0])
+    elif name == "injected_amount":
+        refs[0]["amount_cents"] = "1"
+    elif name == "drop_origin":
+        p.pop("regulatory_origin")
+    elif name == "missing_tax":
+        p.pop("regulatory_releases")
+    elif name == "horizon":
+        p["regulatory_origin"]["start"] = "2025-04"
+    elif name == "regression":
+        old = rows[0]["workpaper"]
+        old["regulatory_releases"], p["regulatory_releases"] = refs, old["regulatory_releases"]
+        rows[0] = approve(old)
+        p["replaces"] = rows[0]["approved_digest"]
+    else:
+        raise ValueError(name)
+    rows[-1] = approve(p)
+    return data
+
+
+def liability(period):
+    """Expected cumulative balances, in millions, after all reversals."""
+    opening, new, released, aram, ordered = {
+        "2024-12": (0, 56, 0, 56, None),
+        "2025-01": (56, 56, 14, 42, 56),
+        "2025-02": (98, 0, 14, 28, 56),
+        "2025-03": (84, 0, 38, 0, 46),
+        "2025-04": (46, 0, 0, None, 46),
+        "2025-05": (46, 0, 0, None, 46),
+        "2025-06": (46, 0, 46, None, 0),
+    }[period]
+
+    def cents(millions):
+        return str(millions * 100000000)
+
+    balances = {k: cents(v) for k, v in [("rga_aram", aram), ("rga_order", ordered)] if v is not None}
+    return dict(opening_cents=cents(opening), recognized_cents=cents(new), released_cents=cents(released),
+                closing_cents=cents(opening + new - released), closing_by_item_cents=balances)
+
+
+def release_detail(p, sources):
+    """Hand schedule independent of the compiler, including both January approvals."""
+    schedules = {("rga_aram", 0): (1, [14, 14, 28]),
+                 ("rga_order", 0): (3, [10, 20, 10, 16]),
+                 ("rga_order", 1): (3, [10, 0, 0, 46])}
+    items = {}
+    for ref in p["regulatory_releases"]:
+        item = ref["item"]
+        vintage = sources[ref["workpaper"]]
+        paper = vintage["workpaper"]
+        origin = paper["regulatory_origin"]
+        assert item == origin["item"] and ref["workpaper_digest"] == vintage["approved_digest"]
+        start, values = schedules[item, paper["generation"]]
+        i = int(p["period"][-2:]) - start
+        assert 0 <= i < len(values)
+        items[item] = dict(origin_lf=origin["origin_lf"], principal=origin["principal"],
+                           evidence=origin["evidence"], recovery_state="Probable",
+                           method="ARAM" if item == "rga_aram" else "ordered", start=f"2025-{start:02}",
+                           policy=paper["policy"], workpaper=paper["locator"],
+                           workpaper_digest=vintage["approved_digest"], approval=vintage["approval"],
+                           ledger=paper["ledger"], origin_period=paper["period"],
+                           installment=i+1, periods=len(values),
+                           opening_cents=str(sum(values[i:]) * 100000000),
+                           release_cents=str(values[i] * 100000000),
+                           closing_cents=str(sum(values[i+1:]) * 100000000))
+    return dict(items=items, **{k: str(sum(int(row[k]) for row in items.values()))
+                               for k in ("opening_cents", "release_cents", "closing_cents")})
+
+
 class ExpectedFold(NamedTuple):
     chart: str
     digest: str
@@ -296,7 +436,7 @@ class ExpectedFold(NamedTuple):
     accounts: list
 
 
-def oracle_fold(month):
+def oracle_fold(month, sources=None):
     """Rebuild the BD-090 canonical postings and binary fold from source cents only."""
     gas = month["book"] == "bk_gas"
     part, entity, system = ("201", "GasCo", "gas") if gas else ("352", "OilCo", "oil")
@@ -306,38 +446,53 @@ def oracle_fold(month):
     y, m = map(int, period.split("-"))
     stamp = period + "-" + str(calendar.monthrange(y, m)[1])
     docs, register, receipts = [], [], []
-    tb = {debit: [0, 0], credit: [0, 0]}
+    tb = {}
     active = {}
     prior = {}
-    for i, v in enumerate(month["vintages"]):
+    generations = {}
+    for v in month["vintages"]:
         p = v["workpaper"]
         tax = p["tax"]
-        if gas:
-            diff = int(tax["book_basis_cents"]) - int(tax["tax_basis_cents"])
-            amount = round(Fraction(diff * tax["old_bps"], 10000)) - round(Fraction(diff * tax["new_bps"], 10000))
-        else:
-            rate = Fraction(tax["rate_bps"], 10000)
-            amount = round(rate * int(tax["closing_difference_cents"])) - round(rate * int(tax["opening_difference_cents"]))
-        original = [(debit, tax["debit_citation"]), (credit, tax["credit_citation"])]
-        posting = original if amount > 0 else original[::-1]
-        amount = abs(amount)
-        lines = [dict(account=acct, entity=entity, amount=f"{amount // 100}.{amount % 100:02d} USD",
-                      side=side, dimensions={}, memo=None, ecfr_citation=citation)
-                 for (acct, citation), side in zip(posting, ("debit", "credit"))]
-        entries = [("close-adit", "Synthetic deferred tax workpaper", lines)]
+        entries = []
+        if tax is not None:
+            if gas:
+                diff = int(tax["book_basis_cents"]) - int(tax["tax_basis_cents"])
+                amount = round(Fraction(diff * tax["old_bps"], 10000)) - round(Fraction(diff * tax["new_bps"], 10000))
+            else:
+                rate = Fraction(tax["rate_bps"], 10000)
+                amount = round(rate * int(tax["closing_difference_cents"])) - round(rate * int(tax["opening_difference_cents"]))
+            original = [(debit, tax["debit_citation"]), (credit, tax["credit_citation"])]
+            posting = original if amount > 0 else original[::-1]
+            amount = abs(amount)
+            lines = [dict(account=acct, entity=entity, amount=f"{amount // 100}.{amount % 100:02d} USD",
+                          side=side, dimensions={}, memo=None, ecfr_citation=citation)
+                     for (acct, citation), side in zip(posting, ("debit", "credit"))]
+            entries.append(("close-adit", "Synthetic deferred tax workpaper", lines))
+        if "regulatory_releases" in p:
+            detail = release_detail(p, sources)
+            n = int(detail["release_cents"])
+            if n or "close-regamort" in active:
+                lines = [dict(account=a, side=s, entity=entity, amount=f"{n//100}.{n%100:02d} USD",
+                              dimensions={}, memo=None, ecfr_citation="18 CFR Part 201 Account " + a)
+                         for a, s in [("254", "debit"), ("407.4", "credit")]] if n else []
+                entries.append(("close-regamort", "Synthetic excess ADIT release", lines))
         if "capital" in p:
             entries.extend(capital_entries(p))
         for slot, description, legs in entries:
+            i = generations.get(slot, 0)
+            generations[slot] = i + 1
             key = f"fpline1:{km.WORLD}:fa.{slot}:{month['book']}:{entity}.{system}:PM{period}:g{i}"
             previous = active.pop(slot, None)
             if not legs:
                 assert previous
-                kind = dict(kind="Withdrawal", target_key=previous, reason="Approved capital activity reduced to zero")
+                reason = ("Approved regulatory release reduced to zero" if slot == "close-regamort"
+                          else "Approved capital activity reduced to zero")
+                kind = dict(kind="Withdrawal", target_key=previous, reason=reason)
             else:
                 kind = (dict(kind="Supersession", supersedes_key=previous, reason="Approved workpaper correction")
                         if previous else dict(kind="Original"))
                 active[slot] = key
-            workflow = "Reclass" if slot == "close-adit" else None
+            workflow = "Reclass" if slot in ("close-adit", "close-regamort") else None
             body = dict(schema="fpline.outbox/1", intent_kind="PostEntry" if legs else "Withdrawal",
                         principal_scope="synthetic-books", preparer="fplined-books", idempotency_key=key,
                         effective_date=stamp, entry_class=kind,
@@ -359,6 +514,14 @@ def oracle_fold(month):
                            policy=p["policy"], ledger=p["ledger"], effective_date=stamp, amount_cents=str(gross))
             if slot == "close-adit":
                 receipt.update(debit=posting[0][0], credit=posting[1][0])
+                if "regulatory_origin" in p:
+                    receipt.update(regulatory_origin=p["regulatory_origin"])
+            elif slot == "close-regamort":
+                receipt.update(slot=slot, regulatory=detail)
+                if legs:
+                    receipt.update(debit="254", credit="407.4")
+                else:
+                    receipt.update(withdraws=previous)
             elif legs:
                 receipt.update(slot=slot, legs=amounts)
             else:
@@ -401,10 +564,22 @@ def oracle_fold(month):
     return ExpectedFold(chart, tl.blake3_bytes(bytes(wire)), receipts, sorted(active.values()), accounts)
 
 
-def bound(d, month, pin):
+def bound(d, month, pin, sources=None):
     v = month["vintages"][-1]
     p = v["workpaper"]
-    expected = oracle_fold(month)
+    expected = oracle_fold(month, sources)
+    if "regulatory_origin" in p or "regulatory_releases" in p:
+        if d.get("excess_adit") != liability(month["period"]):
+            return False
+    elif "excess_adit" in d:
+        return False
+    scope = ["close-adit"] if p["tax"] is not None else []
+    if "capital" in p:
+        scope.append("capital")
+    if "regulatory_releases" in p:
+        scope.append("close-regamort")
+        if "accounts" not in d and d.get("regulatory") != release_detail(p, sources):
+            return False
     if d["chart_digest"] != expected.chart or d["fold_digest"] != expected.digest:
         return False
     if "active_keys" in d and d["active_keys"] != expected.active_keys:
@@ -415,12 +590,13 @@ def bound(d, month, pin):
         for row, required in zip(d["receipts"], expected.receipts):
             if any(row.get(k) != v for k, v in required.items()):
                 return False
-            if any((key in row) != (key in required) for key in ("legs", "withdraws")):
+            if any((key in row) != (key in required) for key in
+                   ("legs", "withdraws", "debit", "credit", "regulatory", "regulatory_origin")):
                 return False
     return (d["basis_state"] == "ShadowUncertified" and d["synthetic"] is True and d["currency"] == "USD"
             and d["package_digest"] == pin and d["world"] == km.WORLD and d["period"] == month["period"]
             and d["scope"]["book"] == month["book"]
-            and d["scope_kind"] == ("close-adit+capital" if "capital" in p else "close-adit")
+            and d["scope_kind"] == "+".join(scope)
             and d["workpaper"] == p["locator"] and d["workpaper_digest"] == v["approved_digest"]
             and d["approval"] == v["approval"] and d["ledger"] == p["ledger"])
 
@@ -491,6 +667,8 @@ def main():
             if reject:
                 emit("reject." + name, False, fault=name)
             client = km.Client(sock, bins["fpline"], inputs["bin:fpline"])
+            sources = {v["workpaper"]["locator"]: v for month in payload["months"]
+                       for v in month["vintages"] if "regulatory_origin" in v["workpaper"]}
 
             def check(verb, step, test, month=None, fault=None, gate="KA-FA-03", expected_error=None, **opts):
                 words = ["books", *verb.split(".")]
@@ -514,12 +692,55 @@ def main():
                     elif verb == "trial-balance.explain":
                         ok = ok and "receipts" in data
                     ok = (ok and rc == 0 and env["refusal"] is None and env["event"] == "result"
-                          and (not month or bound(data, month, pin)) and test(data))
+                          and (not month or bound(data, month, pin, sources)) and test(data))
                 refusal = {k: env["refusal"][k] for k in ("code", "title")} if env.get("refusal") else None
                 emit(step, ok, execution, ms, fault, gate, refusal=refusal)
                 return env.get("data")
 
             months = payload["months"]
+            if name in ("regulatory", "regulatory-restart"):
+                dec, jan, feb, mar, apr, may, jun = sorted(months, key=lambda m: m["period"])
+                if name == "regulatory-restart":
+                    return check("slot.check", "reg.restart", lambda d: len(d["active_keys"]) == 1, mar)
+                check("slot.show", "reg.origin", lambda d:
+                      d["receipts"][0]["aram_cents"] == hand["expected"]["aram_cents"]
+                      and d["receipts"][0]["regulatory_origin"]["item"] == "rga_aram", dec)
+                check("slot.check", "reg.cross_year", lambda d:
+                      len(d["active_keys"]) == 2 and len(d["receipts"]) == 4
+                      and d["regulatory"]["closing_cents"] == "4200000000"
+                      and d["receipts"][-1]["predecessor"] == d["receipts"][-2]["body_digest"], jan)
+                check("trial-balance.show", "reg.jan.balance", lambda d:
+                      d["accounts"] == oracle_fold(jan, sources).accounts
+                      and next(r for r in d["accounts"] if r["account"] == "254") ==
+                      dict(account="254", debit_cents="8400000000", credit_cents="12600000000",
+                           net_debit_cents="-4200000000"), jan)
+                check("close.status", "reg.feb.close", lambda d: d["status"] == "incomplete"
+                      and d["tax_workpaper_replayed"] is False and "adit" in d["missing_inputs"]
+                      and d["tasks"][8] == dict(task="regulatory_amortization", state="waiting",
+                                                reason="prover_period_close"), feb)
+                result = check("slot.check", "reg.mar.items", lambda d: len(d["active_keys"]) == 1
+                               and len(d["receipts"]) == 1 and d["receipts"][0]["amount_cents"] == "3800000000"
+                               and d["regulatory"]["items"]["rga_aram"]["closing_cents"] == "0"
+                               and d["regulatory"]["items"]["rga_order"]["closing_cents"] == "4600000000", mar)
+                check("trial-balance.show", "reg.mar.balance",
+                      lambda d: d["accounts"] == oracle_fold(mar, sources).accounts, mar)
+                check("slot.check", "reg.apr.withdraw", lambda d: d["active_keys"] == []
+                      and len(d["receipts"]) == 2 and d["receipts"][1]["withdraws"] == d["receipts"][0]["key"]
+                      and d["receipts"][0]["regulatory"]["release_cents"] == "2000000000"
+                      and d["receipts"][1]["regulatory"]["release_cents"] == "0", apr)
+                check("trial-balance.explain", "reg.apr.lines", lambda d:
+                      [(l["side"], l["amount_cents"], l["reversed"]) for l in d["lines"]]
+                      == [("debit", "2000000000", False), ("credit", "2000000000", True)], apr, account="254")
+                check("slot.show", "reg.may.zero", lambda d: d["active_keys"] == d["receipts"] == []
+                      and d["regulatory"]["items"]["rga_order"]["installment"] == 3
+                      and d["regulatory"]["opening_cents"] == d["regulatory"]["closing_cents"] == "4600000000", may)
+                check("trial-balance.show", "reg.may.balance", lambda d: d["accounts"] == [], may)
+                check("slot.check", "reg.jun.final", lambda d: d["regulatory"]["closing_cents"] == "0"
+                      and d["regulatory"]["release_cents"] == "4600000000", jun)
+                check("trial-balance.explain", "reg.jun.credit", lambda d:
+                      [(r["side"], r["amount_cents"], r["reversed"]) for r in d["lines"]]
+                      == [("credit", "4600000000", False)], jun, account="407.4")
+                return result
             if name in ("capital", "capital-restart"):
                 jan, feb = sorted(months, key=lambda m: m["period"])
                 if name == "capital-restart":
@@ -710,6 +931,31 @@ def main():
                 ("omission", "cannot drop capital evidence on correction"),
                 ("budget", "516 EntryBudgetExceeded")]:
             run(name, capital_fault(hand, name), reason)
+        regulatory = regulatory_package(hand)
+        first = run("regulatory", regulatory)
+        restarted = run("regulatory-restart", dict(regulatory, months=regulatory["months"][::-1]))
+        emit("reg.identical", first["package_digest"] != restarted["package_digest"]
+             and dict(first, package_digest=restarted["package_digest"]) == restarted)
+        for name, reason in [
+                ("uncertain", "unqualified regulatory liability"),
+                ("disallowed", "unqualified regulatory liability"),
+                ("principal", "expected bounded text"),
+                ("fact", "invalid regulatory legal fact"),
+                ("start", "unqualified regulatory liability"),
+                ("evidence", "invalid digest"),
+                ("source_pin", "unknown regulatory source vintage"),
+                ("source_locator", "unknown regulatory source vintage"),
+                ("stale_release", "stale regulatory release"),
+                ("missing_due", "missing scheduled regulatory release"),
+                ("zero_gap", "missing scheduled regulatory release"),
+                ("outside_schedule", "release outside schedule"),
+                ("double_release", "duplicate regulatory release"),
+                ("injected_amount", "unexpected or missing field"),
+                ("drop_origin", "cannot drop regulatory origin on correction"),
+                ("missing_tax", "missing tax recognition or regulatory releases"),
+                ("horizon", "regulatory item or schedule horizon changed"),
+                ("regression", "regulatory correction drops or regresses a source")]:
+            run(name, regulatory_fault(hand, name), reason)
     except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError, subprocess.SubprocessError) as exc:
         if not log.step_fail:
             emit("launch." + type(exc).__name__.lower(), False, stop=False)

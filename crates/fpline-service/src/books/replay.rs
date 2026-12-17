@@ -3,7 +3,7 @@
 use super::*;
 use fpline_books::{
     check_budget,
-    tax::{Amortization, deferred, remeasure},
+    tax::{Amortization, Excess, ReleaseMethod, deferred, remeasure},
 };
 use fpline_claim::ScopeId;
 use fpline_core::hash::hash;
@@ -192,8 +192,9 @@ fn parse_financials(v: &J, returns: ReturnInputs) -> Checked<Financials> {
 
 // An increase in the Part 352 deferred tax liability debits 671. A decrease
 // reverses both the amounts and their account-specific paragraph witnesses.
-fn tax_transfer(p: &Workpaper, v: &J) -> Checked<(i128, Map)> {
+fn tax_transfer(p: &Workpaper, v: &J) -> Checked<(i128, Map, Option<Excess>)> {
     let mut detail = Map::new();
+    let mut excess = None;
     let amount = match p.book.part {
         "201" => {
             // The approved policy directs the unprotected schedule in cents.
@@ -258,7 +259,9 @@ fn tax_transfer(p: &Workpaper, v: &J) -> Checked<(i128, Map)> {
                         .collect(),
                 ),
             );
-            result.liability_254.minor()
+            let liability = result.liability_254.minor();
+            excess = Some(result);
+            liability
         }
         "352" => {
             let r = fields(
@@ -297,7 +300,7 @@ fn tax_transfer(p: &Workpaper, v: &J) -> Checked<(i128, Map)> {
     if amount == 0 {
         return Err("no posting amount");
     }
-    Ok((amount, detail))
+    Ok((amount, detail, excess))
 }
 
 fn compile(
@@ -306,8 +309,8 @@ fn compile(
     tax: &J,
     head: &str,
     prior: Option<String>,
-) -> Checked<(UsdTransfer, Map)> {
-    let (amount, detail) = tax_transfer(p, tax)?;
+) -> Checked<(UsdTransfer, Map, Option<Excess>)> {
+    let (amount, detail, excess) = tax_transfer(p, tax)?;
     let (debit, credit) = if p.book.part == "201" {
         ("282", "254")
     } else {
@@ -337,7 +340,7 @@ fn compile(
         std::mem::swap(&mut transfer.debit, &mut transfer.credit);
         std::mem::swap(&mut transfer.debit_citation, &mut transfer.credit_citation);
     }
-    Ok((transfer, detail))
+    Ok((transfer, detail, excess))
 }
 
 fn transfer_entry(
@@ -359,7 +362,10 @@ fn transfer_entry(
         }
     };
     let refund = key.slot_kind() == "close-refund";
-    let withdrawal = (key.slot_kind() == "close-tracker" || refund) && t.cents == 0;
+    let withdrawal = matches!(
+        key.slot_kind(),
+        "close-tracker" | "close-refund" | "close-regamort"
+    ) && t.cents == 0;
     if parties.is_some() != (refund && !withdrawal) {
         return Err("refund party scope mismatch");
     }
@@ -412,6 +418,10 @@ fn transfer_entry(
                     description: "Synthetic deferred tax workpaper".into(),
                     lines,
                 },
+                "close-regamort" => WorkflowIntent::Reclass {
+                    description: "Synthetic excess ADIT release".into(),
+                    lines,
+                },
                 "rev-firm" | "rev-usage" => {
                     WorkflowIntent::PostEntry(fpline_fa_bridge::PostEntry {
                         description: "Synthetic transportation collections".into(),
@@ -451,6 +461,7 @@ pub(super) fn append_summary(
 ) -> Checked<(String, J)> {
     let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
     let withdrawal_reason = match key.slot_kind() {
+        "close-regamort" => "Approved regulatory release reduced to zero",
         "close-refund" => "Approved refund provision removed",
         "close-tracker" => "Approved fuel deferral removed",
         _ => "Approved capital activity reduced to zero",
@@ -507,10 +518,10 @@ pub(super) fn append_summary(
     let doc = OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")?;
     if matches!(
         doc.body.key.slot_kind(),
-        "capex" | "inservice" | "close-afudc" | "close-depr"
+        "capex" | "inservice" | "close-afudc" | "close-depr" | "close-regamort"
     ) && doc
         .encode_json()
-        .map_err(|_| "invalid capital outbox")?
+        .map_err(|_| "invalid summary outbox")?
         .len()
         > 8 * 1024
     {
@@ -548,6 +559,7 @@ struct Intake<'a> {
     node: &'a ServiceNode,
     seen: BTreeSet<ScopeId>,
     collections: transport::Collections,
+    schedules: regulatory::Schedules,
 }
 
 fn replay_month(
@@ -566,6 +578,8 @@ fn replay_month(
     let mut receipts = vec![];
     let mut latest = None;
     let mut previous_key = None;
+    let mut origin = None;
+    let mut releases = None;
     let mut transport = None;
     let mut capital = None;
     let mut approvals = BTreeSet::new();
@@ -596,6 +610,11 @@ fn replay_month(
         }
         if source.get("capital").is_some() {
             names.push("capital");
+        }
+        for field in ["regulatory_origin", "regulatory_releases"] {
+            if source.get(field).is_some() {
+                names.push(field);
+            }
         }
         let r = fields(source, &names)?;
         let raw = json::encode(source).map_err(|_| "invalid workpaper")?;
@@ -638,10 +657,52 @@ fn replay_month(
             .get("financials")
             .map(|v| parse_financials(v, returns))
             .transpose()?;
-        let (t, detail) = compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
-        let (key, receipt) = append(&mut log, secret, t, detail, None)?;
-        previous_key = Some(key);
-        receipts.push(receipt);
+        let has_tax = r["tax"] != J::Null;
+        if prior.is_some() && has_tax != previous_key.is_some() {
+            return Err("cannot change tax recognition on correction");
+        }
+        if has_tax {
+            let (t, mut detail, excess) =
+                compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
+            if let Some(value) = r.get("regulatory_origin") {
+                origin = Some(
+                    intake.schedules.register(
+                        &paper,
+                        value,
+                        if detail.contains_key("aram_cents") {
+                            ReleaseMethod::Aram
+                        } else {
+                            ReleaseMethod::Ordered
+                        },
+                        excess
+                            .as_ref()
+                            .ok_or("regulatory origin requires gas excess ADIT")?,
+                    )?,
+                );
+                detail.insert("regulatory_origin".into(), value.clone());
+            } else if origin.is_some() {
+                return Err("cannot drop regulatory origin on correction");
+            }
+            let (key, receipt) = append(&mut log, secret, t, detail, None)?;
+            previous_key = Some(key);
+            receipts.push(receipt);
+        } else if !r.contains_key("regulatory_releases") || r.contains_key("regulatory_origin") {
+            return Err("missing tax recognition or regulatory releases");
+        }
+        if let Some(value) = r.get("regulatory_releases") {
+            releases = Some(regulatory::replay(
+                value,
+                &paper,
+                world,
+                &intake.schedules,
+                releases,
+                &mut log,
+                secret,
+                &mut receipts,
+            )?);
+        } else if releases.is_some() {
+            return Err("cannot drop regulatory releases on correction");
+        }
         if let Some(value) = r.get("transport") {
             let mut link = transport::Binding::parse(
                 intake.node,
@@ -675,7 +736,12 @@ fn replay_month(
     let fold = ShadowExecutor::new(chart, BTreeMap::new())
         .fold(log.documents(), secret)
         .map_err(|_| "invalid shadow fold")?;
-    let mut expected = vec![previous_key.ok_or("missing tax receipt")?];
+    let has_tax = previous_key.is_some();
+    let mut expected: Vec<_> = previous_key.into_iter().collect();
+    if let Some(rows) = &releases {
+        rows.reconcile(&fold)?;
+        expected.extend(rows.active_key().cloned());
+    }
     if let Some(link) = &transport {
         expected.extend(link.active_keys());
     }
@@ -690,6 +756,9 @@ fn replay_month(
         return Err("inconsistent shadow receipt");
     }
     Ok(Period {
+        has_tax,
+        excess_adit: None,
+        releases,
         capital,
         fold,
         current,
@@ -735,8 +804,12 @@ impl ServiceNode {
             node: self,
             seen: BTreeSet::new(),
             collections: BTreeMap::new(),
+            schedules: regulatory::Schedules::default(),
         };
-        for month in months {
+        // A later release may occur earlier in the package's input array.
+        let mut ordered = months.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|m| m.get("period").and_then(J::as_str).unwrap_or_default());
+        for month in ordered {
             let m = fields(month, &["book", "period", "vintages"])?;
             let name = text(&m["book"])?;
             let book = registry
@@ -766,6 +839,8 @@ impl ServiceNode {
             }
         }
         capital::check_periods(&periods)?;
+        intake.schedules.check_coverage(&periods)?;
+        intake.schedules.reconcile_balances(&mut periods)?;
         self.books_replay = Some(Replay {
             world,
             pin,
