@@ -476,6 +476,11 @@ For a synthetic rate refund, inspect `data.transport.refund_state` and
 with the matching collections. Account 229 then shows the liability by
 shipper. A future payment illustration alone leaves the amount unresolved.
 
+Run `fpline question run Q-FA-01 --book bk_gas --period 2027-03 --account 229 --human`
+to see the reserve split between principal and interest. Follow
+`data.refund_reserve.by_shipper` to the agreements, filings and bill roots.
+Each reversal points back to the amounts on the original bill.
+
 ## Reconcile a synthetic pipeline month
 
 [BD-196](satellites/fpline-fa-conformance/) exercises a synthetic gas company's March 2026 transportation

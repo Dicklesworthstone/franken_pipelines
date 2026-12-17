@@ -17,7 +17,7 @@ mod bridge;
 mod capital;
 mod ending;
 mod history;
-mod refund;
+pub(crate) mod refund;
 mod regulatory;
 mod replay;
 mod transport;
@@ -32,6 +32,7 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    reserve: Option<refund::Reserve>,
     has_tax: bool,
     history: history::History,
     comparison: Option<basis::Comparison>,
@@ -435,6 +436,19 @@ impl ServiceNode {
         if stale {
             data.remove("fold_digest");
         }
+        if !stale
+            && let Some(reserve) = &p.reserve
+            && (matches!(
+                verb,
+                "books.close.status"
+                    | "books.slot.check"
+                    | "books.slot.show"
+                    | "books.trial_balance.show"
+            ) || (verb == "books.trial_balance.explain"
+                && matches!(get("account"), "229" | "496")))
+        {
+            data.insert("refund_reserve".into(), reserve.detail.clone());
+        }
         if !stale && let Some(comparison) = &p.comparison {
             if verb == "books.slot.check" && comparison.witness.is_none() {
                 return self.reply_refusal(
@@ -586,6 +600,11 @@ impl ServiceNode {
                             capital::explain(line, &p.receipts, &mut row)?;
                         }
                         p.history.explain(line, &p.receipts, &mut row)?;
+                        if matches!(line.account.as_str(), "229" | "496")
+                            && let Some(reserve) = &p.reserve
+                        {
+                            reserve.explain(&mut row)?;
+                        }
                         Ok(J::Object(row))
                     })
                     .collect::<Checked<Vec<_>>>();
@@ -892,6 +911,12 @@ impl ServiceNode {
             }
             _ => return usage(),
         };
+        if let Some(reserve) = data.get("refund_reserve") {
+            let Some(text) = refund::describe(reserve) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
         if let Some(review) = data.get("correction_windows") {
             let Some(text) = windows::describe(review) else {
                 return self.reply_refusal(

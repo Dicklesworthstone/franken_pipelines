@@ -853,12 +853,20 @@ fn replay_month(
         return Err("inconsistent shadow receipt");
     }
     let trial = basis::trial(&current, &fold, &receipts)?;
+    let reserve = refund::reconcile(
+        &current,
+        &receipts,
+        &fold,
+        &trial,
+        transport.as_ref().and_then(|link| link.refund()),
+    )?;
     let history = history::History::from_fold(&cuts, &receipts, &fold, &trial)?;
     let comparison = comparison
         .map(|input| basis::compare(input, &current, &fold, &trial))
         .transpose()?;
     Ok(Period {
         has_tax,
+        reserve,
         comparison,
         history,
         costs,

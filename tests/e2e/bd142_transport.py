@@ -68,6 +68,40 @@ def party_lines(data, side):
             == {"ship_one": "2000658", "ship_two": "1000329"})
 
 
+def reserve_ok(data, items, generation=0):
+    """Independent March close oracle, excluding April's additional interest."""
+    parties = {}
+    for agreement, shipper, principal, interest in (
+            ("sa_A", "ship_one", "2000000", "658"), ("sa_split", "ship_two", "1000000", "329")):
+        if agreement not in items:
+            continue
+        row = items[agreement]
+        amount = dict(principal_cents=principal, interest_cents=interest, total_cents=str(int(principal) + int(interest)))
+        if row != dict(amount, shipper=shipper, through="2027-03-31", method="synthetic_act_365_inclusive",
+                       filing="TRF-FT-1", bill_root=row["bill_root"]):
+            return False
+        parties[shipper] = dict(amount, agreements={agreement: row})
+    if len(items) != len(parties):
+        return False
+    prefix = f'fpline1:{data["world"]}:fa.close-refund:bk_gas:GasCo.gas:PM2027-03:g'
+    totals = {field: str(sum(int(v[field]) for v in parties.values()))
+              for field in ("principal_cents", "interest_cents", "total_cents")}
+    expected = dict(totals, state="accrued" if items else "withdrawn", through="2027-03-31",
+                    key=prefix + str(generation), workpaper_digest=data["workpaper_digest"], by_shipper=parties)
+    return data.get("refund_reserve") == expected
+
+
+def reserve_question(data, account, trial, detail):
+    reserve = trial["refund_reserve"]
+    net = int(reserve["total_cents"]) * (-1 if account == "229" else 1)
+    return (data["question_id"] == "Q-FA-01" and data["steps_executed"] == len(data["steps"]) == 2
+            and data["steps"][0]["envelope"]["data"] == trial and data["steps"][1]["envelope"]["data"] == detail
+            and data["refund_reserve"] == detail["refund_reserve"] == reserve
+            and data["account_balance"]["account"] == account and data["account_balance"]["net_debit_cents"] == str(net)
+            and data["register_lines"] == len(detail["lines"])
+            and data["reversal_lines"] == sum(line["reversed"] for line in detail["lines"]))
+
+
 def valuation(cut, true_up, **changes):
     doc = dict(system="SYS-A", period="2027-03", tracker="trk_billing", clause="fuel-reset-1",
                true_up_root=true_up["cas_root"], kind="compressor_fuel", source="idx_march",
@@ -644,10 +678,11 @@ def linked_question(env, qid, anchor, first, second):
                     "ledger", "workpaper_digest", "approval", "fold_digest", "basis_state", "world"))):
             return False
     if qid == "Q-FA-01":
-        return (data["account_balance"] == dict(account="254", debit_cents="2000000000",
+        return ("refund_reserve" not in data and data["account_balance"] == dict(account="254", debit_cents="2000000000",
                     credit_cents="5600000000", net_debit_cents="-3600000000")
                 and data["register_lines"] == 2 and data["reversal_lines"] == 0)
     return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs", "correction_windows"))
+            and data["refund_reserve"] == first["refund_reserve"] == second["refund_reserve"]
             and data["active_keys"] == second["active_keys"] and "first_difference" not in data)
 
 
@@ -711,7 +746,7 @@ def main():
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
                                                   "operating_accruals", "basis_bridge", "capital_reconciliation",
                                                   "financials", "calculation", "dcf_status", "correction_windows",
-                                                  "ppa_ref")))
+                                                  "ppa_ref", "refund_reserve", "refund_components")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -1000,7 +1035,7 @@ def main():
                   predicate=lambda d: d["money_summary"]["minor"] == "627440000"
                   and d["refund_provision"]["total_cents"] == "1000329")
         both = cli("parties.preview", status, predicate=lambda d:
-                   d["transport"]["refund_state"] == "unapproved" and
+                   d["transport"]["refund_state"] == "unapproved" and "refund_reserve" not in d and
                    d["transport"]["refund_candidate"]["items"] == {
                        name: dict(b["refund_provision"], shipper=party, bill_root=b["cas_root"], filing="TRF-FT-1")
                        for name, party, b in [("sa_A", "ship_one", one), ("sa_split", "ship_two", two)]})
@@ -1011,11 +1046,35 @@ def main():
                                      "sa_split": dict(cited["items"]["sa_split"], shipper="ship_one")})
         launch("reject.parties.swap", [start, paper(dict(tender, refund_provision=swapped), start)],
                "refund approval differs from retained bills")
-        launch("both", [start, paper(dict(tender, refund_provision=cited), start)])
-        cli("parties.balance", trial_balance, predicate=lambda d: balance(d, 1254880000, refunds=(3000987,)))
+        # Keep both the per-shipper and grand totals unchanged while
+        # moving a cent from interest to principal.
+        changed_split = dict(cited, items=dict(cited["items"], sa_A=dict(
+            cited["items"]["sa_A"], principal_cents="2000001", interest_cents="657")))
+        launch("reject.parties.split", [start, paper(dict(tender, refund_provision=changed_split), start)],
+               "refund approval differs from retained bills")
+        party_history = [start, paper(dict(tender, refund_provision=cited), start)]
+        launch("both", party_history)
+        reserve_text = ("Refund reserve accrued through 2027-03-31", "3000000 principal + 987 interest = 3000987 USD cents",
+                        "ship_one (sa_A) · 2000000 principal + 658 interest = 2000658 USD cents",
+                        "ship_two (sa_split) · 1000000 principal + 329 interest = 1000329 USD cents")
+        party_trial = cli("parties.balance", trial_balance, human=reserve_text,
+                          predicate=lambda d: balance(d, 1254880000, refunds=(3000987,))
+                          and reserve_ok(d, cited["items"]))
+        registers = {}
         for account, side in [("229", "credit"), ("496", "debit")]:
-            cli("parties." + side, ["books", "trial-balance", "explain", "--account", account] + suffix,
-                predicate=lambda d: party_lines(d, side))
+            registers[account] = cli("parties." + side, ["books", "trial-balance", "explain", "--account", account] + suffix,
+                predicate=lambda d: party_lines(d, side) and reserve_ok(d, cited["items"])
+                and all(line["refund_components"] == d["refund_reserve"]["by_shipper"][line["party"]]
+                        and line["source_key"] == d["refund_reserve"]["key"] for line in d["lines"]))
+        ask_liability = ["question", "run", "Q-FA-01", *suffix, "--account", "229"]
+        cli("parties.question", ask_liability, human=reserve_text,
+            predicate=lambda d: reserve_question(d, "229", party_trial, registers["229"]))
+        cli("parties.close", ["question", "run", "Q-FA-03", *suffix], human=reserve_text,
+            predicate=lambda d: reserve_ok(d, cited["items"])
+            and d["question_id"] == "Q-FA-03" and d["steps_executed"] == len(d["steps"]) == 2
+            and all(step["envelope"]["data"]["refund_reserve"] == d["refund_reserve"] for step in d["steps"]))
+        launch("both-restart", party_history)
+        cli("parties.restart", trial_balance, predicate=lambda d: d == party_trial)
 
         preview = install(spec)
         cli("role", status, user=owner, expect=(7, 306))
@@ -1101,6 +1160,7 @@ def main():
         history.append(priced)
         launch("priced", history)
         cli("fuel.close", status, predicate=lambda d: state(d, "prepared", eligible=True) and
+            reserve_ok(d, quote["items"]) and
             d["transport"]["tracker_state"] == "approved" and
             [x["state"] for x in d["tasks"][:4]] == ["complete", "complete", "complete", "missing"] and
             d["transport"]["refund_state"] == "approved" and
@@ -1111,11 +1171,14 @@ def main():
             and d["receipts"][5]["credit"] == "854" and d["receipts"][5]["closing_dth"] == "-286440"
             and d["receipts"][5]["document_digest"] == row["digest"] and d["receipts"][5]["document"] == row["document"])
         posted = cli("refund.slots", slots, predicate=lambda d: d["receipts"][6]["slot"] == "close-refund"
+            and reserve_ok(d, quote["items"])
             and d["receipts"][6]["refund_provision"] == quote and d["receipts"][6]["amount_cents"] == "2000658"
             and d["receipts"][6]["debit"] == "496" and d["receipts"][6]["credit"] == "229"
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
         liability = ["books", "trial-balance", "explain", "--account", "229"] + suffix
         cli("refund.party", liability, predicate=lambda d: len(d["lines"]) == 1
+            and reserve_ok(d, quote["items"])
+            and d["lines"][0]["refund_components"] == d["refund_reserve"]["by_shipper"]["ship_one"]
             and d["lines"][0]["key"] == posted["receipts"][6]["key"] and d["lines"][0]["party"] == "ship_one"
             and d["lines"][0]["side"] == "credit" and d["lines"][0]["amount_cents"] == "2000658"
             and not d["lines"][0]["reversed"] and d["transport"]["refund_candidate"] == quote)
@@ -1473,6 +1536,7 @@ def main():
         launch("prior-to-adjustments", history, comparison=identity)
         before = cli("window.before", status, human=timing,
                      predicate=lambda d: window_ok(d, spec, refreshed, march_window, vintage=1)
+                     and reserve_ok(d, quote["items"], 1)
                      and d["tasks"][0]["state"] == "complete" and d["transport"]["settlement_state"] == "approved")
         prior = a
         for i, change in enumerate(case["signed_adjustments"], 1):
@@ -1488,7 +1552,7 @@ def main():
                 pending = cli("window.pending", status,
                               human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1 · commercial disputes 0"),
                               predicate=lambda d: window_ok(d, spec, refreshed, march_window, vintage=1, pending=1)
-                              and all(d[k] == before[k] for k in ("transport", "fold_digest", "close_run", "tasks",
+                              and all(d[k] == before[k] for k in ("transport", "refund_reserve", "fold_digest", "close_run", "tasks",
                                                                 "task_evidence", "basis_bridge")))
                 cli("window.question", ask_close, human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1"),
                     predicate=lambda d: d["correction_windows"] == pending["correction_windows"]
@@ -1508,7 +1572,7 @@ def main():
                         "Workpaper correction", "next missing input"),
                 predicate=lambda d: state(d, "missing_adjustment")
                 and window_ok(d, spec, refreshed, march_window, vintage=1, balanced=False)
-                and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
+                and not {"metric_readiness", "task_evidence", "corrections", "refund_reserve"}.intersection(d)
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
                 and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]
@@ -1538,7 +1602,7 @@ def main():
         revised = paper(dict(replacement, refund_provision=dict(withdraw=True)), repriced, tracker_valuation=retire)
         vintages = history + [revised]
         launch("revision", vintages)
-        result = cli("net", trial_balance, predicate=lambda d: balance(d, 634880000, 634880000, 634880000,
+        result = cli("net", trial_balance, predicate=lambda d: reserve_ok(d, {}, 2) and balance(d, 634880000, 634880000, 634880000,
                      634830000, fuel=(-93164610, -71681610, 0), refunds=(2000658, 2000658, 0)))
         cli("replacement", slots, predicate=lambda d: len(d["receipts"]) == 19 and len(d["active_keys"]) == 3
             and d["receipts"][-1]["amount_cents"] == "14830000" and
@@ -1547,12 +1611,18 @@ def main():
             and sum(r["reversed"] for r in d["lines"]) == 2
             and d["transport"]["tracker_state"] == "ineligible" and "tracker_valuation" not in d["transport"]
             and d["receipts"][15]["withdraws"] == d["receipts"][10]["key"])
-        cli("refund.withdrawal", liability, predicate=lambda d: len(d["lines"]) == 4
+        withdrawn = cli("refund.withdrawal", liability, predicate=lambda d: len(d["lines"]) == 4
+            and reserve_ok(d, {}, 2)
+            and all(line["refund_components"] == posted["refund_reserve"]["by_shipper"]["ship_one"] for line in d["lines"])
+            and [line["source_key"] for line in d["lines"]] == [d["receipts"][i]["key"] for i in (6, 6, 11, 11)]
             and sum(r["reversed"] for r in d["lines"]) == 2
             and all(r["party"] == "ship_one" and r["amount_cents"] == "2000658" for r in d["lines"])
             and d["transport"]["refund_state"] == "ineligible" and "refund_candidate" not in d["transport"]
             and d["receipts"][16]["withdraws"] == d["receipts"][11]["key"]
             and d["receipts"][16]["slot"] == "close-refund" and d["receipts"][16]["amount_cents"] == "0")
+        cli("refund.withdrawn.question", ask_liability, human=("Refund reserve withdrawn", "0 principal + 0 interest = 0 USD cents"),
+            absent=("ship_one (sa_A)", "Refund reserve accrued"),
+            predicate=lambda d: reserve_question(d, "229", result, withdrawn))
         cli("explain", ["books", "trial-balance", "explain", "--account", "489.2"] + suffix,
             predicate=lambda d: len(d["lines"]) == 14 and sum(r["reversed"] for r in d["lines"]) == 6
             and d["transport"]["collections"] == replacement["collections"]

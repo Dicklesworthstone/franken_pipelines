@@ -24,6 +24,18 @@ fn cents(row: &J, field: &str) -> Option<i128> {
     row.get(field)?.as_str()?.parse().ok()
 }
 
+fn reserve_answer(first: &J, second: &J, fields: &mut Fields, summary: &mut String) -> Option<()> {
+    let reserve = first.get("refund_reserve");
+    if reserve != second.get("refund_reserve") {
+        return None;
+    }
+    if let Some(row) = reserve {
+        summary.push_str(&crate::books::refund::describe(row)?);
+        fields.insert("refund_reserve".into(), row.clone());
+    }
+    Some(())
+}
+
 fn account_answer(
     trial: &J,
     detail: &J,
@@ -67,6 +79,9 @@ fn account_answer(
     {
         return None;
     }
+    if matches!(account, "229" | "496") {
+        reserve_answer(trial, detail, fields, summary)?;
+    }
     fields.insert("account_balance".into(), balance.clone());
     fields.insert("register_lines".into(), J::unsigned(lines.len() as u64));
     fields.insert("reversal_lines".into(), J::unsigned(reversals as u64));
@@ -80,6 +95,7 @@ fn close_answer(status: &J, slots: &J, fields: &mut Fields, summary: &mut String
         .map(J::as_str)
         .collect::<Option<_>>()?;
     let active = array(slots, "active_keys")?;
+    reserve_answer(status, slots, fields, summary)?;
     fields.extend(select(
         status,
         &["close_run", "stage", "status", "missing_inputs"],

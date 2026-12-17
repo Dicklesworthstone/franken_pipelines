@@ -972,6 +972,26 @@ collections. Inspect `data.transport.refund_state` alongside the agreements.
   leaves the task missing. A silent omission or withdrawal of an eligible
   provision is refused.
 
+### Trace a shipper's reserve
+
+Read `data.refund_reserve` on the trial balance, close status, slot views
+or `Q-FA-03`. For the register, use `books trial-balance explain` or
+`Q-FA-01` on account 229 or 496. The reserve is the approved service
+month's provision, in USD cents. It excludes subsequent payment activity.
+
+* For `accrued`, follow `by_shipper` to each party's principal, interest,
+  total and `agreements`. Each agreement retains the bill root, filing,
+  cutoff and tariff calculation method. The total is a credit on 229
+  and a debit on 496. Count it once.
+* Each register line's `refund_components` follows its `source_key` and
+  `source_workpaper_digest`. A reversal uses the prior allocation even
+  when the replacement posts the same total to different parties.
+* For `withdrawn`, the current amount is zero and the shipper map is
+  empty. The withdrawal key identifies the receipt and its `withdraws`
+  reference. This records a reversal and supplies no evidence of payment.
+* A preview with no approved provision omits the reserve. A stale cut
+  withholds it until the correction is approved.
+
 The linked fixture collects 1,000,000 excess cents each on March 30 and 31.
 Under the synthetic inclusive ACT/365 convention, the March liability is
 2,000,000 principal plus 658 interest. The April 2 payment illustration
