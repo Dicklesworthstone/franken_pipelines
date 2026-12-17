@@ -313,6 +313,7 @@ impl ServiceNode {
         let mut measured = true;
         let mut boundaries = Map::new();
         let mut correction_windows = Map::new();
+        let mut admissions = Map::new();
         let mut physical = BTreeMap::new();
         let mut revised = false;
         for ((id, pm), a) in &p.billing.agreements {
@@ -430,6 +431,36 @@ impl ServiceNode {
                         || field(m, "adoption_receipt")? != step.receipt.to_hex()
                     {
                         return Err(Refusal(542));
+                    }
+                    // The adopted event and its matching preparation bind the
+                    // very same policy as the retained, point-specific close.
+                    let point = &a.terms.scope.point;
+                    let window = correction_windows
+                        .get(&a.boundary)
+                        .and_then(|w| w.get("points"))
+                        .and_then(|points| points.get(point))
+                        .ok_or(Refusal(542))?;
+                    if window.get("window_pin").and_then(J::as_str)
+                        != Some(step.window_pin.as_str())
+                        || window.get("submission").and_then(J::as_str) != Some("open")
+                    {
+                        return Err(Refusal(542));
+                    }
+                    // Separate from the signed transport input so the original
+                    // billing digest stays reproducible on retained packages.
+                    let admission = J::Object(Map::from([
+                        ("point".into(), J::string(point)),
+                        ("gas_day".into(), J::string(step.day.to_string())),
+                        ("window_pin".into(), J::string(&step.window_pin)),
+                        ("source_vintage".into(), J::string(&step.source)),
+                        ("receipt".into(), J::string(step.receipt.to_hex())),
+                    ]));
+                    if let Some(prior) = admissions.get(&step.reference) {
+                        if prior != &admission {
+                            return Err(Refusal(542));
+                        }
+                    } else {
+                        admissions.insert(step.reference.clone(), admission);
                     }
                     entry.insert("ppa_ref".into(), J::string(&step.reference));
                 } else {
@@ -552,6 +583,7 @@ impl ServiceNode {
         );
         data.insert("fuel_true_ups".into(), J::Object(true_ups));
         Ok(TransportInputs {
+            admissions,
             progress,
             correction_windows,
             digest,

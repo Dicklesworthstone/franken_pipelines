@@ -610,6 +610,7 @@ fn replay_month(
     let mut origin = None;
     let mut releases = None;
     let mut transport = None;
+    let mut adjustments = adjustment::History::default();
     let mut capital = None;
     let mut costs = None;
     let mut endings = Vec::new();
@@ -755,6 +756,7 @@ fn replay_month(
                 &paper,
                 transport.as_ref(),
                 &mut intake.collections,
+                &mut adjustments,
             )?;
             link.append(&paper, world, &mut log, secret, &mut receipts)?;
             transport = Some(link);
@@ -865,11 +867,14 @@ fn replay_month(
         &trial,
         transport.as_ref().and_then(|link| link.refund()),
     )?;
-    let history = history::History::from_fold(&cuts, &receipts, &fold, &trial)?;
+    let mut history = history::History::from_fold(&cuts, &receipts, &fold, &trial)?;
+    let adjustment =
+        adjustments.reconcile(&cuts, &receipts, &fold, &trial, &mut history.corrections)?;
     let comparison = comparison
         .map(|input| basis::compare(input, &current, &fold, &trial))
         .transpose()?;
     Ok(Period {
+        adjustment,
         transport_revenue,
         has_tax,
         reserve,

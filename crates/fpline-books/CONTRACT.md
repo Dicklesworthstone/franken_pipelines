@@ -196,9 +196,37 @@ project. A reapproval with identical activity retains the posting links
 and has an empty list of changed accounts.
 
 Use `books trial-balance explain` to trace the original `source_key` and
-`source_workpaper_digest` on any reversal. This history describes changes
-in the shadow book. The close remains provisional. A tariff adjustment
-or final settlement requires separate window and dispute evidence.
+`source_workpaper_digest` on any reversal. An ordinary workpaper
+revision remains provisional. A new compensating bill can support an
+[adjustment close](#trace-an-adjustment-close). Final settlement still
+requires independent tariff and dispute clearance.
+
+## Trace an adjustment close
+
+Run `fpline question run Q-FA-03 --book bk_gas --period 2027-03 --human`.
+For an approved adjustment, the answer, close status and slots share
+`data.adjustment_close`. Its `evidence` links the prior and current
+workpaper and transport input digests. Each affected agreement lists
+the prior bill and root followed by only the newly compensated changes.
+Each change identifies its source vintage, gas day, point, window pin
+and adoption receipt. The original billing digest stays unchanged.
+
+For example, the March replay moves from 634,880,000 to 634,830,000
+cents. The two new bills change usage by −51,898 and +1,898 cents.
+Under `evidence.postings`, follow the prior and replacement keys for
+`rev-firm` and `rev-usage`. The net change on 489.2 is a 50,000-cent
+debit and the matching change on 131 is a 50,000-cent credit. Capital
+payments on 131 are excluded. A change that rounds to zero retains
+its adoption receipt. The next approval of the same bills adds no
+adjustment and preserves the earlier `corrections[].adjustment_digest`.
+
+The `delta_digest` is BLAKE3 over `fpline.books.adjustment.v1`, a
+zero byte and the canonical JSON bytes of `evidence`. Both this digest
+and the immediately replaced workpaper enter the adjustment `clr_`
+identifier. A proposal, first approval or reapproval alone leaves the
+stage provisional. Stale close status withholds the adjustment.
+The adjustment stage describes the posting. The physical close retains
+its own finality and the 16 tasks still determine readiness.
 
 ## Refusals
 

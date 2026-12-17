@@ -12,6 +12,7 @@ use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
 pub(crate) mod accruals;
+pub(crate) mod adjustment;
 mod basis;
 mod bridge;
 mod capital;
@@ -32,6 +33,7 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    adjustment: Option<adjustment::Close>,
     transport_revenue: Option<J>,
     reserve: Option<refund::Reserve>,
     has_tax: bool,
@@ -51,6 +53,7 @@ struct Period {
     bridge: Option<bridge::Inputs>,
 }
 pub(crate) struct TransportInputs {
+    pub(crate) admissions: Map,
     pub(crate) progress: String,
     pub(crate) correction_windows: Map,
     pub(crate) digest: Digest,
@@ -408,6 +411,15 @@ impl ServiceNode {
                 | "books.trial_balance.show"
         );
         let explained = (verb == "books.trial_balance.explain").then(|| get("account"));
+        let adjustment = p.adjustment.as_ref().filter(|_| !stale);
+        if let Some(change) = adjustment
+            && matches!(
+                verb,
+                "books.close.status" | "books.slot.check" | "books.slot.show"
+            )
+        {
+            data.insert("adjustment_close".into(), change.detail.clone());
+        }
         let mut scope = Vec::new();
         if p.has_tax {
             scope.push("close-adit");
@@ -849,7 +861,8 @@ impl ServiceNode {
                         );
                     }
                 }
-                let Ok(run) = close::evaluate(current, Stage::Provisional, &receipts) else {
+                let stage = adjustment.map_or(Stage::Provisional, |change| change.stage);
+                let Ok(run) = close::evaluate(current, stage, &receipts) else {
                     return missing();
                 };
                 let mut missing_inputs = vec![];
@@ -873,7 +886,14 @@ impl ServiceNode {
                 let status = if run.ready() { "ready" } else { "incomplete" };
                 data.insert("close_run".into(), J::string(run.id()));
                 data.insert("status".into(), J::string(status));
-                data.insert("stage".into(), J::string("provisional"));
+                data.insert(
+                    "stage".into(),
+                    J::string(match run.stage() {
+                        Stage::Provisional => "provisional",
+                        Stage::Adjustment { .. } => "adjustment",
+                        Stage::Final { .. } => "final",
+                    }),
+                );
                 data.insert("tasks".into(), J::Array(tasks));
                 data.insert("missing_inputs".into(), J::Array(missing_inputs));
                 data.insert(
@@ -933,6 +953,12 @@ impl ServiceNode {
         }
         if let Some(row) = data.get("operating_payables") {
             let Some(text) = accruals::describe(row) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
+        if let Some(change) = data.get("adjustment_close") {
+            let Some(text) = adjustment::describe(change) else {
                 return missing();
             };
             summary.push_str(&text);

@@ -106,6 +106,66 @@ def revenue_lines(data, account, amounts):
                     for line, (key, source, reverse, n) in zip(data["lines"], expected)))
 
 
+def adjustment_proof(previous, current, origin, changes, window, generation):
+    """Rebuild the two March cases from meter, bill and workpaper command results."""
+    p = current["workpaper"]
+    old = previous["workpaper"]["transport"]["settlement"]
+    paid = p["transport"]["settlement"]
+    before = int(origin["money_summary"]["minor"])
+    delta = sum(n for _, n in changes)
+    assert before == sum(int(c["amount_cents"]) for c in old["collections"])
+    assert before + delta == sum(int(c["amount_cents"]) for c in paid["collections"])
+    suffix = []
+    for bill, n in changes:
+        admission = dict(point="PT-100", gas_day="2027-03-01", window_pin=window["window_pin"],
+                         source_vintage=bill["source_vintage"], receipt=bill["adoption_receipt"])
+        suffix.append(dict(reference=bill["reference"], cas_root=bill["cas_root"], delta_cents=str(n),
+                           ppa_ref=bill["ppa_ref"], admission=admission))
+    money = dict(before_cents=str(before), delta_cents=str(delta), after_cents=str(before + delta))
+    row = dict(money, prior_bill=origin["reference"], prior_root=origin["cas_root"], changes=suffix)
+    postings = {}
+    for slot, amount in [("rev-firm", 0), ("rev-usage", delta)]:
+        prefix = f'fpline1:{p["world"]}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g'
+        postings[slot] = dict(key=prefix + str(generation), prior_key=prefix + str(generation - 1),
+                              delta_cents=str(amount))
+    evidence = dict(money, previous_workpaper_digest=previous["approved_digest"],
+                    workpaper_digest=current["approved_digest"], previous_input_digest=old["input_digest"],
+                    input_digest=paid["input_digest"], by_agreement={"sa_A": row}, postings=postings)
+    return dict(evidence=evidence, delta_digest=tl.blake3_hex(b"fpline.books.adjustment.v1\0" + encode(evidence)))
+
+
+def adjustment_status(d, vintage, proof):
+    """Reconstruct the exact adjustment CloseRun independently of service task order."""
+    p = vintage["workpaper"]
+    evidence = {"adit": vintage["approved_digest"], "billing": p["transport"]["settlement"]["input_digest"]}
+    wire = bytearray(b"fpline.books.close.v1\0bk_gas\x002027-03\0")
+    wire += bytes.fromhex(p["ledger"]) + bytes.fromhex(vintage["approved_digest"]) + p["generation"].to_bytes(8, "little")
+    wire += bytes.fromhex(p["replaces"]) + b"\x01" + bytes.fromhex(p["replaces"]) + bytes.fromhex(proof["delta_digest"])
+    deferred = {"aro": "M4", "gaap_layer": "M3", "stamp": "M2"}
+    tasks, missing = [], []
+    for task in ("prover_period_close", "tracker_valuation", "billing", "accruals", "in_service", "afudc",
+                 "depreciation", "aro", "regulatory_amortization", "refund_provision", "adit", "other_taxes",
+                 "gaap_layer", "trial_balance_and_bridge", "metrics_and_regscreen", "stamp"):
+        wire += task.encode() + b"\0"
+        if task in deferred:
+            state, reason = "deferred", deferred[task]
+            wire += b"\x02" + reason.encode() + b"\0"
+        elif task in evidence:
+            state, reason = "waiting", "prover_period_close"
+            wire += b"\x01prover_period_close\0" + bytes.fromhex(evidence[task])
+        else:
+            state, reason = "missing", None
+            wire += b"\0"
+            missing.append(task)
+        tasks.append(dict(task=task, state=state, reason=reason))
+    return (d["stage"] == "adjustment" and d["status"] == "incomplete" and d["tasks"] == tasks
+            and d["missing_inputs"] == missing and d["task_evidence"] == evidence
+            and d["close_run"] == "clr_" + tl.blake3_hex(bytes(wire))
+            and d["corrections"][-1]["adjustment_digest"] == proof["delta_digest"]
+            and d["adjustment_close"] == proof and d["correction_windows"]["sys_clock"]["finality"] == "provisional"
+            and d["transport"]["settlement_state"] == "approved")
+
+
 def party_lines(data, side):
     """A balanced summary can still put the liability on the wrong shipper."""
     lines = data["lines"]
@@ -857,7 +917,7 @@ def main():
                                                   "basis_bridge", "capital_reconciliation",
                                                   "financials", "calculation", "dcf_status", "correction_windows",
                                                   "ppa_ref", "refund_reserve", "refund_components",
-                                                  "transport_revenue", "by_agreement_cents")))
+                                                  "transport_revenue", "by_agreement_cents", "adjustment_close")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -1714,6 +1774,7 @@ def main():
                 pending = cli("window.pending", status,
                               human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1 · commercial disputes 0"),
                               predicate=lambda d: window_ok(d, spec, refreshed, march_window, vintage=1, pending=1)
+                              and d["stage"] == "provisional" and "adjustment_close" not in d
                               and all(d[k] == before[k] for k in ("transport", "refund_reserve", "fold_digest", "close_run", "tasks",
                                                                 "task_evidence", "basis_bridge")))
                 cli("window.question", ask_close, human=(*timing, "PT-100 · gas day 2027-03-01 · open corrections 1"),
@@ -1734,7 +1795,8 @@ def main():
                         "Workpaper correction", "next missing input"),
                 predicate=lambda d: state(d, "missing_adjustment")
                 and window_ok(d, spec, refreshed, march_window, vintage=1, balanced=False)
-                and not {"metric_readiness", "task_evidence", "corrections", "refund_reserve", "transport_revenue"}.intersection(d)
+                and not {"metric_readiness", "task_evidence", "corrections", "refund_reserve", "transport_revenue",
+                         "adjustment_close"}.intersection(d)
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
                 and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]
@@ -1747,6 +1809,7 @@ def main():
                         d["money_summary"]["minor"] == str(change["usage_cents"]))
             corrections.append((prior, int(change["usage_cents"])))
         corrected = cli("corrected", status, predicate=lambda d: state(d, "prepared", eligible=True) and
+                        "adjustment_close" not in d and
                         d["transport"]["settlement_state"] == "stale" and
                         [b["delta_cents"] for b in d["transport"]["agreements"][0]["bills"]] ==
                         ["634880000", "-51898", "1898"] and "prover_period_close" in d["missing_inputs"])
@@ -1778,6 +1841,20 @@ def main():
         cli("replacement", slots, predicate=lambda d: len(d["receipts"]) == 19 and len(d["active_keys"]) == 3
             and d["receipts"][-1]["amount_cents"] == "14830000" and
             all(k.endswith(":g3") for k in d["active_keys"] if ":fa.rev-" in k))
+        proof_change = adjustment_proof(repriced, revised, a, corrections, refreshed["windows"]["PT-100"], 3)
+        label = ("Transport adjustment · 634880000 to 634830000 USD cents · signed change -50000",
+                 *(f"sa_A · PT-100 · gas day 2027-03-01 · {b['source_vintage']} · change {n} USD cents"
+                   for b, n in corrections))
+        change_status = cli("adjustment.close", status, human=label,
+                            predicate=lambda d: adjustment_status(d, revised, proof_change))
+        change_slots = cli("adjustment.slots", ["books", "slot", "show", *suffix], human=label,
+                           predicate=lambda d: d["adjustment_close"] == proof_change
+                           and d["corrections"] == change_status["corrections"])
+        cli("adjustment.question", ask_close, human=(*label, "adjustment close incomplete"),
+            predicate=lambda d: d["question_id"] == "Q-FA-03" and d["steps_executed"] == len(d["steps"]) == 2
+            and d["stage"] == "adjustment" and d["adjustment_close"] == proof_change
+            and d["close_run"] == change_status["close_run"]
+            and d["steps"][0]["envelope"]["data"] == change_status and d["steps"][1]["envelope"]["data"] == change_slots)
         cli("fuel.withdrawal", explain, predicate=lambda d: len(d["lines"]) == 4
             and sum(r["reversed"] for r in d["lines"]) == 2
             and d["transport"]["tracker_state"] == "ineligible" and "tracker_valuation" not in d["transport"]
@@ -1812,11 +1889,13 @@ def main():
             and d["steps"][0]["envelope"]["data"] == result and d["steps"][1]["envelope"]["data"] == register)
         launch("restart", vintages)
         cli("replay", trial_balance, predicate=lambda d: d == result)
+        cli("adjustment.restart", status, predicate=lambda d: d == change_status)
         cli("withdraw", ["effect", "withdraw", prior["effect_id"], "--expect-digest", prior["effect_digest"]],
             key=f"fpline1:{world}:withdraw:SYS-A:{prior['effect_id']}:NT:g0",
             predicate=lambda d: d["status"] == "withdrawn" and d["effect_digest"] == prior["effect_digest"])
         cli("withdrawn.balance", trial_balance, expect=(6, 561))
-        cli("withdrawn.status", status, absent=("Transport collections ·",), predicate=lambda d:
+        cli("withdrawn.status", status, absent=("Transport collections ·", "Transport adjustment ·"), predicate=lambda d:
+            "adjustment_close" not in d and "corrections" not in d and
             state(d, "missing_adjustment") and "transport_revenue" not in d and
             d["transport"]["settlement_state"] == "stale" and "fold_digest" not in d and "collections" not in d["transport"] and
             [b["delta_cents"] for b in d["transport"]["agreements"][0]["bills"]] == ["634880000", "-51898"])
@@ -1830,7 +1909,7 @@ def main():
         contract.update(tracker=None, refund_illustration=None)
         small["billing"]["trackers"] = []
         seed = install(small)
-        close_month()
+        initial_close = close_month()
         original = cli("zero.bill", bill + ["sa_A"], key=akey, predicate=lambda d:
                        d["lines"]["usage_cents"] == "1" and d["money_summary"]["minor"] == "620000001")
         initial = cli("zero.preview", status, predicate=lambda d: state(d, "prepared", eligible=True)
@@ -1857,17 +1936,28 @@ def main():
                       and d["transport"]["settlement_state"] == "stale" and "transport_revenue" not in d)
         final = paper(settlement(updated, 620000000, "cash_after"), paid)
         launch("zero-usage", [seed, paid, final])
+        one_cent = adjustment_proof(paid, final, original, changes, initial_close["windows"]["PT-100"], 1)
         expected = {"sa_A": (original, 620000001, changes, {"cash_after": 620000000})}
         zeroed = cli("zero.slots", slots, predicate=lambda d: revenue_ok(d, expected, 1)
+                     and d["adjustment_close"] == one_cent
                      and len(d["active_keys"]) == 2 and len(d["receipts"]) == 7
                      and d["receipts"][6]["withdraws"] == d["receipts"][3]["key"]
                      and not any(":fa.rev-usage:" in k for k in d["active_keys"]))
+        cli("zero.adjustment", status, human=("620000001 to 620000000 USD cents · signed change -1",
+            f"sa_A · PT-100 · gas day 2027-03-01 · {changes[-1][0]['source_vintage']} · change 0 USD cents"),
+            predicate=lambda d: adjustment_status(d, final, one_cent))
         cli("zero.usage.balance", trial_balance, human=("620000000 firm + 0 usage = 620000000 USD cents",),
             predicate=lambda d: balance(d, 620000001, 620000000) and revenue_ok(d, expected, 1))
         cli("zero.explain", revenue_command, predicate=lambda d: revenue_ok(d, expected, 1)
             and revenue_lines(d, "489.2", [(620000000, 1), (620000000, 0)]))
         launch("zero-restart", [seed, paid, final])
         cli("zero.restart", slots, predicate=lambda d: d == zeroed)
+        reconfirmed = paper(final["workpaper"]["transport"]["settlement"], final)
+        launch("reconfirmed", [seed, paid, final, reconfirmed])
+        cli("zero.reconfirmed", status, absent=("Transport adjustment ·",), predicate=lambda d:
+            d["stage"] == "provisional" and "adjustment_close" not in d
+            and d["corrections"][-2]["adjustment_digest"] == one_cent["delta_digest"]
+            and "adjustment_digest" not in d["corrections"][-1] and d["corrections"][-1]["accounts"] == [])
 
         # At the exclusive instant just PT-100 is late. Its dispute must
         # survive the refusal without rewriting any effective ticket.

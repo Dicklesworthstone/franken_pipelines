@@ -324,6 +324,27 @@ fn close_answer(status: &J, slots: &J, fields: &mut Fields, summary: &mut String
         .map(J::as_str)
         .collect::<Option<_>>()?;
     let active = array(slots, "active_keys")?;
+    let change = status.get("adjustment_close");
+    if change != slots.get("adjustment_close")
+        || (status.get("stage")?.as_str()? == "adjustment") != change.is_some()
+    {
+        return None;
+    }
+    if let Some(change) = change {
+        let evidence = change.get("evidence")?;
+        let latest = array(status, "corrections")?.last()?;
+        if latest.get("adjustment_digest")? != change.get("delta_digest")?
+            || latest.get("replaces")? != evidence.get("previous_workpaper_digest")?
+            || status.get("workpaper_digest")? != evidence.get("workpaper_digest")?
+            || slots.get("transport")?.get("approved_input_digest")?
+                != evidence.get("input_digest")?
+            || slots.get("transport_revenue")?.get("total_cents")? != evidence.get("after_cents")?
+        {
+            return None;
+        }
+        summary.push_str(&crate::books::adjustment::describe(change)?);
+        fields.insert("adjustment_close".into(), change.clone());
+    }
     revenue_answer(status, slots, None, fields, summary)?;
     reserve_answer(status, slots, fields, summary)?;
     payable_answer(status, slots, None, fields, summary)?;

@@ -159,6 +159,8 @@ struct Close {
 }
 struct Adoption {
     seq: u64,
+    day: CivilDate,
+    window_pin: String,
     source: String,
     reference: String,
     preparation: Digest,
@@ -308,6 +310,8 @@ impl ServiceNode {
                     }
                     corrections.push(Adoption {
                         seq: batch.seq,
+                        day,
+                        window_pin: field(&m, "window_pin")?.into(),
                         source,
                         reference,
                         preparation,

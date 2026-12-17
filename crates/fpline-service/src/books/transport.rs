@@ -418,6 +418,7 @@ impl Binding {
         paper: &Workpaper,
         prior: Option<&Self>,
         seen: &mut Collections,
+        adjustments: &mut adjustment::History,
     ) -> Checked<Self> {
         let mut names = vec!["system", "meter_plan_digest", "settlement"];
         if value.get("tracker_valuation").is_some() {
@@ -513,6 +514,7 @@ impl Binding {
                 cash.push(collection);
             }
             let revenue = Settlement::read(&snapshot.data, &charges, &cash)?;
+            adjustments.record(paper, snapshot.digest, &snapshot.data, &snapshot.admissions)?;
             let refund = RefundQuote::approve(
                 snapshot.refunds,
                 s.get("refund_provision"),
@@ -858,7 +860,44 @@ mod tests {
     use fpline_money::UsdMoney;
     use fpline_time::Month;
 
-    fn paid(generation: u64, firm: i128, usage: i128, delta: i128) -> Checked<Settlement> {
+    fn retained(generation: u64) -> (Map, Map) {
+        let mut admissions = Map::new();
+        let mut bills = vec![obj([
+            ("reference", J::string("bill_A")),
+            ("cas_root", J::string(hash(b"bill_A").to_hex())),
+            ("delta_cents", money(650)),
+        ])];
+        for (g, delta) in [(1, -50), (3, 25), (4, 0)] {
+            if g > generation {
+                break;
+            }
+            let reference = format!("ppa_{g}");
+            let bill = format!("bill_{g}");
+            admissions.insert(
+                reference.clone(),
+                obj([
+                    ("point", J::string("PT-100")),
+                    ("gas_day", J::string("2027-03-01")),
+                    ("source_vintage", J::string(format!("clm_{g}"))),
+                    ("window_pin", J::string(hash(b"terms").to_hex())),
+                    ("receipt", J::string(hash(reference.as_bytes()).to_hex())),
+                ]),
+            );
+            bills.push(obj([
+                ("reference", J::string(&bill)),
+                ("cas_root", J::string(hash(bill.as_bytes()).to_hex())),
+                ("ppa_ref", J::string(reference)),
+                ("delta_cents", money(delta)),
+            ]));
+        }
+        let row = obj([("agreement", J::string("sa_A")), ("bills", J::Array(bills))]);
+        (
+            Map::from([("agreements".into(), J::Array(vec![row]))]),
+            admissions,
+        )
+    }
+
+    fn paid(generation: u64, firm: i128, usage: i128) -> Checked<Settlement> {
         let agreement = ScopeId::parse("sa_A").unwrap();
         let charge = Charge {
             agreement: agreement.clone(),
@@ -871,23 +910,7 @@ mod tests {
             receipt: ScopeId::parse(&format!("cash_{generation}")).unwrap(),
             amount: charge.revenue,
         };
-        let mut bills = vec![obj([
-            ("reference", J::string("bill_A")),
-            ("delta_cents", money(650)),
-        ])];
-        if generation != 0 {
-            bills.push(obj([
-                ("reference", J::string("bill_B")),
-                ("ppa_ref", J::string("ppa_A")),
-                ("delta_cents", money(delta)),
-            ]));
-        }
-        let row = obj([("agreement", J::string("sa_A")), ("bills", J::Array(bills))]);
-        Settlement::read(
-            &Map::from([("agreements".into(), J::Array(vec![row]))]),
-            &[charge],
-            &[cash],
-        )
+        Settlement::read(&retained(generation).0, &[charge], &[cash])
     }
 
     #[test]
@@ -913,8 +936,8 @@ mod tests {
         let mut cuts = Vec::new();
         let mut replaces = None;
         // The collected amount alone cannot prove the sign of the correction.
-        assert!(matches!(paid(1, 600, 0, 50), Err(MISMATCH)));
-        assert!(paid(1, 0, 0, -650).is_err());
+        assert!(matches!(paid(1, 600, 100), Err(MISMATCH)));
+        assert!(paid(1, 0, 0).is_err());
         for (g, firm, usage, count, gross) in [
             (0, 600, 50, 2, 650),
             (1, 600, 0, 4, 1900),
@@ -941,7 +964,7 @@ mod tests {
             replaces = Some(p.source_digest);
             link.cut = Some(Cut {
                 anchor: format!("anchor_{g}"),
-                input: hash(format!("cut {g}").as_bytes()),
+                input: fingerprint(&J::Object(retained(g).0)).unwrap(),
             });
             link.approval = Some(Approval {
                 collections: J::Array(vec![obj([
@@ -949,7 +972,7 @@ mod tests {
                     ("receipt", J::string(format!("cash_{g}"))),
                     ("amount_cents", money(total)),
                 ])]),
-                revenue: paid(g, firm, usage, total - 650).unwrap(),
+                revenue: paid(g, firm, usage).unwrap(),
                 refund: None,
             });
             link.append(&p, &world, &mut log, &secret, &mut receipts)
@@ -961,6 +984,61 @@ mod tests {
                 .unwrap();
             let trial = basis::trial(&p, &fold, &receipts).unwrap();
             let history = history::History::from_fold(&cuts, &receipts, &fold, &trial).unwrap();
+            let check = |rows: &[J]| {
+                let mut adjustments = adjustment::History::default();
+                for (paper, _) in &cuts {
+                    let (data, admitted) = retained(paper.generation);
+                    let input = fingerprint(&J::Object(data.clone()))?;
+                    adjustments.record(paper, input, &data, &admitted)?;
+                }
+                let mut records = history.corrections.clone();
+                adjustments.reconcile(&cuts, rows, &fold, &trial, &mut records)
+            };
+            match (g, check(&receipts).unwrap()) {
+                (0 | 2, None) => (),
+                (1 | 3 | 4, Some(change)) => {
+                    use fpline_books::close::{Stage, evaluate};
+                    let proof = &change.detail;
+                    let body = proof.get("evidence").unwrap();
+                    let signed = match g {
+                        1 => -50,
+                        3 => 25,
+                        _ => 0,
+                    };
+                    assert_eq!(body.get("delta_cents"), Some(&money(signed)));
+                    let row = body.get("by_agreement").unwrap().get("sa_A").unwrap();
+                    let suffix = array(row.get("changes").unwrap()).unwrap();
+                    assert_eq!(suffix.len(), 1);
+                    assert_eq!(
+                        suffix[0].get("ppa_ref"),
+                        Some(&J::string(format!("ppa_{g}")))
+                    );
+                    assert_eq!(
+                        change.stage,
+                        Stage::Adjustment {
+                            previous: p.replaces.unwrap(),
+                            delta: digest(proof.get("delta_digest").unwrap()).unwrap(),
+                        }
+                    );
+                    let tasks = BTreeMap::new();
+                    assert_ne!(
+                        evaluate(&p, change.stage, &tasks).unwrap().id(),
+                        evaluate(&p, Stage::Provisional, &tasks).unwrap().id()
+                    );
+                    assert!(adjustment::describe(proof).is_some());
+                }
+                _ => panic!("unexpected adjustment stage at workpaper {g}"),
+            }
+            if g > 0 {
+                // A misattributed historical share must still be caught after
+                // a later workpaper has completely superseded that receipt.
+                let mut altered = receipts.clone();
+                let J::Object(row) = &mut altered[1] else {
+                    panic!()
+                };
+                row.insert("by_agreement_cents".into(), obj([("sa_B", money(50))]));
+                assert!(check(&altered).is_err());
+            }
             assert_eq!(trial.gross, gross);
             assert_eq!(trial.movements["131"].minor(), total);
             assert_eq!(trial.movements["489.2"].minor(), -total);

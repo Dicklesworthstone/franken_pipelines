@@ -463,6 +463,12 @@ adjustments and receipt amounts to the firm and usage totals. On account
 If a correction reduces usage to zero, the old usage posting reverses and
 the paid reservation remains in the balance.
 
+After approving a compensating bill, run
+`fpline books close status --book bk_gas --period 2027-03 --human`.
+An adjustment close shows the change for each agreement, gas day and
+source vintage. Check `data.missing_inputs` before relying on the month.
+A posted adjustment can still need a new balanced meter close.
+
 To check whether a meter correction is still timely, run
 `fpline question run Q-FA-03 --book bk_gas --period 2027-03 --human`.
 For a linked transport month, the answer and close status show the point's
