@@ -222,6 +222,26 @@ pub(crate) fn resolve_rev_cos(
     ledger: &LedgerStore, cas: &CasStore, input: &RevCosInput,
     scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
 ) -> Result<Projected<ResolvedRevCos>, RevCosInputError> {
+    rev_cos_at_cut(ledger, cas, scope, anchor, registry, context)(input)
+}
+
+/// A bounded roster can share one verified reconstruction of its filing history.
+/// Bind every dependency in this invocation. No caller can move the reconstruction
+/// to a different viewer, permission epoch, ledger, time or scope.
+pub(crate) fn rev_cos_at_cut<'a>(
+    ledger: &'a LedgerStore, cas: &'a CasStore, scope: &'a FilingDecisionScope,
+    anchor: &'a Anchor, registry: &'a Registry, context: &'a ViewContext<'_>,
+) -> impl FnMut(&RevCosInput) -> Result<Projected<ResolvedRevCos>, RevCosInputError> + 'a {
+    let mut history = None;
+    move |input| resolve_at_cut(ledger, cas, input, scope, anchor, registry, context, &mut history)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_at_cut(
+    ledger: &LedgerStore, cas: &CasStore, input: &RevCosInput,
+    scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
+    history: &mut Option<FilingConsumerState>,
+) -> Result<Projected<ResolvedRevCos>, RevCosInputError> {
     let legal_scope = FilingDecisionScope { context: ScopeId::parse(ContextId::CellReg.as_str())?, ..scope.clone() };
     let Projected::Visible(mut restrictions) = preflight(ledger, input, scope, &legal_scope, anchor, context)?
         else { return Ok(Projected::NotFound); };
@@ -256,20 +276,27 @@ pub(crate) fn resolve_rev_cos(
     if mapping.metadata.retrieved_at > at { return Err(RevenueCosError::AvailabilityLookahead.into()); }
     restrictions = restrictions.join(&mapping.restrictions)?;
     let mut refs: BTreeSet<_> = mapping.refs.into_iter().collect();
-    let Projected::Visible(state) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
-        else { return Ok(Projected::NotFound); };
+    // Permission checks above run separately for every declaration. Never
+    // preload filing CAS for an invisible mapping or reuse a hidden result.
+    let state = if let Some(state) = history.as_ref() {
+        state
+    } else {
+        let Projected::Visible(verified) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
+            else { return Ok(Projected::NotFound); };
+        history.insert(verified)
+    };
     restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     let mut filings = BTreeMap::new();
-    let Projected::Visible(revenue) = select_filing(&state, &input.spec.revenue, Some("10"),
+    let Projected::Visible(revenue) = select_filing(state, &input.spec.revenue, Some("10"),
         &cut, &policy, context, &mut filings)? else { return Ok(Projected::NotFound); };
-    let Projected::Visible(filed_cos) = select_filing(&state, &input.spec.filed_cos, Some("9"),
+    let Projected::Visible(filed_cos) = select_filing(state, &input.spec.filed_cos, Some("9"),
         &cut, &policy, context, &mut filings)? else { return Ok(Projected::NotFound); };
     let mut legal = BTreeMap::new();
     let mut basis_inputs = Vec::with_capacity(input.spec.basis.len());
     for row in &input.spec.basis {
         let determinant = if let Some(source) = &row.revenue {
-            let Projected::Visible(selected) = select_filing(&state, source, None,
+            let Projected::Visible(selected) = select_filing(state, source, None,
                 &cut, &policy, context, &mut filings)? else { return Ok(Projected::NotFound); };
             selected
         } else { None };

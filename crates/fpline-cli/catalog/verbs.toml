@@ -146,6 +146,7 @@ refusals = [101, 103, 104, 180, 182, 201, 207, 208, 221, 247, 270, 271, 272, 305
 idempotency = "none"
 examples = [
   { description = "Find PCT exceptions and exclusions for an index year using the installed filing roster", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct_discovery", "--year", "2026", "--vintage", "latest-at-cut", "--limit", "8"] },
+  { description = "Rank repeated annual Page 700 dollar gaps over the visible indexed roster. Inspect exclusions and replay each year at the same anchor.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "rev_cos_persistence", "--year", "2025", "--vintage", "latest-at-cut"] },
   { description = "Compute a return interval from an owner-installed filing population. Substitute its retained anchor; source amounts and comparison medians are not RPC inputs.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
   { description = "Compare station fuel, annual/quarterly filings and reported peak-day values using an owner-installed captured declaration.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
 ]

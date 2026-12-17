@@ -1402,6 +1402,7 @@ impl ServiceNode {
                 }
             }
             "pct_discovery" => self.run_pct_discovery(session, args),
+            "rev_cos_persistence" => self.run_rev_cos_persistence(session, args),
             "pct" => {
                 let require_complete = match optional_bool_arg(args, "require_complete", false) { Ok(v) => v, Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
                 self.evaluate_ratebase_pct_reply(session, args, "ratebase.screen", require_complete)
@@ -1456,7 +1457,7 @@ impl ServiceNode {
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1489,6 +1490,8 @@ impl ServiceNode {
             Ok("crosswalk-candidates") => "crosswalk_candidates",
             Ok("crosswalk-em") => "crosswalk_em",
             Ok("staff-roe-replay") => "staff_roe_replay",
+            Ok("rev_cos_persistence") => return self.reply_refusal(verb, 201, "NoClaimInDomain",
+                "A cross-carrier comparison cannot be registered as a carrier-year screen.", ExitCode::DomainLaw, vec![]),
             Ok("pct_discovery") => return self.reply_refusal(verb, 201, "ReadOnlyDiscovery",
                 "Discovery pages cannot be registered as individual movement screens.", ExitCode::Usage, vec![]),
             Ok(recipe) => recipe,

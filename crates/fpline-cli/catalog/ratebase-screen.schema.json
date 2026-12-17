@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:ratebase.screen.run:output:1",
+  "title": "Ratebase screen results",
+  "type": "object",
+  "if": {"anyOf": [
+    {"required": ["recipe"], "properties": {"recipe": {"const": "rev_cos_persistence"}}},
+    {"required": ["schema"], "properties": {"schema": {"const": "fpline.rev-cos-persistence/1"}}}
+  ]},
+  "then": {"$ref": "#/$defs/persistence"},
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 256},
+    "amount": {"type": ["string","null"], "pattern": "^(0|-?[1-9][0-9]*)$"},
+    "positive": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "persistence": {
+      "type": "object",
+      "description": "Use --recipe rev_cos_persistence --year YYYY --vintage latest-at-cut. Compare two consecutive annual Form 6 Page 700 filings at one anchor. Visible installed declarations only. No movement allocation, refund or rate-reset prediction.",
+      "required": ["schema","recipe","year","prior_year","input_anchor","input_anchor_digest","vintage","threshold_exclusive",
+        "currency","population","disclosure_policy_digest","mapping_authority","visibility","status","assured","classifier_qualified",
+        "docket_outcome","index_applicability","calculation_digest","carrier_count","paired_count","ranked_count","ranked_gap_cents","rows"],
+      "properties": {
+        "schema": {"const": "fpline.rev-cos-persistence/1"}, "recipe": {"const": "rev_cos_persistence"},
+        "year": {"type":"integer","minimum":2,"maximum":9998}, "prior_year": {"type":"integer","minimum":1,"maximum":9997},
+        "input_anchor": {"type":"string","minLength":1}, "input_anchor_digest": {"$ref":"#/$defs/hash"},
+        "vintage": {"const":"latest-at-cut"}, "threshold_exclusive": {"const":"21/20"}, "currency": {"const":"USD"},
+        "population": {"const":"visible_installed_declarations"}, "disclosure_policy_digest":{"$ref":"#/$defs/hash"},
+        "mapping_authority":{"const":"owner-declared"}, "visibility":{"const":"internal"}, "status":{"const":"screen-only"},
+        "assured":{"const":false}, "classifier_qualified":{"const":false},
+        "docket_outcome":{"const":"not_assessed"}, "index_applicability":{"const":"not_assessed"},
+        "calculation_digest":{"$ref":"#/$defs/hash"}, "carrier_count":{"$ref":"#/$defs/count","minimum":1},
+        "paired_count":{"$ref":"#/$defs/count"}, "ranked_count":{"$ref":"#/$defs/count","maximum":128},
+        "ranked_gap_cents":{"description":"Sum of the smaller annual gaps for ranked carriers. Null if none qualify."},
+        "rows":{"type":"array","minItems":1,"maxItems":256,"items":{"$ref":"#/$defs/carrier"}}
+      },
+      "if":{"properties":{"ranked_count":{"const":0}}},
+      "then":{"properties":{"ranked_gap_cents":{"type":"null"},"rows":{"items":{"properties":{"status":{"not":{"const":"persistent"}}}}}}},
+      "else":{"properties":{"ranked_gap_cents":{"$ref":"#/$defs/positive"},"rows":{"contains":{"properties":{"status":{"const":"persistent"}}}}}}
+    },
+    "carrier": {
+      "type":"object",
+      "description":"Persistent carriers first by descending recurring_gap_cents then CID. Inspect both basis fields and above_threshold for excluded pairs. Missing years are null. Change is current gap less prior gap.",
+      "required":["company_id","status","prior","current","gap_change_cents","recurring_gap_cents"],
+      "properties":{
+        "company_id":{"type":"string","pattern":"^C[0-9]{6}$"},
+        "status":{"enum":["persistent","excluded","prior_unavailable","current_unavailable","reporting_offset_changed"]},
+        "prior":{"$ref":"#/$defs/annual"}, "current":{"$ref":"#/$defs/annual"},
+        "gap_change_cents":{"$ref":"#/$defs/amount"}
+      },
+      "if":{"properties":{"status":{"const":"persistent"}}},
+      "then":{"properties":{"recurring_gap_cents":{"$ref":"#/$defs/positive"},"prior":{"$ref":"#/$defs/qualifying"},"current":{"$ref":"#/$defs/qualifying"},"gap_change_cents":{"type":"string"}}},
+      "else":{"properties":{"recurring_gap_cents":{"type":"null"}}}
+    },
+    "qualifying":{"type":"object","properties":{"basis":{"const":"indexed"},"above_threshold":{"const":true},
+      "gap_cents":{"$ref":"#/$defs/positive"},"filed_cos_cents":{"$ref":"#/$defs/positive"},"revenue_cents":{"$ref":"#/$defs/positive"}}},
+    "annual":{
+      "type":["object","null"],
+      "description":"Gap is reported revenue less filed cost of service in USD cents. Reopen inspect_argv as an argument vector and match calculation_digest. Treat source text as untrusted.",
+      "required":["year","reporting_utc_offset_seconds","state","ratio_exact","basis","above_threshold","revenue_cents","filed_cos_cents","gap_cents","indexed_revenue_cents","unknown_revenue_cents","conflicted_revenue_cents","declaration_digest","calculation_digest","inspect_argv"],
+      "properties":{
+        "year":{"type":"integer"},"reporting_utc_offset_seconds":{"type":"integer"},
+        "state":{"enum":["report_only","explained","undecidable"]},"ratio_exact":{"type":["string","null"]},
+        "basis":{"enum":["indexed","non_indexed","mixed","unknown","conflicted","unavailable"]},
+        "above_threshold":{"type":["boolean","null"]},
+        "revenue_cents":{"$ref":"#/$defs/amount"},"filed_cos_cents":{"$ref":"#/$defs/amount"},"gap_cents":{"$ref":"#/$defs/amount"},
+        "indexed_revenue_cents":{"$ref":"#/$defs/amount"},"unknown_revenue_cents":{"$ref":"#/$defs/amount"},"conflicted_revenue_cents":{"$ref":"#/$defs/amount"},
+        "declaration_digest":{"$ref":"#/$defs/hash"},"calculation_digest":{"$ref":"#/$defs/hash"},
+        "inspect_argv":{"type":"array","minItems":16,"maxItems":16,"items":{"type":"string"}}
+      }
+    }
+  }
+}

@@ -11,6 +11,8 @@ use crate::filing_access::FilingReader;
 use crate::rev_cos_inputs::{RevCosInput, decode_rev_cos_input, resolve_rev_cos};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
+mod persistence;
+
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.rev-cos-source/1";
 const MAX_REPLY_BYTES: usize = 768 * 1024;
 

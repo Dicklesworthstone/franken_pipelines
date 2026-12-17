@@ -13,6 +13,7 @@
 #[path = "filing_rev_cos/resolve.rs"] mod resolve;
 #[path = "filing_rev_cos/rpc.rs"] mod rpc;
 #[path = "filing_rev_cos/packet.rs"] mod packet;
+#[path = "filing_rev_cos/persistence.rs"] mod persistence;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
@@ -96,20 +97,28 @@ fn setup_filing(year: i32, plans: Vec<Plan>, filing: Filing) -> Setup {
     let tariffs: Vec<_> = plans.iter().map(Tariff::new).collect();
     let mut bytes = vec![MAPPING, filing.raw.as_slice(), filing.witness.as_bytes()];
     for tariff in &tariffs { bytes.push(tariff.raw.as_bytes()); bytes.push(tariff.witness.as_bytes()); }
-    let mut rig = Rig::new(&bytes);
+    let (rig, inputs) = capture_all(&bytes);
+    admit_year(rig, year, &filing, &plans, &tariffs, &inputs[0], &inputs[1..])
+}
+fn capture_all(bytes: &[&[u8]]) -> (Rig, Vec<CapturedBytes>) {
+    let mut rig = Rig::new(bytes);
     for grant in &mut rig.fixture.current_rights { grant.fields.insert(id(REV_COS_CLAUSE_FIELD)); }
     for permission in &mut rig.fixture.spec.permissions { permission.rights.fields.insert(id(REV_COS_CLAUSE_FIELD)); }
     for usage in rig.fixture.usage.sources.values_mut() { usage.fields.insert(id(REV_COS_CLAUSE_FIELD)); }
     rig.fixture.spec.epoch += 1; rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
-    let inputs = rig.inputs(&bytes);
+    let inputs = rig.inputs(bytes);
+    (rig, inputs)
+}
+fn admit_year(mut rig: Rig, year: i32, filing: &Filing, plans: &[Plan], tariffs: &[Tariff],
+    mapping: &CapturedBytes, inputs: &[CapturedBytes]) -> Setup {
     let mut scope = rig.scope.clone(); scope.context = id("CELL-FIL");
-    let first = bytes.len() as i64 * 10 + 20;
-    let (mut anchor, mut last) = filing.admit(&mut rig, &scope, &inputs[1], &inputs[2], first);
+    let first = rig.clock.observe().unwrap().observed_at().unix_seconds() - at(0).unix_seconds() + 20;
+    let (mut anchor, mut last) = filing.admit(&mut rig, &scope, &inputs[0], &inputs[1], first);
     let mut facts = Vec::new();
     for (index, tariff) in tariffs.iter().enumerate() {
-        let fact = tariff.fact(&inputs[3 + index * 2], &inputs[4 + index * 2], index as u64 + 1);
+        let fact = tariff.fact(&inputs[2 + index * 2], &inputs[3 + index * 2], index as u64 + 1);
         last += 10;
-        anchor = rig.admit(&fact, vec![&inputs[3 + index * 2]], &inputs[4 + index * 2],
+        anchor = rig.admit(&fact, vec![&inputs[2 + index * 2]], &inputs[3 + index * 2],
             &format!("rev-cos-clause-{}", plans[index].name), last).anchor;
         facts.push(fact);
     }
@@ -118,7 +127,7 @@ fn setup_filing(year: i32, plans: Vec<Plan>, filing: Filing) -> Setup {
         available_to_decider: AvailabilityTime::at(at(last)), witness: hash(MAPPING), restrictions: SourceRestrictions {
             label: Label::public(), rights: RightsManifest::new(rig.fixture.current_rights.iter().map(|grant| grant.source)).unwrap(),
         } };
-    let basis = plans.iter().zip(&tariffs).zip(&facts).map(|((plan, tariff), fact)| RevCosBasisSpec {
+    let basis = plans.iter().zip(tariffs).zip(&facts).map(|((plan, tariff), fact)| RevCosBasisSpec {
         id: id(plan.name), movement: movement(plan), disposition: plan.disposition.clone(),
         instruments: BTreeMap::from([(tariff.instrument(), BTreeMap::from([(fact.id(), tariff.selector())]))]),
         revenue: plan.amount.as_ref().map(|_| filing.slot(plan.name, &rig, &scope, &anchor, last)),
@@ -129,8 +138,8 @@ fn setup_filing(year: i32, plans: Vec<Plan>, filing: Filing) -> Setup {
         revenue: filing.slot("revenue", &rig, &scope, &anchor, last),
         filed_cos: filing.slot("cos", &rig, &scope, &anchor, last), basis,
     };
-    let input = RevCosInput::from_captured(spec, Label::public(), &inputs[0]).unwrap();
-    let source_roots = inputs.iter().map(|capture| capture.receipt().raw.as_ref().unwrap().cas_root).collect();
+    let input = RevCosInput::from_captured(spec, Label::public(), mapping).unwrap();
+    let source_roots = std::iter::once(mapping).chain(inputs).map(|capture| capture.receipt().raw.as_ref().unwrap().cas_root).collect();
     rig.time(last + 10);
     Setup { rig, scope, input, anchor, facts: facts.iter().map(LegalFact::id).collect(), source_roots,
         clause_text: tariffs.iter().map(|tariff| tariff.text.clone()).collect() }

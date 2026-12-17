@@ -375,10 +375,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery use --year and --vintage latest-at-cut.",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|rev_cos_persistence|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery or rev_cos_persistence use --year and --vintage latest-at-cut.",
         vec![
             str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence.", false),
-            str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
+            str_arg("company_id", "Canonical FERC CID for individual screens. Omit for rev_cos_persistence to rank recurring USD gaps over the visible two-year roster. Keystone requires C001060.", false),
             number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
             str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
             number_arg("index_year", "Ceiling index period beginning July 1; any supplied year must agree."),
@@ -1582,6 +1582,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
         } else if output.id == "urn:fpline:tariff.ceiling.run:output:1" {
             output.document = json::parse(include_bytes!("../catalog/tariff-ceiling.schema.json"))?;
+        } else if output.id == "urn:fpline:ratebase.screen.run:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/ratebase-screen.schema.json"))?;
         } else if output.id == "urn:fpline:legal.exposure.show:output:1" {
             output.document = json::parse(include_bytes!("../catalog/legal-exposure.schema.json"))?;
         } else if output.id == "urn:fpline:packet.check:output:1" {
@@ -1615,6 +1617,22 @@ mod tests {
     use crate::client::parse_daemon_command;
     use fpline_verbs::DocsFilter;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn persistence_contract_reaches_agent_discovery() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let catalog = build(&snapshot).unwrap();
+        let id = "ratebase.screen.run";
+        let docs = json::parse(&catalog.robot_docs(DocsFilter::Verb(id)).unwrap()).unwrap();
+        let Some(JsonValue::Array(rows)) = docs.get("verbs") else { panic!("missing robot docs") };
+        assert_eq!(rows.len(), 1);
+        let output = rows[0].get("output_schema").unwrap();
+        assert_eq!(output, catalog.output_schema(id).unwrap());
+        assert!(output.get("$defs").unwrap().get("persistence").is_some());
+        let schema = crate::invoke(&[], &["ratebase", "screen", "run", "--schema"], &catalog, &snapshot).unwrap();
+        assert_eq!(schema.data.get("schema"), Some(output));
+        for code in [201, 221, 272] { assert!(catalog.validate_refusal(id, code).is_ok()); }
+    }
 
     #[test]
     fn freight_batch_contract_reaches_agent_discovery() {
@@ -1754,7 +1772,7 @@ mod tests {
         }
 
         for recipe in [
-            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "page700", "cos_cohort",
+            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "rev_cos_persistence", "page700", "cos_cohort",
             "ror_interval", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
             "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
             "rm26_report", "crosswalk_candidates", "crosswalk_em", "staff_roe_replay",

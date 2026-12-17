@@ -165,7 +165,7 @@ authority = "synthetic:rev-cos:{}"
             for permission in &mut rig.fixture.spec.permissions { permission.rights.byte_objects.insert(extraction.fact().digest()); }
             rig.grant_archive(&self.act); last = first + index as i64 * 10; rig.time(last);
             let raw = source.receipt(); let proof = witness.receipt();
-            let write = FilingWrite { key: &format!("rev-cos-filing-{name}"), extraction, filing_act: &self.act,
+            let write = FilingWrite { key: &format!("rev-cos-filing-{}-{name}", raw.committed.seq), extraction, filing_act: &self.act,
                 source: RetainedFilingSource { raw: raw.raw.as_ref().unwrap().clone(), committed: raw.committed },
                 evidence: FilingAvailabilityEvidence { witness: RetainedFilingSource {
                     raw: proof.raw.as_ref().unwrap().clone(), committed: proof.committed },

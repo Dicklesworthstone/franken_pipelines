@@ -2137,6 +2137,13 @@ fn parse_daemon_command_opt(
     let feed = verb == "ratebase.screen" && matches!(args.get("recipe").and_then(JsonValue::as_str),
         Some("ecollection_feed" | "ecollection-feed"));
     let discovery = verb == "ratebase.screen" && args.get("recipe").and_then(JsonValue::as_str) == Some("pct_discovery");
+    if matches!(verb, "ratebase.screen" | "ratebase.screen.register")
+        && args.get("recipe").and_then(JsonValue::as_str) == Some("rev_cos_persistence")
+        && (verb != "ratebase.screen" || idempotency_key.is_some()
+            || args.keys().any(|k| !matches!(k.as_str(), "recipe" | "year" | "as_of" | "vintage" | "allow_older_cut")))
+    {
+        return Err("rev_cos_persistence is a read of the visible roster. Supply --year, --vintage latest-at-cut and optionally --as-of and --allow-older-cut");
+    }
     if verb == "ratebase.screen" && args.contains_key("cursor") && !feed && !discovery {
         return Err("--cursor on ratebase screen requires --recipe ecollection_feed or pct_discovery");
     }
@@ -2870,6 +2877,24 @@ mod tests {
                 assert!(parse(verb, &[option, "2024"]).is_err());
             }
         }
+    }
+
+    #[test]
+    fn persistence_selects_an_entire_visible_roster_without_write_options() {
+        let request = ["ratebase", "screen", "run", "--recipe", "rev_cos_persistence",
+            "--year", "2025", "--vintage", "latest-at-cut", "--as-of", "anc_a"];
+        let read = parse_daemon_command(&request).unwrap().unwrap();
+        assert_eq!(read.verb, "ratebase.screen");
+        assert_eq!(read.args["year"], JsonValue::unsigned(2025));
+        for other in [&["--record-screen"][..], &["--cid","C001060"], &["--limit","2"],
+            &["--request-json","{}"], &["--rank"], &["--key","anything"]] {
+            let mut words = request.to_vec();
+            words.extend_from_slice(other);
+            assert!(parse_daemon_command(&words).is_err(), "{other:?}");
+        }
+        let mut write = request;
+        write[2] = "register";
+        assert!(parse_daemon_command(&write).is_err());
     }
 
     #[test]
