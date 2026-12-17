@@ -106,6 +106,129 @@ fn public_summary_never_exposes_the_operator_view() {
 }
 
 #[test]
+fn permission_expires_even_when_the_reader_pins_the_old_observation() {
+    use fpline_service::clock::RecordClock;
+    use fpline_time::{Instant, TimeEvidence, TimeSource};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    struct Clock(Arc<AtomicI64>);
+    impl RecordClock for Clock {
+        fn observe(&self) -> Result<TimeEvidence, String> {
+            let value = self.0.load(Ordering::SeqCst);
+            if value == i64::MIN {
+                return Err("unavailable".into());
+            }
+            TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(value), Some(2))
+                .map_err(|e| e.to_string())
+        }
+    }
+    let start = 1_796_083_200;
+    let end = start + 100;
+    let clock = Arc::new(AtomicI64::new(start));
+    let mut node = ServiceNode::open_with_clock(
+        ProcessRole::Daemon,
+        &scratch(),
+        WorldId::parse("sho.deplocal.1").unwrap(),
+        *hash(b"retention: scheduled withdrawal").as_bytes(),
+        None,
+        Box::new(Clock(clock.clone())),
+    )
+    .unwrap();
+    let credential = node.sessions_mut().issue(
+        "operator",
+        BTreeSet::from([Role::PublicRead, Role::OperatorRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        501,
+    );
+    let mut read = ServiceRequest {
+        credential,
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "survey.source.show".into(),
+        args: BTreeMap::from([
+            ("source_key".into(), J::string("ebb.gtn")),
+            ("dataset".into(), J::string("ebb.oac")),
+        ]),
+        idempotency_key: None,
+    };
+    let summary = node.dispatch(read.clone());
+    assert_eq!(summary.exit, ExitCode::Ok);
+    let anchor = summary.envelope.anchor().unwrap();
+    let bytes = format!(
+        r#"{{
+            "schema":"fpline.archive-history/1","world":"sho.deplocal.1","anchor":"{anchor}",
+            "source":"ebb.gtn","dataset":"ebb.oac","catalogue":[],"terms_digest":"{}",
+            "odr":"odr_test_974","approval_receipt":"{}","valid_from":{},
+            "revoked_at":{end},"revocation_receipt":"{}","previous_probe":null,
+            "evaluated_at":{},"first":"2015-06-01","last":"2015-06-01","expected":[],"pages":[]
+        }}"#,
+        hash(b"terms").to_hex(),
+        hash(b"approval").to_hex(),
+        start - 50,
+        hash(b"revocation").to_hex(),
+        start - 10
+    );
+    let pin = hash(bytes.as_bytes());
+    node.install_archive_history(bytes.as_bytes(), pin).unwrap();
+    read.args.insert("as_of".into(), J::string(anchor));
+    let heads = node.ledger().all_heads();
+    let mut direct = read.clone();
+    direct
+        .args
+        .insert("retention_view".into(), J::string("evidence"));
+    let mut question = direct.clone();
+    question.verb = "question.run".into();
+    question.args.remove("source_key");
+    question
+        .args
+        .insert("pipeline".into(), J::string("ebb.gtn"));
+    question
+        .args
+        .insert("question_id".into(), J::string("Q-DATA-05"));
+    for (now, allowed) in [
+        (start, true),
+        (i64::MIN, false),
+        (start - 10, false),
+        (end - 3, true),
+        (end - 2, false),
+        (end, false),
+        (end + 1, false),
+        (start, false),
+    ] {
+        clock.store(now, Ordering::SeqCst);
+        for request in [&direct, &question] {
+            let answer = node.dispatch(request.clone());
+            let encoded = String::from_utf8(answer.envelope.encode_line().unwrap()).unwrap();
+            assert_eq!(answer.envelope.anchor(), Some(anchor));
+            if allowed {
+                assert_eq!(answer.exit, ExitCode::Ok);
+                assert!(encoded.contains(&pin.to_hex()));
+                assert!(encoded.contains("no_probes"));
+            } else {
+                assert_eq!(answer.exit, ExitCode::Authorization);
+                assert_eq!(answer.envelope.refusal().unwrap().code(), 340);
+                for restricted in [
+                    "input_digest",
+                    "approval_receipt",
+                    "checkpoint",
+                    &pin.to_hex(),
+                ] {
+                    assert!(!encoded.contains(restricted));
+                }
+            }
+        }
+        let still_public = node.dispatch(read.clone());
+        assert_eq!(still_public.exit, ExitCode::Ok);
+        assert_eq!(still_public.envelope.data(), summary.envelope.data());
+        assert_eq!(node.ledger().all_heads(), heads);
+    }
+}
+
+#[test]
 fn offline_retention_on_two_cuts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

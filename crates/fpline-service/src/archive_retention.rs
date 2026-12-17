@@ -5,12 +5,14 @@ use super::{
 };
 use fpline_harvest::archive::{Availability, History, Probe, Window};
 use fpline_harvest::archive_monitor::valid_decision_ref;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const VERB: &str = "survey.source.show";
 
 pub(super) struct Retained {
     at: i64,
     revoked_at: Option<i64>,
+    revocation_seen: AtomicBool,
     authorized: bool,
     challenged: bool,
     fields: Map,
@@ -65,6 +67,7 @@ impl Retained {
         Self {
             at: h.at,
             revoked_at: h.revoked_at,
+            revocation_seen: AtomicBool::new(false),
             authorized: valid_decision_ref(&h.odr)
                 && h.valid_from <= h.at
                 && p.denied_requests == 0
@@ -235,12 +238,37 @@ impl ServiceNode {
             {
                 return stale();
             }
-            if !history.authorized
-                || history
-                    .revoked_at
-                    .is_some_and(|at| at <= time.latest().unix_seconds())
-            {
+            if !history.authorized {
                 return withheld();
+            }
+            // A historical cut freezes the observations, not permission to
+            // disclose them. Bound both the selected cut and the read itself.
+            if let Some(end) = history.revoked_at {
+                let Some(latest) = self
+                    .latest_anchor_id
+                    .as_deref()
+                    .and_then(|id| self.anchor_at(id))
+                else {
+                    return withheld();
+                };
+                let Ok(now) = self.observe_record_time() else {
+                    return withheld();
+                };
+                let published = latest.record_time.supported();
+                if now.supported().latest() < published.earliest() {
+                    return withheld();
+                }
+                let upper = time
+                    .latest()
+                    .max(published.latest())
+                    .max(now.supported().latest());
+                // A later clock rollback cannot reopen this installed replay.
+                if upper.unix_seconds() >= end {
+                    history.revocation_seen.store(true, Ordering::Relaxed);
+                }
+                if history.revocation_seen.load(Ordering::Relaxed) {
+                    return withheld();
+                }
             }
             if history.challenged {
                 return self.reply_refusal(
