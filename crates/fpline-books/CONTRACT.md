@@ -538,13 +538,16 @@ daemon under [Inputs](#inputs) and use the operator shell under
 [Outputs](#outputs).
 
 ```sh
-fpline books slot check --book bk_gas --period 2027-03
-fpline books trial-balance show --book bk_gas --period 2027-03
-fpline books trial-balance explain --book bk_gas --period 2027-03 --account 108
-fpline books close status --book bk_gas --period 2027-03
+fpline books slot check --book bk_gas --period 2027-03 --human
+fpline books trial-balance show --book bk_gas --period 2027-03 --human
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 108 --human
+fpline books close status --book bk_gas --period 2027-03 --human
 ```
 
-Inspect `data.basis_bridge`. The original, reversal and replacement each
+The terminal summary on stderr shows gross turnover and each changed
+account with its signed adjustment. The JSON on stdout retains the
+complete comparison under `data.basis_bridge`.
+The original, reversal and replacement each
 contribute to gross activity. The corrected month has twelve receipts,
 six active entries and 17,175,098,509 cents on each gross side. The GAAP
 schedule reclassifies $5,000 of the $1,250,000 depreciation credit.
@@ -580,8 +583,9 @@ the comparison's `source_digest`. Supply two arrays of up to 128 rows each.
 Bad pins, repeated accounts or stale workpaper links prevent startup.
 A well-formed schedule that disagrees with the fold keeps the FERC reads
 available. `books slot check` returns `FPLINE-REF-514` with exit 8.
-Read `basis_bridge.first_difference` in the trial balance for the cause
-and, when applicable, the account. Reapprove and repin after correction.
+The refusal explains what to correct. Read `basis_bridge.first_difference`
+in the trial balance for the cause and, when applicable, the account.
+Reapprove and repin after correction.
 A stale transport cut hides the comparison until the cut is current.
 
 The standalone example lacks upstream transport receipts, so its

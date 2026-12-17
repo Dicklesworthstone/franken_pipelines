@@ -51,6 +51,7 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         ("fixtures", "fixtures/tariff/fix_billing_126.json"),
         ("tax", "fixtures/fa_bridge/ka_fa_03_08.json"),
         ("flags", "registries/flags.toml"),
+        ("basis_reasons", "registries/basis_reasons.toml"),
         ("windows", "fixtures/tariff/fix_core_11_12m.json"),
         ("mutation_library", "tests/e2e/bd142_transport.py"),
     ] {

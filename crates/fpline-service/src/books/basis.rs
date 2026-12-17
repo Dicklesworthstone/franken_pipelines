@@ -16,6 +16,25 @@ const POLICY: &str = "pol_gas_presentation_v1";
 pub(super) struct Comparison {
     pub(super) detail: J,
     pub(super) witness: Option<Digest>,
+    pub(super) summary: String,
+}
+
+fn correction(diff: &fpline_books::basis::Difference) -> String {
+    let account = diff
+        .account
+        .as_deref()
+        .map(|a| format!(" for account {a}"))
+        .unwrap_or_default();
+    let action = match diff.kind {
+        "missing_account" => "Supply the missing movement, including zero if applicable.",
+        "unexpected_account" => "Remove the extra account or document its adjustment.",
+        "unsupported_reason" => "Use a reason supported by the gas presentation policy.",
+        "duplicate_reason" => "Supply one entry for each adjustment reason.",
+        "source_credit_exceeded" => "Limit the transfer to the available net credit.",
+        "nonpositive_amount" => "Supply a positive adjustment in cents.",
+        _ => "Check the signed movement and its supporting adjustments.",
+    };
+    format!("FERC and GAAP movements disagree{account}. {action}")
 }
 
 fn fingerprint(v: &J) -> Checked<Digest> {
@@ -211,6 +230,7 @@ pub(super) fn compare(
     let checked = match gas_movements(&ferc, &gaap, &changes) {
         Ok(rows) => rows,
         Err(diff) if diff.error == fpline_books::Error::UnreasonedBridge => {
+            let summary = correction(&diff);
             // A well-formed comparison may disagree. Preserve the FERC fold
             // for diagnosis but withhold the comparison and the task witness.
             detail.insert("status".into(), J::string("unreconciled"));
@@ -225,12 +245,30 @@ pub(super) fn compare(
             return Ok(Comparison {
                 detail: J::Object(detail),
                 witness: None,
+                summary,
             });
         }
         Err(_) => return Err("invalid basis arithmetic or policy"),
     };
+    let mut summary = format!(
+        "FERC and GAAP movements reconciled · {} accounts · gross debits and credits {gross} USD cents each",
+        checked.len()
+    );
     let mut rows = Vec::new();
     for (account, movement) in checked {
+        if !movement.reasons.is_empty() {
+            let adjustments = movement
+                .reasons
+                .iter()
+                .map(|(reason, value)| format!("{reason} {:+}", value.minor()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            summary.push_str(&format!(
+                "\n  {account} · FERC {} · {adjustments} · GAAP {} USD cents",
+                movement.ferc.minor(),
+                movement.gaap.minor()
+            ));
+        }
         let reasons = movement
             .reasons
             .into_iter()
@@ -254,6 +292,7 @@ pub(super) fn compare(
     Ok(Comparison {
         witness: Some(fingerprint(&detail)?),
         detail,
+        summary,
     })
 }
 

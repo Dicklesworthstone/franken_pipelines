@@ -287,7 +287,7 @@ impl ServiceNode {
                     verb,
                     514,
                     "FercGaapUnreasoned",
-                    "Inspect basis_bridge.first_difference in books trial-balance show for this month. Correct the comparison and supply the approved reason for each difference.",
+                    &comparison.summary,
                     ExitCode::Verification,
                     vec![],
                 );
@@ -324,7 +324,7 @@ impl ServiceNode {
                 data.insert("regulatory".into(), rows.detail.clone());
             }
         }
-        let summary = match verb {
+        let mut summary = match verb {
             "books.slot.check" | "books.slot.show" => {
                 data.insert("receipts".into(), J::Array(p.receipts.clone()));
                 data.insert(
@@ -666,17 +666,20 @@ impl ServiceNode {
                 if p.capital.is_some() {
                     summary.push_str(" · plant, AFUDC and group depreciation replayed");
                 }
-                if !stale && let Some(c) = &p.comparison {
-                    summary.push_str(if c.witness.is_some() {
-                        " · FERC and GAAP movements reconciled"
-                    } else {
-                        " · FERC and GAAP movements unresolved (514)"
-                    });
-                }
                 summary
             }
             _ => return usage(),
         };
+        if let Some(c) = &p.comparison
+            && data.contains_key("basis_bridge")
+        {
+            summary.push_str(if c.witness.is_some() {
+                "\n"
+            } else {
+                "\nFPLINE-REF-514 "
+            });
+            summary.push_str(&c.summary);
+        }
         self.reply_ok(
             verb,
             if p.transport.is_some() {

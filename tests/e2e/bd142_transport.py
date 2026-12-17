@@ -428,7 +428,7 @@ def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
     inputs.update(tax=tl.blake3_file(str(FIXTURE)), fixtures=tl.blake3_file(str(FIX)), windows=tl.blake3_file(str(meters.FIXTURE)),
-                  flags=tl.blake3_file(str(FLAGS)),
+                  flags=tl.blake3_file(str(FLAGS)), basis_reasons=tl.blake3_file(str(REASONS)),
                   mutation_library=tl.blake3_file(__file__), registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")))
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
@@ -468,9 +468,12 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
-    def cli(step, words, *, key=None, expect=None, user=None, predicate=None):
+    def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=()):
         verb = ".".join(words[:3] if words[0] in ("tariff", "books") else words[:2]).replace("-", "_")
-        rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key)
+        stderr = bytearray()
+        rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key,
+            extra_cli=["--human"] if human or absent else None, stderr_out=stderr)
+        message = stderr.decode("utf-8")
         data, refusal = env.get("data") or {}, env.get("refusal") or {}
         proof["response"] = tl.blake3_bytes(meters.encode(env))
         if expect:
@@ -482,6 +485,7 @@ def main():
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
                        and data["synthetic"] and data["world"] == world and data["package_digest"] == package_pin)))
+        ok = ok and all(s in message for s in human) and not any(s in message for s in absent)
         emit(step, ok and flags_ok(env, flags), execution=execution, elapsed=ms,
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
         return data
@@ -998,7 +1002,11 @@ def main():
         # Both original and reversal contribute to turnover. Only the
         # replacement contributes to the independent GAAP comparison.
         turnover = 2 * (5600000000 + 125000000 + 33003) + 5600000000 + 125000000 + 32503
-        cli("basis.example", trial_balance, predicate=lambda d: basis_ok(d, approved, turnover)
+        cli("basis.example", trial_balance, human=("ShadowUncertified", "12 accounts",
+            "gross debits and credits 17175098509 USD cents each",
+            "108 · FERC -125000000 · CostOfRemovalReclass +500000 · GAAP -124500000 USD cents",
+            "254 · FERC -5600000000 · CostOfRemovalReclass -500000 · GAAP -5600500000 USD cents"),
+            predicate=lambda d: basis_ok(d, approved, turnover)
             and balance(d, vintages=2, depreciation=(125000000, 125000000), expenses=charges))
         cli("basis.corrected", slots, predicate=lambda d: basis_ok(d, approved, turnover)
             and len(d["receipts"]) == 12 and len(d["active_keys"]) == 6
@@ -1059,21 +1067,24 @@ def main():
         # expense swap. Keep FERC diagnostics, but withhold the witness.
         mismatch = changed(accounts=shifted({"864": -1, "923": 1}))
         launch("basis-swap", [march_work], previous=feb_work, comparison=mismatch)
-        cli("basis.unreconciled", status, predicate=lambda d: linked_close(d, False) and basis_ok(d, mismatch)
+        issue = "FERC and GAAP movements disagree for account 864. Check the signed movement"
+        cli("basis.unreconciled", status, human=("ShadowUncertified", "FPLINE-REF-514", issue),
+            absent=("CostOfRemovalReclass", "gross debits", "11999"),
+            predicate=lambda d: linked_close(d, False) and basis_ok(d, mismatch)
             and d["fold_digest"] == before["fold_digest"] and d["close_run"] == before["close_run"])
-        cli("basis.refused", slots, expect=(8, 514))
+        cli("basis.refused", slots, expect=(8, 514), human=("FPLINE-REF-514", issue), absent=("11999",))
         launch("basis-plug", [march_work], previous=feb_work,
                comparison=changed(adjustments=[dict(adjustment, reason="plug")]))
-        cli("basis.plug", slots, expect=(8, 514))
+        cli("basis.plug", slots, expect=(8, 514), human=("Use a reason supported",))
         launch("basis-omitted", [march_work], previous=feb_work,
                comparison=changed(accounts=[r for r in doc["accounts"] if r["account"] not in ("131", "489.2")]))
-        cli("basis.omitted", slots, expect=(8, 514))
+        cli("basis.omitted", slots, expect=(8, 514), human=("account 131. Supply the missing movement",))
         launch("basis-unexplained", [march_work], previous=feb_work, comparison=changed(adjustments=[]))
         cli("basis.unexplained", slots, expect=(8, 514))
         launch("basis-limit", [march_work], previous=feb_work,
                comparison=changed(accounts=shifted({"108": 124500001, "254": -124500001}),
                                   adjustments=[dict(adjustment, amount_cents="125000001")]))
-        cli("basis.limit", slots, expect=(8, 514))
+        cli("basis.limit", slots, expect=(8, 514), human=("account 108. Limit the transfer",))
         # No presentation difference on this earlier, transport-only cut.
         # A PPA proposal preserves the comparison. Adoption must hide it.
         net = {"282": 5600000000, "254": -5600000000, "131": 634880000, "489.2": -634880000,
@@ -1091,11 +1102,14 @@ def main():
                            source_vintage=source, expect_predecessor=f"clm_mar_v{i-1}"),
                            f"fpline1:{world}:ppa:CTR-42:PT-100.{source}:{month}:g0")
             if i == 1:
-                cli("proposal", trial_balance, predicate=lambda d: revised_balance(d)
+                cli("proposal", trial_balance, human=("FERC and GAAP movements reconciled", "8 accounts"),
+                    absent=("CostOfRemovalReclass",), predicate=lambda d: revised_balance(d)
                     and basis_ok(d, identity, history_gross) and d["fold_digest"] == fuel_result["fold_digest"])
             applied = rpc("meas.vintage.commit", {"ppa_ref": proposal["ppa_ref"]})
             cli(f"stale.{i}", trial_balance, expect=(6, 561))
-            cli(f"missing.adjustment.{i}", status, predicate=lambda d: state(d, "missing_adjustment")
+            cli(f"missing.adjustment.{i}", status, human=("ShadowUncertified",),
+                absent=("FERC and GAAP", "gross debits", "CostOfRemovalReclass"),
+                predicate=lambda d: state(d, "missing_adjustment")
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
                 and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]
