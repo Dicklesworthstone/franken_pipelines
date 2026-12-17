@@ -340,27 +340,71 @@ fn compile(
     Ok((transfer, detail))
 }
 
-fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
+fn document(
+    t: &UsdTransfer,
+    secret: &str,
+    parties: Option<&BTreeMap<ScopeId, UsdMoney>>,
+) -> Checked<OutboxDocument> {
     let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
-    let line = |side, account: &str, citation: &str| PostingLine {
-        entity: key.entity().to_owned(),
-        account: account.into(),
-        side,
-        amount: UsdMoney::new(t.cents).as_money(),
-        dimensions: BTreeMap::new(),
-        ecfr_citation: Some(citation.into()),
-        memo: None,
+    let line = |side, account: &str, citation: &str, amount: UsdMoney, party: Option<&ScopeId>| {
+        PostingLine {
+            entity: key.entity().to_owned(),
+            account: account.into(),
+            side,
+            amount: amount.as_money(),
+            dimensions: party
+                .map(|id| BTreeMap::from([("party".into(), id.to_string())]))
+                .unwrap_or_default(),
+            ecfr_citation: Some(citation.into()),
+            memo: None,
+        }
     };
-    let withdrawal = key.slot_kind() == "close-tracker" && t.cents == 0;
+    let refund = key.slot_kind() == "close-refund";
+    let withdrawal = (key.slot_kind() == "close-tracker" || refund) && t.cents == 0;
+    if parties.is_some() != (refund && !withdrawal) {
+        return Err("refund party scope mismatch");
+    }
     let entry = if withdrawal {
         None
     } else {
-        let lines = vec![
-            line(Side::Debit, &t.debit, &t.debit_citation),
-            line(Side::Credit, &t.credit, &t.credit_citation),
-        ];
+        let mut lines = Vec::new();
+        let mut pair = |amount, party| {
+            lines.push(line(
+                Side::Debit,
+                &t.debit,
+                &t.debit_citation,
+                amount,
+                party,
+            ));
+            lines.push(line(
+                Side::Credit,
+                &t.credit,
+                &t.credit_citation,
+                amount,
+                party,
+            ));
+        };
+        if let Some(parties) = parties {
+            if parties.is_empty()
+                || parties
+                    .values()
+                    .try_fold(0_i128, |n, v| n.checked_add(v.minor()))
+                    != Some(t.cents)
+            {
+                return Err("refund party total mismatch");
+            }
+            for (shipper, amount) in parties {
+                pair(*amount, Some(shipper));
+            }
+        } else {
+            pair(UsdMoney::new(t.cents), None);
+        }
         Some(
             compile_workflow_intent(match key.slot_kind() {
+                "close-refund" => WorkflowIntent::Accrue {
+                    description: "Synthetic rate refund provision".into(),
+                    lines,
+                },
                 "close-tracker" => WorkflowIntent::Accrue {
                     description: "Synthetic compressor fuel deferral".into(),
                     lines,
@@ -390,9 +434,14 @@ fn document(t: &UsdTransfer, secret: &str) -> Checked<OutboxDocument> {
         entry_class: match &t.supersedes {
             Some(k) if withdrawal => EntryClass::Withdrawal {
                 target_key: k.clone(),
-                reason: "Approved fuel deferral removed".into(),
+                reason: if refund {
+                    "Approved refund provision removed"
+                } else {
+                    "Approved fuel deferral removed"
+                }
+                .into(),
             },
-            None if withdrawal => return Err("missing fuel withdrawal target"),
+            None if withdrawal => return Err("missing withdrawal target"),
             None => EntryClass::Original,
             Some(k) => EntryClass::Supersession {
                 supersedes_key: k.clone(),
@@ -420,9 +469,10 @@ pub(super) fn append(
     secret: &str,
     t: UsdTransfer,
     mut receipt: Map,
+    parties: Option<&BTreeMap<ScopeId, UsdMoney>>,
 ) -> Checked<(String, J)> {
     let current = t.workpaper;
-    let doc = document(&t, secret)?;
+    let doc = document(&t, secret, parties)?;
     let predecessor = log.head_digest().to_owned();
     let outcome = log
         .append_bound(doc, &format!("blake3:{}", current.to_hex()), &predecessor)
@@ -544,7 +594,7 @@ fn replay_month(
             .map(|v| parse_financials(v, returns))
             .transpose()?;
         let (t, detail) = compile(&paper, world, &r["tax"], log.head_digest(), previous_key)?;
-        let (key, receipt) = append(&mut log, secret, t, detail)?;
+        let (key, receipt) = append(&mut log, secret, t, detail, None)?;
         previous_key = Some(key);
         receipts.push(receipt);
         if let Some(value) = r.get("transport") {

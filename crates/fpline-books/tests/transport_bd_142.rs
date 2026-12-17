@@ -1,6 +1,9 @@
 use fpline_books::{
     Error,
-    transport::{Charge, Collection, FuelDeferral, Revenue, reconcile, value_fuel},
+    transport::{
+        Charge, Collection, FuelDeferral, RefundExposure, Revenue, reconcile, reconcile_refunds,
+        value_fuel,
+    },
 };
 use fpline_claim::ScopeId;
 use fpline_money::{Rational as Q, UsdMoney};
@@ -44,6 +47,84 @@ fn cash(id: &str, receipt: &str, amount: i128) -> Collection {
         receipt: ScopeId::parse(receipt).unwrap(),
         amount: UsdMoney::new(amount),
     }
+}
+
+fn exposure(
+    agreement: &str,
+    shipper: &str,
+    principal: i128,
+    interest: i128,
+    total: i128,
+) -> RefundExposure {
+    RefundExposure {
+        agreement: ScopeId::parse(agreement).unwrap(),
+        shipper: ScopeId::parse(shipper).unwrap(),
+        principal: UsdMoney::new(principal),
+        interest: UsdMoney::new(interest),
+        total: UsdMoney::new(total),
+    }
+}
+
+#[test]
+fn refund_limits_are_per_agreement_but_open_items_are_per_party() {
+    let bills = [
+        bill("sa_A", 60, 10, 70),
+        bill("sa_B", 50, 0, 50),
+        bill("sa_C", 80, 0, 80),
+        bill("sa_final", 50, 0, 50),
+    ];
+    let mut rows = [
+        exposure("sa_A", "ship_one", 70, 2, 72),
+        exposure("sa_B", "ship_one", 30, 1, 31),
+        exposure("sa_C", "ship_two", 50, 0, 50),
+    ];
+    let result = reconcile_refunds(&bills, &rows).unwrap();
+    assert_eq!(result.total.minor(), 153);
+    assert_eq!(result.by_shipper.len(), 2);
+    assert_eq!(result.by_shipper[&rows[0].shipper].minor(), 103);
+    assert_eq!(result.by_shipper[&rows[2].shipper].minor(), 50);
+    rows.reverse();
+    assert_eq!(reconcile_refunds(&bills, &rows).unwrap(), result);
+    assert!(reconcile_refunds(&bills, &[]).is_err());
+    for invalid in [
+        exposure("sa_A", "ship_one", 71, 1, 72),
+        exposure("sa_A", "ship_one", 70, 2, 71),
+        exposure("sa_A", "ship_one", 70, -1, 69),
+        exposure("sa_A", "ship_one", 0, 1, 1),
+        exposure("sa_X", "ship_one", 1, 0, 1),
+        rows[1].clone(),
+    ] {
+        rows[2] = invalid;
+        assert!(reconcile_refunds(&bills, &rows).is_err());
+    }
+}
+
+#[test]
+fn refund_summary_checks_gross_overflow_and_party_budget() {
+    let bills: Vec<_> = (0..17).map(|i| bill(&format!("sa_{i}"), 1, 0, 1)).collect();
+    let mut rows: Vec<_> = (0..17)
+        .map(|i| exposure(&format!("sa_{i}"), &format!("ship_{i}"), 1, 0, 1))
+        .collect();
+    assert_eq!(
+        reconcile_refunds(&bills, &rows),
+        Err(Error::EntryBudgetExceeded)
+    );
+    assert_eq!(
+        reconcile_refunds(&bills, &rows[..16])
+            .unwrap()
+            .total
+            .minor(),
+        16
+    );
+    rows[16].shipper = rows[0].shipper.clone();
+    assert_eq!(reconcile_refunds(&bills, &rows).unwrap().total.minor(), 17);
+    rows[0] = exposure("sa_0", "ship_0", 1, i128::MAX - 1, i128::MAX);
+    assert_eq!(reconcile_refunds(&bills, &rows), Err(Error::Arithmetic));
+    rows[0].interest = UsdMoney::new(i128::MAX);
+    assert_eq!(
+        reconcile_refunds(&bills, &rows[..1]),
+        Err(Error::Arithmetic)
+    );
 }
 
 #[test]

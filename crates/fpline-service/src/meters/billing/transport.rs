@@ -1,7 +1,7 @@
 //! Replay a complete system/month from the two retained context heads.
 //! Prices, rounded lines and compensations come from the bill writer alone.
 use super::*;
-use crate::books::{FuelPosition, TransportInputs};
+use crate::books::{FuelPosition, RefundQuote, TransportInputs};
 use fpline_books::transport::Charge;
 use fpline_claim::ScopeId;
 use fpline_money::UsdMoney;
@@ -288,6 +288,7 @@ impl ServiceNode {
         let mut true_ups = Map::new();
         let mut rows = Vec::new();
         let mut charges = Vec::new();
+        let mut originals = Vec::new();
         let mut first_gap = None;
         let mut measured = true;
         let mut boundaries = Map::new();
@@ -414,6 +415,7 @@ impl ServiceNode {
                         return Err(Refusal(542));
                     }
                     original = Some(reference);
+                    originals.push((m, a.terms.scope.month.end_inclusive().to_string()));
                 }
                 previous = Some((reference, root));
                 row.insert(
@@ -475,6 +477,15 @@ impl ServiceNode {
             return Err(Refusal(201));
         }
         let eligible = charges.len() == rows.len();
+        let refunds = if !eligible {
+            Err("refund needs all prepared bills")
+        } else if revised {
+            Err("corrected measurements need a revised refund basis")
+        } else if !measured {
+            Err("refund needs a balanced current meter close")
+        } else {
+            RefundQuote::from_bills(&charges, &originals)
+        };
         let mut progress = format!(
             "{} of {} agreements reconciled to prepared bills",
             charges.len(),
@@ -524,6 +535,7 @@ impl ServiceNode {
             data,
             prover,
             fuel,
+            refunds,
             charges: eligible.then_some(charges),
         })
     }

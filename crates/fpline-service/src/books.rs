@@ -12,8 +12,10 @@ use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
 mod bridge;
+mod refund;
 mod replay;
 mod transport;
+pub(crate) use refund::RefundQuote;
 type Checked<T> = Result<T, &'static str>;
 type Map = BTreeMap<String, J>;
 
@@ -37,6 +39,7 @@ pub(crate) struct TransportInputs {
     pub(crate) data: Map,
     pub(crate) prover: Option<Digest>,
     pub(crate) fuel: Checked<BTreeMap<String, FuelPosition>>,
+    pub(crate) refunds: Checked<RefundQuote>,
     pub(crate) charges: Option<Vec<fpline_books::transport::Charge>>,
 }
 pub(crate) struct FuelPosition {
@@ -170,6 +173,7 @@ impl ServiceNode {
         let mut prover = None;
         let mut tracker = None;
         let mut billing = None;
+        let mut refund = None;
         let mut stale = false;
         let mut transport_progress = None;
         if let Some(link) = &p.transport {
@@ -186,6 +190,9 @@ impl ServiceNode {
             prover = inputs.prover;
             if !stale {
                 tracker = link.tracker_evidence();
+                if link.refund().is_some() {
+                    refund = Some(current.source_digest);
+                }
             }
             transport_progress = Some(inputs.progress);
             if !stale && link.approved() {
@@ -195,7 +202,10 @@ impl ServiceNode {
                 verb,
                 "books.close.status" | "books.slot.check" | "books.slot.show"
             ) || (verb == "books.trial_balance.explain"
-                && matches!(get("account"), "131" | "489.2" | "182.3" | "254" | "854"))
+                && matches!(
+                    get("account"),
+                    "131" | "489.2" | "182.3" | "254" | "854" | "496" | "229"
+                ))
             {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
@@ -263,7 +273,7 @@ impl ServiceNode {
                 }
                 data.insert("accounts".into(), J::Array(rows));
                 format!(
-                    "{} · net debit in USD cents · {}",
+                    "{}{} · net debit in USD cents · {}",
                     if tracker.is_some() && billing.is_some() {
                         "tax, fuel deferrals and transportation collections"
                     } else if tracker.is_some() {
@@ -272,6 +282,11 @@ impl ServiceNode {
                         "tax and transportation collections"
                     } else {
                         "tax entries only"
+                    },
+                    if refund.is_some() {
+                        " and refund provisions"
+                    } else {
+                        ""
                     },
                     labels.join(", ")
                 )
@@ -283,13 +298,17 @@ impl ServiceNode {
                     .iter()
                     .filter(|line| line.account == account)
                     .map(|line| {
-                        obj([
-                            ("key", J::string(&line.key)),
-                            ("outbox", J::string(&line.outbox_id)),
-                            ("amount_cents", money(line.minor)),
-                            ("side", J::string(line.side.as_str())),
-                            ("reversed", J::Bool(line.reversed)),
-                        ])
+                        let mut row = Map::from([
+                            ("key".into(), J::string(&line.key)),
+                            ("outbox".into(), J::string(&line.outbox_id)),
+                            ("amount_cents".into(), money(line.minor)),
+                            ("side".into(), J::string(line.side.as_str())),
+                            ("reversed".into(), J::Bool(line.reversed)),
+                        ]);
+                        if let Some(party) = line.dimensions.get("party") {
+                            row.insert("party".into(), J::string(party));
+                        }
+                        J::Object(row)
                     })
                     .collect();
                 if lines.is_empty() {
@@ -433,6 +452,7 @@ impl ServiceNode {
                     (Task::Prover, prover),
                     (Task::Tracker, tracker),
                     (Task::Billing, billing),
+                    (Task::Refund, refund),
                 ] {
                     if let Some(evidence) = witness {
                         receipts.insert(

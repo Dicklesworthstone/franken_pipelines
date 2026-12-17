@@ -1,4 +1,4 @@
-"""BD-142. Replay measured fuel, index documents and synthetic collections."""
+"""BD-142. Replay fuel valuation, collections and synthetic refund provisions."""
 import json
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ def flags_ok(envelope, names):
             and all(value is False for value in flags.values()))
 
 
-def balance(data, *settled, fuel=(), vintages=None):
+def balance(data, *settled, fuel=(), refunds=(), vintages=None):
     """Independently reconstruct both sides, including every supersession."""
     expected = {}
 
@@ -35,6 +35,8 @@ def balance(data, *settled, fuel=(), vintages=None):
     pair("282", "254", [5600000000] * (vintages or 1 + len(settled)))
     if settled:
         pair("131", "489.2", settled)
+    if refunds:
+        pair("496", "229", refunds)
     # Positive credits belong to shippers. A later zero reverses the whole
     # prior deferral. Keep gross sides separate even where tax also uses 254.
     for sign, debit, credit in [(1, "854", "254"), (-1, "182.3", "854")]:
@@ -44,6 +46,15 @@ def balance(data, *settled, fuel=(), vintages=None):
     return data["accounts"] == [
         dict(account=k, debit_cents=str(dr), credit_cents=str(cr), net_debit_cents=str(net))
         for k, (dr, cr, net) in sorted(expected.items())]
+
+
+def party_lines(data, side):
+    """A balanced summary can still put the liability on the wrong shipper."""
+    lines = data["lines"]
+    return (len(lines) == 2 and len({line["key"] for line in lines}) == 1
+            and all(not line["reversed"] and line["side"] == side for line in lines)
+            and {line["party"]: line["amount_cents"] for line in lines}
+            == {"ship_one": "2000658", "ship_two": "1000329"})
 
 
 def valuation(cut, true_up, **changes):
@@ -215,6 +226,13 @@ def main():
                   and d["transport"]["fuel_true_ups"]["trk_billing"]["eligible_cost_dth"] == "178560"
                   and "metered fuel" in d["transport"]["tracker_gap"] and d["tasks"][1]["state"] == "missing")
         cut = dict(anchor=client.current_anchor(op), input_digest=gap["transport"]["input_digest"])
+        cli("future.bill", bill + ["sa_A"], key=akey, predicate=lambda d:
+            d["refund_illustration"] == case["refund_expected"] and "refund_provision" not in d)
+        cli("future.exposure", status, predicate=lambda d: state(d, "prepared", eligible=True)
+            and d["transport"]["refund_state"] == "ineligible"
+            and d["transport"]["refund_gap"] == "missing service-month refund amount"
+            and "refund_candidate" not in d["transport"]
+            and d["transport"]["agreements"][0]["refund_exposures"] == ["TRF-FT-1"])
         launch("reject.mismatch", [paper(tracker_valuation=valuation(cut, mismatch, accounts=[]))],
                "true-up does not reconcile to metered fuel and retention")
 
@@ -267,6 +285,47 @@ def main():
             and d["transport"]["settlement_state"] == "unapproved" and "collections" not in d["transport"]
             and d["tasks"][1]["state"] == "missing")
 
+        # The original illustration begins in August. Only this second plan
+        # collects subject to refund in March and remains unpaid at the cut.
+        spec["billing"]["agreements"][0]["refund_illustration"] = dict(
+            start="2027-03-30", days=2, excess_cents_per_day="1000000", final_order="2027-03-31",
+            payment="2027-04-02", due=None, report_due=None, prime=[
+                dict(year=2027, quarter=1, rate="2/25"), dict(year=2027, quarter=2, rate="3/40")])
+        # Two half-share agreements on one physical point. Keep their
+        # individual refunds distinct even though both use the same filing.
+        order = spec["billing"]["agreements"][0]["refund_illustration"]
+        first, second = shared["billing"]["agreements"]
+        first["refund_illustration"] = order
+        second.update(shipper="ship_two", refund_illustration=dict(order, excess_cents_per_day="500000"))
+        second["determinant"]["shipper"] = "ship_two"
+        start = install(shared)
+        close_month()
+        cli("parties.tracker", track, key=tkey, predicate=lambda d: d["closing_dth"] == "130200")
+        one = cli("parties.first", bill + ["sa_A"], key=akey,
+                  predicate=lambda d: d["money_summary"]["minor"] == "627440000"
+                  and d["refund_provision"]["total_cents"] == "2000658")
+        other = ["ship_two" if word == "ship_one" else word for word in bill]
+        two = cli("parties.second", other + ["sa_split"], key=akey.replace(":sa_A:", ":sa_split:"),
+                  predicate=lambda d: d["money_summary"]["minor"] == "627440000"
+                  and d["refund_provision"]["total_cents"] == "1000329")
+        both = cli("parties.preview", status, predicate=lambda d:
+                   d["transport"]["refund_state"] == "unapproved" and
+                   d["transport"]["refund_candidate"]["items"] == {
+                       name: dict(b["refund_provision"], shipper=party, bill_root=b["cas_root"], filing="TRF-FT-1")
+                       for name, party, b in [("sa_A", "ship_one", one), ("sa_split", "ship_two", two)]})
+        tender = settlement(both, 627440000, "cash_first")
+        tender["collections"].append(dict(agreement="sa_split", receipt="cash_second", amount_cents="627440000"))
+        cited = both["transport"]["refund_candidate"]
+        swapped = dict(cited, items={"sa_A": dict(cited["items"]["sa_A"], shipper="ship_two"),
+                                     "sa_split": dict(cited["items"]["sa_split"], shipper="ship_one")})
+        launch("reject.parties.swap", [start, paper(dict(tender, refund_provision=swapped), start)],
+               "refund approval differs from retained bills")
+        launch("both", [start, paper(dict(tender, refund_provision=cited), start)])
+        cli("parties.balance", trial_balance, predicate=lambda d: balance(d, 1254880000, refunds=(3000987,)))
+        for account, side in [("229", "credit"), ("496", "debit")]:
+            cli("parties." + side, ["books", "trial-balance", "explain", "--account", account] + suffix,
+                predicate=lambda d: party_lines(d, side))
+
         preview = install(spec)
         cli("role", status, user=owner, expect=(7, 306))
         cli("before.close", status, predicate=lambda d: state(d, "missing_close") and
@@ -292,6 +351,14 @@ def main():
                        and d["transport"]["agreements"][0]["bills"] == [
                            dict(reference=a["reference"], cas_root=a["cas_root"], delta_cents="634880000")]
                        and "billing" in d["missing_inputs"])
+        item = dict(shipper="ship_one", bill_root=a["cas_root"], filing="TRF-FT-1",
+                    through="2027-03-31", method="synthetic_act_365_inclusive",
+                    principal_cents="2000000", interest_cents="658", total_cents="2000658")
+        quote = dict(items={"sa_A": item}, debit_citation="18 CFR Part 201 Account 496",
+                     credit_citation="18 CFR Part 201 Account 229")
+        cli("refund.preview", status, predicate=lambda d: d["transport"]["refund_state"] == "unapproved"
+            and d["transport"]["refund_candidate"] == quote and d["tasks"][9]["state"] == "missing"
+            and a["refund_illustration"]["total_cents"] == "2001480")
         cli("no.inferred.cash", trial_balance, predicate=balance)
         payment = settlement(prepared, 634880000, "cash_1")
         launch("wrong.digest", [paper(dict(payment, input_digest="1" * 64))], "transport evidence digest mismatch")
@@ -323,27 +390,57 @@ def main():
         reject("duplicate", dict(price, prices=[row, row]), "unknown or repeated fuel tracker")
         reject("missing", dict(price, prices=[]), "missing fuel index document")
         reject("cut", dict(price, input_digest="4"*64), "fuel and settlement must use the same cut")
-        priced = paper(payment, approved, tracker_valuation=price)
+        def reject_refund(name, value):
+            wrong = dict(payment, refund_provision=value)
+            launch("reject.refund." + name, history + [paper(wrong, approved, tracker_valuation=price)],
+                   "refund approval differs from retained bills")
+
+        reject_refund("missing", dict(quote, items={}))
+        reject_refund("extra", dict(quote, items={"sa_A": item, "sa_other": item}))
+        reject_refund("party", dict(quote, items={"sa_A": dict(item, shipper="ship_two")}))
+        reject_refund("filing", dict(quote, items={"sa_A": dict(item, filing="TRF-FT-2")}))
+        reject_refund("root", dict(quote, items={"sa_A": dict(item, bill_root="5"*64)}))
+        reject_refund("amount", dict(quote, items={"sa_A": dict(item, interest_cents="659", total_cents="2000659")}))
+        reject_refund("accounts", dict(quote, credit_citation=quote["debit_citation"]))
+        reserved = dict(payment, refund_provision=quote)
+        priced = paper(reserved, approved, tracker_valuation=price)
         history.append(priced)
         launch("priced", history)
         cli("fuel.close", status, predicate=lambda d: state(d, "prepared", eligible=True) and
             d["transport"]["tracker_state"] == "approved" and
             [x["state"] for x in d["tasks"][:4]] == ["complete", "complete", "complete", "missing"] and
+            d["transport"]["refund_state"] == "approved" and
+            d["tasks"][9] == dict(task="refund_provision", state="waiting", reason="accruals") and
             d["transport"]["tracker_valuation"]["digest"] == tl.blake3_hex(encode(price)))
-        cli("fuel.slots", slots, predicate=lambda d: len(d["active_keys"]) == 4 and len(d["receipts"]) == 8
+        cli("fuel.slots", slots, predicate=lambda d: len(d["active_keys"]) == 5 and len(d["receipts"]) == 9
             and d["receipts"][5]["slot"] == "close-tracker" and d["receipts"][5]["debit"] == "182.3"
             and d["receipts"][5]["credit"] == "854" and d["receipts"][5]["closing_dth"] == "-286440"
             and d["receipts"][5]["document_digest"] == row["digest"] and d["receipts"][5]["document"] == row["document"])
-        cli("fuel.balance", trial_balance, predicate=lambda d: balance(d, 634880000, 634880000, fuel=(-93164610,)))
+        posted = cli("refund.slots", slots, predicate=lambda d: d["receipts"][6]["slot"] == "close-refund"
+            and d["receipts"][6]["refund_provision"] == quote and d["receipts"][6]["amount_cents"] == "2000658"
+            and d["receipts"][6]["debit"] == "496" and d["receipts"][6]["credit"] == "229"
+            and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
+        liability = ["books", "trial-balance", "explain", "--account", "229"] + suffix
+        cli("refund.party", liability, predicate=lambda d: len(d["lines"]) == 1
+            and d["lines"][0]["key"] == posted["receipts"][6]["key"] and d["lines"][0]["party"] == "ship_one"
+            and d["lines"][0]["side"] == "credit" and d["lines"][0]["amount_cents"] == "2000658"
+            and not d["lines"][0]["reversed"] and d["transport"]["refund_candidate"] == quote)
+        early = dict(payment, refund_provision=dict(withdraw=True))
+        launch("reject.refund.early", history + [paper(early, priced, tracker_valuation=price)],
+               "refund withdrawal requires a superseded basis")
+        launch("priced-again", history)
+        cli("fuel.balance", trial_balance, predicate=lambda d: balance(d, 634880000, 634880000,
+            fuel=(-93164610,), refunds=(2000658,)))
         explain = ["books", "trial-balance", "explain", "--account", "182.3"] + suffix
         cli("fuel.explain", explain, predicate=lambda d: len(d["lines"]) == 1
             and d["lines"][0]["amount_cents"] == "93164610"
             and d["transport"]["tracker_valuation"]["prices"][0]["document"] == row["document"])
-        repriced = paper(payment, priced, tracker_valuation=valuation(payment, t, cents_per_dth="1001/4"))
+        repriced = paper(reserved, priced, tracker_valuation=valuation(payment, t, cents_per_dth="1001/4"))
         history.append(repriced)
         launch("repriced", history)
         def revised_balance(d):
-            return balance(d, 634880000, 634880000, 634880000, fuel=(-93164610, -71681610))
+            return balance(d, 634880000, 634880000, 634880000, fuel=(-93164610, -71681610),
+                           refunds=(2000658, 2000658))
         fuel_result = cli("fuel.repriced", trial_balance, predicate=revised_balance)
         launch("fuel-restart", history)
         cli("fuel.restart", trial_balance, predicate=lambda d: d == fuel_result)
@@ -361,6 +458,8 @@ def main():
             cli(f"missing.adjustment.{i}", status, predicate=lambda d: state(d, "missing_adjustment")
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
+                and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]
+                and d["tasks"][9]["state"] == "missing"
                 and d["transport"]["agreements"][0]["adoptions"][-1]["ppa_ref"] == applied["ppa_ref"])
             prior = cli(f"adjust.{i}", bill + ["sa_A", "--adjustment-of", a["reference"], "--source-vintage", source],
                         key=akey.replace(":sa_A:", f":sa_A.ppa.{source}:"),
@@ -377,18 +476,29 @@ def main():
         launch("reject.index.stale", history + [paper(replacement, repriced, tracker_valuation=valuation(replacement, t))],
                "corrected measurements need a revised fuel true-up")
         retire = dict(anchor=replacement["anchor"], input_digest=replacement["input_digest"], withdraw=True)
-        revised = paper(replacement, repriced, tracker_valuation=retire)
+        launch("reject.refund.drop", history + [paper(replacement, repriced, tracker_valuation=retire)],
+               "cannot discard approved refund provision")
+        old = dict(replacement, refund_provision=quote)
+        launch("reject.refund.stale", history + [paper(old, repriced, tracker_valuation=retire)],
+               "corrected measurements need a revised refund basis")
+        revised = paper(dict(replacement, refund_provision=dict(withdraw=True)), repriced, tracker_valuation=retire)
         vintages = history + [revised]
         launch("revision", vintages)
         result = cli("net", trial_balance, predicate=lambda d: balance(d, 634880000, 634880000, 634880000,
-                     634830000, fuel=(-93164610, -71681610, 0)))
-        cli("replacement", slots, predicate=lambda d: len(d["receipts"]) == 16 and len(d["active_keys"]) == 3
+                     634830000, fuel=(-93164610, -71681610, 0), refunds=(2000658, 2000658, 0)))
+        cli("replacement", slots, predicate=lambda d: len(d["receipts"]) == 19 and len(d["active_keys"]) == 3
             and d["receipts"][-1]["amount_cents"] == "14830000" and
             all(k.endswith(":g3") for k in d["active_keys"] if ":fa.rev-" in k))
         cli("fuel.withdrawal", explain, predicate=lambda d: len(d["lines"]) == 4
             and sum(r["reversed"] for r in d["lines"]) == 2
             and d["transport"]["tracker_state"] == "ineligible" and "tracker_valuation" not in d["transport"]
-            and d["receipts"][13]["withdraws"] == d["receipts"][9]["key"])
+            and d["receipts"][15]["withdraws"] == d["receipts"][10]["key"])
+        cli("refund.withdrawal", liability, predicate=lambda d: len(d["lines"]) == 4
+            and sum(r["reversed"] for r in d["lines"]) == 2
+            and all(r["party"] == "ship_one" and r["amount_cents"] == "2000658" for r in d["lines"])
+            and d["transport"]["refund_state"] == "ineligible" and "refund_candidate" not in d["transport"]
+            and d["receipts"][16]["withdraws"] == d["receipts"][11]["key"]
+            and d["receipts"][16]["slot"] == "close-refund" and d["receipts"][16]["amount_cents"] == "0")
         cli("explain", ["books", "trial-balance", "explain", "--account", "489.2"] + suffix,
             predicate=lambda d: len(d["lines"]) == 14 and sum(r["reversed"] for r in d["lines"]) == 6
             and d["transport"]["collections"] == replacement["collections"]

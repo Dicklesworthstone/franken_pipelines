@@ -52,6 +52,7 @@ impl Cut {
 struct Approval {
     collections: J,
     revenue: Revenue,
+    refund: Option<RefundQuote>,
 }
 
 struct Price {
@@ -255,10 +256,11 @@ impl Binding {
             }
             None
         } else {
-            let s = fields(
-                &r["settlement"],
-                &["anchor", "input_digest", "credit_citation", "collections"],
-            )?;
+            let mut names = vec!["anchor", "input_digest", "credit_citation", "collections"];
+            if r["settlement"].get("refund_provision").is_some() {
+                names.push("refund_provision");
+            }
+            let s = fields(&r["settlement"], &names)?;
             let citation = text(&s["credit_citation"])?;
             if citation != "18 CFR Part 201 Account 489.2" {
                 return Err("invalid transport account witness");
@@ -288,9 +290,15 @@ impl Binding {
             }
             let revenue =
                 reconcile(&charges, &cash).map_err(|_| "transport collections do not reconcile")?;
+            let refund = RefundQuote::approve(
+                snapshot.refunds,
+                s.get("refund_provision"),
+                prior.is_some_and(|p| p.refund().is_some()),
+            )?;
             Some(Approval {
                 collections: s["collections"].clone(),
                 revenue,
+                refund,
             })
         };
         Ok(Self {
@@ -312,6 +320,10 @@ impl Binding {
 
     pub(super) fn tracker_evidence(&self) -> Option<Digest> {
         self.valuation.as_ref().map(|v| v.evidence)
+    }
+
+    pub(super) fn refund(&self) -> Option<&RefundQuote> {
+        self.approval.as_ref()?.refund.as_ref()
     }
 
     pub(super) fn append(
@@ -353,6 +365,23 @@ impl Binding {
             }
         }
         if let Some(a) = &self.approval {
+            let scope = p.book.system.to_string();
+            if let Some(quote) = &a.refund {
+                pending.push((
+                    "close-refund",
+                    scope,
+                    "496",
+                    "229",
+                    quote.provision.total.minor(),
+                    Map::from([("refund_provision".into(), quote.document.clone())]),
+                ));
+            } else if self
+                .keys
+                .get(&("close-refund", scope.clone()))
+                .is_some_and(|s| s.active)
+            {
+                pending.push(("close-refund", scope, "", "", 0, Map::new()));
+            }
             for (slot, amount) in [("rev-firm", a.revenue.firm), ("rev-usage", a.revenue.usage)] {
                 pending.push((
                     slot,
@@ -371,7 +400,7 @@ impl Binding {
             if cents == 0 && active.is_none() {
                 continue;
             }
-            if cents == 0 && slot != "close-tracker" {
+            if cents == 0 && !matches!(slot, "close-tracker" | "close-refund") {
                 return Err("zeroing an active revenue slot requires reversal");
             }
             // A preview may precede settlement. Each slot starts at g0.
@@ -407,7 +436,12 @@ impl Binding {
                 ("anchor".into(), J::string(&cut.anchor)),
                 ("slot".into(), J::string(slot)),
             ]);
-            let (key, receipt) = replay::append(log, secret, transfer, detail)?;
+            let parties = if slot == "close-refund" {
+                self.refund().map(|q| &q.provision.by_shipper)
+            } else {
+                None
+            };
+            let (key, receipt) = replay::append(log, secret, transfer, detail, parties)?;
             self.keys.insert(
                 id,
                 Slot {
@@ -523,6 +557,32 @@ impl Binding {
         inputs
             .data
             .insert("tracker_state".into(), J::string(fuel_state));
+        let refund_state = if stale && self.refund().is_some() {
+            "stale"
+        } else if self.refund().is_some() {
+            "approved"
+        } else if inputs.refunds.is_err() {
+            "ineligible"
+        } else {
+            "unapproved"
+        };
+        inputs
+            .progress
+            .push_str(&format!(" · refund provision {refund_state}"));
+        inputs
+            .data
+            .insert("refund_state".into(), J::string(refund_state));
+        match &inputs.refunds {
+            Ok(quote) => {
+                inputs
+                    .data
+                    .insert("refund_candidate".into(), quote.document.clone());
+            }
+            Err(reason) => {
+                inputs.data.insert("refund_gap".into(), J::string(*reason));
+                inputs.progress.push_str(&format!(" ({reason})"));
+            }
+        }
         inputs
             .data
             .insert("input_digest".into(), J::string(inputs.digest.to_hex()));

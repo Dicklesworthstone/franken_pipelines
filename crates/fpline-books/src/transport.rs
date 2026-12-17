@@ -1,4 +1,4 @@
-//! Reconcile priced transport charges and value measured monthly fuel credits.
+//! Reconcile transport collections, refund provisions and measured fuel credits.
 use super::{Error, Result, ScopeId, UsdMoney};
 use fpline_money::{Rational, RoundingMode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,76 @@ pub struct Collection {
 pub struct Revenue {
     pub firm: UsdMoney,
     pub usage: UsdMoney,
+}
+
+/// A retained bill's unpaid exposure at month end. Billing owns the interest
+/// convention and rounding. Books can only reconcile the already priced cents.
+#[derive(Clone, Debug)]
+pub struct RefundExposure {
+    pub agreement: ScopeId,
+    pub shipper: ScopeId,
+    pub principal: UsdMoney,
+    pub interest: UsdMoney,
+    pub total: UsdMoney,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RefundProvision {
+    pub by_shipper: BTreeMap<ScopeId, UsdMoney>,
+    pub total: UsdMoney,
+}
+
+/// The caller binds the full exposed subset to original bill roots and
+/// verifies full collection before posting. Never pool the principal limits.
+pub fn reconcile_refunds(
+    charges: &[Charge],
+    exposures: &[RefundExposure],
+) -> Result<RefundProvision> {
+    let mut limits = BTreeMap::new();
+    for c in charges {
+        if limits.insert(&c.agreement, c.revenue.minor()).is_some() {
+            return Err(Error::Invalid("duplicate refund basis"));
+        }
+    }
+    let mut by_shipper = BTreeMap::new();
+    let mut total = 0_i128;
+    for e in exposures {
+        let limit = limits
+            .remove(&e.agreement)
+            .ok_or(Error::Invalid("unknown or repeated refund agreement"))?;
+        let principal = e.principal.minor();
+        let interest = e.interest.minor();
+        if principal <= 0
+            || principal > limit
+            || interest < 0
+            || principal.checked_add(interest).ok_or(Error::Arithmetic)? != e.total.minor()
+        {
+            return Err(Error::Invalid("invalid refund provision"));
+        }
+        total = total
+            .checked_add(e.total.minor())
+            .ok_or(Error::Arithmetic)?;
+        let balance = by_shipper
+            .entry(e.shipper.clone())
+            .or_insert(UsdMoney::new(0));
+        *balance = UsdMoney::new(
+            balance
+                .minor()
+                .checked_add(e.total.minor())
+                .ok_or(Error::Arithmetic)?,
+        );
+    }
+    if by_shipper.is_empty() {
+        return Err(Error::Invalid("missing refund exposure"));
+    }
+    // One debit and one credit group per party in the monthly summary.
+    if by_shipper.len() > 16 {
+        return Err(Error::EntryBudgetExceeded);
+    }
+    Ok(RefundProvision {
+        by_shipper,
+        total: UsdMoney::new(total),
+    })
 }
 
 /// This cash workpaper admits full settlement only. Check by agreement before
