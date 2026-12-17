@@ -126,6 +126,22 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-DATA-05"
+reader = "INTEG"
+audience = "Reader checking retained EBB history"
+question = "How far back does {pipeline}'s EBB serve {dataset}?"
+slots = [{ name = "pipeline", kind = "ebb_pipeline", required = true }, { name = "dataset", kind = "ebb_dataset", required = true }, { name = "retention_view", kind = "retention_view", required = false, default = "summary" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "survey.source.show", class = "read", args = { source_key = "{pipeline}", dataset = "{dataset}", retention_view = "{retention_view}" }, page_limit = 1 }]
+answer_fields = ["source_key", "dataset", "retention"]
+expected_refusals = [340, 342]
+access = "Use --pipeline ebb.gtn --dataset ebb.oac for the public historical summary. Operator --retention-view evidence requires a pinned offline replay at the selected anchor. No probes or collection."
+owner = "§46.1, §46.4, §47.8"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-DATA-06"
 reader = "INTEG"
 audience = "Operator reviewing a company match"

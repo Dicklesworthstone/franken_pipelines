@@ -568,6 +568,83 @@ pub fn encode_survey_source_show_json(cat: &crate::SourceCatalog, key: &str) -> 
     Ok(Some((c.access.as_str().to_owned(), terms.valid, bytes)))
 }
 
+/// Public part of Q-DATA-05. Only the dated, already published §46.4
+/// observation is public. The §47.8 budget has no evidentiary weight.
+/// Without a ledger cut this is a read of the current reference material.
+pub fn encode_retention_summary_json(
+    cat: &crate::SourceCatalog, source: &str, dataset: &str, cut: Option<i64>,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(card) = cat.source(source) else { return Ok(None) };
+    if card.source_key != source || !source.starts_with("ebb.") || dataset == "ebb.ioc"
+        || !dataset.starts_with("ebb.") || !card.feeds.iter().any(|f| f == dataset)
+    {
+        return Ok(None);
+    }
+    // Only a date is published, so require the entire UTC day to have elapsed.
+    let observed = fpline_time::CivilDate::new(2026, 11, 27).map_err(|_| "invalid reference date")?;
+    let gtn = source == "ebb.gtn" && dataset == "ebb.oac";
+    let known = gtn && cut.is_none_or(|t| t.div_euclid(86_400) > observed.unix_days());
+    let historical = if known {
+        JsonValue::Object(vec![
+            ("source".into(), JsonValue::string("plan §46.4")),
+            ("observed_on".into(), JsonValue::string(observed.to_string())),
+            ("first_observed".into(), JsonValue::string("2015-06-01")),
+            ("last_sampled_success".into(), JsonValue::string("2016-01-01")),
+            ("sampled_days".into(), JsonValue::Array(["2015-06-01", "2015-12-31", "2016-01-01"]
+                .into_iter().map(JsonValue::string).collect())),
+            ("dense_coverage_verified".into(), JsonValue::Bool(false)),
+        ])
+    } else { JsonValue::Null };
+    let planning = if known {
+        JsonValue::Object(vec![
+            ("source".into(), JsonValue::string("plan §47.8")),
+            ("first".into(), JsonValue::string("2015-06-01")),
+            ("last".into(), JsonValue::string("2026-11-26")),
+        ])
+    } else { JsonValue::Null };
+    let state = if known { "historical_observation" } else if gtn { "unknown" } else { "no_probes" };
+    let summary = JsonValue::Object(vec![
+        ("view".into(), JsonValue::string("summary")),
+        ("state".into(), JsonValue::string(state)),
+        ("coverage_unit".into(), JsonValue::string("gas_day")),
+        ("floor".into(), JsonValue::string("unknown")),
+        ("historical".into(), historical),
+        ("planning_horizon".into(), planning),
+        ("requested_span".into(), JsonValue::Null),
+        ("observed_span".into(), JsonValue::Null),
+        ("verified_intervals".into(), JsonValue::Array(vec![])),
+        ("gaps".into(), JsonValue::Null),
+        ("collection_enabled".into(), JsonValue::Bool(false)),
+    ]);
+    json::encode_sorted(&summary).map(Some).map_err(|e| format!("encode retention summary: {e}"))
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn a_public_sample_never_fills_a_planning_horizon_or_an_earlier_cut() {
+        let catalog = crate::SourceCatalog::embedded().unwrap();
+        let summary = |key, dataset, cut| encode_retention_summary_json(&catalog, key, dataset, cut)
+            .unwrap().map(|bytes| json::parse(&bytes).unwrap());
+        let cut = fpline_time::CivilDate::new(2026, 11, 28).unwrap().unix_days() * 86_400;
+        let known = summary("ebb.gtn", "ebb.oac", Some(cut)).unwrap();
+        assert_eq!(known.get("state").unwrap().as_str(), Some("historical_observation"));
+        assert_eq!(known.get("observed_span"), Some(&JsonValue::Null));
+        assert_eq!(known.get("verified_intervals"), Some(&JsonValue::Array(vec![])));
+        for v in [summary("ebb.gtn", "ebb.oac", Some(cut - 1)), summary("ebb.nbpl", "ebb.oac", None)] {
+            let v = v.unwrap();
+            assert_eq!(v.get("historical"), Some(&JsonValue::Null));
+            assert_eq!(v.get("planning_horizon"), Some(&JsonValue::Null));
+        }
+        for (source, dataset) in [("ebb.gtn", "ebb.ioc"), ("ebb.gtn", "ebb.nonotice"),
+            ("ebb.unknown", "ebb.oac"), ("ebb.viking", "sys.gas.2")] {
+            assert!(summary(source, dataset, None).is_none());
+        }
+    }
+}
+
 // A catalogue can identify a blocker. Only admission of the actual derived
 // artifact can decide publication across all inputs, scopes and conditions.
 fn publication_status(terms: &fpline_registry::AccessTerms) -> &'static str {

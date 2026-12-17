@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "archive_history.rs"]
 mod history;
+#[path = "archive_retention.rs"]
+mod retention;
 
 type Map = BTreeMap<String, J>;
 type Checked<T> = Result<T, &'static str>;
@@ -23,6 +25,7 @@ pub(crate) struct ArchiveReplay {
     digest: Digest,
     data: Map,
     human: String,
+    retention: Option<retention::Retained>,
 }
 
 fn fields<'a>(v: &'a J, names: &[&str]) -> Checked<&'a Map> {
@@ -470,6 +473,7 @@ fn evaluate(
         digest,
         data,
         human,
+        retention: None,
     })
 }
 

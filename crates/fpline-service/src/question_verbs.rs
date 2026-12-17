@@ -88,6 +88,9 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
         "filing_subject" => fpline_registry::canonical::valid_filing_subject(value),
         #[cfg(feature = "m0")]
         "coverage_system" => fpline_claim::ScopeId::parse(value).is_ok(),
+        "ebb_pipeline" | "ebb_dataset" => value.strip_prefix("ebb.").is_some_and(|s|
+            !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())),
+        "retention_view" => matches!(value, "summary" | "evidence"),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
         "phmsa_opid" => value.parse::<fpline_core::Opid>().is_ok_and(|id| id.get() <= 99_999),
@@ -1009,7 +1012,9 @@ impl ServiceNode {
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
                 .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()))
                 // A refusal before materializing the panel cannot answer D-14.
-                && (card.id != "Q-DATA-04" || step_reply.envelope.data().contains_key("coverage"));
+                && (card.id != "Q-DATA-04" || step_reply.envelope.data().contains_key("coverage"))
+                // A protected retention denial carries no measured answer.
+                && card.id != "Q-DATA-05";
             if !step_ok && (card.is_books() || matches!(card.id.as_str(), "Q-DATA-02" | "Q-DATA-06")) {
                 // A later disclosure refusal must not leave an earlier match
                 // or source evidence embedded in a partial answer.
@@ -1022,6 +1027,19 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), None, "question.run",
                     561, "StaleAnchor", "A recipe step was served at a different anchor. Retry at a common cut.",
                     ExitCode::Conflict, vec![]);
+            }
+            if card.id == "Q-DATA-05" && step_ok {
+                let panel = step_reply.envelope.data();
+                if card.answer_fields.iter().any(|k| !panel.contains_key(k))
+                    || panel.get("source_key") != step_args.get("source_key")
+                    || panel.get("dataset") != step_args.get("dataset")
+                    || panel.get("input_anchor").and_then(JsonValue::as_str) != pinned_anchor.as_deref()
+                    || panel.get("retention").and_then(|r| r.get("view")) != step_args.get("retention_view")
+                {
+                    return self.reply_refusal("question.run", 542, "InvalidRetentionAnswer",
+                        "The retention answer does not match the requested source, feed, view or cut.", ExitCode::Degraded, vec![]);
+                }
+                filing_summary = Some(step_reply.human.clone());
             }
             if card.id == "Q-DATA-04" && (step_ok || expected_refusal_answer) {
                 let panel = step_reply.envelope.data();

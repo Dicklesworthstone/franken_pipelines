@@ -339,6 +339,32 @@ fn filing_changes_bind_subject_interval_and_page_policy() {
 }
 
 #[test]
+fn retention_only_reads_the_selected_source_and_dataset() {
+    let text = include_str!("../../../registries/questions.toml");
+    let card = CanonicalQuestions::embedded().get("Q-DATA-05").unwrap();
+    assert_eq!(card.recipe.len(), 1);
+    assert_eq!(card.recipe[0].verb, "survey.source.show");
+    assert_eq!(card.expected_refusals, [340, 342]);
+    let start = text.find("id = \"Q-DATA-05\"").unwrap();
+    for (from, to) in [
+        ("Q-DATA-05", "Q-DATA-99"),
+        ("ebb_pipeline", "company_id"),
+        ("required = true", "required = false"),
+        ("default = \"summary\"", "default = \"evidence\""),
+        ("survey.source.show", "survey.source.harvest"),
+        ("source_key = \"{pipeline}\"", "source_key = \"ebb.gtn\""),
+        ("dataset = \"{dataset}\"", "dataset = \"{pipeline}\""),
+        ("args = {", "args = { pages = \"forged\","),
+        ("page_limit = 1", "page_limit = 2"),
+        ("[340, 342]", "[340]"),
+    ] {
+        let invalid = format!("{}{}", &text[..start], text[start..].replacen(from, to, 1));
+        assert_ne!(invalid, text);
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue, "{from}");
+    }
+}
+
+#[test]
 fn boundary_question_cannot_change_the_system_or_supply_its_own_evidence() {
     let text = include_str!("../../../registries/questions.toml");
     let card = CanonicalQuestions::embedded().get("Q-DATA-04").unwrap();

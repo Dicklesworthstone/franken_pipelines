@@ -367,6 +367,7 @@ fn finish(
         digest,
         data,
         human,
+        retention: None,
     })
 }
 
@@ -451,7 +452,9 @@ impl ServiceNode {
         } else {
             "observed"
         };
-        self.archive_history = Some(finish(world, Some(pin), data, disposition)?);
+        let mut replay = finish(world, Some(pin), data, disposition)?;
+        replay.retention = Some(super::retention::Retained::from_probe(&history, &probe));
+        self.archive_history = Some(replay);
         Ok(())
     }
 }

@@ -864,7 +864,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
-refusals = [201, 207, 208, 210, 221, 241, 242, 245, 246, 247, 248, 254, 270, 301, 305, 306, 500, 520, 521, 542, 561, 614]
+refusals = [201, 207, 208, 210, 221, 240, 241, 242, 245, 246, 247, 248, 254, 270, 301, 305, 306, 340, 342, 500, 520, 521, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }, { description = "Identify the sources for section 48.6 and check what blocks publication", argv = ["fpline", "question", "run", "Q-DATA-01", "--feeds", "48.6"] }]
 mcp_cluster = "question"
@@ -990,9 +990,9 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.source.show:input:1"
 output_schema = "urn:fpline:survey.source.show:output:1"
-refusals = [201, 240, 306, 542]
+refusals = [201, 240, 305, 306, 340, 342, 542, 561]
 idempotency = "none"
-examples = [{ description = "Show the FERC eCollection SourceCard from registries/sources.toml", argv = ["fpline", "survey", "source", "show", "ferc.ecollection"] }, { description = "Show the CER throughput SourceCard in JSON mode", argv = ["fpline", "survey", "source", "show", "cer.throughput", "--json"] }]
+examples = [{ description = "Show the FERC eCollection SourceCard from registries/sources.toml", argv = ["fpline", "survey", "source", "show", "ferc.ecollection"] }, { description = "Show the CER throughput SourceCard in JSON mode", argv = ["fpline", "survey", "source", "show", "cer.throughput", "--json"] }, { description = "Read the dated GTN OAC summary without contacting the bulletin board", argv = ["fpline", "survey", "source", "show", "ebb.gtn", "--dataset", "ebb.oac"] }]
 mcp_cluster = "survey"
 tui_view = "survey"
 

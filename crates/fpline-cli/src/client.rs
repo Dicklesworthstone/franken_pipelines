@@ -56,6 +56,7 @@ pub fn parse_daemon_command_fast(
 pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
+        ["survey", "source", "show", rest @ ..] => retention_options(rest),
         ["filing", "query", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
@@ -97,6 +98,10 @@ fn is_tariff_witness_mode(rest: &[&str]) -> bool {
                 | "--disclosure-use-file"
         )
     })
+}
+
+fn retention_options(words: &[&str]) -> bool {
+    words.iter().any(|s| matches!(s.split('=').next(), Some("--dataset" | "--retention-view" | "--as-of")))
 }
 
 fn parse_daemon_command_opt(
@@ -224,6 +229,7 @@ fn parse_daemon_command_opt(
     let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
+        || (verb == "survey.source.show" && retention_options(rest))
         || verb.starts_with("books.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
@@ -2211,6 +2217,7 @@ fn catalog_read_arguments(
         "question.show" => &["fpline", "question", "show"],
         "question.run" => &["fpline", "question", "run"],
         "survey.coverage.show" => &["fpline", "survey", "coverage", "show"],
+        "survey.source.show" => &["fpline", "survey", "source", "show"],
         "survey.vintage.get" => &["fpline", "survey", "vintage", "get"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
@@ -2251,8 +2258,8 @@ fn catalog_read_arguments(
             transport.push(value.to_owned());
             continue;
         }
-        if verb == "survey.coverage.show" && name == "--idempotency-key" {
-            return Err("survey coverage show is read-only and takes no idempotency key");
+        if matches!(verb, "survey.coverage.show" | "survey.source.show") && name == "--idempotency-key" {
+            return Err("this survey read takes no idempotency key");
         }
         let accepts_use = matches!(verb, "ratebase.known_answer" | "question.run");
         if accepts_use && matches!(name, "--disclosure-use" | "--disclosure-use-file")
@@ -2269,6 +2276,7 @@ fn catalog_read_arguments(
             domain.push(raw);
         } else if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
             || (matches!(verb, "question.show" | "question.run") && name == "--question-id")
+            || (verb == "survey.source.show" && name == "--source-key")
             || (verb == "forecast.show" && name == "--registration-id")
         {
             positions.push(value);
@@ -2633,7 +2641,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let result_anchor = match inv.verb {
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
-        "survey.coverage.show" => requested("as_of"),
+        "survey.coverage.show" | "survey.source.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
@@ -2770,6 +2778,28 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn retention_selectors_use_the_catalog_and_preserve_plain_source_reads() {
+        let direct = ["survey", "source", "show", "ebb.gtn", "--dataset=ebb.oac",
+            "--retention-view", "evidence", "--as-of", "anc_0000000000000001"];
+        assert!(needs_catalog_for_parse(&direct));
+        assert!(super::parse_daemon_command_fast(&direct).unwrap().is_none());
+        assert!(!needs_catalog_for_parse(&direct[..4]));
+        let read = parse_daemon_command(&direct).unwrap().unwrap();
+        assert_eq!(read.args["source_key"].as_str(), Some("ebb.gtn"));
+        let question = parse_daemon_command(&["question", "run", "Q-DATA-05", "--pipeline", "ebb.gtn",
+            "--dataset", "ebb.oac", "--retention-view=evidence", "--as-of", "anc_0000000000000001"]).unwrap().unwrap();
+        assert_eq!(question.args["pipeline"], read.args["source_key"]);
+        for name in ["dataset", "retention_view", "as_of"] {
+            assert_eq!(question.args[name], read.args[name]);
+        }
+        for bad in ["--dataset=ebb.ioc", "--source-key=ebb.viking", "--key=test", "--pages=test"] {
+            let mut words = direct.to_vec();
+            words.push(bad);
+            assert!(parse_daemon_command(&words).is_err(), "{bad}");
+        }
     }
 
     #[test]

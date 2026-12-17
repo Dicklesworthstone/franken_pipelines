@@ -189,6 +189,7 @@ impl HarvesterEngine {
             return Ok(Err(denial));
         }
         attempt.attempted = true;
+        TRANSPORT_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
         let result = if probe {
             transport.get(
                 &endpoint,

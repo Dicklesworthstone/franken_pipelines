@@ -1031,6 +1031,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 "filing_subject" => str_arg(&slot.name, "Q-DATA-03 source key or FERC CID, for example ferc.ecollection or C001060.", false),
                 "coverage_system" => str_arg(&slot.name,
                     "Q-DATA-04 installed system for D-14 coverage. Select one case with --company-id and --year if needed.", false),
+                "ebb_pipeline" => str_arg(&slot.name, "Q-DATA-05 source key, e.g. ebb.gtn.", false),
+                "ebb_dataset" => str_arg(&slot.name, "Q-DATA-05 installed archive feed, e.g. ebb.oac.", false),
+                "retention_view" => str_arg(&slot.name, "Q-DATA-05 summary (default) or evidence (operator offline replay only).", false),
                 "phmsa_opid" => str_arg(&slot.name, "Q-DATA-06 PHMSA operator ID, for example 47. Use --company-id for the FERC CID.", false),
                 "fact_id" => str_arg(&slot.name, "Q-DATA-02 or Q-REGR-01 filing fact ID (ff_ and 64 lowercase hex digits).", false),
                 "unix_seconds" => number_arg(&slot.name, if slot.name == "cut_unix_secs" {
@@ -1125,7 +1128,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "survey.source.show",
         "survey_source_show",
         "Show a registered §46 SourceCard by source_key (refuses 240 NoSourceCard if absent).",
-        vec![str_arg("source_key", "Source key identifier (e.g. ferc.ecollection).", true)],
+        vec![
+            Argument { position: Some(0), ..str_arg("source_key", "Registered source, e.g. ferc.ecollection or ebb.gtn.", true) },
+            str_arg("dataset", "Show retained EBB history for this feed, e.g. ebb.oac. No collection.", false),
+            str_arg("retention_view", "Public summary or operator evidence from the installed replay.", false),
+            str_arg("as_of", "Retained evidence anchor for the selected dataset.", false),
+        ],
         None,
     );
     add_daemon(

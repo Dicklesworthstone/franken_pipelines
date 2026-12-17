@@ -321,6 +321,7 @@ fn range_pagination() {
     let p = replay_history(&h).unwrap();
     assert_eq!(p.gaps[0].next_offset, 0);
     assert!(p.facts.is_empty());
+    assert_eq!(p.last_success_at, None);
     h.captures.push(capture("scan", w, 0, 2, &data[..1]));
     let p = replay_history(&h).unwrap();
     assert_eq!((p.requests, p.facts.len()), (2, 2));
@@ -334,9 +335,37 @@ fn range_pagination() {
     h.captures.push(retry);
     let more = replay_history(&h).unwrap();
     assert_eq!(more.facts, p.facts);
+    assert_eq!(more.intervals, p.intervals);
+    assert_eq!(p.last_success_at, Some(at(1).unix_seconds()));
+    assert_eq!(more.last_success_at, Some(at(2).unix_seconds()));
+    h.captures.reverse();
+    assert_eq!(more, replay_history(&h).unwrap());
+    h.captures.reverse();
     assert_eq!((more.requests, more.bytes), (3, p.bytes + added));
     h.captures.last_mut().unwrap().sha256 = digest("wrong");
     assert!(replay_history(&h).is_err());
+}
+
+#[test]
+fn incomplete_or_unmatched_ranges_cannot_advance_the_success_clock() {
+    let mut h = sample();
+    let mut rows = served(&mut h, EARLY, shape(1, 1));
+    rows.extend(served(&mut h, NEXT, shape(1, 1)));
+    let mut range = capture("later", interval(EARLY, NEXT), 0, 2, &rows);
+    range.observed_at = at(6).unix_seconds();
+    h.captures.push(range);
+    assert_eq!(
+        replay_history(&h).unwrap().last_success_at,
+        Some(at(6).unix_seconds())
+    );
+    for total in [1, 2] {
+        let mut bad = capture("later", interval(EARLY, NEXT), 0, total, &rows[..1]);
+        bad.observed_at = at(8).unix_seconds();
+        h.captures[2] = bad;
+        let p = replay_history(&h).unwrap();
+        assert_eq!(p.range_mismatches, 1);
+        assert_eq!(p.last_success_at, Some(at(1).unix_seconds()));
+    }
 }
 
 #[test]

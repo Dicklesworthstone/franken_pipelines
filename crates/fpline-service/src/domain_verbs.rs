@@ -3850,6 +3850,9 @@ impl ServiceNode {
     pub(crate) fn handle_survey_source_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.source.show", &e); }
         let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.source.show", 201, "MissingSourceKey", "survey source show requires <source_key>.", ExitCode::Usage, vec![]); };
+        if args.contains_key("dataset") || args.contains_key("retention_view") || args.contains_key("as_of") {
+            return self.read_archive_retention(session, args);
+        }
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.show", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let Ok(Some((acc, valid, raw))) = fpline_harvest::plan_codec::encode_survey_source_show_json(&cat, key) else { return self.reply_refusal("survey.source.show", 240, "NoSourceCard", &format!("no SourceCard for `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]); };
         let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("survey.source.show", 542, "EncodeFailed", "cannot decode survey.source.show.", ExitCode::Degraded, vec![]); };

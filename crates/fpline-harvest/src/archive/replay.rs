@@ -130,6 +130,9 @@ pub struct Probe {
     pub intervals: Vec<Interval>,
     pub first: Option<CivilDate>,
     pub last: Option<CivilDate>,
+    /// Most recent receipt in a complete served batch, including verified
+    /// retries. Original posting provenance still binds the earliest copy.
+    pub last_success_at: Option<i64>,
     pub holes: Vec<CivilDate>,
     pub empty_hashes: BTreeMap<CivilDate, Digest>,
     pub gaps: Vec<PageGap>,
@@ -267,9 +270,11 @@ struct Batch<'a> {
     pages: BTreeMap<u32, &'a Capture>,
     total: Option<u32>,
     facts: Facts,
+    latest: Option<i64>,
 }
 impl<'a> Batch<'a> {
     fn add(&mut self, page: &'a Capture) -> Checked<()> {
+        self.latest = self.latest.max(Some(page.observed_at));
         if let Some(old) = self.pages.insert(page.offset, page) {
             if old.body != page.body {
                 return Err("conflicting page retry");
@@ -449,6 +454,7 @@ pub fn replay_history(input: &History) -> Checked<Probe> {
     let mut empty_hashes = BTreeMap::new();
     let mut gaps = vec![];
     let mut range_mismatches = 0;
+    let mut last_success_at = None;
     for (batch, (window, mut b)) in batches {
         let day = window.first;
         if let Some(next_offset) = b.reconcile()? {
@@ -465,7 +471,7 @@ pub fn replay_history(input: &History) -> Checked<Probe> {
             continue;
         }
         if day != window.last {
-            ranges.push((window, b.facts));
+            ranges.push((window, b.facts, b.latest));
             continue;
         }
         if b.facts.is_empty() {
@@ -481,6 +487,7 @@ pub fn replay_history(input: &History) -> Checked<Probe> {
             incomplete.insert(day);
             continue;
         }
+        last_success_at = last_success_at.max(b.latest);
         let prior = singles.entry(day).or_default();
         for (key, fact) in b.facts {
             if let Some(old) = prior.get(&key) {
@@ -495,9 +502,12 @@ pub fn replay_history(input: &History) -> Checked<Probe> {
         }
     }
     let mut range_matches = 0;
-    for (window, facts) in ranges {
+    for (window, facts, latest) in ranges {
         match (singles.get(&window.first), singles.get(&window.last)) {
-            (Some(first), Some(second)) if equal_union(first, second, &facts) => range_matches += 1,
+            (Some(first), Some(second)) if equal_union(first, second, &facts) => {
+                range_matches += 1;
+                last_success_at = last_success_at.max(latest);
+            }
             _ => range_mismatches += 1,
         }
     }
@@ -557,6 +567,7 @@ pub fn replay_history(input: &History) -> Checked<Probe> {
         intervals,
         first,
         last,
+        last_success_at,
         holes,
         empty_hashes,
         gaps,

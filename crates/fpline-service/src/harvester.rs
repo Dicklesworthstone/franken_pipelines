@@ -9,6 +9,15 @@
 pub(crate) mod authority;
 mod dispatch;
 use dispatch::Attempt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Counts actual hand-offs, including robots and failed attempts. The local
+// reader daemon has no authority to make any of these calls.
+static TRANSPORT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn process_transport_attempts() -> u64 {
+    TRANSPORT_ATTEMPTS.load(Ordering::Relaxed)
+}
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
