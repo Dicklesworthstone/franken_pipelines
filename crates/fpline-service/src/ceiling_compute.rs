@@ -11,6 +11,8 @@ use crate::daemon::{ServiceNode, ServiceReply, json_u64};
 use crate::filing_access::FilingReader;
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
+mod invoice;
+
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.ceiling-source/1";
 const MAX_REPLY_BYTES: usize = 768 * 1024;
 
@@ -31,7 +33,7 @@ impl ServiceNode {
             201, "InvalidCeilingInputs", message, ExitCode::Usage, vec![]);
         if args.keys().any(|key| !matches!(key.as_str(), "recipe" | "company_id" | "year"
             | "movement" | "index_year" | "as_of" | "vintage" | "require_rules"
-            | "allow_older_cut" | "draft_note" | "record_screen" | "expect_anchor"))
+            | "allow_older_cut" | "draft_note" | "record_screen" | "expect_anchor" | "invoice_batch"))
         { return invalid("Ceiling execution accepts movement, index-year and retained-cut selectors; rates, basis and the matched notice factor must come from captured sources."); }
         let Some(movement) = args.get("movement").and_then(JsonValue::as_str)
             .filter(|value| !value.trim().is_empty() && value.len() <= 4096)
@@ -65,15 +67,26 @@ impl ServiceNode {
         let Some(require_rules) = boolean("require_rules", verb == "tariff.ceiling") else {
             return invalid("require_rules must be a boolean.");
         };
+        let invoices = args.get("invoice_batch");
+        if invoices.is_some() && (verb != "tariff.ceiling" || !require_rules
+            || args.get("as_of").and_then(JsonValue::as_str).is_none_or(str::is_empty)
+            || args.keys().any(|k| !matches!(k.as_str(), "movement" | "index_year" | "as_of"
+                | "invoice_batch" | "allow_older_cut" | "require_rules")))
+        {
+            return invalid("Invoice screening requires the retained tariff.ceiling read with an explicit as_of and strict rules.");
+        }
         let cut = match self.filing_read_cut(session, verb, args, allow_older) {
             Ok(cut) => cut, Err(reply) => return *reply,
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.ceiling_unavailable(session, verb); };
+        if invoices.is_some() && args.get("as_of").and_then(JsonValue::as_str) != Some(cut.anchor_id.as_str()) {
+            return invalid("Invoice screening requires the exact source cut.");
+        }
         let prepared = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
             let input = self.configured_ceiling_input(reader, movement, year as i32)
                 .filter(|input| cid.is_none_or(|cid| input.spec.basis.movement.carrier == cid))
                 .ok_or_else(|| Box::new(self.ceiling_unavailable(session, verb)))?;
-            self.prepare_ceiling(session, verb, input, anchor, registry, reader, context)
+            self.prepare_ceiling(session, verb, input, anchor, registry, reader, context, invoices)
                 .map(|prepared| self.ceiling_reply(session, verb, prepared, require_rules))
         });
         match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
@@ -91,6 +104,7 @@ impl ServiceNode {
     fn prepare_ceiling(
         &self, session: &VerifiedSession, verb: &str, input: &CeilingInput, anchor: &Anchor,
         registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
+        invoices: Option<&JsonValue>,
     ) -> Result<PreparedCeiling, Box<ServiceReply>> {
         let unavailable = || Box::new(self.ceiling_unavailable(session, verb));
         let resolved = match resolve_ceiling(&self.ledger, &self.cas, input, &reader.scope, anchor, registry, context) {
@@ -100,7 +114,16 @@ impl ServiceNode {
                 ExitCode::DomainLaw, vec![]))),
         };
         let rules = resolved.view.require_ceiling_rules();
-        let data = crate::ceiling_wire::ceiling_data(input, &resolved, context).ok_or_else(unavailable)?;
+        let mut data = crate::ceiling_wire::ceiling_data(input, &resolved, context).ok_or_else(unavailable)?;
+        // Preserve the complete authorized refusal on a failed tariff rule.
+        // An invoice comparison never enters a screen archive or its digest.
+        if let Some(batch) = invoices && rules.is_ok() {
+            let screen = invoice::screen(&resolved.view, &data, batch).map_err(|reason| {
+                Box::new(self.reply_refusal_for(Some(session), Some("CELL-REG"), verb, 201,
+                    "InvalidInvoiceBatch", reason, ExitCode::Usage, vec![]))
+            })?;
+            data.insert("invoice_screen".into(), screen);
+        }
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
             return Err(Box::new(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                 201, "CeilingViewTooLarge", "The complete movement ceiling evidence exceeds the bounded response size.",
@@ -145,7 +168,7 @@ impl ServiceNode {
             if input.spec.scope != reader.scope || input.spec.index_year != year || input.spec.id.as_str() != movement
                 || input.spec.basis.movement.carrier != data.get("company_id")?.as_str()?
                 || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? { return None; }
-            let prepared = self.prepare_ceiling(session, "ratebase.screen", input, anchor, registry, reader, context).ok()?;
+            let prepared = self.prepare_ceiling(session, "ratebase.screen", input, anchor, registry, reader, context, None).ok()?;
             if prepared.data.get("declaration_digest") != data.get("declaration_digest")
                 || prepared.data.get("calculation_digest") != data.get("calculation_digest") { return None; }
             let digest = hash(archive);

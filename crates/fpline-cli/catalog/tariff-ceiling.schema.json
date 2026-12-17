@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:tariff.ceiling.run:output:1",
+  "title": "Movement ceiling and optional base freight comparison",
+  "type": "object",
+  "properties": {
+    "source_evidence_schema": {"const": "fpline.ceiling-source/1"},
+    "invoice_screen": {"$ref": "#/$defs/invoice_screen"}
+  },
+  "if": {"anyOf": [{"required": ["source_evidence_schema"]}, {"required": ["invoice_screen"]}]},
+  "then": {
+    "required": ["source_evidence_schema", "company_id", "movement_id", "index_year", "movement", "input_anchor",
+      "calculation_digest", "basis", "ceiling", "rule_check", "visibility", "charge_authority", "assured", "status"],
+    "properties": {
+      "status": {"const": "screen-only"}, "assured": {"const": false}, "visibility": {"const": "internal"},
+      "charge_authority": {"const": "not_assessed"},
+      "input_anchor": {"type": "string"}, "calculation_digest": {"$ref": "#/$defs/hash"},
+      "company_id": {"type": "string"}, "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
+      "movement": {"type": "object", "required": ["carrier", "origin", "destination", "service", "customer", "effective"]},
+      "basis": {"type": "string"}, "ceiling": {"type": ["null", "object"]},
+      "rule_check": {"type": "object", "required": ["state"]}
+    },
+    "if": {"required": ["invoice_screen"]},
+    "then": {"properties": {
+      "basis": {"const": "index"},
+      "rule_check": {"properties": {"state": {"const": "satisfied"}}},
+      "ceiling": {"type": "object", "required": ["single"], "properties": {
+        "single": {"type": "object", "required": ["units", "basis_id", "unit", "scale"],
+          "properties": {"scale": {"const": 4}, "unit": {"const": "USD/bbl"}}}
+      }}
+    }}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "id": {"type": "string", "pattern": "^[a-zA-Z0-9._:/-]{1,96}$"},
+    "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "invoice_batch": {
+      "title": "Value for invoice_batch or the contents of --invoice-batch-file",
+      "description": "Read the source movement first. Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules. Only compare base transport charges for the same service and customer scope.",
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "lines"],
+      "properties": {
+        "schema": {"const": "fpline.freight-invoices/1"}, "currency": {"const": "USD"},
+        "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
+        "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
+        "basis_id": {"type": "string"},
+        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/line", "unevaluatedProperties": false}}
+      }
+    },
+    "line": {
+      "type": "object",
+      "description": "One nonnegative USD base freight line. Exclude taxes and extras. One document hash per invoice, one invoice per hash, unique line IDs within each invoice. Use a half-open service interval within movement.effective.",
+      "required": ["invoice_id", "line_id", "document_sha256", "from_unix_seconds", "until_unix_seconds", "quantity_bbl", "base_transport_cents"],
+      "properties": {
+        "invoice_id": {"$ref": "#/$defs/id"}, "line_id": {"$ref": "#/$defs/id"},
+        "document_sha256": {"$ref": "#/$defs/hash", "not": {"pattern": "^0{64}$"}},
+        "from_unix_seconds": {"type": "integer"}, "until_unix_seconds": {"type": "integer"},
+        "quantity_bbl": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]{1,6})?$", "not": {"pattern": "^0([.]0+)?$"}},
+        "base_transport_cents": {"$ref": "#/$defs/uint"}
+      }
+    },
+    "amounts": {
+      "type": "object",
+      "required": ["base_transport_cents", "ceiling_floor_cents", "ceiling_ceil_cents", "above_cents", "below_cents"],
+      "properties": {
+        "base_transport_cents": {"$ref": "#/$defs/uint"},
+        "ceiling_floor_cents": {"$ref": "#/$defs/uint"}, "ceiling_ceil_cents": {"$ref": "#/$defs/uint"},
+        "above_cents": {"$ref": "#/$defs/uint"}, "below_cents": {"$ref": "#/$defs/uint"}
+      }
+    },
+    "invoice_screen": {
+      "type": "object",
+      "description": "Review above_ceiling lines in descending above_cents. Totals sum the line bounds without netting. Retain both digests. No finding determines liability or authorizes a charge.",
+      "required": ["schema", "batch_digest", "calculation_digest", "invoice_source", "recovery_assessed", "currency", "basis_id",
+        "ceiling_units_per_bbl", "line_count", "invoice_count", "above_count", "quantity_microbbl", "totals", "lines"],
+      "properties": {
+        "schema": {"const": "fpline.freight-screen/1"},
+        "batch_digest": {"$ref": "#/$defs/hash"}, "calculation_digest": {"$ref": "#/$defs/hash"},
+        "invoice_source": {"const": "caller_unverified"}, "recovery_assessed": {"const": false},
+        "currency": {"const": "USD"}, "basis_id": {"type": "string"},
+        "ceiling_units_per_bbl": {"$ref": "#/$defs/uint", "description": "USD 0.0001 per unit per barrel."},
+        "quantity_microbbl": {"$ref": "#/$defs/uint"},
+        "line_count": {"type": "integer", "minimum": 1, "maximum": 256},
+        "invoice_count": {"type": "integer", "minimum": 1, "maximum": 256},
+        "above_count": {"type": "integer", "minimum": 0, "maximum": 256},
+        "totals": {"$ref": "#/$defs/amounts"},
+        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+          "allOf": [{"$ref": "#/$defs/line"}, {"$ref": "#/$defs/amounts"}],
+          "required": ["status"], "properties": {"status": {"enum": ["above_ceiling", "below_ceiling", "within_cent_rounding", "at_ceiling"]}}
+        }}
+      }
+    }
+  }
+}

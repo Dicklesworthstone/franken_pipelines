@@ -303,13 +303,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "tariff.ceiling.run",
         "tariff_ceiling_run",
-        "Resolve a dated movement ceiling from retained tariff, notice and BLS evidence.",
+        "Resolve a movement ceiling from retained tariff, notice and BLS evidence. Reuse its input_anchor and calculation_digest to rank base freight invoice exceptions.",
         vec![
             str_arg("movement", "Exact owner-declared movement interpretation ID (source-backed mode).", false),
             number_arg("index_year", "Year beginning the applicable July-to-June index period."),
             str_arg("as_of", "Retained input anchor for the legal, source and interpretation cuts.", false),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             bool_arg("require_rules", "Defaults to true. False retains an internal diagnostic for a breach, missed decrease or rounding tie."),
+            object_arg("invoice_batch", "Agent read. Use --invoice-batch-file PATH or inline JSON per output_schema.$defs.invoice_batch. Pin --as-of to input_anchor and keep strict rules. Compare USD base transport only. Results are review candidates."),
             str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (defaults to 0).", false),
             str_arg("movement_id", "Admitted CELL-FIL movement spec subject for fpline-tariff::movement::assess_movement.", false),
             str_arg("rollover_id", "Admitted CELL-FIL rollover inventory spec subject for fpline-tariff::rollover.", false),
@@ -1579,6 +1580,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     for output in &mut outputs {
         if output.id == "urn:fpline:explain.id:output:1" {
             output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:tariff.ceiling.run:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/tariff-ceiling.schema.json"))?;
         } else if output.id == "urn:fpline:legal.exposure.show:output:1" {
             output.document = json::parse(include_bytes!("../catalog/legal-exposure.schema.json"))?;
         } else if output.id == "urn:fpline:packet.check:output:1" {
@@ -1612,6 +1615,27 @@ mod tests {
     use crate::client::parse_daemon_command;
     use fpline_verbs::DocsFilter;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn freight_batch_contract_reaches_agent_discovery() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let catalog = build(&snapshot).unwrap();
+        let id = "tariff.ceiling.run";
+        let docs = json::parse(&catalog.robot_docs(DocsFilter::Verb(id)).unwrap()).unwrap();
+        let Some(JsonValue::Array(rows)) = docs.get("verbs") else { panic!("missing robot docs") };
+        assert_eq!(rows.len(), 1);
+        let input = rows[0].get("input_schema").unwrap().get("properties").unwrap();
+        assert_eq!(input.get("invoice_batch").unwrap().get("type").and_then(JsonValue::as_str), Some("object"));
+        let output = rows[0].get("output_schema").unwrap();
+        assert_eq!(output, catalog.output_schema(id).unwrap());
+        let schema = crate::invoke(&[], &["tariff", "ceiling", "run", "--schema"], &catalog, &snapshot).unwrap();
+        assert_eq!(schema.data.get("schema"), Some(output));
+        let defs = output.get("$defs").unwrap();
+        for name in ["invoice_batch", "invoice_screen", "line", "amounts"] {
+            assert!(defs.get(name).unwrap().get("required").is_some());
+        }
+        for code in [201, 272, 706, 707] { assert!(catalog.validate_refusal(id, code).is_ok()); }
+    }
 
     #[test]
     fn exposure_schema_and_portfolio_example_are_discoverable() {

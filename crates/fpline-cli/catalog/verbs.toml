@@ -80,7 +80,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:tariff.ceiling.run:input:1"
 output_schema = "urn:fpline:tariff.ceiling.run:output:1"
-refusals = [180, 182, 201, 306]
+refusals = [180, 182, 201, 208, 221, 222, 272, 305, 306, 307, 380, 542, 561, 706, 707]
 idempotency = "none"
 examples = [{ description = "Resolve a dated movement ceiling from retained tariff, notice, and BLS evidence", argv = ["fpline", "tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025"] }, { description = "Resolve a dated movement ceiling at an explicit retained anchor cut", argv = ["fpline", "tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025", "--as-of", "anc_0000000000000001", "--allow-older-cut"] }]
 mcp_cluster = "ratebase"

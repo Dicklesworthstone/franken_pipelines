@@ -255,16 +255,22 @@ fn parse_daemon_command_opt(
             }
         }
         if tariff_source_mode {
-            if !domain.contains_key("movement") || !domain.contains_key("index_year") {
-                return Err("tariff ceiling requires --movement and --index-year");
+            if !domain.contains_key("movement") || !matches!(domain.get("index_year"),
+                Some(JsonValue::Number(year)) if year.parse::<u16>().is_ok_and(|y| (3..=9998).contains(&y)))
+            {
+                return Err("tariff ceiling requires --movement and an integer --index-year from 3 to 9998");
             }
             if domain.keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "movement" | "index_year" | "as_of" | "allow_older_cut" | "require_rules"
+                    "movement" | "index_year" | "as_of" | "allow_older_cut" | "require_rules" | "invoice_batch"
                 )
             }) {
                 return Err("tariff ceiling source mode rejects unrelated or witness arguments");
+            }
+            if domain.contains_key("invoice_batch") && (!domain.get("as_of").and_then(JsonValue::as_str)
+                .is_some_and(canonical_anchor_id) || domain.get("require_rules") == Some(&JsonValue::Bool(false))) {
+                return Err("invoice screening requires a retained --as-of anchor and strict ceiling rules");
             }
         }
         args = domain;
@@ -2305,7 +2311,15 @@ fn catalog_read_arguments(
         {
             return Err("duplicate disclosure use");
         }
-        if accepts_use && name == "--disclosure-use-file" {
+        if verb == "tariff.ceiling" && matches!(name, "--invoice-batch" | "--invoice-batch-file") {
+            if !seen.insert("--invoice-batch") { return Err("supply one invoice batch"); }
+            let raw = if name == "--invoice-batch-file" {
+                let bytes = read_bounded_regular_file(Path::new(value), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read bounded regular invoice batch")?;
+                String::from_utf8(bytes).map_err(|_| "expected UTF-8 invoice batch JSON")?
+            } else { value.to_owned() };
+            domain.push(format!("--invoice-batch={raw}"));
+        } else if accepts_use && name == "--disclosure-use-file" {
             let bytes = read_bounded_regular_file(Path::new(value), json::MAX_BYTES)
                 .map_err(|_| "cannot safely read regular bounded disclosure use file")?;
             let raw = String::from_utf8(bytes).map_err(|_| "expected UTF-8 disclosure use JSON")?;
@@ -3814,6 +3828,21 @@ mod tests {
                 assert!(!generated.args.contains_key("prior_units"));
                 assert!(!generated.args.contains_key("multiplier_millionths"));
             }
+        }
+    }
+
+    #[test]
+    fn invoice_batches_use_catalog_objects_and_a_pinned_source_read() {
+        let mut words = vec!["tariff", "ceiling", "run", "--movement=oil", "--index-year=2025",
+            r#"--invoice-batch={"lines":[]}"#];
+        assert!(parse_daemon_command(&words).is_err());
+        words.push("--as-of=anc_0000000000000001");
+        let call = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(call.args["invoice_batch"].get("lines"), Some(&JsonValue::Array(vec![])));
+        for extra in ["--invoice-batch={}", "--invoice-batch-file=other", "--require-rules=false", "--prior-units=1"] {
+            let mut bad = words.clone();
+            bad.push(extra);
+            assert!(parse_daemon_command(&bad).is_err(), "{extra}");
         }
     }
 
