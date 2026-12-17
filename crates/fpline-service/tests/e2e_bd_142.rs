@@ -182,10 +182,50 @@ fn two_books_twenty_four_tax_periods() {
             "reject.citation",
             "reject.shortfall",
             "reject.ambiguous",
+            "capital.jan.slots",
+            "capital.jan.balance",
+            "capital.jan.projects",
+            "capital.jan.close",
+            "capital.feb.slots",
+            "capital.feb.balance",
+            "capital.feb.reserve",
+            "capital.feb.withdraw",
+            "capital.restart",
+            "capital.identical",
+            "reject.cancelled",
+            "reject.cessation",
+            "reject.milestone",
+            "reject.future",
+            "reject.retroactive",
+            "reject.funding",
+            "reject.transfer",
+            "reject.duplicate",
+            "reject.opening",
+            "reject.reserve",
+            "reject.retirement",
+            "reject.group",
+            "reject.omission",
+            "reject.budget",
             "run.end",
         ]
         .into_iter()
         .map(str::to_owned),
     );
     assert_eq!(steps, expected);
+    assert_eq!(rows.len(), expected.len());
+    for row in &rows {
+        let name = row.get("step").and_then(|v| v.as_str()).unwrap();
+        if name.starts_with("capital.") {
+            let gate = if name.ends_with(".reserve") || name.ends_with(".balance") {
+                "KA-FA-02"
+            } else {
+                "KA-FA-01"
+            };
+            assert_eq!(
+                row.get("gate").and_then(|v| v.as_str()),
+                Some(gate),
+                "{name}"
+            );
+        }
+    }
 }

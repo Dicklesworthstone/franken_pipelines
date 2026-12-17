@@ -9,8 +9,9 @@
 
 ## Purpose
 
-Compute exact synthetic deferred-tax workpapers, fuel deferrals, transport collections, named metrics and
-period-close readiness. The M1 service passes neutral USD transfers through
+Compute synthetic plant activity, construction allowances, depreciation,
+deferred tax, fuel deferrals, transport collections, refund provisions,
+named metrics and period-close readiness. The M1 service passes USD summaries through
 the existing BD-090 outbox and shadow executor. Neither Books nor the bridge
 depends on the other. The default service and M0 do not enable this adapter.
 
@@ -57,7 +58,7 @@ The file is at most 1 MiB and contains `schema`, `world` and 1–240
 `vintages` contain the workpaper, approval reference and approved digest
 of the canonical JSON workpaper. The digest uses sorted keys, compact
 separators and UTF-8. All amounts are integer USD cents written as strings.
-Rates are integer basis points. Each workpaper names its book, period,
+Tax and return rates are integer basis points. Each workpaper names its book, period,
 world, ledger vintage, policy, locator, zero-based generation, predecessor
 workpaper digest, tax inputs and return inputs. The first predecessor is
 null. Corrections must use new approvals and ledger vintages.
@@ -170,9 +171,97 @@ Those references cover only these examples. OPEN-FA-4 remains open.
 
 ## Oracles
 
-BD-142 uses KA-FA-03 and KA-FA-08 hand values. The two-binary harness
-reconstructs BD-090 body and fold digests separately from Rust, checks
-48 book-months and a February correction, and verifies the log in CAS.
+BD-142 uses KA-FA-03 and KA-FA-08 hand values and the
+[public BD-090 vectors](../../fixtures/fa_bridge/ka_fa_smoke_vectors.toml)
+for KA-FA-01, KA-FA-02 and KA-FA-04. These vectors are unsealed.
+The CLI and daemon harness reconstructs body and fold digests separately
+from Rust, checks 48 tax book-months and two gas plant months with
+corrections, and verifies the log in CAS.
+
+## Replay gas plant and construction costs
+
+The [example builder](../../tests/e2e/bd142_books.py) includes a separate
+two-month package for the synthetic gas book. From the repository root,
+generate a fresh pinned input with the following command.
+
+```sh
+demo_dir=$(mktemp -d /tmp/fpl-plant.XXXXXXXX) || exit 1
+pin=$(python3 -I -B - "$demo_dir/my-books.json" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tests/e2e").resolve()))
+import bd142_books as example
+assert example.tl.blake3_file(str(example.FIXTURE)) == example.PIN
+raw = example.encode(example.capital_package(json.loads(example.FIXTURE.read_bytes())))
+with open(sys.argv[1], "xb") as output:
+    output.write(raw)
+print(example.tl.blake3_hex(raw))
+PY
+) || exit 1
+printf 'Example directory %s\nPackage digest %s\n' "$demo_dir" "$pin"
+```
+
+Run the [daemon command](#inputs) in this shell with the new directory
+and pin. In a second shell set `demo_dir` to the printed path and run
+these reads after the socket and operator file appear.
+
+```sh
+export FPLINE_SOCKET="${demo_dir:?}/s" FPLINE_CREDENTIAL_FILE="$demo_dir/operator"
+fpline books trial-balance explain --book bk_gas --period 2024-01 --account 107
+fpline books slot check --book bk_gas --period 2024-02
+fpline books trial-balance explain --book bk_gas --period 2024-02 --account 432
+fpline books trial-balance explain --book bk_gas --period 2024-02 --account 108
+fpline books close status --book bk_gas --period 2024-02
+```
+
+January's projects carry 60% and 40% of eligible construction work in
+progress (CWIP). The allowance for funds used during construction (AFUDC)
+adds 30,333,333 borrowed cents and 32,000,000 equity cents to account 107.
+The February correction puts the remaining work in service. Account 432
+retains both the original 5,000,000-cent credit and its offsetting debit.
+Use these expected amounts in USD cents to check the two February vintages.
+
+| February workpaper | Eligible CWIP | AFUDC | Depreciation | Closing reserve |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 1,200,000,000 | 5,000,000 | 135,952,917 | 10,015,119,584 |
+| Corrected | 0 | 0 | 137,452,917 | 10,016,619,584 |
+
+Use `data.capital` on close status, slot reads and account explanations
+for the current project and group calculations. The trial balance shows
+the month's movements. The opening balances come from the pinned workpaper.
+The service checks the closing balances against the shadow register, including
+reversals, and checks adjacent capital months in chronological order.
+
+The optional `capital` workpaper section follows these conventions.
+
+* Set `timing` to `first_of_month`. Each project specifies opening CWIP
+  net of asset retirement costs, cash additions (107 against 131), and
+  the amount placed in service (101 against 107). Both movements occur
+  before computing the eligible average. Each project names its plant
+  group, state and last milestone. Cancelled or overdue projects refuse
+  with 517. A zero eligible balance accrues nothing.
+* Supply one annual `funding` basis with a source, equity rate source,
+  cessation window in months, and the four financing balances and rates.
+  Use integer cent strings and reduced annual fractions such as `1/20`.
+  The bridge applies short-term debt once to the total eligible balance.
+  Each rounded component is split by eligible project balance using
+  largest remainders. Equal remainders favor the lower project ID.
+* Each `groups` row names an account from 366 through 369, opening gross
+  plant and reserve, retirement at original cost, removal cost, salvage
+  and effective-dated studies. Project transfers supply the additions.
+  The bridge applies the latest effective study to average opening and
+  closing plant. Retirements and removal debit 108. Salvage credits 108.
+* Include the complete schedule again on corrections. The `capex`,
+  `inservice`, `close-afudc` and `close-depr` slots each have an independent
+  generation. A correction to zero withdraws the earlier entry. The
+  current annual inputs and past effective studies must agree across
+  linked months. A summary over 32 legs or 8 KiB, or more than 20 total
+  entries in a book-month, refuses with 516.
+
+This synthetic convention covers cash-funded additions and first-day
+transfers only. The source and study identifiers record the operator's
+approved inputs. The service does not independently authenticate them.
+Missing earlier close tasks keep these receipts waiting.
 
 ## Link a gas month to transportation receipts
 

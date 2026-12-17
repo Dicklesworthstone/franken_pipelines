@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from fractions import Fraction
+from typing import NamedTuple
 
 import keys_m0_matrix as km
 import testlog_v1 as tl
@@ -53,11 +55,11 @@ def approve(paper):
                 approval="approval_" + paper["locator"])
 
 
-def public_example():
+def public_example(section="ka_fa_04_example"):
     """BD-090's unsealed analytical vector. No sealed-oracle authority."""
     if tl.blake3_file(str(VECTORS)) != VECTORS_PIN:
         raise ValueError("changed public vector")
-    fields = VECTORS.read_text().split("[ka_fa_04_example]", 1)[1].split("[", 1)[0]
+    fields = VECTORS.read_text().split(f"[{section}]", 1)[1].split("[", 1)[0]
     return {k: Decimal(json.loads(v)) for k, v in (s.split(" = ", 1) for s in fields.splitlines() if s)}
 
 
@@ -161,9 +163,141 @@ def package(hand):
     return dict(schema="fpline.books-replay/1", world=km.WORLD, months=months)
 
 
+def capital_package(hand):
+    """Two adjacent months. February's second approval places the remaining CWIP in service."""
+    financing = public_example("ka_fa_01_s_lt_w")
+    plant = public_example("ka_fa_02_mains_m1")
+
+    def rate(vector, key):
+        return str(Fraction(int(vector[key + "_num"]), int(vector[key + "_den"])))
+
+    funding = dict(year=2024, source="fund_annual", equity_source="roe_order", cessation_window_months=3)
+    for key in ("short_term_debt_cents", "long_term_debt_cents", "preferred_stock_cents", "common_equity_cents"):
+        funding[key] = str(financing[key])
+    for key in ("short_term_rate", "long_term_rate", "preferred_rate", "common_equity_rate"):
+        funding[key] = rate(financing, key)
+
+    def project(name, opening, additions, placed):
+        return dict(project=name, account=str(plant["account"]), opening_cwip_cents=str(opening),
+                    cash_additions_cents=str(additions), in_service_cents=str(placed),
+                    state="active", last_milestone="2023-11")
+
+    months = []
+    for m in ("2024-01", "2024-02"):
+        jan = m == "2024-01"
+        vintages = []
+        for gen in range(1 if jan else 2):
+            stem = f"gas_cap_{m}_{gen}"
+            projects = ([project("proj_b", 4000000000, 0, 0), project("proj_a", 6000000000, 0, 0)] if jan
+                        else [project("proj_b", 4024933333, 0, 4024933333 if gen else 2824933333),
+                              project("proj_a", 6037400000, 100000000, 6137400000)])
+            mains = dict(account=str(plant["account"]), opening_plant_cents=str(plant["opening_plant_cents"]),
+                         opening_reserve_cents="10000000000" if jan else "10104166667",
+                         retirements_cents="0" if jan else "200000000",
+                         removal_cost_cents="0" if jan else "30000000", salvage_cents="0" if jan else "5000000",
+                         studies=[dict(source="study_b", effective="2024-02", annual_rate="3/100"),
+                                  dict(source="study_a", effective="2023-01", annual_rate=rate(plant, "annual_rate"))])
+            capital = dict(funding=funding.copy(), projects=projects, groups=[mains], timing="first_of_month")
+            vintages.append(approve(dict(world=km.WORLD, book="bk_gas", period=m, policy="pol_cap",
+                generation=gen, ledger=tl.blake3_hex(stem.encode()), locator="wkp_" + stem,
+                replaces=vintages[-1]["approved_digest"] if gen else None,
+                tax=hand["gas"], returns=hand["returns"], capital=capital)))
+        months.append(dict(book="bk_gas", period=m, vintages=vintages))
+    return dict(schema="fpline.books-replay/1", world=km.WORLD, months=months)
+
+
+def capital_entries(p):
+    """Independent analytical vectors for capital_package only, in cents."""
+    def leg(account, side, n, project=None, memo=None):
+        citation = "18 CFR Part 201 Account " + account
+        if memo and account == "107":
+            citation += " / GPI 3(17)"
+        return dict(account=account, side=side, entity="GasCo", amount=f"{n//100}.{n%100:02d} USD",
+                    memo=memo, dimensions={"project": project} if project else {}, ecfr_citation=citation)
+
+    def pair(dr, cr, n, project=None):
+        return [leg(dr, "debit", n, project), leg(cr, "credit", n, project)]
+
+    def allowance(project, debt, equity):
+        lines = [leg("107", "debit", debt + equity, project, "AFUDC capitalized to CWIP"),
+                 leg("432", "credit", debt, project, "AFUDC borrowed funds credit")]
+        if equity:
+            lines.append(leg("419.1", "credit", equity, project, "AFUDC other funds credit"))
+        return lines
+
+    jan = p["period"] == "2024-01"
+    revised = p["generation"] == 1
+    if jan:
+        # Public S<W vector. 3/5 and 2/5 of 30,333,333 borrowed cents,
+        # assigning the residual cent to A. Equity divides evenly.
+        afudc = allowance("proj_a", 18200000, 19200000) + allowance("proj_b", 12133333, 12800000)
+        depreciation = pair("403", "108", 104166667)
+    else:
+        b = 4024933333 if revised else 2824933333
+        yield "capex", "Synthetic cash additions to CWIP", pair("107", "131", 100000000, "proj_a")
+        yield "inservice", "Synthetic plant placed in service", (
+            pair("101", "107", 6137400000, "proj_a") + pair("101", "107", b, "proj_b"))
+        # Only B has eligible CWIP in the first vintage, all short debt.
+        afudc = [] if revised else allowance("proj_b", 5000000, 0)
+        dep = round(Fraction((2 * 50000000000 + 6137400000 + b - 200000000) * 3, 2400))
+        depreciation = (pair("403", "108", dep) + pair("108", "367", 200000000)
+                        + pair("108", "131", 30000000) + pair("131", "108", 5000000))
+    yield "close-afudc", "Synthetic construction allowance", afudc
+    yield "close-depr", "Synthetic group depreciation and retirements", depreciation
+
+
+def capital_fault(hand, name):
+    """Change an input, then recompute its synthetic workpaper digest."""
+    data = capital_package(hand)
+    index = int(name in {"retroactive", "funding", "opening", "reserve", "omission"})
+    rows = data["months"][index]["vintages"]
+    p = rows[-1]["workpaper"]
+    c = p["capital"]
+    project, group = c["projects"][0], c["groups"][0]
+    if name == "cancelled":
+        project["state"] = "cancelled"
+    elif name == "cessation":
+        project["last_milestone"] = "2023-09"
+    elif name == "milestone":
+        project["last_milestone"] = "2024-02"
+    elif name == "future":
+        group["studies"] = group["studies"][:1]
+    elif name == "retroactive":
+        group["studies"][1]["annual_rate"] = "1/20"
+    elif name == "funding":
+        c["funding"]["source"] = "fund_changed"
+    elif name == "transfer":
+        project["in_service_cents"] = "4000000001"
+    elif name == "duplicate":
+        c["projects"].append(project.copy())
+    elif name == "opening":
+        project["opening_cwip_cents"] = "4024933334"
+    elif name == "reserve":
+        group["opening_reserve_cents"] = "10104166668"
+    elif name == "retirement":
+        group["retirements_cents"] = "50000000001"
+    elif name == "group":
+        project["account"] = "368"
+    elif name == "omission":
+        p = {k: v for k, v in p.items() if k != "capital"}
+    elif name == "budget":
+        c["projects"] = [dict(project, project=f"p_{i}", cash_additions_cents="1") for i in range(17)]
+    else:
+        raise ValueError(name)
+    rows[-1] = approve(p)
+    return data
+
+
+class ExpectedFold(NamedTuple):
+    chart: str
+    digest: str
+    receipts: list
+    active_keys: list
+    accounts: list
+
+
 def oracle_fold(month):
     """Rebuild the BD-090 canonical postings and binary fold from source cents only."""
-    from fractions import Fraction
     gas = month["book"] == "bk_gas"
     part, entity, system = ("201", "GasCo", "gas") if gas else ("352", "OilCo", "oil")
     debit, credit = ("282", "254") if gas else ("671", "64")
@@ -171,9 +305,10 @@ def oracle_fold(month):
     period = month["period"]
     y, m = map(int, period.split("-"))
     stamp = period + "-" + str(calendar.monthrange(y, m)[1])
-    docs, register = [], []
+    docs, register, receipts = [], [], []
     tb = {debit: [0, 0], credit: [0, 0]}
-    previous = None
+    active = {}
+    prior = {}
     for i, v in enumerate(month["vintages"]):
         p = v["workpaper"]
         tax = p["tax"]
@@ -183,34 +318,64 @@ def oracle_fold(month):
         else:
             rate = Fraction(tax["rate_bps"], 10000)
             amount = round(rate * int(tax["closing_difference_cents"])) - round(rate * int(tax["opening_difference_cents"]))
-        key = f"fpline1:{km.WORLD}:fa.close-adit:{month['book']}:{entity}.{system}:PM{period}:g{i}"
-        entry_class = (dict(kind="Supersession", supersedes_key=docs[-1][0], reason="Approved workpaper correction")
-                       if docs else dict(kind="Original"))
         original = [(debit, tax["debit_citation"]), (credit, tax["credit_citation"])]
         posting = original if amount > 0 else original[::-1]
         amount = abs(amount)
         lines = [dict(account=acct, entity=entity, amount=f"{amount // 100}.{amount % 100:02d} USD",
                       side=side, dimensions={}, memo=None, ecfr_citation=citation)
                  for (acct, citation), side in zip(posting, ("debit", "credit"))]
-        body = dict(schema="fpline.outbox/1", intent_kind="PostEntry", principal_scope="synthetic-books",
-                    preparer="fplined-books", idempotency_key=key, effective_date=stamp, entry_class=entry_class,
-                    evidence_refs=sorted([p["locator"], "approval:" + v["approval"],
-                                          "policy:" + p["policy"], "ledger:" + p["ledger"]]),
-                    workpaper=dict(compat_version="fpline.books-replay/1", workpaper_digest=tl.blake3_bytes(encode(p)),
-                                   expected_predecessor=docs[-1][1] if docs else "genesis"),
-                    entry=dict(description="Synthetic deferred tax workpaper", source_workflow="Reclass", lines=lines))
-        digest = tl.blake3_bytes(encode(body))
-        docs.append((key, digest))
-        for reverse, spec in [(True, previous), (False, (posting, amount))]:
-            if spec is None:
-                continue
-            accounts, value = spec
-            for j, (account, _) in enumerate(accounts):
-                index = j ^ int(reverse)
-                tb[account][index] += value
-                register.append((i, "obx_" + digest[7:23], key, entity, account, ["debit", "credit"][index],
-                                 "USD", value, reverse))
-        previous = posting, amount
+        entries = [("close-adit", "Synthetic deferred tax workpaper", lines)]
+        if "capital" in p:
+            entries.extend(capital_entries(p))
+        for slot, description, legs in entries:
+            key = f"fpline1:{km.WORLD}:fa.{slot}:{month['book']}:{entity}.{system}:PM{period}:g{i}"
+            previous = active.pop(slot, None)
+            if not legs:
+                assert previous
+                kind = dict(kind="Withdrawal", target_key=previous, reason="Approved capital activity reduced to zero")
+            else:
+                kind = (dict(kind="Supersession", supersedes_key=previous, reason="Approved workpaper correction")
+                        if previous else dict(kind="Original"))
+                active[slot] = key
+            workflow = "Reclass" if slot == "close-adit" else None
+            body = dict(schema="fpline.outbox/1", intent_kind="PostEntry" if legs else "Withdrawal",
+                        principal_scope="synthetic-books", preparer="fplined-books", idempotency_key=key,
+                        effective_date=stamp, entry_class=kind,
+                        evidence_refs=sorted([p["locator"], "approval:" + v["approval"],
+                                              "policy:" + p["policy"], "ledger:" + p["ledger"]]),
+                        workpaper=dict(compat_version="fpline.books-replay/1", workpaper_digest=tl.blake3_bytes(encode(p)),
+                                       expected_predecessor=docs[-1][1] if docs else "genesis"),
+                        entry=dict(description=description, source_workflow=workflow, lines=legs) if legs else None)
+            digest = tl.blake3_bytes(encode(body))
+            docs.append((key, digest))
+            # The public receipt is a separate projection. A correct sealed
+            # body cannot prove that the CLI displays the right legs or cut.
+            amounts = [dict(account=leg["account"], side=leg["side"], **leg["dimensions"],
+                            amount_cents=str(int(leg["amount"].split()[0].replace(".", ""))))
+                       for leg in legs]
+            gross = sum(int(leg["amount_cents"]) for leg in amounts if leg["side"] == "debit")
+            receipt = dict(key=key, body_digest=digest, predecessor=body["workpaper"]["expected_predecessor"],
+                           approval=v["approval"], workpaper=p["locator"], workpaper_digest=v["approved_digest"],
+                           policy=p["policy"], ledger=p["ledger"], effective_date=stamp, amount_cents=str(gross))
+            if slot == "close-adit":
+                receipt.update(debit=posting[0][0], credit=posting[1][0])
+            elif legs:
+                receipt.update(slot=slot, legs=amounts)
+            else:
+                receipt.update(slot=slot, withdraws=previous)
+            receipts.append(receipt)
+            for reverse, rows in [(True, prior.get(slot, [])), (False, legs)]:
+                for line in rows:
+                    account = line["account"]
+                    value = int(line["amount"].split()[0].replace(".", ""))
+                    index = int(line["side"] == "credit") ^ int(reverse)
+                    tb.setdefault(account, [0, 0])[index] += value
+                    register.append((len(docs)-1, "obx_" + digest[7:23], key, entity, account,
+                                     ["debit", "credit"][index], "USD", value, line["dimensions"], reverse))
+            prior[slot] = legs
+
+    accounts = [dict(account=a, debit_cents=str(dr), credit_cents=str(cr), net_debit_cents=str(dr-cr))
+                for a, (dr, cr) in sorted(tb.items())]
 
     def size(n):
         return n.to_bytes(8, "little")
@@ -226,26 +391,36 @@ def oracle_fold(month):
     wire += size(len(docs))
     for key, digest in docs:
         wire += field(key) + field(digest)
-    wire += size(1) + field(docs[-1][0]) + size(len(tb))
+    wire += size(len(active)) + b"".join(field(k) for k in sorted(active.values())) + size(len(tb))
     for account, amounts in sorted(tb.items()):
         wire += field(entity) + field(account) + field("USD") + cents(amounts[0]) + cents(amounts[1])
     wire += size(len(register))
-    for i, *columns, value, reverse in register:
-        wire += size(i) + b"".join(map(field, columns)) + cents(value) + size(0) + bytes([reverse])
-    return chart, tl.blake3_bytes(bytes(wire)), docs
+    for i, *columns, value, dims, reverse in register:
+        wire += size(i) + b"".join(map(field, columns)) + cents(value) + size(len(dims))
+        wire += b"".join(field(k) + field(v) for k, v in sorted(dims.items())) + bytes([reverse])
+    return ExpectedFold(chart, tl.blake3_bytes(bytes(wire)), receipts, sorted(active.values()), accounts)
 
 
 def bound(d, month, pin):
     v = month["vintages"][-1]
     p = v["workpaper"]
-    chart, fold, docs = oracle_fold(month)
-    if d["chart_digest"] != chart or d["fold_digest"] != fold:
+    expected = oracle_fold(month)
+    if d["chart_digest"] != expected.chart or d["fold_digest"] != expected.digest:
         return False
-    if "receipts" in d and [(r["key"], r["body_digest"]) for r in d["receipts"]] != docs:
+    if "active_keys" in d and d["active_keys"] != expected.active_keys:
         return False
+    if "receipts" in d:
+        if len(d["receipts"]) != len(expected.receipts):
+            return False
+        for row, required in zip(d["receipts"], expected.receipts):
+            if any(row.get(k) != v for k, v in required.items()):
+                return False
+            if any((key in row) != (key in required) for key in ("legs", "withdraws")):
+                return False
     return (d["basis_state"] == "ShadowUncertified" and d["synthetic"] is True and d["currency"] == "USD"
             and d["package_digest"] == pin and d["world"] == km.WORLD and d["period"] == month["period"]
-            and d["scope"]["book"] == month["book"] and d["scope_kind"] == "close-adit"
+            and d["scope"]["book"] == month["book"]
+            and d["scope_kind"] == ("close-adit+capital" if "capital" in p else "close-adit")
             and d["workpaper"] == p["locator"] and d["workpaper_digest"] == v["approved_digest"]
             and d["approval"] == v["approval"] and d["ledger"] == p["ledger"])
 
@@ -309,7 +484,9 @@ def main():
                 if not reject:
                     raise
                 emit("reject." + name, "rc=2: invalid books replay: " + reject in str(e)
-                     and not op.exists() and not sock.exists(), fault=name)
+                     and not op.exists() and not sock.exists(), fault=name,
+                     gate="KA-FA-02" if name in {"future", "retroactive", "reserve", "group", "retirement"}
+                     else "KA-FA-01" if "capital" in payload["months"][0]["vintages"][0]["workpaper"] else "KA-FA-03")
                 return
             if reject:
                 emit("reject." + name, False, fault=name)
@@ -332,6 +509,10 @@ def main():
                           and "numerator" not in (env.get("data") or {}))
                 else:
                     data = env["data"]
+                    if verb in ("slot.check", "slot.show"):
+                        ok = ok and "active_keys" in data and "receipts" in data
+                    elif verb == "trial-balance.explain":
+                        ok = ok and "receipts" in data
                     ok = (ok and rc == 0 and env["refusal"] is None and env["event"] == "result"
                           and (not month or bound(data, month, pin)) and test(data))
                 refusal = {k: env["refusal"][k] for k in ("code", "title")} if env.get("refusal") else None
@@ -339,6 +520,59 @@ def main():
                 return env.get("data")
 
             months = payload["months"]
+            if name in ("capital", "capital-restart"):
+                jan, feb = sorted(months, key=lambda m: m["period"])
+                if name == "capital-restart":
+                    return check("slot.check", "capital.restart", lambda d: len(d["active_keys"]) == 4,
+                                 feb, gate="KA-FA-01")
+                vector = public_example("ka_fa_01_s_lt_w")
+                mains = public_example("ka_fa_02_mains_m1")
+                check("slot.check", "capital.jan.slots", lambda d:
+                      len(d["active_keys"]) == 3
+                      and d["capital"]["eligible_cwip_cents"] == str(vector["average_cwip_cents"])
+                      and d["capital"]["rates"] == dict(sigma="1/5", borrowed="91/2500", equity="24/625")
+                      and d["capital"]["borrowed_cents"] == str(vector["expected_borrowed_cents"])
+                      and d["capital"]["equity_cents"] == str(vector["expected_equity_cents"])
+                      and d["capital"]["groups"]["367"]["study"] == "study_a"
+                      and d["capital"]["groups"]["367"]["closing_plant_cents"] == str(mains["closing_plant_cents"])
+                      and d["capital"]["groups"]["367"]["closing_reserve_cents"] == "10104166667"
+                      and [(r["slot"], r["amount_cents"]) for r in d["receipts"][1:]]
+                      == [("close-afudc", "62333333"), ("close-depr", str(mains["expected_depreciation_cents"]))],
+                      jan, gate="KA-FA-01")
+                check("trial-balance.show", "capital.jan.balance",
+                      lambda d: d["accounts"] == oracle_fold(jan).accounts, jan, gate="KA-FA-02")
+                check("trial-balance.explain", "capital.jan.projects", lambda d:
+                      [(r["project"], r["amount_cents"], r["side"], r["reversed"]) for r in d["lines"]]
+                      == [("proj_a", "37400000", "debit", False), ("proj_b", "24933333", "debit", False)],
+                      jan, gate="KA-FA-01", account="107")
+                check("close.status", "capital.jan.close", lambda d: d["status"] == "incomplete"
+                      and d["tasks"][4:7] == [dict(task=task, state="waiting", reason="prover_period_close")
+                                             for task in ["in_service", "afudc", "depreciation"]],
+                      jan, gate="KA-FA-01")
+                result = check("slot.check", "capital.feb.slots", lambda d: len(d["active_keys"]) == 4
+                               and len(d["receipts"]) == 10 and d["capital"]["rates"] is None
+                               and d["capital"]["eligible_cwip_cents"] == "0"
+                               and d["receipts"][3]["amount_cents"] == "5000000"
+                               and d["receipts"][8]["withdraws"] == d["receipts"][3]["key"]
+                               and d["receipts"][8]["amount_cents"] == "0"
+                               and all(r["closing_cwip_cents"] == "0" for r in d["capital"]["projects"].values()),
+                               feb, gate="KA-FA-01")
+                check("trial-balance.show", "capital.feb.balance",
+                      lambda d: d["accounts"] == oracle_fold(feb).accounts, feb, gate="KA-FA-02")
+                check("trial-balance.explain", "capital.feb.reserve", lambda d:
+                      d["capital"]["groups"]["367"] == dict(
+                          study="study_b", effective="2024-02", annual_rate="3/100",
+                          opening_plant_cents="50000000000", opening_reserve_cents="10104166667",
+                          additions_cents="10162333333", retirements_cents="200000000",
+                          removal_cost_cents="30000000", salvage_cents="5000000", depreciation_cents="137452917",
+                          closing_plant_cents="59962333333", closing_reserve_cents="10016619584")
+                      and len(d["lines"]) == 12 and sum(r["reversed"] for r in d["lines"]) == 4,
+                      feb, gate="KA-FA-02", account="108")
+                check("trial-balance.explain", "capital.feb.withdraw", lambda d:
+                      [(r["side"], r["project"], r["amount_cents"], r["reversed"]) for r in d["lines"]]
+                      == [("credit", "proj_b", "5000000", False), ("debit", "proj_b", "5000000", True)],
+                      feb, gate="KA-FA-01", account="432")
+                return result
             oracle = hand["expected"]
             feb = months[2]
             if name == "restart":
@@ -453,6 +687,29 @@ def main():
                     order["tax"]["reversals_cents"] = hand["gas"]["reversals_cents"]
                 ordered[0] = approve(order)
             run(name, data, reason)
+        capital = capital_package(hand)
+        first = run("capital", capital)
+        restarted = run("capital-restart", dict(capital, months=list(reversed(capital["months"]))))
+        # Reversing the input array changes the package pin. Each check
+        # verifies its own pin, and every projected field must be identical.
+        emit("capital.identical", first["package_digest"] != restarted["package_digest"]
+             and dict(first, package_digest=restarted["package_digest"]) == restarted, gate="KA-FA-01")
+        for name, reason in [
+                ("cancelled", "517 AfudcOnCancelledCwip"),
+                ("cessation", "517 AfudcOnCancelledCwip"),
+                ("milestone", "future construction milestone"),
+                ("future", "missing effective depreciation study"),
+                ("retroactive", "retrospective depreciation rate change"),
+                ("funding", "inconsistent annual AFUDC basis"),
+                ("transfer", "in-service amount exceeds CWIP"),
+                ("duplicate", "duplicate capital project"),
+                ("opening", "CWIP opening or project continuity mismatch"),
+                ("reserve", "plant or reserve opening mismatch"),
+                ("retirement", "invalid plant or reserve roll-forward"),
+                ("group", "missing project plant group"),
+                ("omission", "cannot drop capital evidence on correction"),
+                ("budget", "516 EntryBudgetExceeded")]:
+            run(name, capital_fault(hand, name), reason)
     except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError, subprocess.SubprocessError) as exc:
         if not log.step_fail:
             emit("launch." + type(exc).__name__.lower(), False, stop=False)

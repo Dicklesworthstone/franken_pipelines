@@ -366,6 +366,14 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Trace construction costs into the shadow books
+
+The [two-month gas plant example](crates/fpline-books/CONTRACT.md#replay-gas-plant-and-construction-costs)
+shows how a construction project moves into service. Inspect account 107 by
+project, then follow depreciation, retirements, removal costs and salvage
+through account 108. February's corrected workpaper reverses the financing
+allowance after the last project enters service.
+
 ## Trace a bill into the shadow books
 
 In a simulation with a pinned meter plan and [linked gas workpaper](crates/fpline-books/CONTRACT.md#link-a-gas-month-to-transportation-receipts),

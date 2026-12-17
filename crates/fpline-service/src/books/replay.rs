@@ -13,7 +13,7 @@ use fpline_fa_bridge::{
     ShadowExecutor, Side, WorkflowIntent, WorkpaperBinding, compile_workflow_intent,
     parse_civil_date_strict,
 };
-use fpline_formats::outbox::UsdTransfer;
+use fpline_formats::outbox::{UsdSummary, UsdTransfer};
 use fpline_money::UsdMoney;
 use fpline_time::Month;
 use std::collections::BTreeSet;
@@ -53,7 +53,7 @@ pub(super) fn digest(v: &J) -> Checked<Digest> {
         .filter(|d| d.as_bytes() != &[0; 32] && d.to_hex() == s)
         .ok_or("invalid digest")
 }
-fn number(v: &J) -> Checked<u16> {
+pub(super) fn number(v: &J) -> Checked<u16> {
     let J::Number(n) = v else {
         return Err("expected unsigned integer");
     };
@@ -340,11 +340,10 @@ fn compile(
     Ok((transfer, detail))
 }
 
-fn document(
+fn transfer_entry(
     t: &UsdTransfer,
-    secret: &str,
     parties: Option<&BTreeMap<ScopeId, UsdMoney>>,
-) -> Checked<OutboxDocument> {
+) -> Checked<Option<fpline_fa_bridge::PostEntry>> {
     let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
     let line = |side, account: &str, citation: &str, amount: UsdMoney, party: Option<&ScopeId>| {
         PostingLine {
@@ -425,6 +424,55 @@ fn document(
             .map_err(|_| "invalid money intent")?,
         )
     };
+    Ok(entry)
+}
+
+pub(super) fn append(
+    log: &mut OutboxLog,
+    secret: &str,
+    t: UsdTransfer,
+    mut receipt: Map,
+    parties: Option<&BTreeMap<ScopeId, UsdMoney>>,
+) -> Checked<(String, J)> {
+    let entry = transfer_entry(&t, parties)?;
+    if entry.is_some() {
+        receipt.insert("debit".into(), J::string(&t.debit));
+        receipt.insert("credit".into(), J::string(&t.credit));
+    }
+    append_summary(log, secret, t.into(), receipt, entry)
+}
+
+pub(super) fn append_summary(
+    log: &mut OutboxLog,
+    secret: &str,
+    t: UsdSummary,
+    mut receipt: Map,
+    entry: Option<fpline_fa_bridge::PostEntry>,
+) -> Checked<(String, J)> {
+    let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
+    let withdrawal_reason = match key.slot_kind() {
+        "close-refund" => "Approved refund provision removed",
+        "close-tracker" => "Approved fuel deferral removed",
+        _ => "Approved capital activity reduced to zero",
+    };
+    if let Some(e) = &entry {
+        if e.lines.len() > 32 {
+            return Err("516 EntryBudgetExceeded");
+        }
+        for side in [Side::Debit, Side::Credit] {
+            let total = e
+                .lines
+                .iter()
+                .filter(|l| l.side == side)
+                .try_fold(0_i128, |n, l| n.checked_add(l.amount.minor()));
+            if total != Some(t.cents) || t.cents <= 0 {
+                return Err("513 summary does not match balanced USD legs");
+            }
+        }
+    } else if t.cents != 0 {
+        return Err("nonzero withdrawal");
+    }
+    let withdrawal = entry.is_none();
     let body = OutboxBody {
         key,
         principal_scope: "synthetic-books".into(),
@@ -434,12 +482,7 @@ fn document(
         entry_class: match &t.supersedes {
             Some(k) if withdrawal => EntryClass::Withdrawal {
                 target_key: k.clone(),
-                reason: if refund {
-                    "Approved refund provision removed"
-                } else {
-                    "Approved fuel deferral removed"
-                }
-                .into(),
+                reason: withdrawal_reason.into(),
             },
             None if withdrawal => return Err("missing withdrawal target"),
             None => EntryClass::Original,
@@ -461,18 +504,19 @@ fn document(
         }),
         entry,
     };
-    OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")
-}
-
-pub(super) fn append(
-    log: &mut OutboxLog,
-    secret: &str,
-    t: UsdTransfer,
-    mut receipt: Map,
-    parties: Option<&BTreeMap<ScopeId, UsdMoney>>,
-) -> Checked<(String, J)> {
+    let doc = OutboxDocument::seal(body, secret).map_err(|_| "could not seal money intent")?;
+    if matches!(
+        doc.body.key.slot_kind(),
+        "capex" | "inservice" | "close-afudc" | "close-depr"
+    ) && doc
+        .encode_json()
+        .map_err(|_| "invalid capital outbox")?
+        .len()
+        > 8 * 1024
+    {
+        return Err("516 EntryBudgetExceeded");
+    }
     let current = t.workpaper;
-    let doc = document(&t, secret, parties)?;
     let predecessor = log.head_digest().to_owned();
     let outcome = log
         .append_bound(doc, &format!("blake3:{}", current.to_hex()), &predecessor)
@@ -496,9 +540,6 @@ pub(super) fn append(
             "withdraws".into(),
             J::string(t.supersedes.ok_or("missing withdrawal target")?),
         );
-    } else {
-        receipt.insert("debit".into(), J::string(t.debit));
-        receipt.insert("credit".into(), J::string(t.credit));
     }
     Ok((key, J::Object(receipt)))
 }
@@ -526,6 +567,7 @@ fn replay_month(
     let mut latest = None;
     let mut previous_key = None;
     let mut transport = None;
+    let mut capital = None;
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
     for v in vintages {
@@ -551,6 +593,9 @@ fn replay_month(
         }
         if source.get("transport").is_some() {
             names.push("transport");
+        }
+        if source.get("capital").is_some() {
+            names.push("capital");
         }
         let r = fields(source, &names)?;
         let raw = json::encode(source).map_err(|_| "invalid workpaper")?;
@@ -610,6 +655,19 @@ fn replay_month(
         } else if transport.is_some() {
             return Err("cannot drop transport evidence on correction");
         }
+        if let Some(value) = r.get("capital") {
+            capital = Some(capital::replay(
+                value,
+                &paper,
+                world,
+                capital,
+                &mut log,
+                secret,
+                &mut receipts,
+            )?);
+        } else if capital.is_some() {
+            return Err("cannot drop capital evidence on correction");
+        }
         check_budget(receipts.len()).map_err(|_| "516 EntryBudgetExceeded")?;
         latest = Some((paper, returns, financials, bridge));
     }
@@ -621,6 +679,10 @@ fn replay_month(
     if let Some(link) = &transport {
         expected.extend(link.active_keys());
     }
+    if let Some(rows) = &capital {
+        rows.reconcile(&fold)?;
+        expected.extend(rows.active_keys());
+    }
     if fold.basis_state().as_str() != BASIS
         || fold.active_keys.len() != expected.len()
         || !expected.iter().all(|k| fold.active_keys.contains(k))
@@ -628,6 +690,7 @@ fn replay_month(
         return Err("inconsistent shadow receipt");
     }
     Ok(Period {
+        capital,
         fold,
         current,
         receipts,
@@ -702,6 +765,7 @@ impl ServiceNode {
                 return Err("duplicate book period");
             }
         }
+        capital::check_periods(&periods)?;
         self.books_replay = Some(Replay {
             world,
             pin,

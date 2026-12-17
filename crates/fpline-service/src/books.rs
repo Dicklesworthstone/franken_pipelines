@@ -12,6 +12,7 @@ use fpline_fa_bridge::ShadowFold;
 use std::collections::BTreeMap;
 
 mod bridge;
+mod capital;
 mod refund;
 mod replay;
 mod transport;
@@ -25,6 +26,7 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    capital: Option<capital::Capital>,
     transport: Option<transport::Binding>,
     current: Workpaper,
     receipts: Vec<J>,
@@ -225,15 +227,27 @@ impl ServiceNode {
             ("fold_digest".into(), J::string(&f.fold_digest)),
             (
                 "scope_kind".into(),
-                J::string(if p.transport.is_some() {
-                    "close-adit+transport"
-                } else {
-                    "close-adit"
+                J::string(match (p.transport.is_some(), p.capital.is_some()) {
+                    (true, true) => "close-adit+transport+capital",
+                    (true, false) => "close-adit+transport",
+                    (false, true) => "close-adit+capital",
+                    (false, false) => "close-adit",
                 }),
             ),
         ]);
         if stale {
             data.remove("fold_digest");
+        }
+        if let Some(capital) = &p.capital
+            && matches!(
+                verb,
+                "books.close.status"
+                    | "books.slot.check"
+                    | "books.slot.show"
+                    | "books.trial_balance.explain"
+            )
+        {
+            data.insert("capital".into(), capital.detail.clone());
         }
         let summary = match verb {
             "books.slot.check" | "books.slot.show" => {
@@ -242,7 +256,7 @@ impl ServiceNode {
                     "active_keys".into(),
                     J::Array(f.active_keys.iter().map(J::string).collect()),
                 );
-                if p.transport.is_some() {
+                if p.transport.is_some() || p.capital.is_some() {
                     format!(
                         "{} shadow receipts, {} active",
                         p.receipts.len(),
@@ -273,18 +287,25 @@ impl ServiceNode {
                 }
                 data.insert("accounts".into(), J::Array(rows));
                 format!(
-                    "{}{} · net debit in USD cents · {}",
+                    "{}{}{} · net debit in USD cents · {}",
                     if tracker.is_some() && billing.is_some() {
                         "tax, fuel deferrals and transportation collections"
                     } else if tracker.is_some() {
                         "tax and fuel deferrals"
                     } else if billing.is_some() {
                         "tax and transportation collections"
+                    } else if p.capital.is_some() {
+                        "tax"
                     } else {
                         "tax entries only"
                     },
                     if refund.is_some() {
                         " and refund provisions"
+                    } else {
+                        ""
+                    },
+                    if p.capital.is_some() {
+                        " and capital activity"
                     } else {
                         ""
                     },
@@ -307,6 +328,9 @@ impl ServiceNode {
                         ]);
                         if let Some(party) = line.dimensions.get("party") {
                             row.insert("party".into(), J::string(party));
+                        }
+                        if let Some(project) = line.dimensions.get("project") {
+                            row.insert("project".into(), J::string(project));
                         }
                         J::Object(row)
                     })
@@ -448,10 +472,14 @@ impl ServiceNode {
                         evidence: current.source_digest,
                     },
                 )]);
+                let capital = p.capital.as_ref().map(|_| current.source_digest);
                 for (task, witness) in [
                     (Task::Prover, prover),
                     (Task::Tracker, tracker),
                     (Task::Billing, billing),
+                    (Task::Plant, capital),
+                    (Task::Afudc, capital),
+                    (Task::Depreciation, capital),
                     (Task::Refund, refund),
                 ] {
                     if let Some(evidence) = witness {
@@ -497,7 +525,7 @@ impl ServiceNode {
                     "tax_workpaper_replayed".into(),
                     J::Bool(receipts.contains_key(&Task::Tax)),
                 );
-                if let Some(progress) = transport_progress {
+                let mut summary = if let Some(progress) = transport_progress {
                     let state = if stale {
                         "stale, review the new evidence before approving a correction"
                     } else if billing.is_some() {
@@ -510,7 +538,11 @@ impl ServiceNode {
                     )
                 } else {
                     format!("period close {status} · tax workpaper replayed")
+                };
+                if p.capital.is_some() {
+                    summary.push_str(" · plant, AFUDC and group depreciation replayed");
                 }
+                summary
             }
             _ => return usage(),
         };
