@@ -63,6 +63,7 @@ pub(crate) struct FuelPosition {
 }
 struct Financials {
     drivers: metrics::Drivers,
+    capital: Option<capital::FinancialLink>,
     reported_dcf: Option<fpline_money::Rational>,
     source: J,
 }
@@ -417,6 +418,9 @@ impl ServiceNode {
                         if let Some(project) = line.dimensions.get("project") {
                             row.insert("project".into(), J::string(project));
                         }
+                        if p.capital.is_some() {
+                            capital::explain(line, &p.receipts, &mut row)?;
+                        }
                         Ok(J::Object(row))
                     })
                     .collect::<Checked<Vec<_>>>();
@@ -553,6 +557,9 @@ impl ServiceNode {
                     value.denominator(),
                     get("definition")
                 );
+                if let Some(link) = p.financials.as_ref().and_then(|fin| fin.capital.as_ref()) {
+                    link.project(id, &mut data, &mut summary);
+                }
                 if is_return && let Some(base) = p.endings.last() {
                     summary.push_str(&format!(
                         " · ending rate base {} USD cents",

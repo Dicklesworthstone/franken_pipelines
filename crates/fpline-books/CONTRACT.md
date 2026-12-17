@@ -529,6 +529,58 @@ The standalone example leaves the close incomplete because it supplies
 no measurement, tracker or billing receipts. The linked transport test
 exercises the first seven tasks together.
 
+## Trace plant spending into distributable cash flow
+
+Run the [corrected invoice example](#trace-a-corrected-invoice-and-payroll)
+with `example.capital_metrics_package()` in place of
+`example.operating_package()`. Start the M1 daemon with the new file and
+digest under [Inputs](#inputs). In the [operator shell](#outputs), run
+
+```sh
+fpline books slot check --book bk_gas --period 2027-03
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 131
+fpline books trial-balance explain --book bk_gas --period 2027-03 --account 403
+fpline books metric run --book bk_gas --period 2027-03 --metric DCF --definition adjusted-less-cash-costs-and-maintenance --human
+fpline books metric run --book bk_gas --period 2027-03 --metric Coverage --definition dcf-over-declared-distributions
+```
+
+| March activity in USD | Original | Corrected |
+|---|---:|---:|
+| Maintenance of existing mains | 800,000 | 600,000 |
+| Incremental capacity | 1,200,000 | 1,400,000 |
+| Depreciation added back | 1,252,500 | 1,252,500 |
+| EBITDA | 26,249,669.97 | 26,249,674.97 |
+| Cash interest and taxes | 10,000,000 | 10,000,000 |
+| Distributable cash flow | 15,449,669.97 | 15,649,674.97 |
+
+The invoice correction accounts for the $5 increase in EBITDA. DCF also
+increases by $200,000 because the replacement workpaper allocates less to
+maintenance. Coverage divides DCF by $10 million of declared distributions.
+The JSON amounts are integer cents. Coverage is a reduced fraction.
+
+When a gas workpaper includes both `capital` and `financials`, each vintage
+must reconcile before startup. This synthetic schedule covers depreciation
+in account 403 only. Its group charges must sum to `da_cents`. Every positive
+cash addition must appear once in `financials.capex` under the same project
+and amount. Project order is immaterial. An unknown project, a missing
+addition, or a one-cent difference fails reconciliation (513). Workpapers
+with financials alone still use their approved standalone inputs.
+
+Read `capital_reconciliation` on EBITDA and AdjustedEBITDA for the
+depreciation amount and active posting key. DCF and Coverage also show
+the cash key, project classes, maintenance deducted and growth excluded.
+Only the cash addition debits 107 against 131. The transfer to 101 and
+the construction financing allowance contribute no additional cash cost.
+The approved workpaper supplies classification evidence. The service
+does not authenticate external certificates. Missing qualifications (521)
+or an unexplained reported DCF difference (520) withhold DCF and Coverage.
+
+For a reversal, `key` identifies the correction and `source_key` and
+`source_workpaper_digest` identify the original plant entry. Repeat
+with `example.capital_metrics_package(withdraw=True)` to withdraw both
+projects. Account 131 retains the original credits and reversing debits,
+the current capex key is null, and the existing plant continues to depreciate.
+
 ## Compare FERC and GAAP activity
 
 Run the [corrected invoice example](#trace-a-corrected-invoice-and-payroll)

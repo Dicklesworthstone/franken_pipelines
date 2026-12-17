@@ -396,6 +396,12 @@ after-tax income. Inspect payroll by worker and cost center and see how
 the monthly property tax reconciles to an annual levy. The standalone
 example uses synthetic workpapers and needs no metering simulation.
 
+The [plant spending example](crates/fpline-books/CONTRACT.md#trace-plant-spending-into-distributable-cash-flow)
+shows why the split matters. Total investment stays at $2 million. A
+$200,000 shift from maintenance to expansion and the $5 invoice correction
+raise distributable cash flow by $200,005. Trace both projects to the
+cash account and inspect the workpaper behind each reversal.
+
 ## Reconcile FERC and GAAP activity
 
 Use the [corrected gas month](crates/fpline-books/CONTRACT.md#compare-ferc-and-gaap-activity)

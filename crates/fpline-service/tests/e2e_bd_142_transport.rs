@@ -198,6 +198,33 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "reject.costs.omitted",
         "reject.costs.stale",
         "reject.costs.budget",
+        "plant.first",
+        "plant.ebitda",
+        "plant.adjusted",
+        "plant.dcf",
+        "plant.coverage",
+        "plant.slots",
+        "plant.register",
+        "plant.cash",
+        "plant.depreciation",
+        "plant.restart",
+        "plant.replay",
+        "plant.withdraw",
+        "plant.withdraw.dcf",
+        "plant.withdraw.balance",
+        "plant.withdraw.cash",
+        "reject.plant.da",
+        "reject.plant.history",
+        "reject.plant.swap",
+        "reject.plant.missing",
+        "reject.plant.extra",
+        "plant.untagged",
+        "plant.untagged.ebitda",
+        "plant.untagged.dcf",
+        "plant.untagged.coverage",
+        "plant.gap",
+        "plant.gap.dcf",
+        "plant.gap.coverage",
         "basis.example",
         "basis.corrected",
         "basis.before",
@@ -252,7 +279,11 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         );
         assert_eq!(row.get("bead").and_then(|v| v.as_str()), Some("BD-142"));
         if !matches!(step, "run.start" | "run.end") {
-            let gate = if step.starts_with("base.") || step.starts_with("reject.base.") {
+            let gate = if step.starts_with("base.")
+                || step.starts_with("reject.base.")
+                || step.starts_with("plant.")
+                || step.starts_with("reject.plant.")
+            {
                 "KA-FA-08"
             } else {
                 "KA-FA-03"

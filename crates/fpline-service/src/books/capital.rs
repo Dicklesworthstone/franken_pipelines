@@ -63,6 +63,7 @@ struct Project {
 struct Group {
     opening: (i128, i128),
     closing: (i128, i128),
+    depreciation: i128,
     studies: BTreeMap<Month, (String, Rational)>,
 }
 
@@ -80,6 +81,76 @@ pub(super) struct Capital {
 }
 
 impl Capital {
+    fn depreciation(&self) -> Checked<i128> {
+        self.groups
+            .values()
+            .try_fold(0, |n, g| add(n, g.depreciation))
+    }
+
+    /// A linked gas workpaper covers the whole plant schedule. Match each
+    /// project's cash addition before aggregating by qualification. Two
+    /// projects can trade dollars without changing the aggregate spend.
+    pub(super) fn financial_link(
+        &self,
+        drivers: &metrics::Drivers,
+        names: &[String],
+    ) -> Checked<FinancialLink> {
+        let dep = self.depreciation()?;
+        if drivers.depreciation_amortization.minor() != dep {
+            return Err("513 financial depreciation differs from plant schedule");
+        }
+        let mismatch = "513 financial capex differs from project cash additions";
+        if names.len() != drivers.capex.len() {
+            return Err(mismatch);
+        }
+        let mut projects = Map::new();
+        let (mut maintenance, mut growth) = (0, 0);
+        for (name, (qualification, amount)) in names.iter().zip(&drivers.capex) {
+            let n = self.projects.get(name).ok_or(mismatch)?.additions;
+            if amount.minor() != n || projects.contains_key(name) {
+                return Err(mismatch);
+            }
+            let class = match qualification.as_ref().map(metrics::Project::class) {
+                Some(metrics::Capex::Maintenance) => {
+                    maintenance = add(maintenance, n)?;
+                    J::string("maintenance")
+                }
+                Some(metrics::Capex::Growth) => {
+                    growth = add(growth, n)?;
+                    J::string("growth")
+                }
+                // Only DCF and coverage need a qualification. The metric
+                // engine refuses those with 521 before returning any value.
+                None => J::Null,
+            };
+            projects.insert(
+                name.clone(),
+                obj([("cash_additions_cents", money(n)), ("class", class)]),
+            );
+        }
+        if self
+            .projects
+            .iter()
+            .any(|(id, p)| p.additions > 0 && !projects.contains_key(id))
+        {
+            return Err(mismatch);
+        }
+        let key = |slot: &str| {
+            self.slots
+                .get(slot)
+                .filter(|s| s.active)
+                .map_or(J::Null, |s| J::string(&s.key))
+        };
+        Ok(FinancialLink {
+            depreciation: dep,
+            depreciation_key: if dep == 0 { J::Null } else { key("close-depr") },
+            capex_key: key("capex"),
+            projects,
+            maintenance,
+            growth,
+        })
+    }
+
     pub(super) fn closing_plant(&self) -> Checked<(UsdMoney, UsdMoney)> {
         let mut gross = 0;
         let mut reserve = 0;
@@ -105,11 +176,34 @@ impl Capital {
         let mut placed = BTreeMap::<&str, i128>::new();
         let mut plant = 0;
         let mut reserve = 0;
+        let mut depreciation = 0;
+        let mut cash = BTreeMap::<&str, (i128, i128)>::new();
         for line in &fold.register {
             let delta = match line.side {
                 Side::Debit => line.minor,
                 Side::Credit => line.minor.checked_neg().ok_or(OVERFLOW)?,
             };
+            // 107 also carries financing and transfers. 131 also carries
+            // collections, salvage and removal. Isolate the capex slot on
+            // both sides, preserving the sign of superseded entries.
+            if matches!(line.account.as_str(), "107" | "131" | "403") {
+                let key = OutboxKey::parse(&line.key).map_err(|_| MISMATCH)?;
+                if key.slot_kind() == "capex" {
+                    let name = line.dimensions.get("project").ok_or(MISMATCH)?;
+                    let pair = cash.entry(name).or_default();
+                    match line.account.as_str() {
+                        "107" => pair.0 = add(pair.0, delta)?,
+                        "131" => pair.1 = add(pair.1, delta)?,
+                        _ => return Err(MISMATCH),
+                    }
+                }
+                if line.account == "403" {
+                    if key.slot_kind() != "close-depr" {
+                        return Err(MISMATCH);
+                    }
+                    depreciation = add(depreciation, delta)?;
+                }
+            }
             match line.account.as_str() {
                 "101" | "107" => {
                     let project = line.dimensions.get("project").ok_or(MISMATCH)?;
@@ -128,13 +222,18 @@ impl Capital {
             }
         }
         for (name, project) in &self.projects {
-            if add(project.opening, cwip.remove(name.as_str()).unwrap_or(0))? != project.closing
+            if cash.remove(name.as_str()).unwrap_or_default()
+                != (project.additions, -project.additions)
+                || add(project.opening, cwip.remove(name.as_str()).unwrap_or(0))? != project.closing
                 || placed.remove(name.as_str()).unwrap_or(0) != project.placed
             {
                 return Err(MISMATCH);
             }
         }
-        if cwip.values().chain(placed.values()).any(|n| *n != 0) {
+        if cwip.values().chain(placed.values()).any(|n| *n != 0)
+            || cash.values().any(|pair| *pair != (0, 0))
+            || depreciation != self.depreciation()?
+        {
             return Err(MISMATCH);
         }
         for g in self.groups.values() {
@@ -149,6 +248,145 @@ impl Capital {
             return Err(MISMATCH);
         }
         Ok(())
+    }
+}
+
+fn plant_slot(slot: &str) -> bool {
+    matches!(slot, "capex" | "inservice" | "close-afudc" | "close-depr")
+}
+
+fn receipt<'a>(receipts: &'a [J], key: &str) -> Checked<&'a J> {
+    receipts
+        .iter()
+        .find(|r| r.get("key").and_then(J::as_str) == Some(key))
+        .ok_or(MISMATCH)
+}
+
+fn prior_key(r: &J) -> Option<&str> {
+    r.get("supersedes")
+        .or_else(|| r.get("withdraws"))
+        .and_then(J::as_str)
+}
+
+/// A reversal is posted under the correcting key but undoes the prior
+/// workpaper. Never attribute the old dollars to the new approval.
+pub(super) fn explain(
+    line: &fpline_fa_bridge::RegisterRow,
+    receipts: &[J],
+    row: &mut Map,
+) -> Checked<()> {
+    if !plant_slot(
+        OutboxKey::parse(&line.key)
+            .map_err(|_| MISMATCH)?
+            .slot_kind(),
+    ) {
+        return Ok(());
+    }
+    let mut source = receipt(receipts, &line.key)?;
+    if line.reversed {
+        source = receipt(receipts, prior_key(source).ok_or(MISMATCH)?)?;
+    }
+    row.insert(
+        "source_key".into(),
+        source.get("key").ok_or(MISMATCH)?.clone(),
+    );
+    row.insert(
+        "source_workpaper_digest".into(),
+        source.get("workpaper_digest").ok_or(MISMATCH)?.clone(),
+    );
+    Ok(())
+}
+
+/// Check gross activity separately from closing balances. A wrong original
+/// and its exact reversal net to zero. The shadow fold preserves document
+/// order, with the reversed legs before any replacement legs.
+pub(super) fn reconcile_history(entity: &str, fold: &ShadowFold, receipts: &[J]) -> Checked<()> {
+    let mut actual = fold.register.iter().filter(|line| {
+        // Keep malformed keys in the stream so they fail the comparison.
+        OutboxKey::parse(&line.key)
+            .ok()
+            .is_none_or(|k| plant_slot(k.slot_kind()))
+    });
+    for r in receipts
+        .iter()
+        .filter(|r| r.get("slot").and_then(J::as_str).is_some_and(plant_slot))
+    {
+        let key = r.get("key").and_then(J::as_str).ok_or(MISMATCH)?;
+        let prior = prior_key(r).map(|k| receipt(receipts, k)).transpose()?;
+        for (reversed, source) in [(true, prior), (false, Some(r))] {
+            let Some(source) = source else { continue };
+            if !reversed && source.get("withdraws").is_some() {
+                continue;
+            }
+            for leg in array(source.get("legs").ok_or(MISMATCH)?)? {
+                let line = actual.next().ok_or(MISMATCH)?;
+                let side = if (line.side == Side::Debit) != reversed {
+                    "debit"
+                } else {
+                    "credit"
+                };
+                let project = leg.get("project").and_then(J::as_str);
+                if line.key != key
+                    || line.reversed != reversed
+                    || line.entity != entity
+                    || line.currency != "USD"
+                    || leg.get("account").and_then(J::as_str) != Some(line.account.as_str())
+                    || leg.get("side").and_then(J::as_str) != Some(side)
+                    || leg.get("amount_cents") != Some(&money(line.minor))
+                    || line.dimensions.len() != usize::from(project.is_some())
+                    || line.dimensions.get("project").map(String::as_str) != project
+                {
+                    return Err(MISMATCH);
+                }
+            }
+        }
+    }
+    if actual.next().is_some() {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
+pub(super) struct FinancialLink {
+    depreciation: i128,
+    depreciation_key: J,
+    capex_key: J,
+    projects: Map,
+    maintenance: i128,
+    growth: i128,
+}
+
+impl FinancialLink {
+    /// Project only drivers used by this metric. Financial qualifications
+    /// are evidence from the approved workpaper, not from a cash posting.
+    pub(super) fn project(&self, metric: Metric, data: &mut Map, summary: &mut String) {
+        if !matches!(
+            metric,
+            Metric::Ebitda | Metric::Adjusted | Metric::Dcf | Metric::Coverage
+        ) {
+            return;
+        }
+        let mut link = Map::from([
+            ("depreciation_cents".into(), money(self.depreciation)),
+            ("depreciation_key".into(), self.depreciation_key.clone()),
+        ]);
+        summary.push_str(&format!(
+            " · depreciation added back {} USD cents",
+            self.depreciation
+        ));
+        if matches!(metric, Metric::Dcf | Metric::Coverage) {
+            link.extend([
+                ("capex_key".into(), self.capex_key.clone()),
+                ("projects".into(), J::Object(self.projects.clone())),
+                ("maintenance_cents".into(), money(self.maintenance)),
+                ("growth_cents".into(), money(self.growth)),
+            ]);
+            summary.push_str(&format!(
+                " · maintenance deducted {} USD cents · growth excluded {} USD cents",
+                self.maintenance, self.growth
+            ));
+        }
+        data.insert("capital_reconciliation".into(), J::Object(link));
     }
 }
 
@@ -494,6 +732,7 @@ fn group_entries(
             Group {
                 opening,
                 closing,
+                depreciation: dep,
                 studies,
             },
         );
@@ -611,6 +850,9 @@ pub(super) fn replay(
         };
         let mut info = Map::from([("slot".into(), J::string(slot))]);
         if let Some(e) = &entry {
+            if let Some(old) = &transfer.supersedes {
+                info.insert("supersedes".into(), J::string(old));
+            }
             let legs = e
                 .lines
                 .iter()
@@ -710,10 +952,7 @@ mod tests {
     use fpline_envelope::json;
     use fpline_fa_bridge::{ChartOfAccounts, ShadowExecutor};
 
-    #[test]
-    fn short_debt_only_splits_once_and_register_checks_the_project() {
-        // Public KA-FA-01 S>W vector, split into equal projects. No D+P+C
-        // denominator exists, and the odd cent belongs to the lower ID.
+    fn two_projects() -> J {
         let raw = br#"{
             "timing":"first_of_month",
             "funding":{"year":2024,"source":"fund_test","equity_source":"roe_test",
@@ -730,7 +969,10 @@ mod tests {
                 "retirements_cents":"0","removal_cost_cents":"0","salvage_cents":"0",
                 "studies":[{"effective":"2024-01","source":"study_test","annual_rate":"1/40"}]}]
         }"#;
-        let value = json::parse(raw).unwrap();
+        json::parse(raw).unwrap()
+    }
+
+    fn post(value: &J, correction: Option<&J>) -> (Capital, ShadowFold, Vec<J>) {
         let book = books()
             .unwrap()
             .into_iter()
@@ -743,7 +985,7 @@ mod tests {
             ledger: hash(b"capital study inputs"),
             period: Month::new(2024, 1).unwrap(),
             book,
-            source_digest: hash(&json::encode(&value).unwrap()),
+            source_digest: hash(&json::encode(value).unwrap()),
             generation: 0,
             replaces: None,
         };
@@ -754,18 +996,49 @@ mod tests {
             .with_compat_version("fpline.books-replay/1");
         let mut receipts = Vec::new();
         let world = WorldId::parse("sho.deplocal.1").unwrap();
-        let result = replay(&value, &p, &world, None, &mut log, &secret, &mut receipts).unwrap();
-        assert_eq!(receipts.len(), 1);
-        assert_eq!(receipts[0].get("amount_cents"), Some(&money(41666667)));
-        assert_eq!(result.projects["proj_a"].closing, 5020833334);
-        assert_eq!(result.projects["proj_b"].closing, 5020833333);
+        let mut result = replay(value, &p, &world, None, &mut log, &secret, &mut receipts).unwrap();
+        if let Some(next) = correction {
+            let revised = Workpaper {
+                locator: ScopeId::parse("wkp_revised").unwrap(),
+                approval: ScopeId::parse("approval_revised").unwrap(),
+                ledger: hash(b"updated study inputs"),
+                source_digest: hash(&json::encode(next).unwrap()),
+                generation: 1,
+                replaces: Some(p.source_digest),
+                ..p.clone()
+            };
+            revised.check(Some(&p)).unwrap();
+            result = replay(
+                next,
+                &revised,
+                &world,
+                Some(result),
+                &mut log,
+                &secret,
+                &mut receipts,
+            )
+            .unwrap();
+        }
         let chart = ChartOfAccounts::from_toml(include_str!(
             "../../../../registries/charts/ferc_part_201.toml"
         ))
         .unwrap();
-        let mut fold = ShadowExecutor::new(&chart, BTreeMap::new())
+        let fold = ShadowExecutor::new(&chart, BTreeMap::new())
             .fold(log.documents(), &secret)
             .unwrap();
+        reconcile_history(book.entity, &fold, &receipts).unwrap();
+        (result, fold, receipts)
+    }
+
+    #[test]
+    fn short_debt_only_splits_once_and_register_checks_the_project() {
+        // Public KA-FA-01 S>W vector, split into equal projects. No D+P+C
+        // denominator exists, and the odd cent belongs to the lower ID.
+        let (result, mut fold, receipts) = post(&two_projects(), None);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].get("amount_cents"), Some(&money(41666667)));
+        assert_eq!(result.projects["proj_a"].closing, 5020833334);
+        assert_eq!(result.projects["proj_b"].closing, 5020833333);
         assert_eq!(fold.register.len(), 4);
         assert!(
             fold.register
@@ -783,5 +1056,75 @@ mod tests {
             .into();
         }
         assert_eq!(result.reconcile(&fold), Err(MISMATCH));
+    }
+
+    fn placed_projects() -> J {
+        let mut value = two_projects();
+        let J::Object(doc) = &mut value else {
+            panic!("capital object")
+        };
+        let Some(J::Array(projects)) = doc.get_mut("projects") else {
+            panic!("project list")
+        };
+        for (project, cash) in projects.iter_mut().zip([80_000_000, 120_000_000]) {
+            let J::Object(row) = project else {
+                panic!("project object")
+            };
+            row.insert("cash_additions_cents".into(), money(cash));
+            row.insert("in_service_cents".into(), money(5_000_000_000 + cash));
+        }
+        value
+    }
+
+    #[test]
+    fn cash_credit_and_depreciation_must_match_even_when_plant_and_reserve_do() {
+        let value = placed_projects();
+        let (result, mut fold, _) = post(&value, None);
+        result.reconcile(&fold).unwrap();
+        // Only the cash credits change projects. Aggregate totals, CWIP,
+        // in-service transfers and accumulated depreciation still match.
+        for line in fold.register.iter_mut().filter(|l| l.account == "131") {
+            let project = line.dimensions.get_mut("project").unwrap();
+            *project = if project == "proj_a" {
+                "proj_b"
+            } else {
+                "proj_a"
+            }
+            .into();
+        }
+        assert_eq!(result.reconcile(&fold), Err(MISMATCH));
+
+        let (result, mut fold, _) = post(&value, None);
+        result.reconcile(&fold).unwrap();
+        fold.register
+            .iter_mut()
+            .find(|l| l.account == "403")
+            .unwrap()
+            .minor += 1;
+        assert_eq!(result.reconcile(&fold), Err(MISMATCH));
+    }
+
+    #[test]
+    fn withdrawn_cash_preserves_the_original_workpaper_and_gross_legs() {
+        let (capital, mut fold, receipts) = post(&placed_projects(), Some(&two_projects()));
+        capital.reconcile(&fold).unwrap();
+        let mut credits = fold.register.iter_mut().filter(|r| r.account == "131");
+        let original = credits.next().unwrap();
+        let entity = original.entity.clone();
+        let mut source = Map::new();
+        explain(original, &receipts, &mut source).unwrap();
+        assert_eq!(source["source_key"], J::string(&original.key));
+        let reversed = credits
+            .find(|r| r.reversed && r.dimensions == original.dimensions)
+            .unwrap();
+        assert_ne!(original.key, reversed.key);
+        let mut undo = Map::new();
+        explain(reversed, &receipts, &mut undo).unwrap();
+        assert_eq!(source, undo);
+        // The same extra cent on both sides disappears from the closing balance.
+        original.minor += 1;
+        reversed.minor += 1;
+        capital.reconcile(&fold).unwrap();
+        assert_eq!(reconcile_history(&entity, &fold, &receipts), Err(MISMATCH));
     }
 }

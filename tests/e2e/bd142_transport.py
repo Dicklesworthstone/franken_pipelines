@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
-from bd142_books import FIXTURE, METRICS, PIN, approve, encode, return_on_base
+from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, encode, return_on_base
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -91,8 +91,7 @@ def through_april(shared):
     return series
 
 
-def with_ending_base(row):
-    """Use the actual transport cut from this run and a synthetic in-service plant."""
+def gas_capital():
     funding = dict(year=2027, source="fund_annual", equity_source="roe_order", cessation_window_months=3,
                    short_term_debt_cents="2000000000", short_term_rate="1/20",
                    long_term_debt_cents="60000000000", long_term_rate="11/200",
@@ -101,6 +100,11 @@ def with_ending_base(row):
     group = dict(account="367", opening_plant_cents="50000000000", opening_reserve_cents="10000000000",
                  retirements_cents="0", removal_cost_cents="0", salvage_cents="0",
                  studies=[dict(source="study_mains", effective="2027-01", annual_rate="3/100")])
+    return dict(funding=funding, projects=[], groups=[group], timing="first_of_month")
+
+
+def with_ending_base(row):
+    """Use the actual transport cut from this run and a synthetic in-service plant."""
     origin = dict(item="rga_plant", principal="synthetic_controller", recovery_state="Probable",
                   origin_lf="lf_" + tl.blake3_hex(b"gas ARAM"), evidence=tl.blake3_hex(b"gas recovery"),
                   start="2027-04")
@@ -108,7 +112,7 @@ def with_ending_base(row):
                  include_fuel_policy="pol_fuel_deferrals",
                  tax_policies=[dict(effective="2027-03", policy="pol_corp", regime="Corporate", addendum=None)])
     return approve(dict(row["workpaper"], regulatory_origin=origin,
-                        capital=dict(funding=funding, projects=[], groups=[group], timing="first_of_month"),
+                        capital=gas_capital(),
                         returns=dict(income_cents="2000000000", debt_return_cents="500000000",
                                      equity_bps=5000, ending_rate_base=basis)))
 
@@ -218,6 +222,118 @@ def operating_package(world=km.WORLD):
         vintages.append(operating_paper(dict(workpaper=row), vintages[0] if generation else None))
     return dict(schema="fpline.books-replay/1", world=world,
                 months=[dict(book="bk_gas", period="2027-03", vintages=vintages)])
+
+
+def capital_metrics_package(world=km.WORLD, *, withdraw=False):
+    """Two gas projects placed in March. The correction shifts $200k to growth."""
+    package = operating_package(world)
+    month = package["months"][0]
+    vintages = []
+    for i, row in enumerate(month["vintages"]):
+        p = row["workpaper"]
+        capital = gas_capital()
+        capex = []
+        cancelled = i == 1 and withdraw
+        if not cancelled:
+            for name, amount, kind, evidence in [
+                ("mains", (80000000, 60000000)[i], "existing_service", "wo_mains"),
+                ("extension", (120000000, 140000000)[i], "incremental_capacity", "cert_extension"),
+            ]:
+                capital["projects"].append(dict(project=name, account="367", opening_cwip_cents="0",
+                    cash_additions_cents=str(amount), in_service_cents=str(amount),
+                    state="active", last_milestone="2027-03"))
+                capex.append(dict(project=name, amount_cents=str(amount),
+                    qualification=dict(rules="capex_class@1", kind=kind, evidence=evidence)))
+        # 3% annually on the opening and closing average. The operating
+        # package already reflects depreciation on the opening plant.
+        extra = 0 if cancelled else 250000
+        costs, returns, fin = p["operating_accruals"], p["returns"], p["financials"]
+        operating = str(int(fin["operating_income_cents"]) - extra)
+        reported = 1624967497 if cancelled else (1544966997, 1564967497)[i]
+        vintages.append(approve(dict(p, capital=capital,
+            replaces=vintages[0]["approved_digest"] if i else None,
+            operating_accruals=dict(costs, income_before_cents=str(2500000000 - extra)),
+            returns=dict(returns, income_cents=str(int(returns["income_cents"]) - extra)),
+            financials=dict(fin, capex=capex[::-1], da_cents=str(125000000 + extra),
+                            operating_income_cents=operating, ebit_cents=operating,
+                            reported_dcf_cents=str(reported)))))
+    month["vintages"] = vintages
+    return package
+
+
+def plant_key(row, slot):
+    p = row["workpaper"]
+    return f"fpline1:{p['world']}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g{p['generation']}"
+
+
+def plant_metric_ok(d, row, metric, *, withdrawn=False):
+    p = row["workpaper"]
+    i = p["generation"]
+    link = dict(depreciation_key=plant_key(row, "close-depr"),
+                depreciation_cents="125000000" if withdrawn else "125250000")
+    expected = Fraction((2624966997, 2624967497)[i])
+    if metric in ("DCF", "Coverage"):
+        if d["capex_rules"] != "capex_class@1":
+            return False
+        maintenance = 0 if withdrawn else (80000000, 60000000)[i]
+        growth = 0 if withdrawn else (120000000, 140000000)[i]
+        link.update(capex_key=None if withdrawn else plant_key(row, "capex"),
+                    maintenance_cents=str(maintenance), growth_cents=str(growth),
+                    projects={} if withdrawn else {
+                        "mains": {"class": "maintenance", "cash_additions_cents": str(maintenance)},
+                        "extension": {"class": "growth", "cash_additions_cents": str(growth)}})
+        expected -= 1000000000 + maintenance
+        if metric == "Coverage":
+            expected /= 1000000000
+    definition, _, _, unit = FINANCIAL[metric]
+    return (d["metric"] == metric and d["definition"] == definition and d["unit"] == unit
+            and d["rules_version"] == "metrics@1" and d["financials"] == p["financials"]
+            and d["capital_reconciliation"] == link
+            and (d["numerator"], d["denominator"]) == (str(expected.numerator), str(expected.denominator)))
+
+
+def plant_slots_ok(d, rows, *, withdrawn=False):
+    if len(d["receipts"]) != 16 or len(d["active_keys"]) != (6 if withdrawn else 8):
+        return False
+    for slot in ("capex", "inservice", "close-depr"):
+        receipts = [r for r in d["receipts"] if r.get("slot") == slot]
+        if len(receipts) != 2:
+            return False
+        for i, (r, row) in enumerate(zip(receipts, rows)):
+            key = plant_key(row, slot)
+            active = i == 1 and (slot == "close-depr" or not withdrawn)
+            dep = 125000000 if withdrawn and i else 125250000
+            amount = dep if slot == "close-depr" else (0 if withdrawn and i else 200000000)
+            if (r["key"] != key or r["workpaper_digest"] != row["approved_digest"]
+                    or (key in d["active_keys"]) != active or r["amount_cents"] != str(amount)):
+                return False
+            if i and r.get("supersedes" if active else "withdraws") != plant_key(rows[0], slot):
+                return False
+            if slot == "capex":
+                legs = [(p["project"], account, side, p["cash_additions_cents"])
+                        for p in row["workpaper"]["capital"]["projects"]
+                        for account, side in [("107", "debit"), ("131", "credit")]]
+                if sorted(legs) != sorted((l["project"], l["account"], l["side"], l["amount_cents"])
+                                          for l in r.get("legs", [])):
+                    return False
+    return True
+
+
+def plant_lines_ok(d, rows, account):
+    """The reversal is under g1 but the amount and approval must trace to g0."""
+    slot = "capex" if account == "131" else "close-depr"
+    expected = []
+    for generation, source, reversed_line in [(0, 0, False), (1, 0, True), (1, 1, False)]:
+        p = rows[source]["workpaper"]
+        amounts = ([(r["project"], r["cash_additions_cents"]) for r in p["capital"]["projects"]]
+                   if account == "131" else [(None, p["financials"]["da_cents"])])
+        side = "debit" if (account == "403") != reversed_line else "credit"
+        for project, amount in amounts:
+            expected.append((plant_key(rows[generation], slot), plant_key(rows[source], slot),
+                             rows[source]["approved_digest"], reversed_line, project, amount, side))
+    return d["account"] == account and sorted(expected) == sorted(
+        (r["key"], r["source_key"], r["source_workpaper_digest"], r["reversed"],
+         r.get("project"), r["amount_cents"], r["side"]) for r in d["lines"])
 
 
 REMOVAL = "CostOfRemovalReclass"
@@ -439,7 +555,7 @@ def main():
 
     def emit(step, ok, gate=GATE, execution=None, elapsed=0, refusal=None):
         nonlocal trial
-        if step.startswith(("base.", "reject.base.")):
+        if step.startswith(("base.", "reject.base.", "plant.", "reject.plant.")):
             gate = "KA-FA-08"
         fault = None
         negative = bool(refusal) or step.startswith("reject.") or step in {"wrong.digest", "short.cash", "reassigned"}
@@ -480,7 +596,8 @@ def main():
             ok = (rc == expect[0] and refusal.get("code") == f"FPLINE-REF-{expect[1]}"
                   and not any(k in data for k in ("transport", "accounts", "fold_digest", "receipts",
                                                   "ending_rate_base", "rate_base_cents", "numerator", "denominator",
-                                                  "operating_accruals", "basis_bridge")))
+                                                  "operating_accruals", "basis_bridge", "capital_reconciliation",
+                                                  "financials")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
@@ -995,6 +1112,72 @@ def main():
         launch("reject.costs.stale", [first, amended_item(revised, 1, source_digest=items[1]["document"]["source_digest"])],
                "reused operating evidence")
         launch("reject.costs.budget", [amended_costs(first, items=items*22)], "516 EntryBudgetExceeded")
+
+        def plant_read(metric):
+            return ["books", "metric", "run"] + suffix + ["--metric", metric, "--definition", FINANCIAL[metric][0]]
+
+        def change_fin(row, **changes):
+            p = row["workpaper"]
+            return approve(dict(p, financials=dict(p["financials"], **changes)))
+
+        # A balanced $2m spend is unchanged. The $200k reallocation and
+        # separate $5 invoice correction both change distributable cash.
+        plant = capital_metrics_package(world)["months"][0]["vintages"]
+        original, corrected = plant
+        launch("original-plant", [original])
+        cli("plant.first", plant_read("DCF"), predicate=lambda d: plant_metric_ok(d, original, "DCF"))
+        launch("corrected-plant", plant)
+        cli("plant.ebitda", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, corrected, "EBITDA"),
+            human=("depreciation added back 125250000 USD cents",), absent=("maintenance deducted",))
+        cli("plant.adjusted", plant_read("AdjustedEBITDA"),
+            predicate=lambda d: plant_metric_ok(d, corrected, "AdjustedEBITDA"))
+        plant_dcf = cli("plant.dcf", plant_read("DCF"), predicate=lambda d: plant_metric_ok(d, corrected, "DCF"),
+                        human=("maintenance deducted 60000000 USD cents", "growth excluded 140000000 USD cents"))
+        cli("plant.coverage", plant_read("Coverage"), predicate=lambda d: plant_metric_ok(d, corrected, "Coverage"))
+        plant_slots = cli("plant.slots", slots, predicate=lambda d: plant_slots_ok(d, plant))
+        cli("plant.register", trial_balance, predicate=lambda d: balance(
+            d, vintages=2, depreciation=(125250000, 125250000),
+            expenses=charges + [("107", "131", (200000000, 200000000)), ("101", "107", (200000000, 200000000))]))
+        cash_lines = ["books", "trial-balance", "explain", "--account", "131"] + suffix
+        cli("plant.cash", cash_lines, predicate=lambda d: plant_lines_ok(d, plant, "131"))
+        cli("plant.depreciation", ["books", "trial-balance", "explain", "--account", "403"] + suffix,
+            predicate=lambda d: plant_lines_ok(d, plant, "403"))
+        launch("restart-plant", plant)
+        cli("plant.restart", slots, predicate=lambda d: d == plant_slots)
+        cli("plant.replay", plant_read("DCF"), predicate=lambda d: d == plant_dcf)
+        removed = capital_metrics_package(world, withdraw=True)["months"][0]["vintages"]
+        launch("withdraw-plant", removed)
+        cli("plant.withdraw", slots, predicate=lambda d: plant_slots_ok(d, removed, withdrawn=True))
+        cli("plant.withdraw.dcf", plant_read("DCF"),
+            predicate=lambda d: plant_metric_ok(d, removed[1], "DCF", withdrawn=True))
+        cli("plant.withdraw.balance", trial_balance, predicate=lambda d: balance(
+            d, vintages=2, depreciation=(125250000, 125000000),
+            expenses=charges + [("107", "131", (200000000, 0)), ("101", "107", (200000000, 0))]))
+        cli("plant.withdraw.cash", cash_lines, predicate=lambda d: plant_lines_ok(d, removed, "131"))
+
+        bad_dep = change_fin(original, da_cents="125250001")
+        mismatch = "513 financial depreciation differs from plant schedule"
+        launch("reject.plant.da", [bad_dep], mismatch)
+        launch("reject.plant.history", [bad_dep, approve(dict(corrected["workpaper"],
+               replaces=bad_dep["approved_digest"]))], mismatch)
+        growth, maintenance = corrected["workpaper"]["financials"]["capex"]
+        mismatch = "513 financial capex differs from project cash additions"
+        swapped = [dict(growth, amount_cents="60000000"), dict(maintenance, amount_cents="140000000")]
+        launch("reject.plant.swap", [original, change_fin(corrected, capex=swapped)], mismatch)
+        launch("reject.plant.missing", [original, change_fin(corrected, capex=[growth])], mismatch)
+        extra = dict(maintenance, project="phantom", amount_cents="0")
+        launch("reject.plant.extra", [original, change_fin(corrected, capex=[growth, maintenance, extra])], mismatch)
+        untagged = change_fin(corrected, capex=[dict(growth, qualification=None), maintenance])
+        launch("unclassified-plant", [original, untagged])
+        cli("plant.untagged", slots, predicate=lambda d: plant_slots_ok(d, [original, untagged]))
+        cli("plant.untagged.ebitda", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, untagged, "EBITDA"))
+        cli("plant.untagged.dcf", plant_read("DCF"), expect=(8, 521))
+        cli("plant.untagged.coverage", plant_read("Coverage"), expect=(8, 521))
+        gap = change_fin(corrected, reported_dcf_cents="1564967498")
+        launch("unreconciled-plant", [original, gap])
+        cli("plant.gap", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, gap, "EBITDA"))
+        cli("plant.gap.dcf", plant_read("DCF"), expect=(8, 520))
+        cli("plant.gap.coverage", plant_read("Coverage"), expect=(8, 520))
 
         example = basis_package(world)["months"][0]
         approved = example["basis_bridge"]

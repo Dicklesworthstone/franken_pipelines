@@ -96,7 +96,11 @@ fn parse_returns(row: &J, ending: Option<&ending::Basis>) -> Checked<ReturnInput
     })
 }
 
-fn parse_financials(v: &J, returns: ReturnInputs) -> Checked<Financials> {
+fn parse_financials(
+    v: &J,
+    returns: ReturnInputs,
+    capital: Option<&capital::Capital>,
+) -> Checked<Financials> {
     use metrics::{Drivers, Project};
     let row = fields(
         v,
@@ -130,9 +134,12 @@ fn parse_financials(v: &J, returns: ReturnInputs) -> Checked<Financials> {
     };
     let mut capex = Vec::new();
     let mut projects = BTreeSet::new();
+    let mut names = Vec::new();
     for line in array(&row["capex"])? {
         let m = fields(line, &["project", "amount_cents", "qualification"])?;
-        if !projects.insert(id(&m["project"])?) {
+        let name = id(&m["project"])?;
+        names.push(name.to_string());
+        if !projects.insert(name) {
             return Err("duplicate capital project");
         }
         let amount = cents(&m["amount_cents"])?;
@@ -191,6 +198,9 @@ fn parse_financials(v: &J, returns: ReturnInputs) -> Checked<Financials> {
         average_invested: cents(&row["average_invested_cents"])?,
     };
     Ok(Financials {
+        capital: capital
+            .map(|c| c.financial_link(&drivers, &names))
+            .transpose()?,
         drivers,
         reported_dcf,
         source: v.clone(),
@@ -791,7 +801,7 @@ fn replay_month(
         let returns = parse_returns(&r["returns"], endings.last())?;
         let financials = r
             .get("financials")
-            .map(|v| parse_financials(v, returns))
+            .map(|v| parse_financials(v, returns, capital.as_ref()))
             .transpose()?;
         if let Some(c) = &costs {
             if c.income != returns.income
@@ -829,6 +839,7 @@ fn replay_month(
         expected.extend(link.active_keys());
     }
     if let Some(rows) = &capital {
+        capital::reconcile_history(book.entity, &fold, &receipts)?;
         rows.reconcile(&fold)?;
         expected.extend(rows.active_keys());
     }
