@@ -232,6 +232,18 @@ impl ServiceNode {
         verb: &str,
         args: &Map,
     ) -> ServiceReply {
+        self.read_books(session, verb, args, None)
+    }
+
+    // A standalone replay is identified by package digest. A question
+    // additionally pins its entire execution to the current service cut.
+    pub(crate) fn read_books(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        args: &Map,
+        question_anchor: Option<&str>,
+    ) -> ServiceReply {
         if let Err(e) = self
             .sessions
             .require_role(session, ServiceRoleCap::OperatorRead)
@@ -890,7 +902,7 @@ impl ServiceNode {
             if p.transport.is_some() {
                 self.latest_anchor_id.clone()
             } else {
-                None
+                question_anchor.map(str::to_owned)
             },
             data,
             format!(

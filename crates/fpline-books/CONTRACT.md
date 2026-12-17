@@ -236,6 +236,61 @@ from Rust, checks 48 tax book-months, two gas plant months, seven
 excess-ADIT months and a four-month return example with a restatement,
 and verifies the log in CAS.
 
+## Ask questions about one workpaper
+
+The [August package](../../fixtures/fa_bridge/books_questions.json)
+contains two approvals for the same synthetic gas month. The corrected
+one includes the tax workpaper, financial drivers and contract revenue
+observations. Each calculation uses separate illustrative inputs.
+
+From the repository root, start an M1 service with its own private directory.
+Keep this shell running and copy the printed directory to the next shell.
+
+```sh
+demo_dir=$(mktemp -d /tmp/fpl-questions.XXXXXXXX) || exit 1
+printf '%s\n' "$demo_dir"
+fplined --role daemon --data-dir "$demo_dir/node" --socket "$demo_dir/s" \
+  --credential-out "$demo_dir/operator" \
+  --books-replay fixtures/fa_bridge/books_questions.json \
+  93e52478a6b13813d6b5cd3d2b3418bff7f136866b9bfb43bf1f65e80962028a
+```
+
+Set `demo_dir` in the second shell. Use the matching CLI after the
+socket and operator credential appear. List the available questions
+and inspect the financial selectors before running the example.
+
+```sh
+export FPLINE_SOCKET="${demo_dir:?}/s" FPLINE_CREDENTIAL_FILE="$demo_dir/operator"
+fpline question list --milestone M1 --match Q-FA- --human
+fpline question show Q-FA-04 --human
+fpline question run Q-FA-01 --book bk_gas --period 2024-08 --account 254 --human
+fpline question run Q-FA-03 --book bk_gas --period 2024-08 --human
+fpline question run Q-FA-04 --book bk_gas --period 2024-08 --definition metrics@1 --human
+```
+
+The JSON answer stays on stdout. `--human` adds a summary on stderr.
+Use `data.steps[].envelope.data` to inspect the supporting evidence.
+
+* **Q-FA-01** reconciles the selected account to every register line,
+  including reversals. The $42 million credit, its reversing debit and
+  the new $56 million credit leave account 254 with a $56 million credit
+  balance. Cite the workpaper and fold digests. The shadow supplies no
+  certificate.
+* **Q-FA-03** pairs the provisional close with its active keys and
+  receipts. The corrected tax posting is active. Its close task still
+  waits on the missing Prover period close.
+* **Q-FA-04** uses `metrics@1` by default. The example yields $14 EBITDA,
+  $12 DCF, 2.4× coverage and 2× leverage. Each step preserves its named
+  definition, exact fraction, units and calculation. The final step
+  explains a $730,000 decrease in contract revenue. It does not attribute
+  the change in DCF. Both schedules must exist on the same approval.
+
+The recipes require operator read access in Gym or Shadow. A supplied
+`--as-of` must match the current anchor. The package digest identifies
+the installed inputs. If a later step refuses, the caller gets the
+refusal without earlier results. For a workpaper without a revenue
+bridge, use `books metric run` for an individual metric.
+
 ## Derive returns from the ending gas balances
 
 This synthetic example follows one gas plant and its deferred tax liability.
@@ -916,6 +971,7 @@ admitted FIX-SIM-1 episode or production billing. A full close needs
 current evidence for every task, including an independently priced
 tracker, any cashouts and refund provisions. The collection path does
 not issue invoices, move cash, infer payment or certify a close. Live
-preparation and the Q-FA recipes remain outside this read-only path.
+preparation remains outside this read-only path. The three Q-FA recipes
+still require acceptance on the assembled FIX-SIM-1 company.
 The revenue bridge explains synthetic observations, independent of
 the tax account balances.

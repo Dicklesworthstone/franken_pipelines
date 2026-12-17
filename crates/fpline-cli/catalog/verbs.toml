@@ -864,7 +864,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
-refusals = [201, 207, 208, 210, 221, 241, 242, 245, 246, 247, 248, 254, 270, 301, 305, 306, 500, 542, 561, 614]
+refusals = [201, 207, 208, 210, 221, 241, 242, 245, 246, 247, 248, 254, 270, 301, 305, 306, 500, 520, 521, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }, { description = "Identify the sources for section 48.6 and check what blocks publication", argv = ["fpline", "question", "run", "Q-DATA-01", "--feeds", "48.6"] }]
 mcp_cluster = "question"

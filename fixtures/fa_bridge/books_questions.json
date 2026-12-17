@@ -1,0 +1,172 @@
+{
+  "months": [
+    {
+      "book": "bk_gas",
+      "period": "2024-08",
+      "vintages": [
+        {
+          "approval": "approval_wkp_gas_2024-08",
+          "approved_digest": "7e7ffee4eb05c1d15a54b653da194e4c89a3c8f03b836d69ffcdc844542e48dd",
+          "workpaper": {
+            "book": "bk_gas",
+            "generation": 0,
+            "ledger": "f8ae0ad91120864ae7bd8208a48c64263ad94f7576624e6e2ac49a166071a0ff",
+            "locator": "wkp_gas_2024-08",
+            "period": "2024-08",
+            "policy": "pol_gas_2024-08",
+            "replaces": null,
+            "returns": {
+              "debt_return_cents": "250",
+              "equity_bps": 5000,
+              "income_cents": "1000",
+              "rate_base_cents": "10000"
+            },
+            "revenue_bridge": {
+              "additive": [],
+              "base_cut": "prior_2024-08",
+              "contracts": [
+                {
+                  "days": [
+                    "365",
+                    "365"
+                  ],
+                  "id": "firm",
+                  "mdq_dth": [
+                    "2000000",
+                    "1900000"
+                  ],
+                  "rate_micros": [
+                    "400000",
+                    "420000"
+                  ],
+                  "revenue_cents": [
+                    "29200000000",
+                    "29127000000"
+                  ]
+                }
+              ],
+              "current_cut": "current_2024-08",
+              "identity_version": "synthetic_contract_v1"
+            },
+            "tax": {
+              "book_basis_cents": "30000000000",
+              "credit_citation": "18 CFR Part 201, account 254, paragraph A",
+              "debit_citation": "18 CFR Part 201, account 282, paragraph A",
+              "new_bps": 2100,
+              "old_bps": 3500,
+              "reversals_cents": [
+                "30000000000"
+              ],
+              "tax_basis_cents": "0"
+            },
+            "world": "sho.deplocal.1"
+          }
+        },
+        {
+          "approval": "approval_wkp_gas_august_revised",
+          "approved_digest": "a8ce130b1d6a0c97e5020dfe4adff0175f43a63cb4e95f3ffc387a43146a0234",
+          "workpaper": {
+            "book": "bk_gas",
+            "financials": {
+              "adjustments": [
+                {
+                  "amount_cents": "50",
+                  "reason": "non_cash"
+                }
+              ],
+              "average_invested_cents": "8000",
+              "capex": [
+                {
+                  "amount_cents": "100",
+                  "project": "rebuild",
+                  "qualification": {
+                    "evidence": "order_1",
+                    "kind": "existing_service",
+                    "rules": "capex_class@1"
+                  }
+                },
+                {
+                  "amount_cents": "200",
+                  "project": "expansion",
+                  "qualification": {
+                    "evidence": "cert_2",
+                    "kind": "incremental_capacity",
+                    "rules": "capex_class@1"
+                  }
+                }
+              ],
+              "cash_interest_cents": "50",
+              "cash_taxes_cents": "75",
+              "da_cents": "200",
+              "dcf_items": [],
+              "debt_cents": "6000",
+              "declared_cents": "500",
+              "ebit_cents": "1000",
+              "ltm_adjusted_cents": "3000",
+              "nci_cents": "15",
+              "operating_income_cents": "1200",
+              "preferred_cents": "10",
+              "reported_dcf_cents": "1200",
+              "tax_bps": 2000
+            },
+            "generation": 1,
+            "ledger": "1f895e728a03b875053ec6915735ef2551731585185ced2f96521ad73d70c407",
+            "locator": "wkp_gas_august_revised",
+            "period": "2024-08",
+            "policy": "pol_gas_2024-08",
+            "replaces": "7e7ffee4eb05c1d15a54b653da194e4c89a3c8f03b836d69ffcdc844542e48dd",
+            "returns": {
+              "debt_return_cents": "250",
+              "equity_bps": 5000,
+              "income_cents": "1000",
+              "rate_base_cents": "10000"
+            },
+            "revenue_bridge": {
+              "additive": [],
+              "base_cut": "prior_2024-08",
+              "contracts": [
+                {
+                  "days": [
+                    "365",
+                    "365"
+                  ],
+                  "id": "firm",
+                  "mdq_dth": [
+                    "2000000",
+                    "1900000"
+                  ],
+                  "rate_micros": [
+                    "400000",
+                    "420000"
+                  ],
+                  "revenue_cents": [
+                    "29200000000",
+                    "29127000000"
+                  ]
+                }
+              ],
+              "current_cut": "current_2024-08",
+              "identity_version": "synthetic_contract_v1"
+            },
+            "tax": {
+              "book_basis_cents": "40000000000",
+              "credit_citation": "18 CFR Part 201, account 254, paragraph A",
+              "debit_citation": "18 CFR Part 201, account 282, paragraph A",
+              "new_bps": 2100,
+              "old_bps": 3500,
+              "reversals_cents": [
+                "10000000000",
+                "10000000000",
+                "20000000000"
+              ],
+              "tax_basis_cents": "0"
+            },
+            "world": "sho.deplocal.1"
+          }
+        }
+      ]
+    }
+  ],
+  "schema": "fpline.books-replay/1",
+  "world": "sho.deplocal.1"
+}

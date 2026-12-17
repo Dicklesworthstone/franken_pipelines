@@ -947,11 +947,169 @@ def trial_matches(frame, month, oracle):
     return frame["accounts"] == sorted(target, key=lambda r: r["account"])
 
 
+# Independently pinned August cut. The CLI candidate never supplies an expected amount.
+QUESTIONS = ROOT / "fixtures/fa_bridge/books_questions.json"
+QUESTION_PIN = "blake3:93e52478a6b13813d6b5cd3d2b3418bff7f136866b9bfb43bf1f65e80962028a"
+QUESTION_FOLD = "blake3:68ad3668eb4f0fa56de9db15c39482a5565104c081d00deeb381c6a3cfe4f135"
+QUESTION_CLOSE = "clr_0552552d2d56a0042aa1414cbe29431f29794783a4315bb72560f2588ba42b58"
+QUESTION_STEPS = {
+    "Q-FA-01": ("AGENT", ["books.trial_balance.show", "books.trial_balance.explain"]),
+    "Q-FA-03": ("CTRL", ["books.close.status", "books.slot.show"]),
+    "Q-FA-04": ("FIN", ["books.metric.run"] * 4 + ["books.metric_bridge.run"]),
+}
+QUESTION_FLAGS = dict.fromkeys((
+    "execution_authorized", "integrity_signoff", "maop_of_record_claim", "regulatory_compliance_claim",
+    "custody_transfer_certified", "filing_claim", "return_to_service", "tariff_effectiveness_claim",
+    "hca_designation", "no_leak_claim"), False)
+
+
+def expected_close(vintage):
+    """Build the exact provisional close preimage from the independently approved tax receipt."""
+    paper = vintage["workpaper"]
+    tasks = ["prover_period_close", "tracker_valuation", "billing", "accruals", "in_service", "afudc",
+             "depreciation", "aro", "regulatory_amortization", "refund_provision", "adit", "other_taxes",
+             "gaap_layer", "trial_balance_and_bridge", "metrics_and_regscreen", "stamp"]
+    deferred = {"aro": "M4", "gaap_layer": "M3", "stamp": "M2"}
+    evidence = bytes.fromhex(vintage["approved_digest"])
+    wire = bytearray(b"fpline.books.close.v1\0bk_gas\x002024-08\0")
+    wire += bytes.fromhex(paper["ledger"]) + evidence + paper["generation"].to_bytes(8, "little")
+    wire += bytes.fromhex(paper["replaces"]) + b"\0"
+    rows, missing = [], []
+    for name in tasks:
+        wire += name.encode() + b"\0"
+        if name in deferred:
+            state, reason = "deferred", deferred[name]
+            wire += b"\x02" + reason.encode() + b"\0"
+        elif name == "adit":
+            state, reason = "waiting", tasks[0]
+            wire += b"\x01" + reason.encode() + b"\0" + evidence
+        else:
+            state, reason = "missing", None
+            missing.append(name)
+            wire += b"\0"
+        rows.append(dict(task=name, state=state, reason=reason))
+    return "clr_" + tl.blake3_hex(bytes(wire)), rows, missing
+
+
+def question_package():
+    package = json.loads(QUESTIONS.read_bytes())
+    month, = package["months"]
+    original, revised = month["vintages"]
+    if (any(approve(v["workpaper"]) != v for v in (original, revised))
+            or revised["workpaper"]["replaces"] != original["approved_digest"]
+            or oracle_fold(month).digest != QUESTION_FOLD or expected_close(revised)[0] != QUESTION_CLOSE):
+        raise ValueError("changed Books question approval chain, fold or provisional close")
+    return package
+
+
+def question_failure(env, qid, status, code, index, mode="shadow"):
+    body = env["data"]
+    if (env["mode"] != mode or env["event"] != "refusal" or env["verb"] != "question.run" or env["flags"] != QUESTION_FLAGS
+            or env["refusal"]["code"] != f"FPLINE-REF-{code}" or env["certificate"] is not None):
+        return False
+    if index is None:
+        return body == {"untrusted": []}  # Selectors and anchors precede all steps.
+    # Only the failed step survives. In particular the four successful metrics
+    # must disappear if the final bridge has no approved inputs.
+    steps = body["steps"]
+    if (body.keys() != {"questions_registry_digest", "untrusted", "question_id", "reader", "question",
+                        "pinned_anchor", "authority_unchanged", "answered_by_expected_refusal", "steps_executed",
+                        "steps", "next_action", "expected_refusals"}
+            or body["untrusted"] != [] or body["expected_refusals"] != [] or body["reader"] != QUESTION_STEPS[qid][0]
+            or len(steps) != 1 or body["steps_executed"] != 1 or body["question_id"] != qid
+            or body["authority_unchanged"] is not True or body["answered_by_expected_refusal"] is not False
+            or body["next_action"] is not None):
+        return False
+    step = steps[0]
+    nested = step["envelope"]
+    return (step["step_index"] == index and step["ok"] is False and step["exit_code"] == status
+            and step["expected_refusal_answer"] is False and nested["event"] == "refusal"
+            and step["verb"] == nested["verb"] == QUESTION_STEPS[qid][1][index]
+            and nested["mode"] == mode and nested["flags"] == QUESTION_FLAGS and nested["refusal"] == env["refusal"]
+            and nested["anchor"] == env["anchor"] == body["pinned_anchor"]
+            and nested["certificate"] is None and nested["data"] == {"untrusted": []})
+
+
+def question_header(env, verb, anchor, mode="shadow"):
+    return (env["v"] == 1 and env["event"] == "result" and env["mode"] == mode
+            and env["verb"] == verb and env["anchor"] == anchor and env["flags"] == QUESTION_FLAGS
+            and all(flag is False for flag in env["flags"].values())
+            and env["certificate"] is None and env["refusal"] is None
+            and env["warnings"] == [] and env["next_actions"] == [])
+
+
+def question_matches(env, qid, month, registry_digest, anchor):
+    d = env["data"]
+    v = month["vintages"][-1]
+    p = v["workpaper"]
+    reader, verbs = QUESTION_STEPS[qid]
+    expected = oracle_fold(month)
+    common = dict(basis_state="ShadowUncertified", synthetic=True, currency="USD", world=km.WORLD, scope_kind="close-adit",
+                  scope=dict(book="bk_gas", entity="GasCo", system="gas", part="201", basis="FERC",
+                             respondent="SYN001"), period="2024-08", package_digest=QUESTION_PIN.split(":")[1],
+                  workpaper=p["locator"], workpaper_digest=v["approved_digest"], approval=v["approval"],
+                  ledger=p["ledger"], chart_digest=expected.chart, fold_digest=QUESTION_FOLD)
+    if not (question_header(env, "question.run", anchor) and expected.digest == QUESTION_FOLD
+            and d["question_id"] == qid and d["reader"] == reader and d["pinned_anchor"] == anchor
+            and d["questions_registry_digest"] == registry_digest and d["authority_unchanged"] is True
+            and d["answered_by_expected_refusal"] is False and d["expected_refusals"] == []
+            and d["next_action"] is None and d["steps_executed"] == len(d["steps"]) == len(verbs)
+            and all(d[k] == v for k, v in common.items())):
+        return False
+    results = []
+    for i, (step, verb) in enumerate(zip(d["steps"], verbs)):
+        nested = step["envelope"]
+        row = nested["data"]
+        if not (step["ok"] is True and step["step_index"] == i and step["exit_code"] == 0
+                and step["verb"] == verb and step["class"] == ("compute" if reader == "FIN" else "read")
+                and step["expected_refusal_answer"] is False and question_header(nested, verb, anchor)
+                and all(row[k] == v for k, v in common.items())
+                and bound(row, month, common["package_digest"])):
+            return False
+        results.append(row)
+    if qid == "Q-FA-01":
+        trial, detail = results
+        return (trial["accounts"] == expected.accounts and trial["corrections"] == expected.corrections
+                and d["account_balance"] == dict(account="254", debit_cents="4200000000",
+                    credit_cents="9800000000", net_debit_cents="-5600000000")
+                and detail["account"] == "254" and d["register_lines"] == len(detail["lines"]) == 3
+                and d["reversal_lines"] == sum(line["reversed"] for line in detail["lines"]) == 1
+                and len(detail["receipts"]) == 2)
+    if qid == "Q-FA-03":
+        status, slots = results
+        close_id, tasks, missing = expected_close(v)
+        return (status["tasks"] == tasks and readiness_ok(status)
+                and d["stage"] == status["stage"] == "provisional"
+                and d["status"] == status["status"] == "incomplete"
+                and d["missing_inputs"] == status["missing_inputs"] == missing
+                and d["close_run"] == status["close_run"] == close_id
+                and d["active_keys"] == slots["active_keys"] == expected.active_keys
+                and len(slots["receipts"]) == 2 and slots["corrections"] == expected.corrections)
+    metrics = {}
+    rules = tl.blake3_hex((ROOT / "registries/metrics/metrics_v1.toml").read_bytes())
+    for name, row in zip(("EBITDA", "DCF", "Coverage", "Leverage"), results[:-1]):
+        definition, n, m, unit = FINANCIAL[name]
+        item = dict(definition=definition, numerator=str(n), denominator=str(m), unit=unit)
+        if name in ("DCF", "Coverage"):
+            item["dcf_status"] = "matched"
+        if not (row["metric"] == name and row["rules_version"] == d["rules_version"] == "metrics@1"
+                and row["rules_digest"] == d["rules_digest"] == rules
+                and row["financials"] == p["financials"] and calculation_ok(row, name, p["financials"])
+                and all(row[k] == v for k, v in item.items())):
+            return False
+        metrics[name] = item
+    return (d["metrics"] == metrics and bridge_matches(results[-1], "2024-08")
+            and d["revenue_change_cents"] == results[-1]["delta_cents"] == "-73000000")
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl142-", dir="/tmp"))
     bins = {v: str(Path(os.environ[v.upper() + "_BIN"]).resolve(strict=True)) for v in ["fpline", "fplined"]}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
     inputs.update(fixtures=tl.blake3_file(str(FIXTURE)), public_vectors=tl.blake3_file(str(VECTORS)),
+                  books_questions=tl.blake3_file(str(QUESTIONS)),
+                  question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
+                  metric_definitions=tl.blake3_file(str(ROOT / "registries/metrics/metrics_v1.toml")),
                   mutation_library=tl.blake3_file(__file__),
                   registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")))
@@ -978,7 +1136,7 @@ def main():
         directory = scratch / name
         directory.mkdir(mode=0o700)
         path, sock, op, owner, ci = (directory / p for p in ["books.json", "s", "op", "owner", "ci"])
-        path.write_bytes(encode(payload))
+        path.write_bytes(QUESTIONS.read_bytes() if name == "questions" else encode(payload))
         evidence["package"] = tl.blake3_file(str(path))
         pin = evidence["package"].split(":")[1]
         proc = None
@@ -1032,6 +1190,64 @@ def main():
                 return env.get("data")
 
             months = payload["months"]
+            def question(step, qid, *selectors, failure=None, human=(), credential=op):
+                stderr = bytearray()
+                rc, env, _, execution, ms = client.invoke(credential, ["question", "run", qid, *selectors],
+                    "question.run", {}, None, extra_cli=["--human"], stderr_out=stderr)
+                gate = "KA-FA-04" if qid == "Q-FA-04" else "KA-FA-03"
+                if failure:
+                    status, code = failure
+                    index = {"question.unknown_account": 1, "question.wrong_book": 0,
+                             "question.untagged": 1, "question.gap": 1, "question.missing_bridge": 4}.get(step)
+                    refusal = {k: env["refusal"][k] for k in ("code", "title")}
+                    ok = (rc == status and question_failure(env, qid, status, code, index)
+                          and "ShadowUncertified" not in stderr.decode())
+                    emit(step, ok, execution, ms, step.split(".")[1], gate, refusal=refusal)
+                else:
+                    ok = (rc == 0 and question_matches(env, qid, months[0], registry_digest, anchor)
+                          and all(s in stderr.decode() for s in ("ShadowUncertified", "bk_gas 2024-08",
+                                                                 "FERC close-adit", "no certificate", *human)))
+                    emit(step, ok, execution, ms, gate=gate)
+                return env
+
+            if name == "questions":
+                rc, listing, _, execution, ms = client.invoke(ci,
+                    ["question", "list", "--milestone", "M1", "--match", "Q-FA-"], "question.list", {}, None)
+                anchor = listing["anchor"]
+                registry_digest = listing["data"]["questions_registry_digest"]
+                cards = listing["data"]["questions"]
+                emit("question.list", rc == 0 and question_header(listing, "question.list", anchor)
+                     and listing["data"]["count"] == len(cards) == len(QUESTION_STEPS)
+                     and {c["id"]: c["reader"] for c in cards} == {k: r for k, (r, _) in QUESTION_STEPS.items()}
+                     and all(c["milestone"] == "M1" and c["status"] == "active" and c["modes"] == ["G", "S"]
+                             and c["fixture"] == "FIX-SIM-1" for c in cards), execution, ms)
+                rc, show, _, execution, ms = client.invoke(op, ["question", "show", "Q-FA-04"],
+                                                          "question.show", {}, None)
+                card = show["data"]["card"]
+                emit("question.show", rc == 0 and question_header(show, "question.show", anchor)
+                     and show["data"]["questions_registry_digest"] == registry_digest
+                     and card["id"] == "Q-FA-04" and card["milestone"] == "M1" and card["status"] == "active"
+                     and card["modes"] == ["G", "S"] and [s["verb"] for s in card["recipe"]] == QUESTION_STEPS["Q-FA-04"][1]
+                     and len(registry_digest) == 64 and int(registry_digest, 16) > 0, execution, ms)
+                selectors = ["--book", "bk_gas", "--period", "2024-08"]
+                question("question.public_only", "Q-FA-01", *selectors, "--account", "254",
+                         credential=ci, failure=(7, 306))
+                question("question.account", "Q-FA-01", *selectors, "--account", "254",
+                         human=("Account 254", "-5600000000 net debit", "3 lines (1 reversing)"))
+                question("question.close", "Q-FA-03", *selectors,
+                         human=("provisional close incomplete", "1 active", "prover_period_close"))
+                finance = question("question.finance", "Q-FA-04", *selectors, "--definition", "metrics@1",
+                    human=("EBITDA 1400/1", "DCF 1200/1", "Coverage 12/5", "Leverage 2/1",
+                           "Contract revenue change · -73000000", "rate 1422891210", "mdq -1495891210", "days 0"))
+                default = question("question.default", "Q-FA-04", *selectors)
+                emit("question.same_definition", finance == default, gate="KA-FA-04")
+                question("question.unknown_account", "Q-FA-01", *selectors, "--account", "999", failure=(3, 201))
+                question("question.wrong_book", "Q-FA-03", "--book", "bk_oil", "--period", "2024-08", failure=(3, 201))
+                question("question.wrong_definition", "Q-FA-04", *selectors, "--definition", "metrics@2", failure=(2, 201))
+                question("question.mixed_selectors", "Q-FA-03", *selectors, "--account", "254", failure=(2, 201))
+                question("question.invalid_month", "Q-FA-03", "--book", "bk_gas", "--period", "2024-13", failure=(2, 201))
+                question("question.stale", "Q-FA-03", *selectors, "--as-of", "anc_0000000000009999", failure=(6, 561))
+                return
             if name == "restated":
                 jan, feb = months[:2]
                 check("slot.check", "ending.restated", lambda d:
@@ -1243,18 +1459,23 @@ def main():
                       months[idx], gate="KA-FA-04")
             check("metric-bridge.run", "bridge.scaled", None, months[22], fault="scaled",
                   gate="KA-FA-04", expected_error=(8, 520))
+            for case, period, failure in [("untagged", "2024-06", (8, 521)), ("gap", "2024-07", (8, 520)),
+                                          ("missing_bridge", "2024-05", (3, 201))]:
+                question("question." + case, "Q-FA-04", "--book", "bk_gas", "--period", period, failure=failure)
             return check("trial-balance.show", "repeat", lambda d: trial_matches(d, feb, oracle), feb)
         finally:
             km._stop_daemon(proc)
 
     try:
-        if inputs["fixtures"] != PIN:
+        if inputs["fixtures"] != PIN or inputs["books_questions"] != QUESTION_PIN:
             raise ValueError("changed hand oracle")
+        questions = question_package()
         hand = json.loads(FIXTURE.read_bytes())
         full = package(hand)
         first = run("episode", full)
         again = run("restart", full)
         emit("identical", first == again)
+        run("questions", questions)
         for name, reason in [("pin", "duplicate, oversized or unpinned books replay"),
                              ("scope", "books scope mismatch"),
                              ("amount", "workpaper digest or scope mismatch"),

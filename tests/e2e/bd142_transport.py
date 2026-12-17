@@ -11,6 +11,7 @@ import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
 from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, readiness_ok, return_on_base
+from bd142_books import QUESTION_STEPS, question_failure, question_header
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -595,11 +596,38 @@ def cost_return(d, metric):
             and (d["numerator"], d["denominator"]) == (str(expected.numerator), str(expected.denominator)))
 
 
+def linked_question(env, qid, anchor, first, second):
+    """Compare the complete question evidence with the independently checked direct reads."""
+    reader, verbs = QUESTION_STEPS[qid]
+    data = env["data"]
+    if not (anchor and question_header(env, "question.run", anchor, "gym")
+            and data["pinned_anchor"] == anchor and data["authority_unchanged"] is True
+            and data["reader"] == reader and data["question_id"] == qid and data["next_action"] is None
+            and data["steps_executed"] == len(data["steps"]) == len(verbs) == 2):
+        return False
+    for i, (step, verb, direct) in enumerate(zip(data["steps"], verbs, [first, second])):
+        nested = step["envelope"]
+        if not (step["step_index"] == i and step["ok"] is True and step["exit_code"] == 0
+                and step["verb"] == verb and step["class"] == "read"
+                and question_header(nested, verb, anchor, "gym") and nested["data"] == direct
+                and all(data[k] == direct[k] for k in ("package_digest", "scope", "scope_kind", "period",
+                    "ledger", "workpaper_digest", "approval", "fold_digest", "basis_state", "world"))):
+            return False
+    if qid == "Q-FA-01":
+        return (data["account_balance"] == dict(account="254", debit_cents="2000000000",
+                    credit_cents="5600000000", net_debit_cents="-3600000000")
+                and data["register_lines"] == 2 and data["reversal_lines"] == 0)
+    return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs"))
+            and data["active_keys"] == second["active_keys"] and "first_difference" not in data)
+
+
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
     inputs.update(tax=tl.blake3_file(str(FIXTURE)), fixtures=tl.blake3_file(str(FIX)), windows=tl.blake3_file(str(meters.FIXTURE)),
                   flags=tl.blake3_file(str(FLAGS)), basis_reasons=tl.blake3_file(str(REASONS)),
+                  question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
+                  books_checks=tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py")),
                   mutation_library=tl.blake3_file(__file__), registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")))
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
@@ -639,7 +667,7 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
-    def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=()):
+    def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None):
         verb = ".".join(words[:3] if words[0] in ("tariff", "books") else words[:2]).replace("-", "_")
         stderr = bytearray()
         rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key,
@@ -657,6 +685,8 @@ def main():
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
                   and (words[0] != "books" or (data["basis_state"] == "ShadowUncertified"
                        and data["synthetic"] and data["world"] == world and data["package_digest"] == package_pin)))
+        if verify is not None:
+            ok = ok and verify(env)
         ok = ok and all(s in message for s in human) and not any(s in message for s in absent)
         emit(step, ok and flags_ok(env, flags), execution=execution, elapsed=ms,
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
@@ -1314,18 +1344,30 @@ def main():
                      and d["close_run"] != before["close_run"] and d["fold_digest"] == before["fold_digest"]
                      and d["ending_rate_base"]["previous_workpaper_digest"] == feb_work["approved_digest"]
                      and d["regulatory"]["release_cents"] == "2000000000")
-        cli("basis.balance", trial_balance, predicate=lambda d: basis_ok(d, schedule, gross)
+        linked_trial = cli("basis.balance", trial_balance, predicate=lambda d: basis_ok(d, schedule, gross)
             and balance(d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1,
                         depreciation=(125000000,), releases=(2000000000,),
                         expenses=[(dr, cr, amounts[:1]) for dr, cr, amounts in charges]))
-        cli("basis.slots", slots, predicate=lambda d: basis_ok(d, schedule, gross)
+        checked_slots = cli("basis.slots", slots, predicate=lambda d: basis_ok(d, schedule, gross)
             and len(d["receipts"]) == len(d["active_keys"]) == 11
             and {r["key"] for r in d["receipts"]} == set(d["active_keys"])
             and sum(int(r["amount_cents"]) for r in d["receipts"]) == gross)
-        cli("basis.explain", ["books", "trial-balance", "explain", "--account", "254"] + suffix,
+        linked_slots = cli("basis.slot.show", ["books", "slot", "show", *suffix],
+            predicate=lambda d: d == dict(checked_slots, corrections=linked["corrections"]))
+        linked_register = cli("basis.explain", ["books", "trial-balance", "explain", "--account", "254"] + suffix,
             predicate=lambda d: basis_ok(d, schedule, gross) and d["account"] == "254"
             and [(r["side"], r["amount_cents"], r["reversed"]) for r in d["lines"]]
             == [("credit", "5600000000", False), ("debit", "2000000000", False)])
+        cut = client.current_anchor(op)
+        ask_close = ["question", "run", "Q-FA-03", *suffix]
+        cli("question.linked.account", ["question", "run", "Q-FA-01", *suffix, "--account", "254", "--as-of", cut],
+            human=("ShadowUncertified", "Account 254", "-3600000000 net debit", "no certificate"),
+            predicate=lambda d: d["workpaper_digest"] == march_work["approved_digest"],
+            verify=lambda env: linked_question(env, "Q-FA-01", cut, linked_trial, linked_register))
+        cli("question.linked.close", [*ask_close, "--as-of", cut],
+            human=("11 active slots", "metrics_and_regscreen"),
+            predicate=lambda d: d["missing_inputs"] == ["metrics_and_regscreen"],
+            verify=lambda env: linked_question(env, "Q-FA-03", cut, linked, linked_slots))
         rate = Fraction(1999966997, 27375000000 + 93164610)
         cli("basis.return", metric_command(total), predicate=lambda d: d["driver_source"] == "reconciled_ending_base"
             and d["income_cents"] == "1999966997" and d["rate_base_cents"] == "27468164610"
@@ -1362,6 +1404,11 @@ def main():
             absent=("CostOfRemovalReclass", "gross debits", "11999"),
             predicate=lambda d: linked_close(d, False) and basis_ok(d, mismatch)
             and d["fold_digest"] == before["fold_digest"] and d["close_run"] == before["close_run"])
+        cli("question.linked.difference", ask_close, human=("FPLINE-REF-514", "unexplained_movement"),
+            absent=("CostOfRemovalReclass", "11999"),
+            predicate=lambda d: d["first_difference"] == dict(kind="unexplained_movement", account="864")
+            and d["close_run"] == before["close_run"] and "trial_balance_and_bridge" in d["missing_inputs"]
+            and all(basis_ok(s["envelope"]["data"], mismatch) for s in d["steps"]) and len(d["steps"]) == 2)
         cli("basis.refused", slots, expect=(8, 514), human=("FPLINE-REF-514", issue), absent=("11999",))
         launch("basis-plug", [march_work], previous=feb_work,
                comparison=changed(adjustments=[dict(adjustment, reason="plug")]))
@@ -1395,8 +1442,16 @@ def main():
                 cli("proposal", trial_balance, human=("FERC and GAAP movements reconciled", "8 accounts"),
                     absent=("CostOfRemovalReclass",), predicate=lambda d: revised_balance(d)
                     and basis_ok(d, identity, history_gross) and d["fold_digest"] == fuel_result["fold_digest"])
+            prior_cut = client.current_anchor(op)
             applied = rpc("meas.vintage.commit", {"ppa_ref": proposal["ppa_ref"]})
             cli(f"stale.{i}", trial_balance, expect=(6, 561))
+            # A retained anchor cannot retag current inputs. At the new anchor
+            # the slot refusal must remove even the first, diagnostic close step.
+            cli(f"question.older.{i}", [*ask_close, "--as-of", prior_cut], expect=(6, 561),
+                absent=("ShadowUncertified",), verify=lambda env:
+                env["anchor"] != prior_cut and question_failure(env, "Q-FA-03", 6, 561, None, "gym"))
+            cli(f"question.stale.{i}", ask_close, expect=(6, 561), absent=("ShadowUncertified", "active slots"),
+                verify=lambda env: question_failure(env, "Q-FA-03", 6, 561, 1, "gym"))
             cli(f"missing.adjustment.{i}", status, human=("ShadowUncertified",),
                 absent=("FERC and GAAP", "gross debits", "CostOfRemovalReclass", "metrics ready",
                         "Workpaper correction", "next missing input"),

@@ -1021,6 +1021,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             if question_args.iter().any(|a| a.name == slot.name) { continue; }
             let help = format!("{} selector. See question show for each card's defaults.", slot.kind);
             question_args.push(match slot.kind.as_str() {
+                "books_id" => str_arg(&slot.name, "Q-FA-01/03/04 synthetic book, e.g. bk_gas. Requires the M1 service and operator read access.", false),
+                "books_month" => str_arg(&slot.name, "Q-FA-01/03/04 production month, YYYY-MM.", false),
+                "books_account" => str_arg(&slot.name, "Q-FA-01 FERC account, e.g. 254 or 407.4.", false),
+                "books_rules" => str_arg(&slot.name, "Q-FA-04 named financial definitions, default metrics@1. Requires a revenue bridge on the same workpaper.", false),
                 "year" => number_arg(&slot.name, &help),
                 "source_feed" => str_arg(&slot.name,
                     "Q-DATA-01 requires an exact plan section (48.6) or named feed (ferc.552). Uses the latest catalogue.", false),

@@ -339,3 +339,54 @@ owner = "§26.9, §35.10"
 milestone = "M1"
 fixture = "FIX-SIM-1"
 status = "declared"
+
+[[question]]
+id = "Q-FA-01"
+reader = "AGENT"
+audience = "Gym operator reviewing a monthly expense"
+question = "What hit account {account} in {book} for {period}, and which workpaper supports the balance?"
+slots = [{ name = "book", kind = "books_id", required = true }, { name = "period", kind = "books_month", required = true }, { name = "account", kind = "books_account", required = true }]
+modes = ["G", "S"]
+recipe = [{ verb = "books.trial_balance.show", class = "read", args = { book = "{book}", period = "{period}" }, page_limit = 1 }, { verb = "books.trial_balance.explain", class = "read", args = { book = "{book}", period = "{period}", account = "{account}" }, page_limit = 1 }]
+sources = ["approved workpaper", "shadow trial balance", "posting receipts"]
+access = "Operator read access to the current synthetic Books replay. ShadowUncertified workpapers have no certificate."
+answer_fields = ["basis_state", "workpaper_digest", "fold_digest", "account_balance", "register_lines", "reversal_lines"]
+expected_refusals = []
+owner = "§25.11"
+milestone = "M1"
+fixture = "FIX-SIM-1"
+status = "active"
+
+[[question]]
+id = "Q-FA-03"
+reader = "CTRL"
+audience = "Controller"
+question = "Which close tasks remain open in {book} for {period}, and which posting slots are active?"
+slots = [{ name = "book", kind = "books_id", required = true }, { name = "period", kind = "books_month", required = true }]
+modes = ["G", "S"]
+recipe = [{ verb = "books.close.status", class = "read", args = { book = "{book}", period = "{period}" }, page_limit = 1 }, { verb = "books.slot.show", class = "read", args = { book = "{book}", period = "{period}" }, page_limit = 1 }]
+sources = ["provisional close", "shadow posting receipts"]
+access = "Operator read access to the current synthetic Books replay."
+answer_fields = ["basis_state", "workpaper_digest", "fold_digest", "close_run", "status", "missing_inputs", "active_keys"]
+expected_refusals = []
+owner = "§25.8"
+milestone = "M1"
+fixture = "FIX-SIM-1"
+status = "active"
+
+[[question]]
+id = "Q-FA-04"
+reader = "FIN"
+audience = "Investor or lender"
+question = "What are EBITDA, DCF, coverage and leverage under {definition} for {book} in {period}, and what explains the revenue change?"
+slots = [{ name = "book", kind = "books_id", required = true }, { name = "period", kind = "books_month", required = true }, { name = "definition", kind = "books_rules", required = false, default = "metrics@1" }]
+modes = ["G", "S"]
+recipe = [{ verb = "books.metric.run", class = "compute", args = { book = "{book}", period = "{period}", metric = "EBITDA", definition = "ferc-operating-income-plus-da" }, page_limit = 1 }, { verb = "books.metric.run", class = "compute", args = { book = "{book}", period = "{period}", metric = "DCF", definition = "adjusted-less-cash-costs-and-maintenance" }, page_limit = 1 }, { verb = "books.metric.run", class = "compute", args = { book = "{book}", period = "{period}", metric = "Coverage", definition = "dcf-over-declared-distributions" }, page_limit = 1 }, { verb = "books.metric.run", class = "compute", args = { book = "{book}", period = "{period}", metric = "Leverage", definition = "debt-over-ltm-adjusted" }, page_limit = 1 }, { verb = "books.metric_bridge.run", class = "compute", args = { book = "{book}", period = "{period}" }, page_limit = 1 }]
+sources = ["approved financial drivers", "metrics@1", "synthetic contract revenue bridge"]
+access = "Operator read access to a current synthetic Books workpaper with both financials and a revenue bridge."
+answer_fields = ["basis_state", "workpaper_digest", "fold_digest", "rules_version", "metrics", "revenue_change_cents"]
+expected_refusals = []
+owner = "§25.11"
+milestone = "M1"
+fixture = "FIX-SIM-1"
+status = "active"

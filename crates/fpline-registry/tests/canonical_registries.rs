@@ -428,6 +428,45 @@ fn company_comparison_requires_both_issuer_links_and_one_disclosure_scope() {
 }
 
 #[test]
+fn books_cards_cannot_expand_the_m1_dispatch_or_change_claims() {
+    let source = include_str!("../../../registries/questions.toml");
+    let start = source.find("id = \"Q-FA-01\"").unwrap();
+    let qs = CanonicalQuestions::load(source).unwrap();
+    for (id, steps) in [("Q-FA-01", 2), ("Q-FA-03", 2), ("Q-FA-04", 5)] {
+        let card = qs.get(id).unwrap();
+        assert!(card.is_books());
+        assert_eq!(card.recipe.len(), steps);
+        for step in &card.recipe {
+            let row = CanonicalQuestions::registered_verb(&step.verb).unwrap();
+            assert_eq!(step.class, row.class.as_str());
+            assert!(matches!(step.class.as_str(), "read" | "compute"));
+        }
+    }
+    for (original, replacement) in [
+        ("Q-FA-01", "Q-FA-99"),
+        ("milestone = \"M1\"", "milestone = \"M0\""),
+        ("books.slot.show", "books.slot.check"),
+        ("books.trial_balance.explain", "books.slot.prepare"),
+        ("books.metric_bridge.run", "books.metric.run"),
+        ("kind = \"books_account\"", "kind = \"string\""),
+        ("period = \"{period}\"", "period = \"2024-02\""),
+        ("book = \"{book}\"", "book = \"bk_oil\""),
+        ("class = \"read\"", "class = \"compute\""),
+        ("expected_refusals = []", "expected_refusals = [561]"),
+        ("default = \"metrics@1\"", "default = \"metrics@2\""),
+        ("metric = \"DCF\"", "metric = \"Leverage\""),
+        ("dcf-over-declared-distributions", "debt-over-ltm-adjusted"),
+    ] {
+        let bad = source[..start].to_owned() + &source[start..].replacen(original, replacement, 1);
+        assert_ne!(bad, source);
+        assert!(CanonicalQuestions::load(&bad).is_err(), "{replacement}");
+    }
+    let injected = source.replacen("verb = \"anchor.show\"", "verb = \"books.close.status\"", 1);
+    assert_ne!(injected, source);
+    assert!(CanonicalQuestions::load(&injected).is_err());
+}
+
+#[test]
 fn decision_questions_name_their_actual_readers_steps_and_release_boundaries() {
     let qs = CanonicalQuestions::embedded();
     for (id, audience, stage, slot, verbs) in [

@@ -806,6 +806,54 @@ fn valid_company_comparison(card: &QuestionCard) -> bool {
         })
 }
 
+impl QuestionCard {
+    pub fn is_books(&self) -> bool {
+        matches!(self.id.as_str(), "Q-FA-01" | "Q-FA-03" | "Q-FA-04")
+    }
+
+    // Only these reviewed, single-workpaper recipes are available at M1.
+    // Bind the wire names and arguments here, then check their catalog
+    // classes and modes in the common recipe compiler.
+    fn valid_books(&self) -> bool {
+        let (reader, verbs): (&str, &[&str]) = match self.id.as_str() {
+            "Q-FA-01" => ("AGENT", &["books.trial_balance.show", "books.trial_balance.explain"]),
+            "Q-FA-03" => ("CTRL", &["books.close.status", "books.slot.show"]),
+            "Q-FA-04" => ("FIN", &["books.metric.run", "books.metric.run", "books.metric.run",
+                "books.metric.run", "books.metric_bridge.run"]),
+            _ => return false,
+        };
+        let Ok(definitions) = toml::parse(include_str!("../../../registries/metrics/metrics_v1.toml"))
+            else { return false };
+        let required = |name: &str, kind: &str| QuestionSlot {
+            name: name.into(), kind: kind.into(), required: true, default: None,
+        };
+        let mut slots = vec![required("book", "books_id"), required("period", "books_month")];
+        if self.id == "Q-FA-01" {
+            slots.push(required("account", "books_account"));
+        } else if self.id == "Q-FA-04" {
+            slots.push(QuestionSlot { name: "definition".into(), kind: "books_rules".into(),
+                required: false, default: opt_str(&definitions, "version") });
+        }
+        self.reader == reader && self.milestone == "M1" && self.fixture == "FIX-SIM-1"
+            && self.modes == ["G", "S"] && self.expected_refusals.is_empty()
+            && self.slots == slots && self.recipe.len() == verbs.len()
+            && self.recipe.iter().zip(verbs).enumerate().all(|(index, (step, &verb))| {
+                let mut args = BTreeMap::from([
+                    ("book".into(), "{book}".to_owned()), ("period".into(), "{period}".to_owned()),
+                ]);
+                if verb == "books.trial_balance.explain" {
+                    args.insert("account".into(), "{account}".into());
+                } else if verb == "books.metric.run" {
+                    let metric = ["EBITDA", "DCF", "Coverage", "Leverage"][index];
+                    let Some(name) = opt_str(&definitions, metric) else { return false };
+                    args.insert("metric".into(), metric.into());
+                    args.insert("definition".into(), name);
+                }
+                step.verb == verb && step.args == args && step.page_limit == 1
+            })
+    }
+}
+
 impl CanonicalQuestions {
     /// Question execution and its returned actions must use the same class,
     /// mode, route and key family as the installed command surface.
@@ -822,6 +870,9 @@ impl CanonicalQuestions {
             "tariff.ceiling" => "tariff.ceiling.run",
             "ratebase.screen" => "ratebase.screen.run",
             "ratebase.known_answer" => "ratebase.known-answer.run",
+            "books.trial_balance.show" => "books.trial-balance.show",
+            "books.trial_balance.explain" => "books.trial-balance.explain",
+            "books.metric_bridge.run" => "books.metric-bridge.run",
             _ => id,
         };
         rows.iter().find(|row| row.id == route).ok_or_else(unavailable)
@@ -913,9 +964,14 @@ impl CanonicalQuestions {
                 fixture: req_str("questions", &id, t, "fixture")?,
                 status: opt_str(t, "status").unwrap_or_else(|| "active".into()),
             };
+            let books = card.is_books();
+            if books && (card.status != "active" || !card.valid_books()) {
+                return Err(cerr("questions", &id, "recipe", ErrorKind::InvalidValue,
+                    "Books requires its reviewed M1 steps and selectors at one book and month"));
+            }
             if card.status == "active" {
                 let invalid = |message: &str| cerr("questions", &id, "recipe", ErrorKind::InvalidValue, message);
-                if card.milestone != "M0" || card.recipe.is_empty() || card.modes.is_empty()
+                if (!books && card.milestone != "M0") || card.recipe.is_empty() || card.modes.is_empty()
                     || card.modes.iter().any(|m| crate::Mode::parse(m).is_none())
                 {
                     return Err(invalid("active recipe needs a shipped milestone, modes and steps"));
@@ -946,15 +1002,15 @@ impl CanonicalQuestions {
                 }
                 for (index, step) in card.recipe.iter().enumerate() {
                     let row = Self::registered_verb(&step.verb)?;
-                    // Only the reviewed M0 question handlers are routable here.
+                    // Books steps were matched exactly above. All remaining handlers are M0.
                     // A catalog entry alone does not authorize a new dispatcher.
-                    if !matches!(step.verb.as_str(), "anchor.show" | "anchor.diff" | "doctor.run"
+                    if (!books && !matches!(step.verb.as_str(), "anchor.show" | "anchor.diff" | "doctor.run"
                         | "gate.list" | "gate.show" | "gate.check" | "open.list" | "obligation.list"
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
                         | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show"
                         | "survey.source.list" | "survey.terms.show" | "survey.vintage.get" | "survey.coverage.show"
-                        | "alignment.xwalk.get" | "alignment.xwalk.explain")
+                        | "alignment.xwalk.get" | "alignment.xwalk.explain"))
                         || (step.verb.starts_with("alignment.xwalk.") && card.id != "Q-DATA-06")
                         || step.class != row.class.as_str()
                     {

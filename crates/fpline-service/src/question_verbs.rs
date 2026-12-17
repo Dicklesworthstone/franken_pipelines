@@ -1,6 +1,8 @@
 //! Reader-question registry executor (`BD-048`, `BD-096`), durable obligations (`BD-028`),
 //! NS-10 bare `fpline` orientation, and daemon-side `survey.source.harvest` (`BD-953`).
 
+#[cfg(feature = "m1")]
+mod books;
 mod company;
 mod provenance;
 
@@ -71,6 +73,16 @@ fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
     let digest_id = |prefix: &str, len| value.strip_prefix(prefix).is_some_and(|s|
         s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     match kind {
+        "books_id" => matches!(value, "bk_gas" | "bk_oil"),
+        "books_month" => value.len() == 7 && value.split_once('-').is_some_and(|(year, month)| {
+            year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())
+                && month.bytes().all(|b| b.is_ascii_digit())
+                && month.parse::<u8>().is_ok_and(|m| (1..=12).contains(&m))
+        }),
+        "books_account" => value.len() <= 16 && value.split('.').all(|part|
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        #[cfg(feature = "m1")]
+        "books_rules" => value == fpline_books::metrics::VERSION,
         "anchor_id" => (name == "to" && value == "latest")
             || fpline_ledger::anchor::anchor_number(value).is_some(),
         "filing_subject" => fpline_registry::canonical::valid_filing_subject(value),
@@ -650,6 +662,8 @@ impl ServiceNode {
             Err(m) => return self.reply_refusal("question.list", 201, "InvalidCoverage", m, ExitCode::Usage, vec![]),
         };
         let mut cards = qs.list(reader.as_deref(), if coverage { None } else { milestone.as_deref() }, match_text.as_deref());
+        #[cfg(not(feature = "m1"))]
+        if !coverage { cards.retain(|card| !card.is_books()); }
         if coverage {
             let through = milestone.as_deref().unwrap_or("M0");
             if !valid_question_slot("milestone", "milestone", through) {
@@ -709,6 +723,11 @@ impl ServiceNode {
         let qs = CanonicalQuestions::embedded();
         let Some(card) = qs.get(qid) else { return self.reply_refusal("question.show", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]); };
         let mut data = BTreeMap::new();
+        #[cfg(not(feature = "m1"))]
+        if card.is_books() {
+            return self.reply_refusal("question.show", 201, "StepUnavailable",
+                "Books questions require the M1 service.", ExitCode::DomainLaw, vec![]);
+        }
         data.insert("card".into(), question_card_full(card));
         data.insert("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex()));
         let anchor = self.latest_anchor_id.clone();
@@ -756,6 +775,15 @@ impl ServiceNode {
         if card.status != "active" { return self.reply_refusal("question.run", 201, "QuestionNotActiveInM0", &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone), ExitCode::DomainLaw, vec![],); }
 
         // Never silently answer for the default scope after ignoring a supplied selector.
+        if card.is_books() {
+            #[cfg(not(feature = "m1"))]
+            return self.reply_refusal("question.run", 201, "StepUnavailable",
+                "Books questions require the M1 service.", ExitCode::DomainLaw, vec![]);
+            #[cfg(feature = "m1")]
+            if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+                return self.reply_auth_err("question.run", &e);
+            }
+        }
         for (key, value) in args {
             if matches!(key.as_str(), "question_id" | "as_of")
                 || (key == "allow_older_cut" && matches!(card.id.as_str(), "Q-RATES-01" | "Q-RATES-05")
@@ -836,7 +864,7 @@ impl ServiceNode {
 
         let mut survey: Option<SourceQuestion> = None;
         let mut comparison: Option<company::Comparison> = None;
-        let mut identity_bytes = 0usize;
+        let mut trace_bytes = 0usize;
         let mut steps: std::collections::VecDeque<_> = card.recipe.iter().enumerate()
             .map(|(idx, step)| (idx, step, None::<usize>)).collect();
         while let Some((idx, step, result_index)) = steps.pop_front() {
@@ -923,7 +951,12 @@ impl ServiceNode {
             }
             // Embedded catalogue handlers serve the current cut only. Never
             // label current policy with an older anchor supplied by a caller.
-            if matches!(step.verb.as_str(), "survey.source.list" | "survey.terms.show") {
+            if card.is_books() {
+                if pinned_anchor != self.latest_anchor_id {
+                    return self.reply_refusal("question.run", 561, "StaleAnchor",
+                        "Books questions require the current anchor and installed workpaper.", ExitCode::Conflict, vec![]);
+                }
+            } else if matches!(step.verb.as_str(), "survey.source.list" | "survey.terms.show") {
                 if pinned_anchor != self.latest_anchor_id {
                     return self.reply_refusal("question.run", 561, "StaleAnchor",
                         "The installed source catalogue is available only at the latest anchor.", ExitCode::Conflict, vec![]);
@@ -977,7 +1010,7 @@ impl ServiceNode {
                 .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()))
                 // A refusal before materializing the panel cannot answer D-14.
                 && (card.id != "Q-DATA-04" || step_reply.envelope.data().contains_key("coverage"));
-            if !step_ok && matches!(card.id.as_str(), "Q-DATA-02" | "Q-DATA-06") {
+            if !step_ok && (card.is_books() || matches!(card.id.as_str(), "Q-DATA-02" | "Q-DATA-06")) {
                 // A later disclosure refusal must not leave an earlier match
                 // or source evidence embedded in a partial answer.
                 step_results.clear();
@@ -1106,11 +1139,15 @@ impl ServiceNode {
                 }
                 filing_summary = Some(summary);
             }
-            if card.id == "Q-DATA-06" && step_ok {
+            if (card.is_books() || card.id == "Q-DATA-06") && step_ok {
                 // Bound the complete trace, not just each individual read.
                 let size = json::encode(&step_env_json).map_or(json::MAX_BYTES, |bytes| bytes.len());
-                identity_bytes = identity_bytes.saturating_add(size);
-                if identity_bytes > 768 * 1024 {
+                trace_bytes = trace_bytes.saturating_add(size);
+                if trace_bytes > 768 * 1024 {
+                    if card.is_books() {
+                        return self.reply_refusal("question.run", 542, "BooksAnswerTooLarge",
+                            "Inspect individual Books commands for this workpaper.", ExitCode::Degraded, vec![]);
+                    }
                     return self.reply_refusal("question.run", 542, "ComparisonTooLarge",
                         "The combined evidence exceeds the question budget. Inspect the individual links.",
                         ExitCode::Degraded, vec![]);
@@ -1168,6 +1205,16 @@ impl ServiceNode {
             return ServiceReply { envelope, ..failed };
         }
         let mut human = format!("question run {}: authority_unchanged={authority_unchanged}", card.id);
+        #[cfg(feature = "m1")]
+        if card.is_books() {
+            let Some((fields, summary)) = books::answer(card, &data, &slot_values) else {
+                return self.reply_refusal("question.run", 542, "InconsistentBooksAnswer",
+                    "Books steps must agree on one approved shadow workpaper and fold.", ExitCode::Degraded, vec![]);
+            };
+            data.extend(fields);
+            human.push('\n');
+            human.push_str(&summary);
+        }
         if let Some(summary) = filing_summary {
             human.push('\n');
             human.push_str(&summary);
@@ -1302,6 +1349,10 @@ impl ServiceNode {
 
     fn dispatch_read_or_compute_step(&mut self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         match verb {
+            #[cfg(feature = "m1")]
+            "books.trial_balance.show" | "books.trial_balance.explain" | "books.close.status"
+            | "books.slot.show" | "books.metric.run" | "books.metric_bridge.run" =>
+                self.read_books(session, verb, args, self.latest_anchor_id.as_deref()),
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
             "doctor.run" => self.handle_doctor(session, &BTreeMap::new()),

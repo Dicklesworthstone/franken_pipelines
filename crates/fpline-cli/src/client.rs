@@ -2876,6 +2876,23 @@ mod tests {
     }
 
     #[test]
+    fn books_questions_keep_month_and_decimal_account_as_text() {
+        let command = ["question", "run", "Q-FA-01", "--book", "bk_gas", "--period=2024-04",
+            "--account", "407.4"];
+        let request = parse_daemon_command(&command).unwrap().unwrap();
+        assert_eq!(request.verb, "question.run");
+        assert_eq!(request.args["question_id"].as_str(), Some("Q-FA-01"));
+        assert_eq!(request.args["book"].as_str(), Some("bk_gas"));
+        assert_eq!(request.args["account"].as_str(), Some("407.4"));
+        assert_eq!(request.args["period"].as_str(), Some("2024-04"));
+        assert!(request.idempotency_key.is_none());
+        assert!(parse_daemon_command(&[command.as_slice(), &["--book", "bk_oil"]].concat()).is_err());
+        let finance = parse_daemon_command(&["question", "run", "Q-FA-04", "--definition", "metrics@1",
+            "--period", "2024-08", "--book", "bk_gas"]).unwrap().unwrap();
+        assert_eq!(finance.args["definition"].as_str(), Some("metrics@1"));
+    }
+
+    #[test]
     fn books_cli_routes_use_canonical_wire_verbs_and_only_named_selectors() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let selectors = ["--book", "bk_gas", "--period", "2024-02"];

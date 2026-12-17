@@ -366,6 +366,23 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Ask the gas books three questions
+
+Run the [August example](crates/fpline-books/CONTRACT.md#ask-questions-about-one-workpaper)
+with an M1 daemon and the [pinned synthetic workpapers](fixtures/fa_bridge/books_questions.json).
+Each answer includes the underlying commands and their evidence.
+
+```sh
+fpline question run Q-FA-01 --book bk_gas --period 2024-08 --account 254 --human
+fpline question run Q-FA-03 --book bk_gas --period 2024-08 --human
+fpline question run Q-FA-04 --book bk_gas --period 2024-08 --definition metrics@1 --human
+```
+
+The first answer traces a $42 million credit through reversal and
+replacement with a $56 million credit. The second identifies missing
+close inputs. The third shows EBITDA, distributable cash flow, coverage
+and leverage alongside a separate explanation of the revenue change.
+
 ## Trace a return to the gas books
 
 The [four-month gas example](crates/fpline-books/CONTRACT.md#derive-returns-from-the-ending-gas-balances)
