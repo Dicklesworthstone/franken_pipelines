@@ -192,6 +192,9 @@ impl History {
             line.log_index
         };
         let source = receipts.get(index).ok_or(MISMATCH)?;
+        if let Some(split) = source.get("by_agreement_cents") {
+            row.insert("by_agreement_cents".into(), split.clone());
+        }
         for (name, field) in [
             ("source_key", "key"),
             ("source_workpaper_digest", "workpaper_digest"),

@@ -455,6 +455,14 @@ entries. After a correction, inspect close status again to see what changed befo
 approving the next vintage. The balance and account views stay blocked while the
 approval is stale. These are synthetic, uncertified monthly balances.
 
+Run `fpline question run Q-FA-01 --book bk_gas --period 2027-03 --account 489.2 --human`
+to reconcile approved transport revenue. In the JSON answer,
+`data.transport_revenue.by_agreement` connects each original bill, signed
+adjustments and receipt amounts to the firm and usage totals. On account
+131, use the transport keys to distinguish collections from capital payments.
+If a correction reduces usage to zero, the old usage posting reverses and
+the paid reservation remains in the balance.
+
 To check whether a meter correction is still timely, run
 `fpline question run Q-FA-03 --book bk_gas --period 2027-03 --human`.
 For a linked transport month, the answer and close status show the point's

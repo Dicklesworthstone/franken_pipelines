@@ -853,6 +853,20 @@ workpaper still names the accounting book `bk_gas` and period `2027-03`.
    receipts are allowed. Other line types, overpayment, short payment,
    duplicate receipts and reassigned receipt IDs fail closed.
 
+For a current approval, close status, slots, the trial balance and Q-FA-03
+return `data.transport_revenue`. Account explanations and Q-FA-01 include
+it for 131 and 489.2. In each `by_agreement` row, add `original_cents` and
+the signed `adjustment_cents` once. The result must equal both firm plus
+usage and the sum of the `collections` amounts keyed by receipt ID.
+Each adjustment retains its bill reference, CAS root and PPA reference.
+Use `active_keys` to locate the contributing postings. On a reversing
+line, `by_agreement_cents` belongs to the original `source_key`.
+
+When one component falls to zero, its withdrawal reverses the prior
+posting once. A subsequent zero produces no entry. Reinstatement advances
+the generation. Each agreement still needs a positive, fully paid total.
+Only the transport legs of 131 count here because capital also uses cash.
+
 The [linked replay case](../../tests/e2e/bd142_transport.py) starts with
 634,880,000 cents. Two compensations of −51,898 and +1,898 produce a
 replacement total of 634,830,000 cents. A proposal leaves the prior

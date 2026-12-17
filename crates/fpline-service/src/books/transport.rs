@@ -2,13 +2,14 @@
 use super::replay::{array, cents, digest, fields, id, text};
 use super::*;
 use fpline_books::tax::FuelBalances;
-use fpline_books::transport::{Collection, FuelDeferral, Revenue, reconcile, value_fuel};
+use fpline_books::transport::{Charge, Collection, FuelDeferral, Revenue, reconcile, value_fuel};
 use fpline_claim::ScopeId;
 use fpline_envelope::json;
-use fpline_fa_bridge::{OutboxKey, OutboxLog};
+use fpline_fa_bridge::{OutboxKey, OutboxLog, Side};
 use fpline_formats::outbox::UsdTransfer;
 use fpline_ledger::ContextId;
 use fpline_units::rational::{format_rational, parse_rational_str};
+use std::fmt::Write;
 
 // The daemon issues the three simulation roles together to this principal.
 // The docket independently checks ownership of every selected preparation.
@@ -52,8 +53,180 @@ impl Cut {
 
 struct Approval {
     collections: J,
-    revenue: Revenue,
+    revenue: Settlement,
     refund: Option<RefundQuote>,
+}
+
+const MISMATCH: &str = "513 transportation bills, collections and shadow revenue differ";
+
+struct Settlement {
+    totals: Revenue,
+    original: i128,
+    agreements: Map,
+}
+
+impl Settlement {
+    // Billing already validated the retained CAS and adoption links. Keep
+    // the signed changes here, never add successive cumulative invoices.
+    fn read(data: &Map, charges: &[Charge], cash: &[Collection]) -> Checked<Self> {
+        let totals =
+            reconcile(charges, cash).map_err(|_| "transport collections do not reconcile")?;
+        let mut payments = BTreeMap::<_, Map>::new();
+        for c in cash {
+            payments
+                .entry(&c.agreement)
+                .or_default()
+                .insert(c.receipt.to_string(), money(c.amount.minor()));
+        }
+        let mut by_id: BTreeMap<_, _> = charges
+            .iter()
+            .map(|c| (c.agreement.to_string(), c))
+            .collect();
+        let mut original = 0_i128;
+        let mut agreements = Map::new();
+        for row in array(data.get("agreements").ok_or(MISMATCH)?)? {
+            let id = text(row.get("agreement").ok_or(MISMATCH)?)?;
+            let charge = by_id.remove(id).ok_or(MISMATCH)?;
+            let bills = array(row.get("bills").ok_or(MISMATCH)?)?;
+            let (first, changes) = bills.split_first().ok_or(MISMATCH)?;
+            let delta =
+                |bill: &J| cents(bill.get("delta_cents").ok_or(MISMATCH)?).map(|n| n.minor());
+            let initial = delta(first)?;
+            let adjustment = changes.iter().try_fold(0_i128, |sum, bill| {
+                sum.checked_add(delta(bill)?).ok_or(MISMATCH)
+            })?;
+            if initial.checked_add(adjustment) != Some(charge.revenue.minor()) {
+                return Err(MISMATCH);
+            }
+            original = original.checked_add(initial).ok_or(MISMATCH)?;
+            agreements.insert(
+                id.into(),
+                obj([
+                    (
+                        "original_bill",
+                        first.get("reference").ok_or(MISMATCH)?.clone(),
+                    ),
+                    ("original_cents", money(initial)),
+                    ("adjustments", J::Array(changes.to_vec())),
+                    ("adjustment_cents", money(adjustment)),
+                    ("firm_cents", money(charge.firm.minor())),
+                    ("usage_cents", money(charge.usage.minor())),
+                    ("total_cents", money(charge.revenue.minor())),
+                    (
+                        "collections",
+                        J::Object(payments.remove(&charge.agreement).ok_or(MISMATCH)?),
+                    ),
+                ]),
+            );
+        }
+        if !by_id.is_empty() || !payments.is_empty() {
+            return Err(MISMATCH);
+        }
+        Ok(Self {
+            totals,
+            original,
+            agreements,
+        })
+    }
+
+    fn components(&self) -> [(&'static str, &'static str, i128); 2] {
+        [
+            ("rev-firm", "firm_cents", self.totals.firm.minor()),
+            ("rev-usage", "usage_cents", self.totals.usage.minor()),
+        ]
+    }
+
+    fn split(&self, field: &str) -> Checked<J> {
+        self.agreements
+            .iter()
+            .map(|(id, row)| Ok((id.clone(), row.get(field).ok_or(MISMATCH)?.clone())))
+            .collect::<Checked<Map>>()
+            .map(J::Object)
+    }
+
+    // basis::trial has matched every reversal to its original pair of legs.
+    // Match the surviving components separately. Account 131 also carries
+    // capital payments, so its overall balance is not a collection total.
+    fn statement(&self, fold: &ShadowFold, receipts: &[J], trial: &basis::Trial) -> Checked<J> {
+        let mut keys = Map::new();
+        for (slot, field, amount) in self.components() {
+            let mut live = receipts.iter().filter(|r| {
+                r.get("slot").and_then(J::as_str) == Some(slot)
+                    && r.get("key")
+                        .and_then(J::as_str)
+                        .is_some_and(|k| fold.active_keys.contains(k))
+            });
+            if amount == 0 {
+                if live.next().is_some() {
+                    return Err(MISMATCH);
+                }
+                continue;
+            }
+            let receipt = live.next().ok_or(MISMATCH)?;
+            let key = text(receipt.get("key").ok_or(MISMATCH)?)?;
+            let mut debit = false;
+            let mut credit = false;
+            for line in fold.register.iter().filter(|l| !l.reversed && l.key == key) {
+                if line.minor != amount || !line.dimensions.is_empty() {
+                    return Err(MISMATCH);
+                }
+                match (line.account.as_str(), line.side) {
+                    ("131", Side::Debit) if !debit => debit = true,
+                    ("489.2", Side::Credit) if !credit => credit = true,
+                    _ => return Err(MISMATCH),
+                }
+            }
+            if !debit
+                || !credit
+                || live.next().is_some()
+                || receipt.get("by_agreement_cents") != Some(&self.split(field)?)
+            {
+                return Err(MISMATCH);
+            }
+            keys.insert(slot.into(), J::string(key));
+        }
+        let firm = self.totals.firm.minor();
+        let usage = self.totals.usage.minor();
+        let total = firm.checked_add(usage).ok_or(MISMATCH)?;
+        if trial.movements.get("489.2").ok_or(MISMATCH)?.minor() != -total {
+            return Err(MISMATCH);
+        }
+        Ok(obj([
+            ("original_cents", money(self.original)),
+            (
+                "adjustment_cents",
+                money(total.checked_sub(self.original).ok_or(MISMATCH)?),
+            ),
+            ("firm_cents", money(firm)),
+            ("usage_cents", money(usage)),
+            ("total_cents", money(total)),
+            ("active_keys", J::Object(keys)),
+            ("by_agreement", J::Object(self.agreements.clone())),
+        ]))
+    }
+}
+
+pub(crate) fn describe(row: &J) -> Option<String> {
+    let mut out = format!(
+        "\nTransport collections · {} firm + {} usage = {} USD cents",
+        row.get("firm_cents")?.as_str()?,
+        row.get("usage_cents")?.as_str()?,
+        row.get("total_cents")?.as_str()?
+    );
+    let J::Object(agreements) = row.get("by_agreement")? else {
+        return None;
+    };
+    for (id, a) in agreements {
+        write!(
+            out,
+            "\n{id} · original {} · adjustments {} · collected {} USD cents",
+            a.get("original_cents")?.as_str()?,
+            a.get("adjustment_cents")?.as_str()?,
+            a.get("total_cents")?.as_str()?
+        )
+        .ok()?;
+    }
+    Some(out)
 }
 
 struct Price {
@@ -339,8 +512,7 @@ impl Binding {
                 seen.insert(collection.receipt.clone(), identity);
                 cash.push(collection);
             }
-            let revenue =
-                reconcile(&charges, &cash).map_err(|_| "transport collections do not reconcile")?;
+            let revenue = Settlement::read(&snapshot.data, &charges, &cash)?;
             let refund = RefundQuote::approve(
                 snapshot.refunds,
                 s.get("refund_provision"),
@@ -387,6 +559,18 @@ impl Binding {
 
     pub(super) fn refund(&self) -> Option<&RefundQuote> {
         self.approval.as_ref()?.refund.as_ref()
+    }
+
+    pub(super) fn statement(
+        &self,
+        fold: &ShadowFold,
+        receipts: &[J],
+        trial: &basis::Trial,
+    ) -> Checked<Option<J>> {
+        self.approval
+            .as_ref()
+            .map(|a| a.revenue.statement(fold, receipts, trial))
+            .transpose()
     }
 
     pub(super) fn append(
@@ -445,14 +629,14 @@ impl Binding {
             {
                 pending.push(("close-refund", scope, "", "", 0, Map::new()));
             }
-            for (slot, amount) in [("rev-firm", a.revenue.firm), ("rev-usage", a.revenue.usage)] {
+            for (slot, field, amount) in a.revenue.components() {
                 pending.push((
                     slot,
                     p.book.system.to_string(),
                     "131",
                     "489.2",
-                    amount.minor(),
-                    Map::new(),
+                    amount,
+                    Map::from([("by_agreement_cents".into(), a.revenue.split(field)?)]),
                 ));
             }
         }
@@ -463,9 +647,8 @@ impl Binding {
             if cents == 0 && active.is_none() {
                 continue;
             }
-            if cents == 0 && !matches!(slot, "close-tracker" | "close-refund") {
-                return Err("zeroing an active revenue slot requires reversal");
-            }
+            // A fully collected correction can retire one component. Keep its
+            // generation after reversal so a later reinstatement cannot reuse g0.
             // A preview may precede settlement. Each slot starts at g0.
             let generation = match prior {
                 None => 0,
@@ -670,7 +853,158 @@ impl Binding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fpline_fa_bridge::{ChartOfAccounts, ShadowExecutor};
     use fpline_money::Rational as Q;
+    use fpline_money::UsdMoney;
+    use fpline_time::Month;
+
+    fn paid(generation: u64, firm: i128, usage: i128, delta: i128) -> Checked<Settlement> {
+        let agreement = ScopeId::parse("sa_A").unwrap();
+        let charge = Charge {
+            agreement: agreement.clone(),
+            firm: UsdMoney::new(firm),
+            usage: UsdMoney::new(usage),
+            revenue: UsdMoney::new(firm + usage),
+        };
+        let cash = Collection {
+            agreement,
+            receipt: ScopeId::parse(&format!("cash_{generation}")).unwrap(),
+            amount: charge.revenue,
+        };
+        let mut bills = vec![obj([
+            ("reference", J::string("bill_A")),
+            ("delta_cents", money(650)),
+        ])];
+        if generation != 0 {
+            bills.push(obj([
+                ("reference", J::string("bill_B")),
+                ("ppa_ref", J::string("ppa_A")),
+                ("delta_cents", money(delta)),
+            ]));
+        }
+        let row = obj([("agreement", J::string("sa_A")), ("bills", J::Array(bills))]);
+        Settlement::read(
+            &Map::from([("agreements".into(), J::Array(vec![row]))]),
+            &[charge],
+            &[cash],
+        )
+    }
+
+    #[test]
+    fn zero_component_reverses_once_then_restarts_at_the_next_generation() {
+        let world = WorldId::parse("sho.deplocal.1").unwrap();
+        let secret = hash(b"collections test").to_hex();
+        let mut log = OutboxLog::new(&secret)
+            .unwrap()
+            .with_compat_version("fpline.books-replay/1");
+        let chart = ChartOfAccounts::from_toml(include_str!(
+            "../../../../registries/charts/ferc_part_201.toml"
+        ))
+        .unwrap();
+        let mut link = Binding {
+            system: "SYS-A".into(),
+            pin: hash(b"meter plan"),
+            cut: None,
+            approval: None,
+            valuation: None,
+            keys: BTreeMap::new(),
+        };
+        let mut receipts = Vec::new();
+        let mut cuts = Vec::new();
+        let mut replaces = None;
+        // The collected amount alone cannot prove the sign of the correction.
+        assert!(matches!(paid(1, 600, 0, 50), Err(MISMATCH)));
+        assert!(paid(1, 0, 0, -650).is_err());
+        for (g, firm, usage, count, gross) in [
+            (0, 600, 50, 2, 650),
+            (1, 600, 0, 4, 1900),
+            (2, 600, 0, 5, 3100),
+            (3, 600, 25, 7, 4325),
+            (4, 0, 625, 9, 5575),
+        ] {
+            let total = firm + usage;
+            let p = Workpaper {
+                locator: ScopeId::parse(&format!("wkp_gas_{g}")).unwrap(),
+                policy: ScopeId::parse("pol_gas").unwrap(),
+                approval: ScopeId::parse(&format!("approval_gas_{g}")).unwrap(),
+                ledger: hash(format!("ledger {g}").as_bytes()),
+                period: Month::new(2027, 3).unwrap(),
+                book: books()
+                    .unwrap()
+                    .into_iter()
+                    .find(|b| b.id == "bk_gas")
+                    .unwrap(),
+                source_digest: hash(format!("workpaper {g}").as_bytes()),
+                generation: g,
+                replaces,
+            };
+            replaces = Some(p.source_digest);
+            link.cut = Some(Cut {
+                anchor: format!("anchor_{g}"),
+                input: hash(format!("cut {g}").as_bytes()),
+            });
+            link.approval = Some(Approval {
+                collections: J::Array(vec![obj([
+                    ("agreement", J::string("sa_A")),
+                    ("receipt", J::string(format!("cash_{g}"))),
+                    ("amount_cents", money(total)),
+                ])]),
+                revenue: paid(g, firm, usage, total - 650).unwrap(),
+                refund: None,
+            });
+            link.append(&p, &world, &mut log, &secret, &mut receipts)
+                .unwrap();
+            assert_eq!(receipts.len(), count);
+            cuts.push((p.clone(), count));
+            let fold = ShadowExecutor::new(&chart, BTreeMap::new())
+                .fold(log.documents(), &secret)
+                .unwrap();
+            let trial = basis::trial(&p, &fold, &receipts).unwrap();
+            let history = history::History::from_fold(&cuts, &receipts, &fold, &trial).unwrap();
+            assert_eq!(trial.gross, gross);
+            assert_eq!(trial.movements["131"].minor(), total);
+            assert_eq!(trial.movements["489.2"].minor(), -total);
+            let statement = link.statement(&fold, &receipts, &trial).unwrap().unwrap();
+            assert_eq!(statement.get("adjustment_cents"), Some(&money(total - 650)));
+            let keys = statement.get("active_keys").unwrap();
+            assert_eq!(keys.get("rev-usage").is_some(), usage > 0);
+            assert_eq!(keys.get("rev-firm").is_some(), firm > 0);
+            if g == 1 {
+                assert_eq!(receipts[3].get("withdraws"), receipts[1].get("key"));
+                assert!(receipts[3].get("credit").is_none());
+                let reversal = fold
+                    .register
+                    .iter()
+                    .find(|l| l.log_index == 3 && l.account == "489.2")
+                    .unwrap();
+                assert!(reversal.reversed && reversal.side == Side::Debit && reversal.minor == 50);
+                let mut row = Map::new();
+                history.explain(reversal, &receipts, &mut row).unwrap();
+                assert_eq!(row.get("source_key"), receipts[1].get("key"));
+                assert_eq!(
+                    row.get("by_agreement_cents"),
+                    Some(&obj([("sa_A", money(50))]))
+                );
+            }
+            if g == 3 {
+                assert!(
+                    text(keys.get("rev-usage").unwrap())
+                        .unwrap()
+                        .ends_with(":g2")
+                );
+                assert!(!trial.reversed.contains_key(&6));
+                let mut swapped = receipts.clone();
+                let J::Object(row) = &mut swapped[6] else {
+                    panic!()
+                };
+                row.insert("by_agreement_cents".into(), obj([("sa_B", money(25))]));
+                assert_eq!(link.statement(&fold, &swapped, &trial), Err(MISMATCH));
+            }
+            if g == 4 {
+                assert_eq!(receipts[7].get("withdraws"), receipts[5].get("key"));
+            }
+        }
+    }
 
     fn index(name: &str, root: &str, price: &str, accounts: &[&str]) -> J {
         let doc = obj([

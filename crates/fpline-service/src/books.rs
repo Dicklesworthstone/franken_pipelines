@@ -20,7 +20,7 @@ mod history;
 pub(crate) mod refund;
 pub(crate) mod regulatory;
 mod replay;
-mod transport;
+pub(crate) mod transport;
 pub(crate) mod windows;
 pub(crate) use refund::RefundQuote;
 type Checked<T> = Result<T, &'static str>;
@@ -32,6 +32,7 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    transport_revenue: Option<J>,
     reserve: Option<refund::Reserve>,
     has_tax: bool,
     history: history::History,
@@ -452,6 +453,12 @@ impl ServiceNode {
         ]);
         if stale {
             data.remove("fold_digest");
+        }
+        if !stale
+            && let Some(statement) = &p.transport_revenue
+            && (whole_period || matches!(explained, Some("131" | "489.2")))
+        {
+            data.insert("transport_revenue".into(), statement.clone());
         }
         if !stale
             && let Some(reserve) = &p.reserve
@@ -926,6 +933,12 @@ impl ServiceNode {
         }
         if let Some(row) = data.get("operating_payables") {
             let Some(text) = accruals::describe(row) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
+        if let Some(statement) = data.get("transport_revenue") {
+            let Some(text) = transport::describe(statement) else {
                 return missing();
             };
             summary.push_str(&text);

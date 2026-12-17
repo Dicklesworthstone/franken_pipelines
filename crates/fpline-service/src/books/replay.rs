@@ -381,7 +381,7 @@ fn transfer_entry(
     let refund = key.slot_kind() == "close-refund";
     let withdrawal = matches!(
         key.slot_kind(),
-        "close-tracker" | "close-refund" | "close-regamort"
+        "close-tracker" | "close-refund" | "close-regamort" | "rev-firm" | "rev-usage"
     ) && t.cents == 0;
     if parties.is_some() != (refund && !withdrawal) {
         return Err("refund party scope mismatch");
@@ -478,6 +478,7 @@ pub(super) fn append_summary(
 ) -> Checked<(String, J)> {
     let key = OutboxKey::parse(&t.key).map_err(|_| "invalid key")?;
     let withdrawal_reason = match key.slot_kind() {
+        "rev-firm" | "rev-usage" => "Approved transportation revenue component reduced to zero",
         "close-regamort" => "Approved regulatory release reduced to zero",
         "close-refund" => "Approved refund provision removed",
         "close-tracker" => "Approved fuel deferral removed",
@@ -853,6 +854,10 @@ fn replay_month(
         return Err("inconsistent shadow receipt");
     }
     let trial = basis::trial(&current, &fold, &receipts)?;
+    let transport_revenue = match &transport {
+        Some(link) => link.statement(&fold, &receipts, &trial)?,
+        None => None,
+    };
     let reserve = refund::reconcile(
         &current,
         &receipts,
@@ -865,6 +870,7 @@ fn replay_month(
         .map(|input| basis::compare(input, &current, &fold, &trial))
         .transpose()?;
     Ok(Period {
+        transport_revenue,
         has_tax,
         reserve,
         comparison,

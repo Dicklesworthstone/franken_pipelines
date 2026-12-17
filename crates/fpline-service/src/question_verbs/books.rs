@@ -24,6 +24,103 @@ fn cents(row: &J, field: &str) -> Option<i128> {
     row.get(field)?.as_str()?.parse().ok()
 }
 
+// Tie the question to the active receipts. A replacement and the reversal
+// of its predecessor share a posting key but have different source keys.
+fn check_collections(row: &J, detail: &J) -> Option<()> {
+    let (J::Object(keys), J::Object(bills)) = (row.get("active_keys")?, row.get("by_agreement")?)
+    else {
+        return None;
+    };
+    let receipts = array(detail, "receipts")?;
+    let mut live = 0;
+    for (slot, field) in [("rev-firm", "firm_cents"), ("rev-usage", "usage_cents")] {
+        let mut total = 0_i128;
+        let mut expected = Fields::new();
+        for (agreement, bill) in bills {
+            let n = cents(bill, field)?;
+            if n < 0 {
+                return None;
+            }
+            total = total.checked_add(n)?;
+            expected.insert(agreement.clone(), bill.get(field)?.clone());
+        }
+        if total != cents(row, field)? {
+            return None;
+        }
+        if total == 0 {
+            continue;
+        }
+        live += 1;
+        let key = keys.get(slot)?;
+        let split = J::Object(expected);
+        let mut sources = receipts.iter().filter(|r| r.get("key") == Some(key));
+        let source = sources.next()?;
+        if sources.next().is_some()
+            || source.get("slot")?.as_str()? != slot
+            || source.get("by_agreement_cents")? != &split
+            || cents(source, "amount_cents")? != total
+        {
+            return None;
+        }
+        if let Some(account) = detail.get("account") {
+            let side = match account.as_str()? {
+                "131" => "debit",
+                "489.2" => "credit",
+                _ => return None,
+            };
+            let mut originals = array(detail, "lines")?
+                .iter()
+                .filter(|l| l.get("source_key") == Some(key));
+            let line = originals.next()?;
+            if originals.next().is_some()
+                || line.get("key")? != key
+                || line.get("reversed")? != &J::Bool(false)
+                || line.get("side")?.as_str()? != side
+                || cents(line, "amount_cents")? != total
+                || line.get("by_agreement_cents")? != &split
+                || line.get("source_workpaper_digest")? != source.get("workpaper_digest")?
+            {
+                return None;
+            }
+        } else if !array(detail, "active_keys")?.contains(key) {
+            return None;
+        }
+    }
+    (live == keys.len()).then_some(())
+}
+
+fn revenue_answer(
+    first: &J,
+    second: &J,
+    net_revenue: Option<i128>,
+    fields: &mut Fields,
+    summary: &mut String,
+) -> Option<()> {
+    let statement = first.get("transport_revenue");
+    let approved = second
+        .get("transport")
+        .and_then(|v| v.get("settlement_state"))
+        .and_then(J::as_str)
+        == Some("approved");
+    if statement != second.get("transport_revenue") || approved != statement.is_some() {
+        return None;
+    }
+    if let Some(row) = statement {
+        let total = cents(row, "total_cents")?;
+        if total <= 0
+            || cents(row, "firm_cents")?.checked_add(cents(row, "usage_cents")?)? != total
+            || cents(row, "original_cents")?.checked_add(cents(row, "adjustment_cents")?)? != total
+            || net_revenue.is_some_and(|n| n != -total)
+        {
+            return None;
+        }
+        check_collections(row, second)?;
+        summary.push_str(&crate::books::transport::describe(row)?);
+        fields.insert("transport_revenue".into(), row.clone());
+    }
+    Some(())
+}
+
 fn reserve_answer(first: &J, second: &J, fields: &mut Fields, summary: &mut String) -> Option<()> {
     let reserve = first.get("refund_reserve");
     if reserve != second.get("refund_reserve") {
@@ -198,6 +295,15 @@ fn account_answer(
     {
         return None;
     }
+    if matches!(account, "131" | "489.2") {
+        revenue_answer(
+            trial,
+            detail,
+            (account == "489.2").then_some(net),
+            fields,
+            summary,
+        )?;
+    }
     if matches!(account, "229" | "496") {
         reserve_answer(trial, detail, fields, summary)?;
     }
@@ -218,6 +324,7 @@ fn close_answer(status: &J, slots: &J, fields: &mut Fields, summary: &mut String
         .map(J::as_str)
         .collect::<Option<_>>()?;
     let active = array(slots, "active_keys")?;
+    revenue_answer(status, slots, None, fields, summary)?;
     reserve_answer(status, slots, fields, summary)?;
     payable_answer(status, slots, None, fields, summary)?;
     adit_answer(status, slots, fields, summary)?;
@@ -436,6 +543,45 @@ mod tests {
     use fpline_core::{WorldId, hash::hash};
     use fpline_envelope::ExitCode;
     use fpline_registry::canonical::CanonicalQuestions;
+
+    #[test]
+    fn equal_transport_totals_do_not_prove_agreement_allocations_or_active_sources() {
+        let statement = fpline_envelope::json::parse(
+            br#"{
+            "firm_cents":"60", "usage_cents":"0", "active_keys":{"rev-firm":"firm"},
+            "by_agreement":{"sa_A":{"firm_cents":"40","usage_cents":"0"},
+                            "sa_B":{"firm_cents":"20","usage_cents":"0"}}
+        }"#,
+        )
+        .unwrap();
+        let input = r#"{
+            "receipts":[{"slot":"rev-firm","key":"firm","amount_cents":"60",
+                         "workpaper_digest":"current","by_agreement_cents":{"sa_A":"40","sa_B":"20"}}],
+            "account":"489.2","lines":[
+                {"key":"firm","source_key":"old","reversed":true,"amount_cents":"60","side":"debit"},
+                {"key":"firm","source_key":"firm","reversed":false,"amount_cents":"60","side":"credit",
+                 "source_workpaper_digest":"current","by_agreement_cents":{"sa_A":"40","sa_B":"20"}}
+            ]
+        }"#;
+        let valid = |s: &str| {
+            check_collections(
+                &statement,
+                &fpline_envelope::json::parse(s.as_bytes()).unwrap(),
+            )
+            .is_some()
+        };
+        assert!(valid(input));
+        assert!(!valid(&input.replace("40", "39").replace("20", "21")));
+        assert!(!valid(&input.replacen("current", "old", 1)));
+        assert!(!valid(&input.replace("old", "firm")));
+        assert!(!valid(&input.replace("489.2", "131")));
+        let slots = format!(
+            r#"{}"active_keys":["firm"]}}"#,
+            input.split_once(r#""account""#).unwrap().0
+        );
+        assert!(valid(&slots));
+        assert!(!valid(&slots.replace(r#"["firm"]"#, r#"["old"]"#)));
+    }
 
     #[test]
     fn equal_net_payables_do_not_prove_the_due_dates_or_running_total() {
