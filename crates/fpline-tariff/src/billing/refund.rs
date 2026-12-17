@@ -3,6 +3,9 @@
 use super::{CivilDate, Money, Q, Refusal, Result, cents, nonnegative};
 use std::collections::BTreeMap;
 
+mod compound;
+pub(crate) use compound::accrue_collections;
+
 #[derive(Clone, Debug)]
 pub struct Order {
     pub final_order: CivilDate,
@@ -75,45 +78,26 @@ impl Order {
     }
 
     fn accrual(&self, through: CivilDate) -> Result<Accrual> {
-        let mut day = *self.collections.keys().next().ok_or(Refusal(201))?;
-        if through < day || through > self.payment {
+        if through > self.payment {
             return Err(Refusal(708));
         }
-        let (mut principal, mut balance, mut accrued) = (Q::ZERO, Q::ZERO, Q::ZERO);
         let mut accrued_at_quarter_end = BTreeMap::new();
-        loop {
-            let key = (day.year(), (day.month() - 1) / 3 + 1);
-            let rate = nonnegative(*self.prime.get(&key).ok_or(Refusal(201))?)?;
-            if let Some(&amount) = self.collections.get(&day) {
-                principal = principal.checked_add(nonnegative(amount)?)?;
-                balance = balance.checked_add(amount)?;
-            }
-            let daily = rate.checked_div(Q::from_integer(365))?;
-            accrued = accrued.checked_add(balance.checked_mul(daily)?)?;
-            if day.month() % 3 == 0
-                && day.day()
-                    == fpline_time::Month::new(day.year(), day.month())
-                        .map_err(|_| Refusal(103))?
-                        .end_inclusive()
-                        .day()
-            {
-                accrued_at_quarter_end.insert(day, accrued);
-                balance = balance.checked_add(accrued)?;
-                accrued = Q::ZERO;
-            }
-            if day == through {
-                break;
-            }
-            day = day.checked_add_days(1).map_err(|_| Refusal(103))?;
-        }
-        let total = cents(balance.checked_add(accrued)?)?;
-        let principal = cents(principal)?;
-        let interest = total.checked_sub(principal).map_err(|_| Refusal(103))?;
+        let (principal, total) = accrue_unpaid::<Q>(
+            &self.collections,
+            &self.prime,
+            through,
+            |day, _, pending, end| {
+                if end {
+                    accrued_at_quarter_end.insert(day, pending);
+                }
+                Ok(())
+            },
+        )?;
         Ok(Accrual {
             through,
             principal,
-            interest,
             total,
+            interest: total.checked_sub(principal).map_err(|_| Refusal(103))?,
             accrued_at_quarter_end,
         })
     }
@@ -131,6 +115,73 @@ impl Order {
             accrued_at_quarter_end: accrued.accrued_at_quarter_end,
         })
     }
+}
+
+/// Orders accept arbitrary fractions. Multi-year portfolio projections use
+/// integer collections and basis points, which permit wider exact balances.
+trait Balance: Copy {
+    const ZERO: Self;
+    fn deposit(amount: Q) -> Result<Self>;
+    fn plus(self, other: Self) -> Result<Self>;
+    fn interest(self, daily: Q) -> Result<Self>;
+    fn reported(self) -> Result<Money>;
+}
+
+impl Balance for Q {
+    const ZERO: Self = Q::ZERO;
+    fn deposit(amount: Q) -> Result<Self> {
+        Ok(amount)
+    }
+    fn plus(self, other: Self) -> Result<Self> {
+        Ok(self.checked_add(other)?)
+    }
+    fn interest(self, daily: Q) -> Result<Self> {
+        Ok(self.checked_mul(daily)?)
+    }
+    fn reported(self) -> Result<Money> {
+        cents(self)
+    }
+}
+
+/// Observe each cut before any quarter-end capitalization. The observation
+/// cannot feed a rounded amount back into the following day.
+fn accrue_unpaid<A: Balance>(
+    collections: &BTreeMap<CivilDate, Q>,
+    prime: &BTreeMap<(i32, u8), Q>,
+    through: CivilDate,
+    mut observe: impl FnMut(CivilDate, A, A, bool) -> Result<()>,
+) -> Result<(Money, Money)> {
+    let mut day = *collections.keys().next().ok_or(Refusal(201))?;
+    if through < day {
+        return Err(Refusal(708));
+    }
+    let (mut principal, mut balance, mut accrued) = (Q::ZERO, A::ZERO, A::ZERO);
+    loop {
+        let key = (day.year(), (day.month() - 1) / 3 + 1);
+        let rate = nonnegative(*prime.get(&key).ok_or(Refusal(201))?)?;
+        if let Some(&amount) = collections.get(&day) {
+            principal = principal.checked_add(nonnegative(amount)?)?;
+            balance = balance.plus(A::deposit(amount)?)?;
+        }
+        let daily = rate.checked_div(Q::from_integer(365))?;
+        accrued = accrued.plus(balance.interest(daily)?)?;
+        let quarter_end = day.month() % 3 == 0
+            && day.day()
+                == fpline_time::Month::new(day.year(), day.month())
+                    .map_err(|_| Refusal(103))?
+                    .end_inclusive()
+                    .day();
+        observe(day, balance, accrued, quarter_end)?;
+        if quarter_end {
+            balance = balance.plus(accrued)?;
+            accrued = A::ZERO;
+        }
+        if day == through {
+            break;
+        }
+        day = day.checked_add_days(1).map_err(|_| Refusal(103))?;
+    }
+    Ok((cents(principal)?, balance.plus(accrued)?.reported()?))
 }
 impl Refund {
     pub fn verify_payment(

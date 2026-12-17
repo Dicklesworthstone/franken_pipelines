@@ -29,7 +29,10 @@ def interval(low, high):
 
 
 def main():
-    scratch = Path(tempfile.mkdtemp(prefix="fpl996-", dir="/tmp"))
+    accrual = sys.argv[1:] == ["--accrual"]
+    number = "1001" if accrual else "996"
+    bead = "BD-" + number
+    scratch = Path(tempfile.mkdtemp(prefix=f"fpl{number}-", dir="/tmp"))
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
     for name in bins:
@@ -37,20 +40,23 @@ def main():
         if expected and expected != pins["bin:" + name]:
             raise ValueError("candidate binary changed")
     pins.update({k: tl.blake3_file(path) for k, path in PATHS.items()})
+    if accrual:
+        import bd_1001
+        pins.update(schedule=tl.blake3_file(bd_1001.SCHEDULE), oracle=tl.blake3_file(bd_1001.__file__))
     label, pins["commit"] = tl.commit_digest(str(Path.cwd()), list(pins.values()))
-    log = tl.TestlogWriter("BD-996", str(Path.cwd()), __file__, "m0", pins, label,
-                           replay_argv=["bash", "tests/e2e/bd-996.sh"])
+    log = tl.TestlogWriter(bead, str(Path.cwd()), __file__, "m0", pins, label,
+                           replay_argv=["bash", f"tests/e2e/bd-{number}.sh"])
     stage = "daemon"
     failed = False
 
     def emit(ok, execution=None, elapsed=0, refusal=None, digest=None, withheld=False):
         nonlocal failed
         log.emit(step=stage, inputs={"fixture": digest or pins["fixtures"]},
-                 expected={"t": "bool", "v": True, "src": "spec:BD-996/" + stage},
+                 expected={"t": "bool", "v": True, "src": f"spec:{bead}/" + stage},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if refusal else ("withheld" if withheld else "measured"),
                  refusal=refusal, fault=None, reason=None if ok else stage + " failed",
-                 exec_rec=execution, elapsed_ms=elapsed, seed={"kind": "fixture", "value": "996"})
+                 exec_rec=execution, elapsed_ms=elapsed, seed={"kind": "fixture", "value": number})
         if not ok:
             failed = True
             raise RuntimeError(stage)
@@ -66,7 +72,7 @@ def main():
         after = cli.current_anchor(op)
         ex["anchor_after"] = after
         for i, token in enumerate(ex["argv"][:-1]):
-            if token in ("--credential-file", "--socket", "--calendar-file"):
+            if token in ("--credential-file", "--socket", "--calendar-file", "--accrual-file", "--accrual"):
                 ex["argv"][i+1] = "<" + token[2:] + ">"
         d, reason = frame["data"], frame.get("refusal")
         ok = (frame["verb"] == VERB and after == head and len(frame["flags"]) == 10
@@ -74,11 +80,13 @@ def main():
         if refusal:
             code, expected_exit = refusal
             ok = (ok and rc == expected_exit and frame["event"] == "refusal" and reason
-                  and reason["code"] == f"FPLINE-REF-{code}" and "principal" not in d and "cases" not in d)
+                  and reason["code"] == f"FPLINE-REF-{code}"
+                  and all(k not in d for k in ("principal", "cases", "accrual", "shortfall", "headroom")))
         else:
+            priced = "--accrual-file" in extra or "--accrual" in extra
             ok = (ok and rc == 0 and frame["event"] == "result" and not reason
                   and d["source"] == ("caller_scenario" if file else "bundled_example")
-                  and not d["source_attested"] and not d["interest_included"]
+                  and not d["source_attested"] and d["interest_included"] is priced and ("accrual" in d) == priced
                   and d["input_digest"] == digest.split(":")[1] and check(d))
         observed = dict(code=reason["code"], title=reason["title"]) if reason else None
         emit(ok, ex, ms, observed, digest, d.get("complete") is False)
@@ -152,16 +160,18 @@ def main():
             ("snapshot", lambda r: r[0]["exposure"].update(anchor_id="anc_0000000000000002"))]:
             call(name, file=variant(name, change), refusal=(201, 2))
         call("orphan", file=variant("orphan", lambda r: r[1].update(comeback_pev=None)), refusal=(151, 3))
+        if accrual:
+            bd_1001.exercise(call, variant, partial, full)
         stage = "unchanged"
         emit(cli.current_anchor(op) == head and roots() == objects)
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"BD-996 {stage} failed ({type(exc).__name__})", file=sys.stderr)
+        print(f"{bead} {stage} failed ({type(exc).__name__})", file=sys.stderr)
         if not failed:
             log.emit(step=stage + ".unavailable", inputs={"fixture": pins["fixtures"]},
-                     expected={"t": "bool", "v": True, "src": "spec:BD-996/" + stage},
+                     expected={"t": "bool", "v": True, "src": f"spec:{bead}/" + stage},
                      observed={"t": "bool", "v": False}, cmp_op="eq", verdict="FAIL", decision="none",
                      reason="missing input or invocation failure", refusal=None, fault=None,
-                     exec_rec=None, elapsed_ms=0, seed={"kind": "fixture", "value": "996"})
+                     exec_rec=None, elapsed_ms=0, seed={"kind": "fixture", "value": number})
     finally:
         km._stop_daemon(proc)
     result = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
@@ -173,5 +183,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (AssertionError, KeyError, ValueError, OSError) as error:
-        print(f"BD-996 invalid or missing evidence ({type(error).__name__})", file=sys.stderr)
+        print(f"Refund portfolio invalid or missing evidence ({type(error).__name__})", file=sys.stderr)
         sys.exit(8)

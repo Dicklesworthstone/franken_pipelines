@@ -1,0 +1,14 @@
+{
+  "schema": "fpline.refund.accrual/1",
+  "calendar_input_digest": "317aa9f095e064ecac203e12f6ba1164ca1f1cb33534d45bd1f11575e717376b",
+  "through": "2028-06-30",
+  "prime": [
+    {"year": 2027, "quarter": 4, "annual_bps": 700},
+    {"year": 2028, "quarter": 1, "annual_bps": 675},
+    {"year": 2028, "quarter": 2, "annual_bps": 650}
+  ],
+  "collections": [
+    {"claim_id": "rfd_sys_gas_1_rp23_0001", "from": "2027-12-01", "through": "2028-03-09", "daily_dth": 500000},
+    {"claim_id": "rfd_synth_sec4_01", "from": "2028-02-15", "through": "2028-03-05", "daily_dth": 1000000}
+  ]
+}

@@ -570,7 +570,8 @@ quantities under unrelated identifiers. Select 1–256 cases at one source
 anchor. The optional reserve takes nonnegative USD with up to two decimals.
 Each case uses the positive part of the collected rate less the assumed final
 rate in cents per Dth, multiplied by billed Dth. The range assumes simultaneous
-endpoints. No interest, probability weighting or payment timing is included.
+endpoints. The default comparison uses principal alone. Both modes exclude
+probability weighting and payment timing.
 
 When any selected claim is withheld, inspect `supported_subtotal` and the
 missing case. The portfolio total, headroom and shortfall remain null. An
@@ -578,6 +579,41 @@ explicit file is required for portfolio mode. Single-case reads without one
 use the bundled example. The reader labels the source, checks a supplied
 `--as-of` pin against the retained anchor and the supplied snapshot, and makes
 no ledger entry. The calendar remains caller-supplied scenario evidence.
+
+### When would interest push the balance over the reserve?
+
+For gas refunds an agent can pass `--accrual` JSON or `--accrual-file` using
+`output_schema.$defs.accrual_input`. In this synthetic example $11.2 million
+covers principal at both endpoints. At the high endpoint, the balance first
+exceeds cash on May 10, 2028. By June 30, $301,427.03 in assumed interest
+brings the balance to $11,301,427.03 and the shortfall to $101,427.03.
+
+```sh
+fpline legal exposure show portfolio --json \
+  --calendar-file fixtures/tariff/reghazard/calendar_bd127.json \
+  --accrual-file fixtures/tariff/reghazard/accrual_bd1001.json \
+  --reserve-usd 11200000.00
+```
+
+1. Pin `calendar_input_digest` to the principal response's `data.input_digest`.
+   Supply every selected priced claim, even one with a zero lower bound.
+   For each claim use disjoint inclusive collection windows. Each day's
+   `daily_dth` counts toward that claim's billed volume and must fall in a
+   single subject-to-refund state known by the `through` date.
+2. Supply annual basis points for every calendar quarter from first collection
+   through that date. The illustration assumes the excess remains unpaid,
+   accrues daily including both endpoints at the annual rate divided by 365,
+   and compounds at each quarter end. A partial quarter counts. Each reporting
+   date rounds each claim's balance to cents, ties to even. Exact arithmetic
+   continues between dates. Missing inputs, withheld claims and arithmetic
+   overflow refuse the entire interest request.
+3. Require `data.interest_included`. Read `data.accrual.total` for the balance
+   used in `data.headroom` and `data.shortfall`. Join `data.accrual.claims` to
+   `data.cases` by `claim_id` and keep `data.accrual.input_digest` with the
+   schedule. With a reserve, a null `first_shortfall.high_exposure` means the
+   high endpoint stayed covered through the cut. Without a reserve, both
+   dates are null. These are conditional scenarios. They confer no payment
+   authority and establish no legal deadline.
 
 ## Ask the gas books three questions
 

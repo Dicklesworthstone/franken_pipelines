@@ -283,6 +283,7 @@ fn parse_daemon_command_opt(
         verb,
         "ratebase.screen"
             | "ratebase.screen.register"
+            | "legal.exposure.show"
             | "forecast.register"
             | "forecast.resolve"
             | "forecast.receipt.record"
@@ -335,11 +336,12 @@ fn parse_daemon_command_opt(
                 "--legal-fact" | "--legal-fact-id" | "--id" => "legal_fact_id",
                 token if !token.starts_with('-') => "legal_fact_id",
                 "--reserve-usd" => "reserve_usd",
+                "--accrual" | "--accrual-file" => "accrual",
                 "--as-of" => "as_of",
                 _ => "",
             };
             if args.contains_key(field) || (field == "legal_fact_id" && args.contains_key("id")) {
-                return Err("supply each exposure selector, calendar and reserve only once");
+                return Err("supply each exposure selector, calendar, accrual and reserve only once");
             }
         }
         if matches!(verb, "packet.check" | "packet.prepare")
@@ -1631,6 +1633,11 @@ fn parse_daemon_command_opt(
                 args.insert("sealed_law".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--accrual" | "--accrual-file" if verb == "legal.exposure.show" && i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "accrual", rest[i + 1], rest[i] == "--accrual-file", false,
+                    "supply one accrual schedule", "invalid accrual JSON", "expected an accrual object")?;
+                i += 2;
+            }
             "--reserve-usd" if verb == "legal.exposure.show" && i + 1 < rest.len() => {
                 args.insert("reserve_usd".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -2849,6 +2856,11 @@ mod tests {
         assert_eq!(call.args["company_id"].as_str(), Some("C900001"));
         assert_eq!(call.args["reserve_usd"].as_str(), Some("8000000.01"));
         assert_eq!(call.args["calendar_json"].as_str(), Some("{}"));
+        let inline = parse_daemon_command(&["legal", "exposure", "show", "portfolio",
+            "--calendar-json={}", "--reserve-usd=1.00", r#"--accrual={"prime":[]}"#]).unwrap().unwrap();
+        assert_eq!(inline.args["accrual"].get("prime"), Some(&JsonValue::Array(vec![])));
+        assert!(parse_daemon_command(&["legal", "exposure", "show", "portfolio",
+            "--accrual={}", "--accrual-file=other"]).is_err());
         for name in ["--legal-fact", "--legal-fact-id", "--id", "--company-id", "--calendar-json", "--calendar-file", "--reserve-usd", "--as-of"] {
             let mut duplicate = words.to_vec();
             duplicate.extend([name, "other"]);

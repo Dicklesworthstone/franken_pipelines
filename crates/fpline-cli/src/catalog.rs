@@ -359,7 +359,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "legal.exposure.show",
         "legal_exposure_show",
-        "Inspect one refund claim or rank a supplied portfolio by upper USD principal and compare with a cash reserve. Excludes interest.",
+        "Inspect one refund claim or rank a portfolio by upper USD principal. Compare against cash with optional unpaid interest and find the first shortfall date.",
         vec![
             Argument {
                 position: Some(0),
@@ -369,6 +369,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("calendar_json", "Rate-event calendar JSON or --calendar-file PATH. Required for portfolio. Single-case reads otherwise use a bundled example.", false),
             str_arg("company_id", "Portfolio only. Exact carrier CID via --cid or --company-id.", false),
             str_arg("reserve_usd", "Portfolio only. Available cash in USD with up to two decimal places.", false),
+            object_arg("accrual", "Portfolio only. Supply --accrual-file PATH or --accrual JSON per output_schema.$defs.accrual_input. Pin calendar_input_digest to input_digest from a principal read. Cover all selected priced claims and quarters. Headroom and shortfall then use accrual.total. Check accrual.first_shortfall.high_exposure against the fixed reserve."),
         ],
         None,
     );
@@ -1686,6 +1687,28 @@ mod tests {
         assert_eq!(cmd.verb, id);
         assert_eq!(cmd.args["reserve_usd"].as_str(), Some("8000000.00"));
         assert_eq!(cmd.args["calendar_json"].as_str(), Some(include_str!("../../../fixtures/tariff/reghazard/calendar_bd127.json")));
+        assert!(!cmd.args.contains_key("accrual"));
+        assert!(schema.get("$defs").unwrap().get("accrual_input").is_some());
+        let example = rows.iter().find(|r| r.id == id).unwrap().examples.iter()
+            .find(|e| e.argv.iter().any(|v| v == "--accrual-file")).unwrap();
+        let mut args: Vec<_> = example.argv[1..].iter().filter(|s| s.as_str() != "--json").cloned().collect();
+        for name in ["--calendar-file", "--accrual-file"] {
+            let i = args.iter().position(|s| s == name).unwrap() + 1;
+            args[i] = sample.join(&args[i]).to_string_lossy().into_owned();
+        }
+        let mut words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let file = parse_daemon_command(&words, &catalog).unwrap().unwrap();
+        let schedule = include_str!("../../../fixtures/tariff/reghazard/accrual_bd1001.json");
+        assert_eq!(file.args["accrual"], json::parse(schedule.as_bytes()).unwrap());
+        let i = words.iter().position(|s| *s == "--accrual-file").unwrap();
+        words[i] = "--accrual";
+        words[i + 1] = schedule;
+        assert_eq!(parse_daemon_command(&words, &catalog).unwrap().unwrap().args, file.args);
+        words.extend(["--accrual", "{}"]);
+        assert!(parse_daemon_command(&words, &catalog).is_err());
+        words.truncate(i + 2);
+        words[i + 1] = "[]";
+        assert!(parse_daemon_command(&words, &catalog).is_err());
     }
 
     #[test]

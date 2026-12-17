@@ -3,7 +3,7 @@ use super::{BTreeMap, ExitCode, JsonValue as J, ServiceNode, ServiceReply, reply
 use fpline_money::Money;
 use fpline_tariff::{
     RefundExposureKind,
-    reghazard::portfolio::{Bounds, from_json},
+    reghazard::portfolio::{Bounds, PortfolioAccrual, from_json},
 };
 
 fn dollars(cents: i128) -> String {
@@ -23,6 +23,52 @@ fn bounds(value: Bounds) -> J {
     J::Object(BTreeMap::from([
         ("low".into(), money(value.low)),
         ("high".into(), money(value.high)),
+    ]))
+}
+
+fn accrual_fields(a: &PortfolioAccrual) -> J {
+    let claims = a
+        .claims
+        .iter()
+        .map(|c| {
+            J::Object(BTreeMap::from([
+                ("claim_id".into(), J::string(&c.claim_id)),
+                ("interest".into(), bounds(c.interest)),
+                ("total".into(), bounds(c.total)),
+            ]))
+        })
+        .collect();
+    J::Object(BTreeMap::from([
+        ("schema".into(), J::string("fpline.refund.accrued/1")),
+        ("input_digest".into(), J::string(a.input_digest.to_hex())),
+        ("through".into(), J::string(a.through.to_string())),
+        ("unpaid_assumed".into(), J::Bool(true)),
+        ("payment_authorized".into(), J::Bool(false)),
+        ("rate_source".into(), J::string("caller_annual_bps")),
+        ("day_count".into(), J::string("inclusive_fixed_365")),
+        ("compounding".into(), J::string("calendar_quarter_end")),
+        (
+            "rounding".into(),
+            J::string("half_even_cents_per_claim_at_cut"),
+        ),
+        ("interest".into(), bounds(a.interest)),
+        ("total".into(), bounds(a.total)),
+        (
+            "first_shortfall".into(),
+            J::Object(BTreeMap::from([
+                (
+                    "low_exposure".into(),
+                    a.first_shortfall_low
+                        .map_or(J::Null, |d| J::string(d.to_string())),
+                ),
+                (
+                    "high_exposure".into(),
+                    a.first_shortfall_high
+                        .map_or(J::Null, |d| J::string(d.to_string())),
+                ),
+            ])),
+        ),
+        ("claims".into(), J::Array(claims)),
     ]))
 }
 
@@ -64,6 +110,17 @@ impl ServiceNode {
             );
         }
 
+        let accrual = if let Some(schedule) = args.get("accrual") {
+            let Ok(bytes) = fpline_envelope::json::encode(schedule) else {
+                return bad("Invalid accrual schedule.");
+            };
+            match portfolio.accrue(&bytes) {
+                Ok(a) => Some(a),
+                Err(e) => return reply_reghazard_error(self, VERB, e),
+            }
+        } else {
+            None
+        };
         let mut rows = Vec::with_capacity(portfolio.cases.len());
         for case in &portfolio.cases {
             let Some(claim) = &case.exposure else {
@@ -88,14 +145,16 @@ impl ServiceNode {
             ]);
             rows.push(J::Object(row));
         }
-        let cash = portfolio.cash_comparison();
+        let cash = accrual
+            .as_ref()
+            .map_or_else(|| portfolio.cash_comparison(), |a| a.cash);
         let count = portfolio.cases.len();
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
             ("kind".into(), J::string("refund_portfolio")),
             ("source".into(), J::string("caller_scenario")),
             ("source_attested".into(), J::Bool(false)),
             ("source_anchor".into(), J::string(&portfolio.snapshot)),
-            ("interest_included".into(), J::Bool(false)),
+            ("interest_included".into(), J::Bool(accrual.is_some())),
             ("currency".into(), J::string("USD")),
             (
                 "input_digest".into(),
@@ -138,10 +197,21 @@ impl ServiceNode {
             ("cases".into(), J::Array(rows)),
         ]);
         let mut human = format!(
-            "Caller scenario for {count} cases ({} priced, {} prospective only, {} withheld). Principal excludes interest.",
+            "Caller scenario for {count} cases ({} priced, {} prospective only, {} withheld).",
             portfolio.quantified, portfolio.prospective_only, portfolio.withheld
         );
-        if let Some(total) = portfolio.total() {
+        let compared = if let Some(a) = accrual {
+            data.insert("accrual".into(), accrual_fields(&a));
+            human.push_str(&format!(
+                " Unpaid including assumed interest through {}.",
+                a.through
+            ));
+            Some(a.total)
+        } else {
+            human.push_str(" Principal excludes interest.");
+            portfolio.total()
+        };
+        if let Some(total) = compared {
             human.push_str(&format!(
                 " USD {} to {}.",
                 dollars(total.low.minor()),
@@ -171,6 +241,9 @@ impl ServiceNode {
             }) {
                 human.push_str(&format!(" Check {} ({}).", case.case_id, case.docket));
             }
+        }
+        if data.contains_key("accrual") {
+            human.push_str("\nCase amounts below are principal only.");
         }
         for case in portfolio.cases.iter().take(portfolio.quantified.min(3)) {
             if let Some(claim) = &case.exposure

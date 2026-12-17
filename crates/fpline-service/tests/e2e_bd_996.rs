@@ -15,6 +15,16 @@ use std::{
 
 #[test]
 fn portfolio_justifies_each_cash_bound_and_never_appends() {
+    exercise_portfolio(false);
+}
+
+#[test]
+fn refund_accrual_justifies_first_shortfall_and_never_appends() {
+    exercise_portfolio(true);
+}
+
+fn exercise_portfolio(accrual: bool) {
+    let bead = if accrual { "BD-1001" } else { "BD-996" };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -26,7 +36,7 @@ fn portfolio_justifies_each_cash_bound_and_never_appends() {
         .unwrap_or_else(|| daemon.with_file_name("fpline"));
     assert!(cli.is_file(), "supply the same candidate's FPLINE_BIN");
     let dir = std::env::temp_dir().join(format!(
-        "fpl996-{}-{}",
+        "fpl-{bead}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -56,8 +66,21 @@ fn portfolio_justifies_each_cash_bound_and_never_appends() {
         ctx.expected_inputs
             .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
     }
+    if accrual {
+        for (key, path) in [
+            ("schedule", "fixtures/tariff/reghazard/accrual_bd1001.json"),
+            ("oracle", "tests/e2e/bd_1001.py"),
+        ] {
+            ctx.expected_inputs
+                .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+        }
+    }
     let output = Command::new("bash")
-        .arg(root.join("tests/e2e/bd-996.sh"))
+        .arg(root.join(if accrual {
+            "tests/e2e/bd-1001.sh"
+        } else {
+            "tests/e2e/bd-996.sh"
+        }))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_DIGEST", &ctx.expected_bin_digests["fpline"])
@@ -91,7 +114,7 @@ fn portfolio_justifies_each_cash_bound_and_never_appends() {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected = [
+    let mut expected = vec![
         "run.start",
         "missing_calendar",
         "principal",
@@ -112,14 +135,34 @@ fn portfolio_justifies_each_cash_bound_and_never_appends() {
         "currency",
         "snapshot",
         "orphan",
-        "unchanged",
-        "run.end",
     ];
-    assert_eq!(report.counts, (20, 20, 0, 0));
+    if accrual {
+        expected.extend([
+            "with_interest",
+            "inline",
+            "no_reserve",
+            "exact_cash",
+            "both_cross",
+            "one_carrier",
+            "missing_rate",
+            "bad_pin",
+            "scope",
+            "missing_claim",
+            "bad_volume",
+            "double_count",
+            "withheld",
+            "unknown_state",
+            "wrong_selector",
+            "principal_again",
+        ]);
+    }
+    expected.extend(["unchanged", "run.end"]);
+    let count = if accrual { 36 } else { 20 };
+    assert_eq!(report.counts, (count, count, 0, 0));
     let rows = fpline_formats::testlog::decode(&restored).unwrap();
     assert_eq!(rows.len(), expected.len());
     for (row, step) in rows.iter().zip(expected) {
-        for (key, value) in [("step", step), ("bead", "BD-996"), ("verdict", "PASS")] {
+        for (key, value) in [("step", step), ("bead", bead), ("verdict", "PASS")] {
             assert_eq!(row.get(key).and_then(|v| v.as_str()), Some(value));
         }
     }

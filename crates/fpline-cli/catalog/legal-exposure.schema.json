@@ -1,17 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:fpline:legal.exposure.show:output:1",
-  "title": "Conditional refund principal in USD, excluding interest",
+  "title": "Conditional USD refund principal and optional unpaid interest",
   "type": "object",
   "required": ["kind", "source", "source_attested", "calendar_digest", "input_digest", "source_anchor", "interest_included"],
   "properties": {
     "source": {"enum": ["caller_scenario", "bundled_example"]},
     "source_attested": {"const": false},
-    "interest_included": {"const": false},
+    "interest_included": {"type": "boolean"},
     "input_digest": {"$ref": "#/$defs/digest"},
     "calendar_digest": {"$ref": "#/$defs/digest"},
     "source_anchor": {"type": "string"}
   },
+  "if": {"properties": {"interest_included": {"const": true}}},
+  "then": {
+    "required": ["accrual"],
+    "properties": {
+      "kind": {"const": "refund_portfolio"},
+      "complete": {"const": true},
+      "quantified": {"minimum": 1},
+      "accrual": {"$ref": "#/$defs/accrued"}
+    },
+    "if": {"properties": {"reserve": {"type": "null"}}},
+    "then": {"properties": {"accrual": {"properties": {"first_shortfall": {"properties": {
+      "low_exposure": {"type": "null"}, "high_exposure": {"type": "null"}
+    }}}}}}
+  },
+  "else": {"not": {"required": ["accrual"]}},
   "oneOf": [
     {"$ref": "#/$defs/claim"},
     {
@@ -61,6 +76,81 @@
     }
   ],
   "$defs": {
+    "day": {"type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "accrual_input": {
+      "description": "Gas refund portfolio only. Use exact unsigned integer tokens. Supply every selected quantified claim and no others. Each claim accrues from first collection through the cut, at most 3660 inclusive days and 100000 claim-days overall. Unrepresentable exact arithmetic refuses the entire scenario.",
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "calendar_input_digest", "through", "prime", "collections"],
+      "properties": {
+        "schema": {"const": "fpline.refund.accrual/1"},
+        "calendar_input_digest": {
+          "$ref": "#/$defs/digest",
+          "description": "Copy data.input_digest from a principal read over the exact same calendar bytes."
+        },
+        "through": {"$ref": "#/$defs/day", "description": "Inclusive unpaid cut and state knowledge date."},
+        "prime": {
+          "description": "One annual prime assumption in basis points per calendar quarter from first collection through cut, including gaps.",
+          "type": "array", "minItems": 1, "maxItems": 42, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["year", "quarter", "annual_bps"],
+            "properties": {
+              "year": {"type": "integer", "minimum": 1, "maximum": 9999},
+              "quarter": {"type": "integer", "minimum": 1, "maximum": 4},
+              "annual_bps": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+            }
+          }
+        },
+        "collections": {
+          "description": "Disjoint inclusive intervals per claim, each day effective_subject_to_refund as known at cut. Sum daily Dth to billing_determinants_dth for each claim.",
+          "type": "array", "minItems": 1, "maxItems": 4096, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["claim_id", "from", "through", "daily_dth"],
+            "properties": {
+              "claim_id": {"type": "string", "pattern": "^rfd_[a-zA-Z0-9_.:/-]+$", "maxLength": 128},
+              "from": {"$ref": "#/$defs/day"}, "through": {"$ref": "#/$defs/day"},
+              "daily_dth": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615}
+            }
+          }
+        }
+      }
+    },
+    "accrued": {
+      "description": "Caller scenario only. The reserve comparison uses total, including unpaid interest. No legal determination, order or settlement is inferred.",
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "input_digest", "through", "unpaid_assumed", "payment_authorized", "rate_source", "day_count", "compounding", "rounding", "interest", "total", "first_shortfall", "claims"],
+      "properties": {
+        "schema": {"const": "fpline.refund.accrued/1"},
+        "input_digest": {"$ref": "#/$defs/digest", "description": "BLAKE3 of compact schedule JSON with sorted object keys."},
+        "through": {"$ref": "#/$defs/day"},
+        "unpaid_assumed": {"const": true}, "payment_authorized": {"const": false},
+        "rate_source": {"const": "caller_annual_bps"},
+        "day_count": {"const": "inclusive_fixed_365"},
+        "compounding": {"const": "calendar_quarter_end"},
+        "rounding": {"const": "half_even_cents_per_claim_at_cut"},
+        "interest": {"$ref": "#/$defs/bounds"}, "total": {"$ref": "#/$defs/bounds"},
+        "first_shortfall": {
+          "description": "Earliest date each exposure endpoint strictly exceeds the fixed reserve. Null if covered through the cut or no reserve supplied.",
+          "type": "object", "additionalProperties": false, "required": ["low_exposure", "high_exposure"],
+          "properties": {
+            "low_exposure": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/day"}]},
+            "high_exposure": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/day"}]}
+          }
+        },
+        "claims": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["claim_id", "interest", "total"],
+            "properties": {
+              "claim_id": {"type": "string", "pattern": "^rfd_"},
+              "interest": {"$ref": "#/$defs/bounds"}, "total": {"$ref": "#/$defs/bounds"}
+            }
+          }
+        }
+      }
+    },
     "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "count": {"type": "integer", "minimum": 0, "maximum": 256},
     "cents": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},

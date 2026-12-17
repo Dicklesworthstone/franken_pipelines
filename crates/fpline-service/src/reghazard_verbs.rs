@@ -366,7 +366,7 @@ impl ServiceNode {
         }
 
         if (args.contains_key("id") && args.contains_key("legal_fact_id")) || args.keys().any(|k|
-            !matches!(k.as_str(), "id" | "legal_fact_id" | "calendar_json" | "as_of" | "reserve_usd" | "company_id"))
+            !matches!(k.as_str(), "id" | "legal_fact_id" | "calendar_json" | "as_of" | "reserve_usd" | "company_id" | "accrual"))
         {
             return self.reply_refusal(VERB, 201, "InvalidSelector",
                 "Supply one case identifier or portfolio, with supported exposure options only.", ExitCode::Usage, vec![]);
@@ -375,9 +375,9 @@ impl ServiceNode {
         if selector == Some("portfolio") {
             return self.refund_portfolio(args);
         }
-        if args.contains_key("reserve_usd") || args.contains_key("company_id") {
+        if args.contains_key("reserve_usd") || args.contains_key("company_id") || args.contains_key("accrual") {
             return self.reply_refusal(VERB, 201, "InvalidSelector",
-                "Use legal exposure show portfolio for reserve or carrier comparisons.", ExitCode::Usage, vec![]);
+                "Use legal exposure show portfolio for reserve, accrual or carrier comparisons.", ExitCode::Usage, vec![]);
         }
         let as_of = match optional_opt_str_arg(args, "as_of") {
             Ok(v) => v,

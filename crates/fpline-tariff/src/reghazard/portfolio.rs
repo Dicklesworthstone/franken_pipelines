@@ -1,6 +1,9 @@
 //! Conditional principal for a single supplied rate-calendar snapshot.
-//! No interest, legal determination, probability weighting or balance posting.
+//! Interest requires an explicit pinned schedule. No legal determination,
+//! probability weighting or balance posting.
+mod accrual;
 use super::{JsonValue, RateCaseRecord, RefundExposureKind, RegHazardError, json, parse_calendar};
+pub use accrual::{ClaimAccrual, PortfolioAccrual};
 use fpline_core::hash::{Digest, hash};
 use fpline_money::{Ccy, Money};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +23,7 @@ pub struct Bounds {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CashComparison {
-    /// Reserve less principal. The low end uses the HIGH principal scenario.
+    /// Reserve less exposure. The low end uses the HIGH exposure scenario.
     pub headroom: Bounds,
     pub shortfall: Bounds,
 }
@@ -45,12 +48,17 @@ impl Portfolio {
     }
 
     pub fn cash_comparison(&self) -> Option<CashComparison> {
-        let principal = self.total()?;
-        let cash = self.reserve?.minor();
+        Some(self.total()?.compare(self.reserve?))
+    }
+}
+
+impl Bounds {
+    fn compare(self, reserve: Money) -> CashComparison {
+        let cash = reserve.minor();
         // Both operands are nonnegative and fit i128, as does their difference.
-        let low = cash - principal.high.minor();
-        let high = cash - principal.low.minor();
-        Some(CashComparison {
+        let low = cash - self.high.minor();
+        let high = cash - self.low.minor();
+        CashComparison {
             headroom: Bounds {
                 low: usd(low),
                 high: usd(high),
@@ -59,7 +67,7 @@ impl Portfolio {
                 low: usd((-high).max(0)),
                 high: usd((-low).max(0)),
             },
-        })
+        }
     }
 }
 
