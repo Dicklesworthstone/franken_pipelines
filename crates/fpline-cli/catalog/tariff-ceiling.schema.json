@@ -36,16 +36,33 @@
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
     "invoice_batch": {
       "title": "Value for invoice_batch or the contents of --invoice-batch-file",
-      "description": "Read the source movement first. Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules. Only compare base transport charges for the same service and customer scope.",
+      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for price only. Use /2 to match each line by ticket_id to an independent billable quantity. Keep all splits for a ticket in the same batch. An explicit empty tickets array means missing evidence.",
       "type": "object", "additionalProperties": false,
       "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "lines"],
       "properties": {
-        "schema": {"const": "fpline.freight-invoices/1"}, "currency": {"const": "USD"},
+        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2"]}, "currency": {"const": "USD"},
         "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
         "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
         "basis_id": {"type": "string"},
+        "tickets": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/ticket"}},
         "lines": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
           "items": {"$ref": "#/$defs/line", "unevaluatedProperties": false}}
+      },
+      "if": {"properties": {"schema": {"const": "fpline.freight-invoices/2"}}},
+      "then": {"required": ["tickets"], "properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
+      "else": {"not": {"required": ["tickets"]}, "properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}
+    },
+    "quantity": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]{1,6})?$", "not": {"pattern": "^0([.]0+)?$"}},
+    "document": {"$ref": "#/$defs/hash", "not": {"pattern": "^0{64}$"}},
+    "ticket": {
+      "type": "object", "additionalProperties": false,
+      "description": "One unique ticket ID and separate SHA-256 per billable source document, distinct from every invoice. Match the batch carrier, movement and barrel basis. Each split must have the ticket's exact half-open service interval.",
+      "required": ["ticket_id", "company_id", "movement_id", "basis_id", "document_sha256", "from_unix_seconds", "until_unix_seconds", "quantity_bbl"],
+      "properties": {
+        "ticket_id": {"$ref": "#/$defs/id"}, "company_id": {"type": "string"}, "movement_id": {"type": "string"},
+        "basis_id": {"type": "string"}, "document_sha256": {"$ref": "#/$defs/document"},
+        "from_unix_seconds": {"type": "integer"}, "until_unix_seconds": {"type": "integer"},
+        "quantity_bbl": {"$ref": "#/$defs/quantity"}
       }
     },
     "line": {
@@ -54,9 +71,9 @@
       "required": ["invoice_id", "line_id", "document_sha256", "from_unix_seconds", "until_unix_seconds", "quantity_bbl", "base_transport_cents"],
       "properties": {
         "invoice_id": {"$ref": "#/$defs/id"}, "line_id": {"$ref": "#/$defs/id"},
-        "document_sha256": {"$ref": "#/$defs/hash", "not": {"pattern": "^0{64}$"}},
+        "ticket_id": {"$ref": "#/$defs/id"}, "document_sha256": {"$ref": "#/$defs/document"},
         "from_unix_seconds": {"type": "integer"}, "until_unix_seconds": {"type": "integer"},
-        "quantity_bbl": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]{1,6})?$", "not": {"pattern": "^0([.]0+)?$"}},
+        "quantity_bbl": {"$ref": "#/$defs/quantity"},
         "base_transport_cents": {"$ref": "#/$defs/uint"}
       }
     },
@@ -75,7 +92,8 @@
       "required": ["schema", "batch_digest", "calculation_digest", "invoice_source", "recovery_assessed", "currency", "basis_id",
         "ceiling_units_per_bbl", "line_count", "invoice_count", "above_count", "quantity_microbbl", "totals", "lines"],
       "properties": {
-        "schema": {"const": "fpline.freight-screen/1"},
+        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2"]},
+        "ticket_screen": {"$ref": "#/$defs/ticket_screen"},
         "batch_digest": {"$ref": "#/$defs/hash"}, "calculation_digest": {"$ref": "#/$defs/hash"},
         "invoice_source": {"const": "caller_unverified"}, "recovery_assessed": {"const": false},
         "currency": {"const": "USD"}, "basis_id": {"type": "string"},
@@ -89,7 +107,59 @@
           "allOf": [{"$ref": "#/$defs/line"}, {"$ref": "#/$defs/amounts"}],
           "required": ["status"], "properties": {"status": {"enum": ["above_ceiling", "below_ceiling", "within_cent_rounding", "at_ceiling"]}}
         }}
-      }
+      },
+      "if": {"properties": {"schema": {"const": "fpline.freight-screen/2"}}},
+      "then": {"required": ["ticket_screen"], "properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
+      "else": {"not": {"required": ["ticket_screen"]}, "properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}
+    },
+    "count": {"type": "integer", "minimum": 0, "maximum": 256},
+    "ticket_screen": {
+      "type": "object", "additionalProperties": false,
+      "description": "Rows by descending known_review_cents then ticket_id. Join lines by ticket_id. known_review_cents includes all line price flags plus only additional volume flags. Never add totals.above_cents again. If incomplete, review_cents is null. Fetch missing tickets and replay the entire batch. Complete means every line has supplied evidence, without verifying it.",
+      "required": ["ticket_source", "complete", "ticket_count", "missing_count", "excess_count", "part_billed_count", "unbilled_count",
+        "supported_microbbl", "known_excess_microbbl", "unbilled_microbbl", "price_above_cents", "known_volume_above_cents", "known_review_cents", "review_cents", "rows"],
+      "properties": {
+        "ticket_source": {"const": "caller_unverified"}, "complete": {"type": "boolean"},
+        "ticket_count": {"$ref": "#/$defs/count"}, "missing_count": {"$ref": "#/$defs/count"},
+        "excess_count": {"$ref": "#/$defs/count"}, "part_billed_count": {"$ref": "#/$defs/count"}, "unbilled_count": {"$ref": "#/$defs/count"},
+        "supported_microbbl": {"$ref": "#/$defs/uint"}, "known_excess_microbbl": {"$ref": "#/$defs/uint"},
+        "unbilled_microbbl": {"$ref": "#/$defs/uint"}, "price_above_cents": {"$ref": "#/$defs/uint"},
+        "known_volume_above_cents": {"$ref": "#/$defs/uint"}, "known_review_cents": {"$ref": "#/$defs/uint"},
+        "review_cents": {}, "rows": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"$ref": "#/$defs/ticket_row"}}
+      },
+      "if": {"properties": {"complete": {"const": true}}},
+      "then": {"properties": {"review_cents": {"$ref": "#/$defs/uint"}, "missing_count": {"const": 0},
+        "rows": {"items": {"properties": {"status": {"not": {"const": "missing_ticket"}}}}}}},
+      "else": {"properties": {"review_cents": {"type": "null"}, "missing_count": {"minimum": 1},
+        "rows": {"contains": {"properties": {"status": {"const": "missing_ticket"}}}}}}
+    },
+    "ticket_row": {
+      "type": "object", "additionalProperties": false,
+      "description": "split_ceiling_cents is the rounded-up ticket extension plus one cent per additional line. Compare after removing price_above_cents. Excess volume alone need not imply a monetary exception.",
+      "required": ["ticket_id", "ticket_sha256", "from_unix_seconds", "until_unix_seconds", "line_count", "status",
+        "billed_microbbl", "supported_microbbl", "excess_microbbl", "unbilled_microbbl", "base_transport_cents", "split_ceiling_cents",
+        "price_above_cents", "volume_above_cents", "known_review_cents", "review_cents"],
+      "properties": {
+        "ticket_id": {"$ref": "#/$defs/id"}, "line_count": {"$ref": "#/$defs/count"},
+        "from_unix_seconds": {"type": "integer"}, "until_unix_seconds": {"type": "integer"},
+        "status": {"enum": ["matched", "excess_volume", "part_billed", "unbilled", "missing_ticket"]},
+        "billed_microbbl": {"$ref": "#/$defs/uint"}, "base_transport_cents": {"$ref": "#/$defs/uint"},
+        "price_above_cents": {"$ref": "#/$defs/uint"}, "known_review_cents": {"$ref": "#/$defs/uint"},
+        "ticket_sha256": {}, "supported_microbbl": {}, "excess_microbbl": {}, "unbilled_microbbl": {},
+        "split_ceiling_cents": {}, "volume_above_cents": {}, "review_cents": {}
+      },
+      "if": {"properties": {"status": {"const": "missing_ticket"}}},
+      "then": {"properties": {
+        "ticket_sha256": {"type": "null"}, "supported_microbbl": {"type": "null"}, "excess_microbbl": {"type": "null"},
+        "unbilled_microbbl": {"type": "null"}, "split_ceiling_cents": {"type": "null"},
+        "volume_above_cents": {"type": "null"}, "review_cents": {"type": "null"}
+      }},
+      "else": {"properties": {
+        "ticket_sha256": {"$ref": "#/$defs/document"}, "supported_microbbl": {"$ref": "#/$defs/uint"},
+        "excess_microbbl": {"$ref": "#/$defs/uint"}, "unbilled_microbbl": {"$ref": "#/$defs/uint"},
+        "split_ceiling_cents": {"$ref": "#/$defs/uint"}, "volume_above_cents": {"$ref": "#/$defs/uint"},
+        "review_cents": {"$ref": "#/$defs/uint"}
+      }}
     }
   }
 }

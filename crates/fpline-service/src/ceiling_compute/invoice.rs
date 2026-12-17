@@ -2,9 +2,12 @@
 //! comes from a freshly authorized, source-backed movement calculation.
 use fpline_claim::rate_basis::RateBasisKind;
 use fpline_core::hash::hash;
+use fpline_core::rate_basis::RateBasisInterval;
 use fpline_envelope::{JsonValue as J, json};
 use fpline_tariff::{CeilingComparison, MovementCeilingView};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod tickets;
 
 type Map = BTreeMap<String, J>;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -13,11 +16,17 @@ const INVALID: &str =
 const RANGE: &str = "Invoice quantity, charge or aggregate is outside the supported exact range.";
 const SCALE: i128 = 100_000_000; // 1e6 microbarrels per barrel × 100 rate units per cent
 
-fn fields<'a>(value: &'a J, keys: &[&str]) -> Result<&'a Map> {
+fn fields<'a>(value: &'a J, keys: &[&str], extra: Option<&str>) -> Result<&'a Map> {
     let J::Object(map) = value else {
         return Err(INVALID);
     };
-    if map.len() != keys.len() || !keys.iter().all(|k| map.contains_key(*k)) {
+    if map.len() != keys.len() + usize::from(extra.is_some())
+        || !keys
+            .iter()
+            .copied()
+            .chain(extra)
+            .all(|k| map.contains_key(k))
+    {
         return Err(INVALID);
     }
     Ok(map)
@@ -45,6 +54,30 @@ fn seconds(row: &Map, key: &str) -> Result<i64> {
         return Err(INVALID);
     };
     n.parse().map_err(|_| INVALID)
+}
+
+fn document(row: &Map) -> Result<&str> {
+    let sha = string(row, "document_sha256")?;
+    if sha.len() != 64
+        || !sha
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || sha.bytes().all(|b| b == b'0')
+    {
+        return Err(INVALID);
+    }
+    Ok(sha)
+}
+
+fn interval(row: &Map, period: RateBasisInterval) -> Result<(i64, i64)> {
+    let start = seconds(row, "from_unix_seconds")?;
+    let end = seconds(row, "until_unix_seconds")?;
+    if start < period.start_unix_seconds() || end > period.end_unix_seconds() || start >= end {
+        return Err(
+            "A line falls outside this movement's effective interval. Split at the tariff boundary.",
+        );
+    }
+    Ok((start, end))
 }
 
 fn whole(digits: &str) -> Result<i128> {
@@ -144,6 +177,11 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     {
         return Err("A higher grandfathered floor needs a separate service review.");
     }
+    let reconcile = match batch.get("schema").and_then(J::as_str) {
+        Some("fpline.freight-invoices/1") => false,
+        Some("fpline.freight-invoices/2") => true,
+        _ => return Err(INVALID),
+    };
     let request = fields(
         batch,
         &[
@@ -156,9 +194,9 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
             "currency",
             "lines",
         ],
+        reconcile.then_some("tickets"),
     )?;
-    if string(request, "schema")? != "fpline.freight-invoices/1"
-        || string(request, "currency")? != "USD"
+    if string(request, "currency")? != "USD"
         || string(request, "basis_id")? != ceiling.basis().id().as_str()
         || [
             "calculation_digest",
@@ -187,6 +225,9 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     let mut flagged = 0u64;
     let mut volume = 0i128;
     let period = view.movement.effective;
+    let mut manifest = reconcile
+        .then(|| tickets::Manifest::new(request, period))
+        .transpose()?;
     for item in lines {
         let row = fields(
             item,
@@ -199,31 +240,18 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
                 "quantity_bbl",
                 "base_transport_cents",
             ],
+            reconcile.then_some("ticket_id"),
         )?;
         let invoice = id(row, "invoice_id")?;
         let line = id(row, "line_id")?;
-        let sha = string(row, "document_sha256")?;
-        if sha.len() != 64
-            || !sha
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || sha.bytes().all(|b| b == b'0')
-        {
-            return Err(INVALID);
-        }
+        let sha = document(row)?;
         if !seen.insert((invoice, line))
             || documents.insert(invoice, sha).is_some_and(|s| s != sha)
             || invoices.insert(sha, invoice).is_some_and(|i| i != invoice)
         {
             return Err("Duplicate invoice line or conflicting invoice document identity.");
         }
-        let start = seconds(row, "from_unix_seconds")?;
-        let end = seconds(row, "until_unix_seconds")?;
-        if start < period.start_unix_seconds() || end > period.end_unix_seconds() || start >= end {
-            return Err(
-                "A line falls outside this movement's effective interval. Split at the tariff boundary.",
-            );
-        }
+        let service = interval(row, period)?;
         let quantity = microbarrels(string(row, "quantity_bbl")?)?;
         volume = volume.checked_add(quantity).ok_or(RANGE)?;
         let comparison = Amounts::compare(
@@ -232,6 +260,9 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
             whole(string(row, "base_transport_cents")?)?,
         )?;
         totals.add(&comparison)?;
+        if let Some(tickets) = &mut manifest {
+            tickets.bill(id(row, "ticket_id")?, sha, service, quantity, &comparison)?;
+        }
         let status = if comparison.above > 0 {
             flagged += 1;
             "above_ceiling"
@@ -252,8 +283,15 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
     }
     ranked.sort_unstable_by_key(|(order, _)| *order);
     let digest = hash(&json::encode(batch).map_err(|_| INVALID)?);
-    Ok(J::Object(Map::from([
-        ("schema".into(), J::string("fpline.freight-screen/1")),
+    let mut output = Map::from([
+        (
+            "schema".into(),
+            J::string(if reconcile {
+                "fpline.freight-screen/2"
+            } else {
+                "fpline.freight-screen/1"
+            }),
+        ),
         ("batch_digest".into(), J::string(digest.to_hex())),
         (
             "calculation_digest".into(),
@@ -276,7 +314,11 @@ pub(super) fn screen(view: &MovementCeilingView, evidence: &Map, batch: &J) -> R
             "lines".into(),
             J::Array(ranked.into_iter().map(|(_, row)| row).collect()),
         ),
-    ])))
+    ]);
+    if let Some(tickets) = manifest {
+        output.insert("ticket_screen".into(), tickets.finish(ceiling.units())?);
+    }
+    Ok(J::Object(output))
 }
 
 #[cfg(test)]

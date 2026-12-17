@@ -2483,8 +2483,8 @@ impl ServiceNode {
             || args.get("rollover_id").is_some_and(|v| !matches!(v, JsonValue::Null))
         {
             if args.contains_key("invoice_batch") {
-                return self.reply_refusal("tariff.ceiling", 201, "InvalidInvoiceBatch",
-                    "Invoice screening requires a retained source movement.", ExitCode::Usage, vec![]);
+                return self.refuse_invoice_batch(session, "tariff.ceiling",
+                    "Invoice screening requires a retained source movement.");
             }
             return self.handle_tariff_admitted(session, args);
         }

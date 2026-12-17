@@ -31,7 +31,7 @@ def line(invoice, key, quantity, cents, period):
                 base_transport_cents=str(cents))
 
 
-def main():
+def main(tickets, bead):
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
     for name in bins:
@@ -39,6 +39,8 @@ def main():
         if "FREIGHT_FIXTURE_DIR" in os.environ and expected != pins["bin:" + name]:
             raise ValueError("candidate binary changed")
     pins.update({k: tl.blake3_file(path) for k, path in PATHS.items()})
+    if tickets:
+        pins["ticket_cases"] = tl.blake3_file("tests/e2e/bd_998.py")
     if "FREIGHT_FIXTURE_DIR" in os.environ:
         directory = Path(os.environ["FREIGHT_FIXTURE_DIR"])
         discovery = (directory / "discovery.json").read_bytes()
@@ -46,19 +48,19 @@ def main():
         if pins["discovery"] != os.environ["FREIGHT_DISCOVERY_DIGEST"]:
             raise ValueError("discovery bytes changed")
     label, pins["commit"] = tl.commit_digest(str(Path.cwd()), list(pins.values()))
-    log = tl.TestlogWriter("BD-997", str(Path.cwd()), __file__, "m0", pins, label,
-                           replay_argv=["bash", "tests/e2e/bd-997.sh"])
+    log = tl.TestlogWriter(bead, str(Path.cwd()), __file__, "m0", pins, label,
+                           replay_argv=["bash", "tests/e2e/" + bead.lower() + ".sh"])
     stage = "discover"
     failed = False
 
     def emit(ok, execution=None, elapsed=0, refusal=None, input_digest=None):
         nonlocal failed
         log.emit(step=stage, inputs={"fixture": input_digest or pins["fixtures"]},
-                 expected={"t": "bool", "v": True, "src": "spec:BD-997/" + stage},
+                 expected={"t": "bool", "v": True, "src": "spec:" + bead + "/" + stage},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if refusal else "measured", refusal=refusal, fault=None,
                  reason=None if ok else stage + " failed", exec_rec=execution,
-                 elapsed_ms=elapsed, seed={"kind": "fixture", "value": "997"})
+                 elapsed_ms=elapsed, seed={"kind": "fixture", "value": bead[3:]})
         if not ok:
             failed = True
             raise RuntimeError(stage)
@@ -90,15 +92,19 @@ def main():
         ok = (frame["verb"] == VERB and head == after and len(frame["flags"]) == 10
               and all(v is False for v in frame["flags"].values()))
         if reject:
-            ok = (ok and rc == 2 and frame["event"] == "refusal" and refusal
-                  and refusal["code"] == "FPLINE-REF-201" and "invoice_screen" not in d)
+            ok = (ok and rc == 3 and frame["event"] == "refusal" and refusal
+                  and refusal["code"] == "FPLINE-REF-201" and refusal["title"] == "NoClaimInDomain"
+                  and refusal["why"] and "invoice_screen" not in d)
         else:
             ok = (ok and rc == 0 and frame["event"] == "result" and not refusal
                   and frame["anchor"] == d["input_anchor"] == anchor and d["status"] == "screen-only"
                   and d["charge_authority"] == "not_assessed" and not d["assured"])
             if batch is not None:
                 screen = d["invoice_screen"]
+                v2 = batch["schema"] == "fpline.freight-invoices/2"
                 ok = (ok and screen["invoice_source"] == "caller_unverified" and not screen["recovery_assessed"]
+                      and screen["schema"] == ("fpline.freight-screen/2" if v2 else "fpline.freight-screen/1")
+                      and ("ticket_screen" in screen) == v2
                       and screen["batch_digest"] == digest.split(":")[1]
                       and screen["calculation_digest"] == d["calculation_digest"] == source["calculation_digest"]
                       and screen["line_count"] == len(batch["lines"]) == len(screen["lines"])
@@ -116,7 +122,8 @@ def main():
         contract, = json.loads(discovery)["data"]["catalog"]["verbs"]
         emit(contract["input_schema"]["properties"]["invoice_batch"]["type"] == "object"
              and contract["output_schema"] == json.loads(Path(PATHS["schema"]).read_bytes())
-             and "invoice_batch" in contract["output_schema"]["$defs"])
+             and "invoice_batch" in contract["output_schema"]["$defs"]
+             and (not tickets or {"ticket", "ticket_row", "ticket_screen"} <= contract["output_schema"]["$defs"].keys()))
         stage = "source"
         anchor = os.environ["FREIGHT_ANCHOR"]
         reader = directory / "reader"
@@ -127,63 +134,69 @@ def main():
         source = call("source")
         period = source["movement"]["effective"]
         base = {k: source[k] for k in ("company_id", "index_year", "movement_id", "calculation_digest")}
-        rows = [line("C", "1", "1000000", 130000000, period),
-                line("B", "1", "100", 14284, period),
-                line("A", "2", "1000000", 150000000, period),
-                line("A", "1", "100", 14284, period)]
-        base.update(schema="fpline.freight-invoices/1", currency="USD",
-                    basis_id=source["ceiling"]["single"]["basis_id"], lines=rows)
-        result = call("rank", base, check=lambda s:
-                      s["invoice_count"] == 3 and s["above_count"] == 3
-                      and [(r["invoice_id"], r["line_id"]) for r in s["lines"]]
-                      == [("A", "2"), ("A", "1"), ("B", "1"), ("C", "1")]
-                      and s["totals"]["above_cents"] == "8160200" and s["totals"]["below_cents"] == "11840000"
-                      and s["quantity_microbbl"] == "2000200000000")["invoice_screen"]
-        call("inline", base, inline=True, check=lambda s: s == result)
-        call("permutation", dict(base, lines=rows[::-1]), check=lambda s:
-             s["lines"] == result["lines"] and s["totals"] == result["totals"]
-             and s["batch_digest"] != result["batch_digest"])
-        rounding = [line("D", str(i), "1.5", v, period) for i, v in enumerate([212, 213, 214])]
-        call("boundary", dict(base, lines=rounding), check=lambda s:
-             s["above_count"] == 1 and s["totals"]["above_cents"] == "1"
-             and [r["status"] for r in s["lines"]] == ["above_ceiling", "within_cent_rounding", "within_cent_rounding"])
-        call("single_cent", dict(base, lines=[line("E", "1", "0.000001", 1, period)]),
-             check=lambda s: s["totals"]["above_cents"] == "0" and s["totals"]["ceiling_ceil_cents"] == "1")
-        call("maximum", dict(base, lines=[line("F", str(i), "100", 14184, period) for i in range(256)]),
-             check=lambda s: s["above_count"] == 0 and all(r["status"] == "at_ceiling" for r in s["lines"]))
-        for name, edits in [
-            ("duplicate", dict(lines=rows+[rows[0]])),
-            ("conflicting_document", dict(lines=rows+[dict(rows[0], line_id="2", document_sha256="b"*64)])),
-            ("alias", dict(lines=rows+[dict(rows[0], invoice_id="G")])),
-            ("stale", dict(calculation_digest="0"*64)),
-            ("currency", dict(currency="CAD")),
-            ("basis", dict(basis_id="unrelated")),
-            ("extra", dict(ceiling_units_per_bbl="1")),
-            ("interval", dict(lines=[dict(rows[0], from_unix_seconds=period[0]-1)])),
-            ("precision", dict(lines=[dict(rows[0], quantity_bbl="1.0000001")])),
-            ("zero", dict(lines=[dict(rows[0], quantity_bbl="0")])),
-            ("negative", dict(lines=[dict(rows[0], base_transport_cents="-1")])),
-            ("overflow", dict(lines=[dict(rows[0], quantity_bbl=str(2**125))])),
-            ("oversize", dict(lines=[dict(rows[0], line_id=str(i)) for i in range(257)])),
-        ]:
-            call(name, dict(base, **edits), reject=True)
+        base.update(currency="USD", basis_id=source["ceiling"]["single"]["basis_id"])
+        if tickets:
+            import bd_998
+            bd_998.exercise(call, base, period, line)
+        else:
+            rows = [line("C", "1", "1000000", 130000000, period),
+                    line("B", "1", "100", 14284, period),
+                    line("A", "2", "1000000", 150000000, period),
+                    line("A", "1", "100", 14284, period)]
+            base.update(schema="fpline.freight-invoices/1", lines=rows)
+            result = call("rank", base, check=lambda s:
+                          s["invoice_count"] == 3 and s["above_count"] == 3
+                          and [(r["invoice_id"], r["line_id"]) for r in s["lines"]]
+                          == [("A", "2"), ("A", "1"), ("B", "1"), ("C", "1")]
+                          and s["totals"]["above_cents"] == "8160200" and s["totals"]["below_cents"] == "11840000"
+                          and s["quantity_microbbl"] == "2000200000000")["invoice_screen"]
+            call("inline", base, inline=True, check=lambda s: s == result)
+            call("permutation", dict(base, lines=rows[::-1]), check=lambda s:
+                 s["lines"] == result["lines"] and s["totals"] == result["totals"]
+                 and s["batch_digest"] != result["batch_digest"])
+            rounding = [line("D", str(i), "1.5", v, period) for i, v in enumerate([212, 213, 214])]
+            call("boundary", dict(base, lines=rounding), check=lambda s:
+                 s["above_count"] == 1 and s["totals"]["above_cents"] == "1"
+                 and [r["status"] for r in s["lines"]] == ["above_ceiling", "within_cent_rounding", "within_cent_rounding"])
+            call("single_cent", dict(base, lines=[line("E", "1", "0.000001", 1, period)]),
+                 check=lambda s: s["totals"]["above_cents"] == "0" and s["totals"]["ceiling_ceil_cents"] == "1")
+            call("maximum", dict(base, lines=[line("F", str(i), "100", 14184, period) for i in range(256)]),
+                 check=lambda s: s["above_count"] == 0 and all(r["status"] == "at_ceiling" for r in s["lines"]))
+            for name, edits in [
+                ("duplicate", dict(lines=rows+[rows[0]])),
+                ("conflicting_document", dict(lines=rows+[dict(rows[0], line_id="2", document_sha256="b"*64)])),
+                ("alias", dict(lines=rows+[dict(rows[0], invoice_id="G")])),
+                ("stale", dict(calculation_digest="0"*64)),
+                ("currency", dict(currency="CAD")),
+                ("basis", dict(basis_id="unrelated")),
+                ("extra", dict(ceiling_units_per_bbl="1")),
+                ("interval", dict(lines=[dict(rows[0], from_unix_seconds=period[0]-1)])),
+                ("precision", dict(lines=[dict(rows[0], quantity_bbl="1.0000001")])),
+                ("zero", dict(lines=[dict(rows[0], quantity_bbl="0")])),
+                ("negative", dict(lines=[dict(rows[0], base_transport_cents="-1")])),
+                ("overflow", dict(lines=[dict(rows[0], quantity_bbl=str(2**125))])),
+                ("oversize", dict(lines=[dict(rows[0], line_id=str(i)) for i in range(257)])),
+            ]:
+                call(name, dict(base, **edits), reject=True)
         call("unchanged")
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"BD-997 {stage} failed ({type(exc).__name__})", file=sys.stderr)
+        print(f"{bead} {stage} failed ({type(exc).__name__})", file=sys.stderr)
         if not failed:
             log.emit(step=stage + ".unavailable", inputs={"fixture": pins["fixtures"]},
-                     expected={"t": "bool", "v": True, "src": "spec:BD-997/" + stage},
+                     expected={"t": "bool", "v": True, "src": "spec:" + bead + "/" + stage},
                      observed={"t": "bool", "v": False}, cmp_op="eq", verdict="FAIL", decision="none",
                      reason="missing input or invocation failure", refusal=None, fault=None,
-                     exec_rec=None, elapsed_ms=0, seed={"kind": "fixture", "value": "997"})
+                     exec_rec=None, elapsed_ms=0, seed={"kind": "fixture", "value": bead[3:]})
     result = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
     print(json.dumps(result, sort_keys=True))
     return 0 if result["verdict"] == "PASS" else 1
 
 
 if __name__ == "__main__":
+    use_tickets = sys.argv[1:] == ["--tickets"]
+    bead_id = "BD-998" if use_tickets else "BD-997"
     try:
-        sys.exit(main())
+        sys.exit(main(use_tickets, bead_id))
     except (AssertionError, KeyError, ValueError, OSError) as error:
-        print(f"BD-997 invalid or missing evidence ({type(error).__name__})", file=sys.stderr)
+        print(f"{bead_id} invalid or missing evidence ({type(error).__name__})", file=sys.stderr)
         sys.exit(8)

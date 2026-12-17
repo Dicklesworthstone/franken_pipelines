@@ -214,6 +214,31 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let audit = data.remove("invoice_screen").unwrap();
     assert_eq!(&data, source);
     assert_eq!(audit.get("totals").unwrap().get("above_cents"), Some(&JsonValue::string("8160000")));
+    let mut ticket_batch = batch.clone();
+    let JsonValue::Object(mut billed) = row.clone() else { panic!("expected invoice line") };
+    billed.insert("ticket_id".into(), JsonValue::string("T"));
+    let mut ticket = Args::from([
+        ("document_sha256".into(), JsonValue::string("c".repeat(64))),
+        ("quantity_bbl".into(), JsonValue::string("500000")),
+    ]);
+    for k in ["company_id", "movement_id", "basis_id"] { ticket.insert(k.into(), batch[k].clone()); }
+    for k in ["ticket_id", "from_unix_seconds", "until_unix_seconds"] { ticket.insert(k.into(), billed[k].clone()); }
+    ticket_batch.insert("schema".into(), JsonValue::string("fpline.freight-invoices/2"));
+    ticket_batch.insert("tickets".into(), JsonValue::Array(vec![JsonValue::Object(ticket)]));
+    ticket_batch.insert("lines".into(), JsonValue::Array(vec![JsonValue::Object(billed)]));
+    let with_tickets = submit(&mut s, ticket_batch.clone());
+    ok(&with_tickets);
+    let mut data = with_tickets.envelope.data().clone();
+    let screen = data.remove("invoice_screen").unwrap();
+    assert_eq!(&data, source);
+    assert_eq!(screen.get("ticket_screen").unwrap().get("review_cents"), Some(&JsonValue::string("79080000")));
+    let mut forged_ticket = ticket_batch.clone();
+    forged_ticket.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
+    let stale = submit(&mut s, forged_ticket);
+    refused(&stale, 201);
+    assert_eq!(stale.exit, ExitCode::DomainLaw);
+    assert_eq!(stale.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(!stale.envelope.data().contains_key("invoice_screen"));
     for (name, bad) in [
         ("basis_id", JsonValue::string("other")),
         ("company_id", JsonValue::string("C000001")),
@@ -229,6 +254,8 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
         forged.insert(name.into(), bad);
         let refusal = submit(&mut s, forged);
         refused(&refusal, 201);
+        assert_eq!(refusal.exit, ExitCode::DomainLaw);
+        assert_eq!(refusal.envelope.refusal().unwrap().title(), "NoClaimInDomain");
         assert!(!refusal.envelope.data().contains_key("invoice_screen"));
     }
     for grant in &mut s.rig.fixture.current_rights {
@@ -241,6 +268,9 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let restricted = submit(&mut s, batch);
     hidden(&restricted);
     assert!(!restricted.envelope.data().contains_key("invoice_screen"));
+    let restricted_tickets = submit(&mut s, ticket_batch);
+    hidden(&restricted_tickets);
+    assert!(!restricted_tickets.envelope.data().contains_key("invoice_screen"));
     assert_eq!(s.rig.node.ledger().all_heads(), heads);
     assert_eq!(s.rig.node.cas().published_roots(), &roots);
 }

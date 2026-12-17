@@ -418,6 +418,49 @@ The screen takes the agent's document hashes and line amounts as supplied.
 It neither verifies the invoices nor establishes which amount was payable
 or recoverable. It makes no posting.
 
+### Match billed barrels to shipment tickets
+
+Two invoices can each pass the price check and still bill the same shipment
+twice. When the agent has ticket IDs, set `schema` to
+`fpline.freight-invoices/2` on the same request. Include `ticket_id` on
+each line and a `tickets` array of up to 256 independent billable records.
+Keep all lines for a ticket together, even across different invoices.
+Comparisons cover one batch. The agent must deduplicate across batches.
+
+This synthetic ticket illustrates the shape of one array entry.
+
+```json
+{
+  "ticket_id": "T",
+  "company_id": "C001060",
+  "movement_id": "synthetic-ceiling-movement",
+  "basis_id": "BASE-CEILING-BBL-GSV60",
+  "document_sha256": "381244b5324530b9cca8dbf9de138aaa77d11aca12caf440a67387b500e40863",
+  "from_unix_seconds": 1754006400,
+  "until_unix_seconds": 1782864000,
+  "quantity_bbl": "1000000"
+}
+```
+
+Copy the carrier, movement and basis from the pinned source. Use the
+billable quantity from the independent ticket and hash its bytes. Each
+ticket needs its own document. Every split must match its exact service
+interval. If a document is unavailable, keep the line and omit that ticket
+from the array. Supply `[]` if none are available.
+
+Read `data.invoice_screen.ticket_screen.rows` in descending
+`known_review_cents` and join to `lines` by `ticket_id`. The amount already
+includes line price flags. Extra volume contributes only the remaining
+charge above the ticket ceiling, rounded up with one extra cent allowed
+per additional line. Unbilled quantities never offset another ticket.
+For example, two invoices each billing 1,000,000 barrels at $1.4184/bbl
+against that single ticket flag 141,839,999 cents for review.
+
+When `complete` is false, `review_cents` is null. Retain the known flags,
+fetch evidence for each `missing_ticket` and replay the full batch.
+Completeness only measures ticket coverage. Neither the supplied documents
+nor a claim for repayment have been verified.
+
 ## Which rate cases could use up the cash reserve?
 
 An agent can discover the refund contract with

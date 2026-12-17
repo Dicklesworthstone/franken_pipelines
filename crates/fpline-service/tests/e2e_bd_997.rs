@@ -70,6 +70,16 @@ fn reader(s: &mut Setup, path: &Path) {
 
 #[test]
 fn agent_reconciles_only_against_the_authorized_movement() {
+    run_freight(false);
+}
+
+#[test]
+fn agent_reconciles_ticket_volume_across_invoices() {
+    run_freight(true);
+}
+
+fn run_freight(tickets: bool) {
+    let bead = if tickets { "BD-998" } else { "BD-997" };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -81,7 +91,7 @@ fn agent_reconciles_only_against_the_authorized_movement() {
         .unwrap_or_else(|| daemon.with_file_name("fpline"));
     assert!(cli.is_file(), "supply same-candidate FPLINE_BIN");
     let dir = PathBuf::from("/tmp").join(format!(
-        "fpl997-{}-{}",
+        "fpl-{bead}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -156,6 +166,12 @@ fn agent_reconciles_only_against_the_authorized_movement() {
         ctx.expected_inputs
             .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
     }
+    if tickets {
+        ctx.expected_inputs.insert(
+            "ticket_cases".into(),
+            hash_binary_file(&root.join("tests/e2e/bd_998.py")).unwrap(),
+        );
+    }
     // Capture the exact machine contract that the agent will consume.
     let discovery = Command::new(&cli)
         .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
@@ -168,7 +184,11 @@ fn agent_reconciles_only_against_the_authorized_movement() {
     ctx.expected_inputs
         .insert("discovery".into(), hash_binary_file(&docs).unwrap());
     let mut child = Command::new("bash")
-        .arg(root.join("tests/e2e/bd-997.sh"))
+        .arg(root.join(if tickets {
+            "tests/e2e/bd-998.sh"
+        } else {
+            "tests/e2e/bd-997.sh"
+        }))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_DIGEST", &ctx.expected_bin_digests["fpline"])
@@ -236,37 +256,79 @@ fn agent_reconciles_only_against_the_authorized_movement() {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected = [
-        "run.start",
-        "discover",
-        "source",
-        "rank",
-        "inline",
-        "permutation",
-        "boundary",
-        "single_cent",
-        "maximum",
-        "duplicate",
-        "conflicting_document",
-        "alias",
-        "stale",
-        "currency",
-        "basis",
-        "extra",
-        "interval",
-        "precision",
-        "zero",
-        "negative",
-        "overflow",
-        "oversize",
-        "unchanged",
-        "run.end",
-    ];
-    assert_eq!(report.counts, (22, 22, 0, 0));
+    let expected: &[&str] = if tickets {
+        assert_eq!(report.counts, (34, 34, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "price_only",
+            "repeated",
+            "inline",
+            "split",
+            "rounding",
+            "overlap",
+            "discount",
+            "rank",
+            "permutation",
+            "missing",
+            "no_evidence",
+            "maximum",
+            "duplicate_ticket",
+            "reused_hash",
+            "invoice_hash",
+            "zero_hash",
+            "carrier",
+            "movement",
+            "basis",
+            "interval",
+            "conflicting_splits",
+            "unbilled_interval",
+            "unsupported",
+            "line_key",
+            "wrong_version",
+            "precision",
+            "zero",
+            "overflow",
+            "sum_overflow",
+            "oversize",
+            "absent_manifest",
+            "unchanged",
+            "run.end",
+        ]
+    } else {
+        assert_eq!(report.counts, (22, 22, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "rank",
+            "inline",
+            "permutation",
+            "boundary",
+            "single_cent",
+            "maximum",
+            "duplicate",
+            "conflicting_document",
+            "alias",
+            "stale",
+            "currency",
+            "basis",
+            "extra",
+            "interval",
+            "precision",
+            "zero",
+            "negative",
+            "overflow",
+            "oversize",
+            "unchanged",
+            "run.end",
+        ]
+    };
     let rows = fpline_formats::testlog::decode(&restored).unwrap();
     assert_eq!(rows.len(), expected.len());
-    for (row, step) in rows.iter().zip(expected) {
-        for (key, value) in [("step", step), ("bead", "BD-997"), ("verdict", "PASS")] {
+    for (row, &step) in rows.iter().zip(expected) {
+        for (key, value) in [("step", step), ("bead", bead), ("verdict", "PASS")] {
             assert_eq!(row.get(key).and_then(|v| v.as_str()), Some(value));
         }
     }

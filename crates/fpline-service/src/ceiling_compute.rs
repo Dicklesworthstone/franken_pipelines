@@ -23,14 +23,27 @@ struct PreparedCeiling {
 }
 
 impl ServiceNode {
+    // Agents and testlog V-09/V-13 use the registered identity and exit.
+    // Keep the specific corrective guidance in refusal.why.
+    pub(crate) fn refuse_invoice_batch(
+        &self, session: &VerifiedSession, verb: &str, reason: &str,
+    ) -> ServiceReply {
+        self.reply_refusal_for(Some(session), Some("CELL-REG"), verb, 201,
+            "NoClaimInDomain", reason, ExitCode::DomainLaw, vec![])
+    }
+
     pub(crate) fn run_ceiling_source_screen(
         &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str,
     ) -> ServiceReply {
         if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err(verb, &error);
         }
-        let invalid = |message| self.reply_refusal_for(Some(session), Some("CELL-REG"), verb,
-            201, "InvalidCeilingInputs", message, ExitCode::Usage, vec![]);
+        let invalid = |message| if args.contains_key("invoice_batch") {
+            self.refuse_invoice_batch(session, verb, message)
+        } else {
+            self.reply_refusal_for(Some(session), Some("CELL-REG"), verb,
+                201, "InvalidCeilingInputs", message, ExitCode::Usage, vec![])
+        };
         if args.keys().any(|key| !matches!(key.as_str(), "recipe" | "company_id" | "year"
             | "movement" | "index_year" | "as_of" | "vintage" | "require_rules"
             | "allow_older_cut" | "draft_note" | "record_screen" | "expect_anchor" | "invoice_batch"))
@@ -118,10 +131,8 @@ impl ServiceNode {
         // Preserve the complete authorized refusal on a failed tariff rule.
         // An invoice comparison never enters a screen archive or its digest.
         if let Some(batch) = invoices && rules.is_ok() {
-            let screen = invoice::screen(&resolved.view, &data, batch).map_err(|reason| {
-                Box::new(self.reply_refusal_for(Some(session), Some("CELL-REG"), verb, 201,
-                    "InvalidInvoiceBatch", reason, ExitCode::Usage, vec![]))
-            })?;
+            let screen = invoice::screen(&resolved.view, &data, batch)
+                .map_err(|reason| Box::new(self.refuse_invoice_batch(session, verb, reason)))?;
             data.insert("invoice_screen".into(), screen);
         }
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
