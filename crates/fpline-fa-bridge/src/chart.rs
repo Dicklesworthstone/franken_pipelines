@@ -316,6 +316,19 @@ fn finalize_account(raw: BTreeMap<String, (String, usize)>) -> Result<ChartAccou
 }
 
 impl ChartOfAccounts {
+    /// The gas accrual chart has its own identity. Reuse the original rows
+    /// verbatim and validate the union with the ordinary importer, so old
+    /// replays retain their chart digest and new rows cannot override them.
+    pub fn part201_accruals() -> Result<Self, BridgeError> {
+        const BASE: &str = include_str!("../../../registries/charts/ferc_part_201.toml");
+        const EXTENSION: &str =
+            include_str!("../../../registries/charts/ferc_part_201_accruals.toml");
+        let first = BASE.find("\n[[account]]").ok_or_else(|| {
+            BridgeError::InvalidChart("Part 201 chart has no account rows".into())
+        })?;
+        Self::from_toml(&format!("{EXTENSION}{}", &BASE[first..]))
+    }
+
     /// Parse a FERC chart TOML file and enforce structural integrity + the `R5 §E.2` partition lint.
     pub fn from_toml(text: &str) -> Result<Self, BridgeError> {
         let mut header: BTreeMap<String, (String, usize)> = BTreeMap::new();

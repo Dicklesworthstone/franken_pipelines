@@ -32,6 +32,12 @@ This crate provides no M0–M2 acceptance credit and never acts as an authoritat
   expected_predecessor, compat_version)`, and preparer authentication tags.
 - Chart-of-accounts TOML documents (`registries/charts/ferc_part_201.toml` for gas pipelines,
   `registries/charts/ferc_part_352.toml` for oil pipelines).
+- For gas operations, `ChartOfAccounts::part201_accruals()` imports
+  `registries/charts/ferc_part_201_accruals.toml` followed by the original gas chart
+  from the newline before its first `[[account]]`. The combined bytes determine
+  the chart digest. Existing replays retain their original chart and digest.
+  The additional [Part 201](https://www.law.cornell.edu/cfr/text/18/part-201)
+  accounts 232, 236, 242, 408.1 and 923 require a citation, cost center and party.
 - Exact capital inputs and rational annual rates for AFUDC (`W`, `S`, `s`, `D`, `d`, `P`, `p`,
   `C`, `c`, cancellation state, milestone staleness, ready-for-service reduction); exact balances,
   prospective rational depreciation rates, retirements, removal costs, and salvage for group

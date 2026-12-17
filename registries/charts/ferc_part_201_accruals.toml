@@ -1,0 +1,52 @@
+# Part 201 accounts added to the M1 synthetic gas chart. The loader includes
+# all original Part 201 rows and checks the combined chart for collisions.
+# https://www.law.cornell.edu/cfr/text/18/part-201
+id = "ferc-usofa-part-201-accruals-v1"
+title = "Gas utility accounts including operating accruals"
+authority = "18 CFR Part 201"
+default_currency = "USD"
+
+[[account]]
+code = "232"
+name = "Accounts payable"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+required_dimensions = ["cost_center", "party"]
+verify = true
+
+[[account]]
+code = "236"
+name = "Taxes accrued"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+required_dimensions = ["cost_center", "party"]
+verify = true
+
+[[account]]
+code = "242"
+name = "Miscellaneous current and accrued liabilities"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+required_dimensions = ["cost_center", "party"]
+verify = true
+
+[[account]]
+code = "408.1"
+name = "Taxes other than income taxes, utility operating income"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+required_dimensions = ["cost_center", "party"]
+verify = true
+
+[[account]]
+code = "923"
+name = "Outside services employed"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+required_dimensions = ["cost_center", "party"]
+verify = true
