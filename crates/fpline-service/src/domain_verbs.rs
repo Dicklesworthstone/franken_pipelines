@@ -1895,8 +1895,37 @@ impl ServiceNode {
     pub(crate) fn handle_position_event_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "position.event.list";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        let explicit = match args.get("as_of_unix") {
+            None | Some(JsonValue::Null) => None,
+            Some(_) => match crate::daemon::parse_strict_i64_field(args, "as_of_unix") {
+                Some(value) => Some(value),
+                None => return self.reply_refusal(verb, 201, "InvalidTimestamp",
+                    "as_of_unix must be a canonical integer.", ExitCode::Usage, vec![]),
+            },
+        };
+        // Do not attach a newer ledger to an older anchor. Publication time
+        // bounds what the calendar may show even when the clock is ahead.
+        let Some(anchor) = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id))
+            .filter(|a| a.contexts.get(&ContextId::CellDec).copied().unwrap_or(ContextHead::GENESIS)
+                == self.ledger.head(ContextId::CellDec))
+        else {
+            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 561, "StaleAnchor",
+                "A retained anchor covering the current decision ledger is required.", ExitCode::Conflict, vec![]);
+        };
+        let horizon = anchor.record_time.supported().earliest().unix_seconds();
+        let cut = match explicit {
+            Some(value) if value > horizon => return self.reply_refusal(verb, 208, "AvailabilityLookahead",
+                "The requested time exceeds the supported calendar cut.", ExitCode::DomainLaw, vec![]),
+            Some(value) => value,
+            None => match self.observe_record_time() {
+                Ok(now) if now.supported().latest().unix_seconds() >= horizon =>
+                    now.supported().earliest().unix_seconds().min(horizon),
+                _ => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 542, "ClockUnavailable",
+                    "Cannot establish calendar time. Supply an explicit as_of_unix within the retained cut.",
+                    ExitCode::Degraded, vec![]),
+            },
+        };
         let cal = match self.replay_position_events() { Ok(c) => c, Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 542, "LedgerCorrupt", &m, ExitCode::Degraded, vec![]) };
-        let cut = match args.get("as_of_unix") { None | Some(JsonValue::Null) => wall_clock_seconds().unwrap_or(1_798_761_600), _ => match crate::daemon::parse_strict_i64_field(args, "as_of_unix") { Some(v) => v, None => return self.reply_refusal(verb, 201, "InvalidTimestamp", "as_of_unix must be a canonical integer.", ExitCode::Usage, vec![]) } };
         let mut data = BTreeMap::from([("as_of_unix".into(), JsonValue::Number(cut.to_string())), ("canonical_digest".into(), JsonValue::string(cal.canonical_digest_as_of(cut).to_hex()))]);
         match optional_opt_str_arg(args, "event_id") {
             Ok(Some(eid)) if eid.trim().is_empty() => return self.reply_refusal(verb, 201, "InvalidArg", "event_id must be non-empty.", ExitCode::Usage, vec![]),
