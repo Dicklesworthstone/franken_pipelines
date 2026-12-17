@@ -20,6 +20,8 @@ use crate::daemon::{
 };
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
+mod portfolio;
+
 const PINNED_BD127_CALENDAR_JSON: &[u8] =
     include_bytes!("../../../fixtures/tariff/reghazard/calendar_bd127.json");
 
@@ -363,6 +365,20 @@ impl ServiceNode {
             return self.reply_auth_err(VERB, &e);
         }
 
+        if (args.contains_key("id") && args.contains_key("legal_fact_id")) || args.keys().any(|k|
+            !matches!(k.as_str(), "id" | "legal_fact_id" | "calendar_json" | "as_of" | "reserve_usd" | "company_id"))
+        {
+            return self.reply_refusal(VERB, 201, "InvalidSelector",
+                "Supply one case identifier or portfolio, with supported exposure options only.", ExitCode::Usage, vec![]);
+        }
+        let selector = args.get("legal_fact_id").or_else(|| args.get("id")).and_then(JsonValue::as_str);
+        if selector == Some("portfolio") {
+            return self.refund_portfolio(args);
+        }
+        if args.contains_key("reserve_usd") || args.contains_key("company_id") {
+            return self.reply_refusal(VERB, 201, "InvalidSelector",
+                "Use legal exposure show portfolio for reserve or carrier comparisons.", ExitCode::Usage, vec![]);
+        }
         let as_of = match optional_opt_str_arg(args, "as_of") {
             Ok(v) => v,
             Err(m) => return self.reply_refusal(VERB, 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
@@ -390,12 +406,7 @@ impl ServiceNode {
             Err(err) => return reply_reghazard_error(self, VERB, err),
         };
 
-        let Some(id) = args
-            .get("legal_fact_id")
-            .or_else(|| args.get("id"))
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let Some(id) = selector.map(str::trim).filter(|s| !s.is_empty())
         else {
             return self.reply_refusal(
                 VERB,
@@ -418,7 +429,30 @@ impl ServiceNode {
             );
         };
 
+        let supplied = args.get("calendar_json").and_then(JsonValue::as_str);
+        if supplied.is_some() && as_of.as_ref().is_some_and(|a| *a != exp.anchor_id) {
+            return self.reply_refusal(VERB, 561, "StaleAnchor",
+                "The claim's snapshot differs from the requested anchor.", ExitCode::Conflict, vec![]);
+        }
+        let source = if supplied.is_some() { "caller_scenario" } else { "bundled_example" };
+        let bytes = supplied.map_or(PINNED_BD127_CALENDAR_JSON, str::as_bytes);
+        let mut data = Self::exposure_fields(exp);
+        data.extend([
+            ("inv_trf_04_verified".into(), JsonValue::Bool(true)),
+            ("calendar_digest".into(), JsonValue::string(calendar.canonical_digest().to_hex())),
+            ("input_digest".into(), JsonValue::string(fpline_core::hash::hash(bytes).to_hex())),
+            ("source".into(), JsonValue::string(source)),
+            ("interest_included".into(), JsonValue::Bool(false)),
+            ("source_attested".into(), JsonValue::Bool(false)),
+        ]);
+        self.reply_ok(VERB, Some(anchor_id), data,
+            format!("RefundExposure {} ({}, {}) [{source}, principal only]",
+                exp.claim_id, exp.docket, exp.retroactivity.as_str()))
+    }
+
+    fn exposure_fields(exp: &fpline_tariff::RefundExposureClaim) -> BTreeMap<String, JsonValue> {
         let mut data = BTreeMap::from([
+            ("source_anchor".into(), JsonValue::string(&exp.anchor_id)),
             ("claim_id".into(), JsonValue::string(&exp.claim_id)),
             ("rate_case_id".into(), JsonValue::string(&exp.rate_case_id)),
             ("legal_fact_id".into(), JsonValue::string(&exp.legal_fact_id)),
@@ -434,8 +468,6 @@ impl ServiceNode {
                 exp.max_retroactive_refund_cents()
                     .map_or(JsonValue::Null, |c| JsonValue::string(c.to_string())),
             ),
-            ("inv_trf_04_verified".into(), JsonValue::Bool(true)),
-            ("calendar_digest".into(), JsonValue::string(calendar.canonical_digest().to_hex())),
             ("digest".into(), JsonValue::string(exp.digest.to_hex())),
         ]);
 
@@ -474,16 +506,6 @@ impl ServiceNode {
             }
         }
 
-        self.reply_ok(
-            VERB,
-            Some(anchor_id),
-            data,
-            format!(
-                "RefundExposure {} ({}, {})",
-                exp.claim_id,
-                exp.docket,
-                exp.retroactivity.as_str()
-            ),
-        )
+        data
     }
 }

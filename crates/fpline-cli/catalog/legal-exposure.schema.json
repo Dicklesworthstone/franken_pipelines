@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:legal.exposure.show:output:1",
+  "title": "Conditional refund principal in USD, excluding interest",
+  "type": "object",
+  "required": ["kind", "source", "source_attested", "calendar_digest", "input_digest", "source_anchor", "interest_included"],
+  "properties": {
+    "source": {"enum": ["caller_scenario", "bundled_example"]},
+    "source_attested": {"const": false},
+    "interest_included": {"const": false},
+    "input_digest": {"$ref": "#/$defs/digest"},
+    "calendar_digest": {"$ref": "#/$defs/digest"},
+    "source_anchor": {"type": "string"}
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/claim"},
+    {
+      "required": ["company_id", "calendar_cases", "selected_cases", "quantified", "prospective_only", "withheld", "complete", "currency", "principal", "supported_subtotal", "reserve", "headroom", "shortfall", "cases"],
+      "properties": {
+        "kind": {"const": "refund_portfolio"},
+        "source": {"const": "caller_scenario"},
+        "source_anchor": {"type": "string", "pattern": "^anc_[0-9]{16,}$"},
+        "company_id": {"type": ["string", "null"], "pattern": "^C[0-9]{6}$"},
+        "calendar_cases": {"type": "integer", "minimum": 1},
+        "selected_cases": {"type": "integer", "minimum": 1, "maximum": 256},
+        "quantified": {"$ref": "#/$defs/count"},
+        "prospective_only": {"$ref": "#/$defs/count"},
+        "withheld": {"$ref": "#/$defs/count"},
+        "complete": {"type": "boolean"},
+        "currency": {"const": "USD"},
+        "supported_subtotal": {"$ref": "#/$defs/bounds"},
+        "reserve": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/money"}]},
+        "cases": {
+          "type": "array", "minItems": 1, "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/claim",
+            "required": ["company_id", "system_key", "lineage_id", "principal", "high_reduction_if_final_rate_up_one_cent_per_dth"],
+            "properties": {
+              "company_id": {"type": "string", "pattern": "^C[0-9]{6}$"},
+              "lineage_id": {"type": "string", "minLength": 1},
+              "system_key": {"type": "string", "minLength": 1}
+            },
+            "if": {"properties": {"kind": {"const": "withheld"}}},
+            "then": {"properties": {"principal": {"type": "null"}, "high_reduction_if_final_rate_up_one_cent_per_dth": {"type": "null"}}},
+            "else": {"properties": {"principal": {"$ref": "#/$defs/bounds"}, "high_reduction_if_final_rate_up_one_cent_per_dth": {"$ref": "#/$defs/money"}}}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"complete": {"const": true}}},
+          "then": {"properties": {"principal": {"$ref": "#/$defs/bounds"}, "withheld": {"const": 0}, "cases": {"not": {"contains": {"properties": {"kind": {"const": "withheld"}}}}}}},
+          "else": {"properties": {"principal": {"type": "null"}, "withheld": {"minimum": 1}, "cases": {"contains": {"properties": {"kind": {"const": "withheld"}}}}}}
+        },
+        {
+          "if": {"properties": {"complete": {"const": true}, "reserve": {"type": "object"}}},
+          "then": {"properties": {"headroom": {"$ref": "#/$defs/bounds"}, "shortfall": {"$ref": "#/$defs/bounds"}}},
+          "else": {"properties": {"headroom": {"type": "null"}, "shortfall": {"type": "null"}}}
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 256},
+    "cents": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "money": {
+      "type": "object", "required": ["cents", "usd"],
+      "properties": {
+        "cents": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)$"},
+        "usd": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)[.][0-9]{2}$"}
+      }
+    },
+    "bounds": {
+      "type": "object", "required": ["low", "high"],
+      "properties": {"low": {"$ref": "#/$defs/money"}, "high": {"$ref": "#/$defs/money"}}
+    },
+    "claim": {
+      "type": "object",
+      "required": ["kind", "claim_id", "rate_case_id", "legal_fact_id", "source_anchor", "docket", "digest", "retroactivity", "legal_status", "max_retroactive_refund_cents", "open_due_to_vacatur_or_rehearing"],
+      "properties": {
+        "claim_id": {"type": "string", "pattern": "^rfd_"},
+        "rate_case_id": {"type": "string", "pattern": "^RC-"},
+        "legal_fact_id": {"type": "string", "pattern": "^lf_"},
+        "docket": {"type": "string", "minLength": 1},
+        "source_anchor": {"type": "string"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "legal_status": {"type": "string"},
+        "retroactivity": {"type": "string"},
+        "open_due_to_vacatur_or_rehearing": {"type": "boolean"}
+      },
+      "oneOf": [
+        {
+          "required": ["exposure_low_cents", "exposure_high_cents", "collected_rate_cents_per_dth", "r_final_low_cents_per_dth", "r_final_high_cents_per_dth", "billing_determinants_dth", "currency"],
+          "properties": {
+            "kind": {"const": "subject_to_refund_range"},
+            "currency": {"const": "USD"},
+            "billing_determinants_dth": {"type": "integer", "minimum": 0},
+            "collected_rate_cents_per_dth": {"type": "integer"},
+            "r_final_low_cents_per_dth": {"type": "integer"},
+            "r_final_high_cents_per_dth": {"type": "integer"},
+            "max_retroactive_refund_cents": {"$ref": "#/$defs/cents"},
+            "exposure_low_cents": {"$ref": "#/$defs/cents"},
+            "exposure_high_cents": {"$ref": "#/$defs/cents"}
+          }
+        },
+        {"required": ["prospective_effective_date"], "properties": {"kind": {"const": "prospective_only"}, "max_retroactive_refund_cents": {"const": "0"}}},
+        {"required": ["reason"], "properties": {"kind": {"const": "withheld"}, "reason": {"type": "string"}, "max_retroactive_refund_cents": {"type": "null"}}}
+      ]
+    }
+  }
+}

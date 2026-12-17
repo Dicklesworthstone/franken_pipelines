@@ -366,6 +366,54 @@ percentile ranges, base-year weights and the unrounded result. It can also
 compare a saved `fpline` answer at a specified read anchor. Official source
 qualification remains pending.
 
+## Which rate cases could use up the cash reserve?
+
+With an M0 daemon and read credentials, run this example from the repository root.
+
+```sh
+fpline legal exposure show portfolio \
+  --calendar-file fixtures/tariff/reghazard/calendar_bd127.json \
+  --reserve-usd 8000000.00
+```
+
+The example has ten cases. Eight are prospective only. The two priced cases
+give the following **illustrative principal** before interest.
+
+| Case | Billed Dth | Low | High | Reduction in high if final rate rises 1¢/Dth |
+|---|---:|---:|---:|---:|
+| RC-SYS-GAS-1-RP23-0001 | 50,000,000 | $3,000,000 | $7,000,000 | $500,000 |
+| RC-SYNTH-SEC4-01 | 20,000,000 | $2,000,000 | $4,000,000 | $200,000 |
+
+Together these give $5 million to $11 million. The $8 million reserve leaves
+$3 million of headroom at the low end and a $3 million shortfall at the high
+end. The terminal shows up to three leading priced cases. Add `--json` for
+all rows, including the collected rate, assumed final rates, billed volume
+and claim digest. To reconcile the first row or narrow the review to one
+carrier, keep the same input file.
+
+```sh
+fpline legal exposure show RC-SYS-GAS-1-RP23-0001 --json \
+  --calendar-file fixtures/tariff/reghazard/calendar_bd127.json
+fpline legal exposure show portfolio --cid C900001 \
+  --calendar-file fixtures/tariff/reghazard/calendar_bd127.json
+```
+
+For your own scenario, supply a `fpline.reghazard.calendar/1` snapshot with
+independent billing quantities for each priced proceeding. The command checks
+for shared lineage and consolidated dockets. It cannot detect overlapping
+quantities under unrelated identifiers. Select 1–256 cases at one source
+anchor. The optional reserve takes nonnegative USD with up to two decimals.
+Each case uses the positive part of the collected rate less the assumed final
+rate in cents per Dth, multiplied by billed Dth. The range assumes simultaneous
+endpoints. No interest, probability weighting or payment timing is included.
+
+When any selected claim is withheld, inspect `supported_subtotal` and the
+missing case. The portfolio total, headroom and shortfall remain null. An
+explicit file is required for portfolio mode. Single-case reads without one
+use the bundled example. The reader labels the source, checks a supplied
+`--as-of` pin against the retained anchor and the supplied snapshot, and makes
+no ledger entry. The calendar remains caller-supplied scenario evidence.
+
 ## Ask the gas books three questions
 
 Run the [August example](crates/fpline-books/CONTRACT.md#ask-questions-about-one-workpaper)

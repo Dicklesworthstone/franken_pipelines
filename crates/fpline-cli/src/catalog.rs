@@ -358,14 +358,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "legal.exposure.show",
         "legal_exposure_show",
-        "Inspect the anchored refund-exposure Claim (rfd_) for a RateCase LegalFact (BD-127, §8.8).",
+        "Inspect one refund claim or rank a supplied portfolio by upper USD principal and compare with a cash reserve. Excludes interest.",
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("legal_fact_id", "RateCase LegalFact ID (lf_...) or RateCase ID (RC-...).", true)
+                ..str_arg("legal_fact_id", "LegalFact (lf_...), case (RC-...) or portfolio.", true)
             },
             str_arg("as_of", "Retained input anchor pin.", false),
-            str_arg("calendar_json", "Optional rate-event calendar JSON (enforces INV-TRF-04 151 at load).", false),
+            str_arg("calendar_json", "Rate-event calendar JSON or --calendar-file PATH. Required for portfolio. Single-case reads otherwise use a bundled example.", false),
+            str_arg("company_id", "Portfolio only. Exact carrier CID via --cid or --company-id.", false),
+            str_arg("reserve_usd", "Portfolio only. Available cash in USD with up to two decimal places.", false),
         ],
         None,
     );
@@ -1577,6 +1579,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     for output in &mut outputs {
         if output.id == "urn:fpline:explain.id:output:1" {
             output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:legal.exposure.show:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/legal-exposure.schema.json"))?;
         } else if output.id == "urn:fpline:packet.check:output:1" {
             output.document = json::parse(include_bytes!("../catalog/packet-check.schema.json"))?;
         } else if output.id == "urn:fpline:packet.prepare:output:1" {
@@ -1608,6 +1612,33 @@ mod tests {
     use crate::client::parse_daemon_command;
     use fpline_verbs::DocsFilter;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn exposure_schema_and_portfolio_example_are_discoverable() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let catalog = build(&snapshot).unwrap();
+        let id = "legal.exposure.show";
+        let schema = json::parse(include_bytes!("../catalog/legal-exposure.schema.json")).unwrap();
+        assert_eq!(catalog.output_schema(id).unwrap(), &schema);
+        let offline = crate::invoke(&[], &["legal", "exposure", "show", "--schema"], &catalog, &snapshot).unwrap();
+        assert_eq!(offline.data.get("schema"), Some(&schema));
+        let docs = json::parse(&catalog.robot_docs(DocsFilter::Verb(id)).unwrap()).unwrap();
+        assert!(matches!(docs.get("verbs"), Some(JsonValue::Array(rows))
+            if rows.len() == 1 && rows[0].get("output_schema") == Some(&schema)));
+        let registry = Registry::load("offline-verbs.toml", VERBS).unwrap();
+        let fpline_verbs::Rows::Verbs(rows) = registry.rows() else { panic!("verb rows") };
+        let example = rows.iter().find(|r| r.id == id).unwrap().examples.iter()
+            .find(|e| e.argv.iter().any(|v| v == "portfolio")).unwrap();
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let mut args = example.argv[1..].to_vec();
+        let i = args.iter().position(|s| s == "--calendar-file").unwrap() + 1;
+        args[i] = sample.join(&args[i]).to_string_lossy().into_owned();
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let cmd = parse_daemon_command(&words, &catalog).unwrap().unwrap();
+        assert_eq!(cmd.verb, id);
+        assert_eq!(cmd.args["reserve_usd"].as_str(), Some("8000000.00"));
+        assert_eq!(cmd.args["calendar_json"].as_str(), Some(include_str!("../../../fixtures/tariff/reghazard/calendar_bd127.json")));
+    }
 
     #[test]
     fn packet_output_contracts_reach_the_installed_catalog() {

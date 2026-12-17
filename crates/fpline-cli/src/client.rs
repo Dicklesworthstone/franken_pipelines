@@ -322,6 +322,20 @@ fn parse_daemon_command_opt(
         i = 1;
     }
     while i < rest.len() {
+        if verb == "legal.exposure.show" {
+            let field = match rest[i] {
+                "--cid" | "--company-id" => "company_id",
+                "--calendar-file" | "--calendar-json" => "calendar_json",
+                "--legal-fact" | "--legal-fact-id" | "--id" => "legal_fact_id",
+                token if !token.starts_with('-') => "legal_fact_id",
+                "--reserve-usd" => "reserve_usd",
+                "--as-of" => "as_of",
+                _ => "",
+            };
+            if args.contains_key(field) || (field == "legal_fact_id" && args.contains_key("id")) {
+                return Err("supply each exposure selector, calendar and reserve only once");
+            }
+        }
         if matches!(verb, "packet.check" | "packet.prepare")
             && let Some(flag) = rest[i].strip_prefix("--")
         {
@@ -1611,6 +1625,10 @@ fn parse_daemon_command_opt(
                 args.insert("sealed_law".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--reserve-usd" if verb == "legal.exposure.show" && i + 1 < rest.len() => {
+                args.insert("reserve_usd".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--calendar-json" if i + 1 < rest.len() => {
                 args.insert("calendar_json".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -2661,7 +2679,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let result_anchor = match inv.verb {
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
-        "survey.coverage.show" | "survey.source.show" => requested("as_of"),
+        "survey.coverage.show" | "survey.source.show" | "legal.exposure.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
@@ -2798,6 +2816,24 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn portfolio_binds_exact_decimal_cash_and_rejects_selector_replacement() {
+        let words = ["legal", "exposure", "show", "portfolio", "--reserve-usd", "8000000.01",
+            "--cid", "C900001", "--calendar-json", "{}", "--as-of", "anc_0000000000000001"];
+        let call = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(call.verb, "legal.exposure.show");
+        assert_eq!(call.args["legal_fact_id"].as_str(), Some("portfolio"));
+        assert_eq!(call.args["company_id"].as_str(), Some("C900001"));
+        assert_eq!(call.args["reserve_usd"].as_str(), Some("8000000.01"));
+        assert_eq!(call.args["calendar_json"].as_str(), Some("{}"));
+        for name in ["--legal-fact", "--legal-fact-id", "--id", "--company-id", "--calendar-json", "--calendar-file", "--reserve-usd", "--as-of"] {
+            let mut duplicate = words.to_vec();
+            duplicate.extend([name, "other"]);
+            assert!(parse_daemon_command(&duplicate).is_err(), "{name}");
+        }
+        assert!(parse_daemon_command(&["legal", "exposure", "show", "--id", "RC-case", "portfolio"]).is_err());
     }
 
     #[test]

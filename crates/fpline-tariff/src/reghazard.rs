@@ -36,6 +36,8 @@ use fpline_time::CivilDate;
 
 use crate::chargeability::OperativeRoute;
 
+pub mod portfolio;
+
 /// Canonical model tag for M1 uncalibrated/elicited RegHazard evaluations.
 pub const REGHAZARD_M1_MODEL_VERSION: &str = "reghazard-m1.v1";
 
@@ -545,8 +547,11 @@ impl RefundExposureClaim {
                 detail: "r_final_low_cents_per_dth must be <= r_final_high_cents_per_dth".into(),
             });
         }
-        let delta_low = i128::from((collected_rate_cents_per_dth - r_final_high_cents_per_dth).max(0));
-        let delta_high = i128::from((collected_rate_cents_per_dth - r_final_low_cents_per_dth).max(0));
+        // Widen both operands before subtracting. An i64 subtraction can
+        // wrap an extreme but representable spread into a zero refund.
+        let collected = i128::from(collected_rate_cents_per_dth);
+        let delta_low = (collected - i128::from(r_final_high_cents_per_dth)).max(0);
+        let delta_high = (collected - i128::from(r_final_low_cents_per_dth)).max(0);
         let det = i128::from(billing_determinants_dth);
         let exposure_low_cents = delta_low
             .checked_mul(det)
@@ -836,6 +841,12 @@ impl RateEventCalendar {
 
     /// Validate and insert a single `RateCaseRecord` into the calendar.
     pub fn insert_case(&mut self, rec: RateCaseRecord) -> Result<(), RegHazardError> {
+        if self.cases.contains_key(&rec.case_id) || self.by_legal_fact.contains_key(&rec.legal_fact_id) {
+            return Err(RegHazardError::InvalidInput {
+                field: "case_id",
+                detail: "duplicate case or LegalFact identity in a single calendar".into(),
+            });
+        }
         if !rec.case_id.starts_with("RC-") || rec.case_id.len() <= 3 {
             return Err(RegHazardError::InvalidInput {
                 field: "case_id",
@@ -1847,6 +1858,10 @@ pub fn load_calendar_from_json(bytes: &[u8]) -> Result<RateEventCalendar, RegHaz
         field: "calendar_json",
         detail: format!("parse JSON: {e}"),
     })?;
+    parse_calendar(&root)
+}
+
+fn parse_calendar(root: &JsonValue) -> Result<RateEventCalendar, RegHazardError> {
     let cases_val = root.get("cases").ok_or_else(|| RegHazardError::InvalidInput {
         field: "cases",
         detail: "missing `cases` array".into(),
@@ -1902,13 +1917,16 @@ fn parse_rate_case_json(v: &JsonValue) -> Result<RateCaseRecord, RegHazardError>
         field: "kind",
         detail: format!("unknown rate case kind `{kind_str}`"),
     })?;
+    let bad_dockets = || RegHazardError::InvalidInput {
+        field: "consolidated_dockets",
+        detail: "expected a list of nonempty docket identifiers".into(),
+    };
     let consolidated_dockets = match v.get("consolidated_dockets") {
-        Some(JsonValue::Array(arr)) => arr
-            .iter()
-            .filter_map(JsonValue::as_str)
-            .map(ToOwned::to_owned)
-            .collect(),
-        _ => Vec::new(),
+        Some(JsonValue::Array(arr)) => arr.iter().map(|d| d.as_str()
+            .filter(|s| !s.is_empty() && *s == s.trim())
+            .map(str::to_owned).ok_or_else(bad_dockets)).collect::<Result<Vec<_>, _>>()?,
+        None | Some(JsonValue::Null) => Vec::new(),
+        _ => return Err(bad_dockets()),
     };
     let test_period = opt_str(v, "test_period");
     let filed_cos_cents = v
@@ -2040,10 +2058,38 @@ fn parse_rate_case_json(v: &JsonValue) -> Result<RateCaseRecord, RegHazardError>
     let exposure = match v.get("exposure") {
         None | Some(JsonValue::Null) => None,
         Some(e) => {
+            if [v, e].iter().any(|obj| obj.get("currency").is_some_and(|c| c.as_str() != Some("USD"))) {
+                return Err(RegHazardError::InvalidInput {
+                    field: "currency",
+                    detail: "refund amounts require USD, without currency conversion".into(),
+                });
+            }
             let claim_id = req_str(e, "claim_id")?;
             let ek = req_str(e, "kind")?;
             let legal_status = req_str(e, "legal_status")?;
             let anchor_id = req_str(e, "anchor_id")?;
+            if [("case_id", &case_id), ("rate_case_id", &case_id), ("legal_fact_id", &legal_fact_id), ("docket", &docket)]
+                .iter().any(|(key, expected)| e.get(key).is_some_and(|actual| actual.as_str() != Some(expected.as_str())))
+            {
+                return Err(RegHazardError::InvalidInput {
+                    field: "exposure",
+                    detail: "claim and parent case must identify the same proceeding".into(),
+                });
+            }
+            if e.get("open_due_to_vacatur_or_rehearing").is_some_and(|v| {
+                !matches!(v, JsonValue::Bool(false))
+                    && !(ek == "subject_to_refund_range" && matches!(v, JsonValue::Bool(true)))
+            })
+                || (ek != "subject_to_refund_range" && [
+                    "collected_rate_cents_per_dth", "r_final_low_cents_per_dth",
+                    "r_final_high_cents_per_dth", "billing_determinants_dth",
+                ].iter().any(|key| e.get(key).is_some_and(|value| !matches!(value, JsonValue::Null))))
+            {
+                return Err(RegHazardError::InvalidInput {
+                    field: "exposure",
+                    detail: "invalid open flag or pricing inputs on an unpriced claim".into(),
+                });
+            }
             let built = match ek.as_str() {
                 "subject_to_refund_range" => RefundExposureClaim::new_section4_exposure(
                     claim_id,

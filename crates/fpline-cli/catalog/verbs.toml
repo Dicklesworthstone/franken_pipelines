@@ -130,6 +130,7 @@ idempotency = "none"
 examples = [
   { description = "Inspect the refund-exposure Claim for a NGA §4 rate case LegalFact.", argv = ["fpline", "legal", "exposure", "show", "lf_sys_gas_1_rp23_0001"] },
   { description = "Inspect the ProspectiveOnly exposure Claim for a NGA §5 proceeding at a retained anchor.", argv = ["fpline", "legal", "exposure", "show", "lf_rp16_299_sec5", "--as-of", "anc_0000000000000001"] },
+  { description = "Rank example cases and stress an eight million USD reserve using the supplied file.", argv = ["fpline", "legal", "exposure", "show", "portfolio", "--calendar-file", "fixtures/tariff/reghazard/calendar_bd127.json", "--reserve-usd", "8000000.00"] },
 ]
 mcp_cluster = "legal"
 tui_view = "ratebase"
