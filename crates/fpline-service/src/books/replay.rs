@@ -593,6 +593,7 @@ fn replay_month(
     period: Month,
     previous: Option<&Period>,
     vintages: &[J],
+    comparison: Option<&J>,
     world: &WorldId,
     secret: &str,
     chart: &ChartOfAccounts,
@@ -613,6 +614,7 @@ fn replay_month(
     let mut endings = Vec::new();
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
+    let mut cuts = Vec::new();
     for v in vintages {
         let approved = fields(v, &["workpaper", "approved_digest", "approval"])?;
         let source = &approved["workpaper"];
@@ -812,6 +814,7 @@ fn replay_month(
                 return Err("513 operating income does not reconcile");
             }
         }
+        cuts.push((paper.clone(), receipts.len()));
         latest = Some((paper, returns, financials, bridge));
     }
     let (current, returns, financials, bridge) = latest.ok_or("no approved workpapers")?;
@@ -849,9 +852,15 @@ fn replay_month(
     {
         return Err("inconsistent shadow receipt");
     }
+    let trial = basis::trial(&current, &fold, &receipts)?;
+    let history = history::History::from_fold(&cuts, &receipts, &fold, &trial)?;
+    let comparison = comparison
+        .map(|input| basis::compare(input, &current, &fold, &trial))
+        .transpose()?;
     Ok(Period {
         has_tax,
-        comparison: None,
+        comparison,
+        history,
         costs,
         excess_adit: None,
         releases,
@@ -924,24 +933,17 @@ impl ServiceNode {
                 parse_civil_date_strict(&format!("{period}-01")).map_err(|_| "invalid period")?;
             let ym = Month::new(first.year(), first.month()).map_err(|_| "invalid period")?;
             let chart = if book.part == "201" { &gas } else { &oil };
-            let mut result = replay_month(
+            let result = replay_month(
                 book,
                 ym,
                 periods.values().rev().find(|p| p.current.book == book),
                 array(&m["vintages"])?,
+                m.get("basis_bridge"),
                 &world,
                 &secret,
                 chart,
                 &mut intake,
             )?;
-            if let Some(input) = m.get("basis_bridge") {
-                result.comparison = Some(basis::compare(
-                    input,
-                    &result.current,
-                    &result.fold,
-                    &result.receipts,
-                )?);
-            }
             if periods
                 .insert((book.id.to_owned(), period.to_owned()), result)
                 .is_some()

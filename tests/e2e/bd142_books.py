@@ -1,5 +1,6 @@
 """Pinned synthetic workpapers through the daemon and CLI. No external accounting process."""
 import calendar
+from collections import Counter
 from decimal import Decimal, localcontext
 import json
 import os
@@ -44,6 +45,36 @@ def financials(period):
         dcf_items=[], declared_cents="500", debt_cents="6000", ltm_adjusted_cents="3000",
         ebit_cents="1000", tax_bps=2000, average_invested_cents="8000",
         reported_dcf_cents="1201" if period == "2024-07" else "1200")
+
+
+def readiness_ok(data, *, missing=False, refusals=None):
+    """Require the exact named read outcomes without projecting disputed values."""
+    refusals = refusals or {}
+    definitions = dict(METRICS, **{k: v[0] for k, v in FINANCIAL.items()})
+    expected = {}
+    for metric, name in definitions.items():
+        row = dict(definition=name, state="ready")
+        if missing and metric in FINANCIAL:
+            row.update(state="missing", reason="financials")
+        if metric in refusals:
+            code, reason = refusals[metric]
+            row.update(state="refused", refusal=f"FPLINE-REF-{code}", reason=reason)
+        expected[metric] = row
+    evidence = data["task_evidence"]
+    required = {r["task"] for r in data["tasks"] if r["state"] in ("waiting", "complete")}
+    for task in required - {"prover_period_close", "billing", "tracker_valuation", "trial_balance_and_bridge"}:
+        if evidence.get(task) != data["workpaper_digest"]:
+            return False
+    if "trial_balance_and_bridge" in required and (
+            evidence.get("trial_balance_and_bridge") != tl.blake3_hex(encode(data["basis_bridge"]))):
+        return False
+    return (evidence.keys() == required
+            and all(len(v) == 64 and int(v, 16) > 0 for v in evidence.values())
+            and data["tasks"][14] == dict(task="metrics_and_regscreen", state="missing", reason=None)
+            and data["status"] == "incomplete" and "metrics_and_regscreen" in data["missing_inputs"]
+            and data["metric_readiness"] == dict(metrics=expected, rules_version="metrics@1",
+                rules_digest=tl.blake3_hex((ROOT / "registries/metrics/metrics_v1.toml").read_bytes()),
+                regscreen="missing"))
 
 
 def calculation_ok(data, metric, f):
@@ -670,6 +701,34 @@ class ExpectedFold(NamedTuple):
     receipts: list
     active_keys: list
     accounts: list
+    corrections: list
+    explanations: dict
+
+
+def snapshot(active_legs):
+    """Value active slots only, independently of the reversal register."""
+    totals = Counter()
+    for legs in active_legs:
+        for leg in legs:
+            cents = int(Decimal(leg["amount"].split()[0]) * 100)
+            key = leg["account"], tuple(sorted(leg["dimensions"].items()))
+            totals[key] += cents if leg["side"] == "debit" else -cents
+    return totals
+
+
+def account_changes(before, after):
+    changes = []
+    keys = before.keys() | after.keys()
+    for account in sorted({a for a, _ in keys}):
+        dimensions = sorted(d for a, d in keys if a == account)
+        start = sum(before[account, d] for d in dimensions)
+        end = sum(after[account, d] for d in dimensions)
+        deltas = [(d, after[account, d] - before[account, d]) for d in dimensions if d]
+        allocations = [dict(dimensions=dict(d), change_cents=str(n)) for d, n in deltas if n]
+        if start != end or allocations:
+            changes.append(dict(account=account, before_cents=str(start), after_cents=str(end),
+                                change_cents=str(end - start), allocations=allocations))
+    return changes
 
 
 def oracle_fold(month, sources=None):
@@ -686,8 +745,13 @@ def oracle_fold(month, sources=None):
     active = {}
     prior = {}
     generations = {}
+    corrections = []
+    before = Counter()
+    explanations = {}
+    approved_by_key = {}
     for v in month["vintages"]:
         p = v["workpaper"]
+        postings = []
         tax = p["tax"]
         entries = []
         if tax is not None:
@@ -719,6 +783,8 @@ def oracle_fold(month, sources=None):
             generations[slot] = i + 1
             key = f"fpline1:{km.WORLD}:fa.{slot}:{month['book']}:{entity}.{system}:PM{period}:g{i}"
             previous = active.pop(slot, None)
+            postings.append(dict(key=key, prior_key=previous,
+                                 action="withdraw" if not legs else "replace" if previous else "post"))
             if not legs:
                 assert previous
                 reason = ("Approved regulatory release reduced to zero" if slot == "close-regamort"
@@ -763,15 +829,28 @@ def oracle_fold(month, sources=None):
             else:
                 receipt.update(slot=slot, withdraws=previous)
             receipts.append(receipt)
+            approved_by_key[key] = v["approved_digest"]
             for reverse, rows in [(True, prior.get(slot, [])), (False, legs)]:
                 for line in rows:
                     account = line["account"]
                     value = int(line["amount"].split()[0].replace(".", ""))
                     index = int(line["side"] == "credit") ^ int(reverse)
+                    source = previous if reverse else key
+                    explanations.setdefault(account, []).append(dict(
+                        key=key, source_key=source, source_workpaper_digest=approved_by_key[source],
+                        side=("debit", "credit")[index], amount_cents=str(value),
+                        reversed=reverse, **line["dimensions"]))
                     tb.setdefault(account, [0, 0])[index] += value
                     register.append((len(docs)-1, "obx_" + digest[7:23], key, entity, account,
                                      ["debit", "credit"][index], "USD", value, line["dimensions"], reverse))
             prior[slot] = legs
+        after = snapshot(prior.values())
+        if p["generation"]:
+            corrections.append(dict(generation=p["generation"], workpaper=p["locator"],
+                                    workpaper_digest=v["approved_digest"], replaces=p["replaces"],
+                                    approval=v["approval"], ledger=p["ledger"], postings=postings,
+                                    accounts=account_changes(before, after)))
+        before = after
 
     accounts = [dict(account=a, debit_cents=str(dr), credit_cents=str(cr), net_debit_cents=str(dr-cr))
                 for a, (dr, cr) in sorted(tb.items())]
@@ -797,13 +876,23 @@ def oracle_fold(month, sources=None):
     for i, *columns, value, dims, reverse in register:
         wire += size(i) + b"".join(map(field, columns)) + cents(value) + size(len(dims))
         wire += b"".join(field(k) + field(v) for k, v in sorted(dims.items())) + bytes([reverse])
-    return ExpectedFold(chart, tl.blake3_bytes(bytes(wire)), receipts, sorted(active.values()), accounts)
+    return ExpectedFold(chart, tl.blake3_bytes(bytes(wire)), receipts, sorted(active.values()),
+                        accounts, corrections, explanations)
 
 
 def bound(d, month, pin, sources=None):
     v = month["vintages"][-1]
     p = v["workpaper"]
     expected = oracle_fold(month, sources)
+    if "corrections" in d and d["corrections"] != expected.corrections:
+        return False
+    if "lines" in d:
+        lines = expected.explanations.get(d["account"])
+        if not lines or len(lines) != len(d["lines"]):
+            return False
+        for row, required in zip(d["lines"], lines):
+            if any(row.get(k) != v for k, v in required.items()):
+                return False
     if "ending_rate_base" in p["returns"]:
         if d.get("ending_rate_base") != ending_detail(p):
             return False
@@ -930,10 +1019,12 @@ def main():
                                    "capital_reconciliation", "financials"}.intersection(env.get("data") or {}))
                 else:
                     data = env["data"]
+                    if verb in ("trial-balance.show", "slot.show", "close.status"):
+                        ok = ok and "corrections" in data
                     if verb in ("slot.check", "slot.show"):
                         ok = ok and "active_keys" in data and "receipts" in data
                     elif verb == "trial-balance.explain":
-                        ok = ok and "receipts" in data
+                        ok = ok and "receipts" in data and "lines" in data and data["account"] == opts["account"]
                     ok = (ok and rc == 0 and env["refusal"] is None and env["event"] == "result"
                           and (not month or bound(data, month, pin, sources)) and test(data))
                 refusal = {k: env["refusal"][k] for k in ("code", "title")} if env.get("refusal") else None
@@ -1109,10 +1200,17 @@ def main():
                   and d["receipts"][0]["debit"] == "64" and d["receipts"][0]["credit"] == "671"
                   and d["receipts"][0]["amount_cents"] == "4200", months[7])
             check("trial-balance.explain", "correction", lambda d: d["receipts"] == shown["receipts"]
+                  and [(r["source_key"], r["source_workpaper_digest"]) for r in d["lines"]]
+                  == [(shown["receipts"][i]["key"], feb["vintages"][i]["approved_digest"]) for i in (0, 0, 1)]
                   and [(r["side"], r["reversed"], r["amount_cents"]) for r in d["lines"]]
                   == [("credit", False, "4200000000"), ("debit", True, "4200000000"),
                       ("credit", False, "5600000000")], feb, account="254")
             check("close.status", "incomplete", lambda d: d["status"] == "incomplete"
+                  and readiness_ok(d, missing=True)
+                  and [(r["account"], r["before_cents"], r["change_cents"], r["after_cents"])
+                       for r in d["corrections"][0]["accounts"]]
+                  == [("254", "-4200000000", "-1400000000", "-5600000000"),
+                      ("282", "4200000000", "1400000000", "5600000000")]
                   and d["close_run"].startswith("clr_") and len(d["close_run"]) == 68
                   and "prover_period_close" in d["missing_inputs"] and d["stage"] == "provisional"
                   and len(d["tasks"]) == 16 and d["tasks"][10] == dict(

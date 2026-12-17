@@ -16,6 +16,7 @@ mod basis;
 mod bridge;
 mod capital;
 mod ending;
+mod history;
 mod refund;
 mod regulatory;
 mod replay;
@@ -31,6 +32,7 @@ pub(crate) struct Replay {
 }
 struct Period {
     has_tax: bool,
+    history: history::History,
     comparison: Option<basis::Comparison>,
     costs: Option<accruals::Costs>,
     excess_adit: Option<J>,
@@ -124,6 +126,87 @@ fn calculation_step(step: metrics::CalculationStep) -> J {
         ]),
     }
 }
+/// Diagnose task 15 with the same definitions and arithmetic as a named
+/// metric read. This cannot supply the separate annual RegScreen receipt.
+fn metric_readiness(p: &Period) -> (J, String) {
+    let mut ready = 0;
+    let mut missing = 0;
+    let mut refused = Vec::new();
+    let mut rows = Map::new();
+    for id in Metric::ALL {
+        let definition = id.definition();
+        let result = match (definition, &p.financials) {
+            (Err(error), _) => Some(Err(error)),
+            (Ok(name), _)
+                if matches!(id, Metric::ReturnOnRateBase | Metric::EarnedEquityReturn) =>
+            {
+                Some(metrics::return_metric(
+                    id,
+                    metrics::VERSION,
+                    name,
+                    p.returns,
+                ))
+            }
+            (Ok(name), Some(f)) => Some(metrics::financial_metric(
+                id,
+                metrics::VERSION,
+                name,
+                &f.drivers,
+                f.reported_dcf,
+            )),
+            (Ok(_), None) => None,
+        };
+        let mut row = Map::from([("definition".into(), definition.map_or(J::Null, J::string))]);
+        let state = match result.map(|v| v.and_then(|v| v.for_basis(id))) {
+            Some(Ok(_)) => {
+                ready += 1;
+                "ready"
+            }
+            None => {
+                missing += 1;
+                row.insert("reason".into(), J::string("financials"));
+                "missing"
+            }
+            Some(Err(error)) => {
+                let code = format!("FPLINE-REF-{}", error.code().unwrap_or(201));
+                let reason = match error {
+                    fpline_books::Error::CapexClassMissing => "missing project qualification",
+                    fpline_books::Error::MetricGap => "unreconciled DCF or duplicate named item",
+                    fpline_books::Error::Invalid(reason) => reason,
+                    fpline_books::Error::Arithmetic => "arithmetic overflow",
+                    _ => "unavailable metric definition or basis",
+                };
+                refused.push(format!("{} {code} ({reason})", id.id()));
+                row.insert("refusal".into(), J::string(code));
+                row.insert("reason".into(), J::string(reason));
+                "refused"
+            }
+        };
+        row.insert("state".into(), J::string(state));
+        rows.insert(id.id().into(), J::Object(row));
+    }
+    let mut summary = format!("{ready}/{} metrics ready", Metric::ALL.len());
+    if missing > 0 {
+        summary.push_str(&format!(" · {missing} need financials"));
+    }
+    for reason in refused {
+        summary.push_str(&format!(" · {reason}"));
+    }
+    summary.push_str(" · annual RegScreen receipt missing");
+    (
+        obj([
+            ("rules_version", J::string(metrics::VERSION)),
+            (
+                "rules_digest",
+                J::string(hash(metrics::DEFINITIONS.as_bytes()).to_hex()),
+            ),
+            ("metrics", J::Object(rows)),
+            ("regscreen", J::string("missing")),
+        ]),
+        summary,
+    )
+}
+
 fn arguments(args: &Map, names: &[&str]) -> bool {
     args.len() == names.len()
         && names.iter().all(|k| {
@@ -354,6 +437,17 @@ impl ServiceNode {
                 data.insert("basis_bridge".into(), comparison.detail.clone());
             }
         }
+        if !stale
+            && matches!(
+                verb,
+                "books.trial_balance.show" | "books.slot.show" | "books.close.status"
+            )
+        {
+            data.insert(
+                "corrections".into(),
+                J::Array(p.history.corrections.clone()),
+            );
+        }
         if let Some(liability) = &p.excess_adit {
             data.insert("excess_adit".into(), liability.clone());
         }
@@ -471,6 +565,7 @@ impl ServiceNode {
                         if p.capital.is_some() {
                             capital::explain(line, &p.receipts, &mut row)?;
                         }
+                        p.history.explain(line, &p.receipts, &mut row)?;
                         Ok(J::Object(row))
                     })
                     .collect::<Checked<Vec<_>>>();
@@ -756,10 +851,30 @@ impl ServiceNode {
                 if p.capital.is_some() {
                     summary.push_str(" · plant, AFUDC and group depreciation replayed");
                 }
+                if !stale {
+                    if let Some((next, _)) = run
+                        .tasks()
+                        .iter()
+                        .find(|(_, state)| matches!(state, State::Missing))
+                    {
+                        summary.push_str(&format!(" · next missing input {}", next.name()));
+                    }
+                    let evidence = receipts
+                        .iter()
+                        .map(|(task, r)| (task.name().to_owned(), J::string(r.evidence.to_hex())))
+                        .collect();
+                    data.insert("task_evidence".into(), J::Object(evidence));
+                    let (readiness, detail) = metric_readiness(p);
+                    data.insert("metric_readiness".into(), readiness);
+                    summary.push_str(&format!(" · {detail}"));
+                }
                 summary
             }
             _ => return usage(),
         };
+        if data.contains_key("corrections") {
+            summary.push_str(&p.history.latest_summary);
+        }
         if let Some(c) = &p.comparison
             && data.contains_key("basis_bridge")
         {

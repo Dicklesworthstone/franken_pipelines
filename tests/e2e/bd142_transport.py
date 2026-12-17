@@ -10,7 +10,7 @@ import tempfile
 import tomllib
 
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
-from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, return_on_base
+from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, readiness_ok, return_on_base
 
 GATE = "KA-FA-03"
 FLAGS = ROOT / "registries/flags.toml"
@@ -266,6 +266,59 @@ def plant_key(row, slot):
     return f"fpline1:{p['world']}:fa.{slot}:bk_gas:GasCo.gas:PM2027-03:g{p['generation']}"
 
 
+def movement(account, before, after, allocations=()):
+    return dict(account=account, before_cents=str(before), change_cents=str(after - before),
+                after_cents=str(after), allocations=[dict(dimensions=dims, change_cents=str(amount))
+                                                    for dims, amount in allocations])
+
+
+def plant_history_ok(data, rows, withdrawn=False):
+    first, last = rows
+    p = last["workpaper"]
+    slots = ("close-adit", "capex", "inservice", "close-depr", "om-transmission", "om-ag",
+             "payroll-accrual", "close-advalorem")
+    postings = [dict(key=plant_key(last, slot), prior_key=plant_key(first, slot),
+                     action="withdraw" if withdrawn and slot in ("capex", "inservice") else "replace")
+                for slot in slots]
+    dims = dict(party="vendor_parts", cost_center="cc_station")
+    # Both projects moved entirely into service. Account 107 clears even
+    # within each project. Accounts 101 and 131 retain opposing allocations.
+    changes = {"extension": -120000000, "mains": -80000000} if withdrawn else {
+        "extension": 20000000, "mains": -20000000}
+    remaining = 0 if withdrawn else 200000000
+    accounts = [
+        movement("101", 200000000, remaining, [(dict(project=k), v) for k, v in changes.items()]),
+        movement("131", -200000000, -remaining, [(dict(project=k), -v) for k, v in changes.items()]),
+        movement("232", -20000, -19500, [(dims, 500)]),
+        movement("864", 12000, 11500, [(dims, -500)]),
+    ]
+    if withdrawn:
+        accounts += [movement("108", -125250000, -125000000), movement("403", 125250000, 125000000)]
+    return data["corrections"] == [dict(generation=1, workpaper=p["locator"], workpaper_digest=last["approved_digest"],
+        replaces=first["approved_digest"], approval=last["approval"], ledger=p["ledger"], postings=postings,
+        accounts=sorted(accounts, key=lambda a: a["account"]))]
+
+
+def tracker_history_ok(data, rows):
+    # Workpaper g1 posts tracker g0. After the withdrawal, the next
+    # generation posts fresh with no live predecessor.
+    if len(data["corrections"]) != 3:
+        return False
+    for i, (r, action) in enumerate(zip(data["corrections"], ("post", "withdraw", "post")), 1):
+        before, after = (42347550, 0) if i == 2 else (0, 42347550)
+        if (r["workpaper_digest"] != rows[i]["approved_digest"] or r["replaces"] != rows[i-1]["approved_digest"]
+                or r["generation"] != i or r["accounts"] != [movement("254", -5600000000-before, -5600000000-after),
+                                                             movement("854", before, after)]):
+            return False
+        tax, tracker = r["postings"]
+        if (tax != dict(key=plant_key(rows[i], "close-adit"), action="replace", prior_key=plant_key(rows[i-1], "close-adit"))
+                or tracker["action"] != action or ":fa.close-tracker:" not in tracker["key"]
+                or not tracker["key"].endswith(f":g{i-1}")
+                or tracker["prior_key"] != (data["corrections"][0]["postings"][1]["key"] if i == 2 else None)):
+            return False
+    return True
+
+
 def plant_metric_ok(d, row, metric, *, withdrawn=False):
     p = row["workpaper"]
     i = p["generation"]
@@ -425,6 +478,7 @@ def linked_close(data, reconciled):
     tasks = [dict(task=k, reason=deferred.get(k),
                   state="deferred" if k in deferred else "missing" if k in missing else "complete") for k in names]
     return (data["tasks"] == tasks and data["missing_inputs"] == missing and data["status"] == "incomplete"
+            and readiness_ok(data) and data["corrections"] == []
             and data["stage"] == "provisional" and data["tax_workpaper_replayed"] is True
             and data["excess_adit"] == dict(opening_cents="2000000000", recognized_cents="5600000000",
                                             released_cents="2000000000", closing_cents="5600000000",
@@ -768,6 +822,7 @@ def main():
         cli("zero.reinstate", slots, predicate=lambda d: len(d["active_keys"]) == 2
             and d["receipts"][-1]["key"].endswith(":g2") and d["receipts"][-1]["amount_cents"] == "42347550")
         chain = [preview, over, zero, again]
+        cli("zero.history", trial_balance, predicate=lambda d: tracker_history_ok(d, chain))
         launch("reject.index.early", chain + [paper(None, again, tracker_valuation=dict(cut, withdraw=True))],
                "fuel withdrawal requires a superseded true-up")
 
@@ -834,6 +889,7 @@ def main():
             key=f"fpline1:{world}:withdraw:SYS-A:{credit['effect_id']}:NT:g0",
             predicate=lambda d: d["status"] == "withdrawn" and d["effect_digest"] == credit["effect_digest"])
         stale = cli("unpaid.stale", status, predicate=lambda d: d["transport"]["tracker_state"] == "stale"
+                    and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
                     and "fold_digest" not in d and "tracker_valuation" not in d["transport"])
         retire = dict(anchor=client.current_anchor(op), input_digest=stale["transport"]["input_digest"], withdraw=True)
         launch("base-stale", [owed], following=carried)
@@ -843,6 +899,7 @@ def main():
             and "ending_rate_base" not in d and "rate_base_cents" not in d)
         cli("base.april.stale", metric_command(equity, "2027-04"), expect=(6, 561))
         cli("base.april.blocked", april_status, predicate=lambda d: d["stale_fuel_period"] == "2027-03"
+            and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
             and "ending_rate_base" not in d and "fold_digest" not in d and d["status"] == "incomplete")
         launch("reject.base.withdrawn", [owed, with_ending_base(paper(None, owed, tracker_valuation=retire))],
                "ending rate base requires priced fuel")
@@ -1140,6 +1197,12 @@ def main():
             predicate=lambda d: calculation_ok(d, "Leverage", corrected["workpaper"]["financials"])
             and (d["numerator"], d["denominator"]) == ("40", "21") and "capital_reconciliation" not in d)
         plant_slots = cli("plant.slots", slots, predicate=lambda d: plant_slots_ok(d, plant))
+        plant_status = cli("plant.status", status, predicate=lambda d: readiness_ok(d) and plant_history_ok(d, plant),
+            human=("next missing input prover_period_close", "8/8 metrics ready", "annual RegScreen receipt missing",
+                   "Workpaper correction 1", "cost_center cc_station party vendor_parts 500",
+                   "232 · -20000 to -19500 (change 500)", "project mains -20000000", "project extension 20000000"))
+        cli("plant.slot.history", ["books", "slot", "show"] + suffix,
+            predicate=lambda d: d["corrections"] == plant_status["corrections"] and d["receipts"] == plant_slots["receipts"])
         cli("plant.register", trial_balance, predicate=lambda d: balance(
             d, vintages=2, depreciation=(125250000, 125250000),
             expenses=charges + [("107", "131", (200000000, 200000000)), ("101", "107", (200000000, 200000000))]))
@@ -1149,6 +1212,7 @@ def main():
             predicate=lambda d: plant_lines_ok(d, plant, "403"))
         launch("restart-plant", plant)
         cli("plant.restart", slots, predicate=lambda d: d == plant_slots)
+        cli("plant.repeat.status", status, predicate=lambda d: d == plant_status)
         cli("plant.replay", plant_read("DCF"), predicate=lambda d: d == plant_dcf)
         removed = capital_metrics_package(world, withdraw=True)["months"][0]["vintages"]
         launch("withdraw-plant", removed)
@@ -1159,6 +1223,8 @@ def main():
             d, vintages=2, depreciation=(125250000, 125000000),
             expenses=charges + [("107", "131", (200000000, 0)), ("101", "107", (200000000, 0))]))
         cli("plant.withdraw.cash", cash_lines, predicate=lambda d: plant_lines_ok(d, removed, "131"))
+        cli("plant.withdraw.status", status,
+            predicate=lambda d: readiness_ok(d) and plant_history_ok(d, removed, withdrawn=True))
 
         bad_dep = change_fin(original, da_cents="125250001")
         mismatch = "513 financial depreciation differs from plant schedule"
@@ -1178,11 +1244,34 @@ def main():
         cli("plant.untagged.ebitda", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, untagged, "EBITDA"))
         cli("plant.untagged.dcf", plant_read("DCF"), expect=(8, 521))
         cli("plant.untagged.coverage", plant_read("Coverage"), expect=(8, 521))
+        cli("plant.untagged.status", status,
+            predicate=lambda d: readiness_ok(d, refusals={k: (521, "missing project qualification")
+                                                         for k in ("DCF", "Coverage")}),
+            human=("6/8 metrics ready", "DCF FPLINE-REF-521", "Coverage FPLINE-REF-521"))
         gap = change_fin(corrected, reported_dcf_cents="1564967498")
         launch("unreconciled-plant", [original, gap])
         cli("plant.gap", plant_read("EBITDA"), predicate=lambda d: plant_metric_ok(d, gap, "EBITDA"))
         cli("plant.gap.dcf", plant_read("DCF"), expect=(8, 520))
         cli("plant.gap.coverage", plant_read("Coverage"), expect=(8, 520))
+        cli("plant.gap.status", status,
+            predicate=lambda d: readiness_ok(d, refusals={k: (520, "unreconciled DCF or duplicate named item")
+                                                         for k in ("DCF", "Coverage")}),
+            human=("6/8 metrics ready", "DCF FPLINE-REF-520", "Coverage FPLINE-REF-520"))
+        no_declaration = change_fin(corrected, declared_cents="0")
+        launch("no-declaration", [original, no_declaration])
+        cli("plant.no.declaration", plant_read("Coverage"), expect=(3, 201))
+        cli("plant.no.declaration.status", status,
+            predicate=lambda d: readiness_ok(d, refusals={"Coverage": (201, "nonpositive denominator")}),
+            human=("7/8 metrics ready", "Coverage FPLINE-REF-201 (nonpositive denominator)"))
+        # A reapproval can have gross reversals but no economic change.
+        replacement_paper = dict(original["workpaper"], generation=1, replaces=original["approved_digest"],
+                                 locator="wkp_reapprove", ledger=tl.blake3_hex(b"unchanged plant inputs"))
+        reapproved = approve(replacement_paper)
+        launch("same-plant", [original, reapproved])
+        cli("plant.unchanged", status, human=("Workpaper correction 1", "no changes"),
+            predicate=lambda d: readiness_ok(d) and len(d["corrections"]) == 1
+            and d["corrections"][0]["accounts"] == [] and len(d["corrections"][0]["postings"]) == 8
+            and all(p["action"] == "replace" for p in d["corrections"][0]["postings"]))
         # Nonzero, signed adjustments cancel across two distinct stages.
         # A computed DCF without a reported amount must stay unreported.
         adjusted = change_fin(corrected, reported_dcf_cents=None,
@@ -1309,8 +1398,10 @@ def main():
             applied = rpc("meas.vintage.commit", {"ppa_ref": proposal["ppa_ref"]})
             cli(f"stale.{i}", trial_balance, expect=(6, 561))
             cli(f"missing.adjustment.{i}", status, human=("ShadowUncertified",),
-                absent=("FERC and GAAP", "gross debits", "CostOfRemovalReclass"),
+                absent=("FERC and GAAP", "gross debits", "CostOfRemovalReclass", "metrics ready",
+                        "Workpaper correction", "next missing input"),
                 predicate=lambda d: state(d, "missing_adjustment")
+                and not {"metric_readiness", "task_evidence", "corrections"}.intersection(d)
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
                 and d["transport"]["refund_state"] == "stale" and "refund_candidate" not in d["transport"]

@@ -160,6 +160,46 @@ leaves period close incomplete without the other admitted receipts.
 The `clr_` identifier names the readiness snapshot at the specified
 book, period, workpaper, ledger, stage and set of task receipts.
 
+## Find the next missing close input
+
+Run `fpline books close status --book bk_gas --period 2027-03 --human`
+on the [March example](#trace-plant-spending-into-distributable-cash-flow).
+The human summary names the first missing task in `tasks`. A waiting task already has
+evidence and names the earlier task it needs. The `task_evidence` map
+gives the digest for each complete or waiting task.
+
+Check `metric_readiness.metrics` for each named definition. A ready
+metric can be read with `books metric run` at this cut. Missing inputs
+and refused calculations are separate. For example, a zero declared
+distribution leaves DCF readable and blocks coverage. Missing project
+qualifications block both (521). Eight readable metrics still leave
+task 15 open until the shared annual RegScreen supplies evidence.
+Stale transport inputs withhold readiness, evidence digests and correction
+history until the affected workpaper is current again.
+
+## Read corrections across workpapers
+
+`books close status`, `books trial-balance show` and `books slot show`
+include `corrections` in workpaper order. Each entry identifies the
+replacement approval, ledger, workpaper digest and preceding digest.
+Use `postings` to follow each slot's own key and predecessor. A new
+posting after a withdrawal has no live predecessor. Workpaper and
+slot generations may differ.
+
+`accounts` shows signed net debit cents before and after the correction.
+The change includes reversals. A negative change moves the balance toward
+credit. An account with a zero change remains visible if allocations
+between projects, payees or cost centers changed. For example, the
+March correction moves 20,000,000 cents from mains to extension on
+account 101 and the opposite way on 131. Account 107 clears for each
+project. A reapproval with identical activity retains the posting links
+and has an empty list of changed accounts.
+
+Use `books trial-balance explain` to trace the original `source_key` and
+`source_workpaper_digest` on any reversal. This history describes changes
+in the shadow book. The close remains provisional. A tariff adjustment
+or final settlement requires separate window and dispute evidence.
+
 ## Refusals
 
 Invalid packages fail at startup, before the socket is published. The

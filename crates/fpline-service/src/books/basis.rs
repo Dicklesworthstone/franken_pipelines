@@ -52,20 +52,21 @@ fn add(row: &mut TrialBalanceRow, side: Side, amount: i128) -> Checked<()> {
     Ok(())
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Trial {
+    pub(super) movements: BTreeMap<String, UsdMoney>,
+    pub(super) gross: i128,
+    // Applied posting index -> the original posting it actually reversed.
+    pub(super) reversed: BTreeMap<usize, usize>,
+}
+
 /// Rebuild gross turnover, retaining zero-net accounts. Each reversal and
 /// replacement must separately balance, even when they share a posting key.
-fn trial(
-    p: &Workpaper,
-    fold: &ShadowFold,
-    receipts: &[J],
-) -> Checked<(BTreeMap<String, UsdMoney>, i128)> {
+pub(super) fn trial(p: &Workpaper, fold: &ShadowFold, receipts: &[J]) -> Checked<Trial> {
     let mut rows = BTreeMap::new();
     let mut groups = BTreeMap::new();
     let mut total = TrialBalanceRow::default();
-    if fold.register.is_empty()
-        || fold.basis_state().as_str() != BASIS
-        || receipts.len() != fold.applied_keys.len()
-    {
+    if fold.basis_state().as_str() != BASIS || receipts.len() != fold.applied_keys.len() {
         return Err(BAD_FOLD);
     }
     let mut legs = BTreeMap::new();
@@ -107,6 +108,7 @@ fn trial(
     // Match reversal legs to the previous live slot, even if both accounts
     // would still net to the same amount under a wrong-party correction.
     let mut active = BTreeMap::new();
+    let mut reversed = BTreeMap::new();
     for (i, (raw, receipt)) in fold.applied_keys.iter().zip(receipts).enumerate() {
         let key = OutboxKey::parse(raw).map_err(|_| BAD_FOLD)?;
         let slot = key.slot_id();
@@ -121,6 +123,9 @@ fn trial(
             || legs.get(&(i, true)) != prior.and_then(|old| legs.get(&(old, false)))
         {
             return Err(BAD_FOLD);
+        }
+        if let Some(old) = prior {
+            reversed.insert(i, old);
         }
         if original != 0 {
             active.insert(slot, i);
@@ -140,14 +145,18 @@ fn trial(
             UsdMoney::new(row.net_debit_minor().map_err(|_| OVERFLOW)?),
         );
     }
-    Ok((movements, total.debit_minor))
+    Ok(Trial {
+        movements,
+        gross: total.debit_minor,
+        reversed,
+    })
 }
 
 pub(super) fn compare(
     input: &J,
     p: &Workpaper,
     fold: &ShadowFold,
-    receipts: &[J],
+    trial: &Trial,
 ) -> Checked<Comparison> {
     let wrapped = fields(input, &["document", "digest"])?;
     let document = &wrapped["document"];
@@ -210,7 +219,12 @@ pub(super) fn compare(
         }
         changes.push((id(&row["reason"])?, cents(&row["amount_cents"])?));
     }
-    let (ferc, gross) = trial(p, fold, receipts)?;
+    // A preview can legitimately have no entries. It cannot supply a
+    // trial-balance witness even if a comparison also reports zero.
+    if trial.movements.is_empty() {
+        return Err(BAD_FOLD);
+    }
+    let gross = trial.gross;
     let mut detail = Map::from([
         ("policy".into(), J::string(POLICY)),
         ("digest".into(), J::string(pin.to_hex())),
@@ -227,7 +241,7 @@ pub(super) fn compare(
         ("approval".into(), J::string(approval.to_string())),
         ("source_digest".into(), J::string(source.to_hex())),
     ]);
-    let checked = match gas_movements(&ferc, &gaap, &changes) {
+    let checked = match gas_movements(&trial.movements, &gaap, &changes) {
         Ok(rows) => rows,
         Err(diff) if diff.error == fpline_books::Error::UnreasonedBridge => {
             let summary = correction(&diff);
@@ -325,23 +339,30 @@ mod tests {
             generation: 1,
             replaces: Some(hash(b"approved first")),
         };
+        let first = Workpaper {
+            locator: ScopeId::parse("wkp_original").unwrap(),
+            approval: ScopeId::parse("approval_original").unwrap(),
+            ledger: hash(b"original march ledger"),
+            source_digest: p.replaces.unwrap(),
+            generation: 0,
+            replaces: None,
+            ..p.clone()
+        };
+        p.check(Some(&first)).unwrap();
         let mut receipts = Vec::new();
         let mut prior = None;
         for (generation, cents) in [560, 580].into_iter().enumerate() {
+            let paper = if generation == 0 { &first } else { &p };
             let t = UsdTransfer {
                 key: format!(
                     "fpline1:sho.deplocal.1:fa.close-adit:{}:{}.{}:PM{}:g{generation}",
                     p.book.id, p.book.entity, p.book.system, p.period
                 ),
                 effective_date: p.period.end_inclusive().to_string(),
-                locator: p.locator.to_string(),
-                workpaper: if generation == 0 {
-                    p.replaces.unwrap()
-                } else {
-                    p.source_digest
-                },
-                ledger_vintage: p.ledger,
-                approval: p.approval.to_string(),
+                locator: paper.locator.to_string(),
+                workpaper: paper.source_digest,
+                ledger_vintage: paper.ledger,
+                approval: paper.approval.to_string(),
                 policy: p.policy.to_string(),
                 predecessor: log.head_digest().to_owned(),
                 supersedes: prior,
@@ -362,11 +383,48 @@ mod tests {
         let mut fold = ShadowExecutor::new(&chart, BTreeMap::new())
             .fold(log.documents(), &secret)
             .unwrap();
-        let (net, gross) = trial(&p, &fold, &receipts).unwrap();
+        let checked = trial(&p, &fold, &receipts).unwrap();
+        let net = &checked.movements;
+        assert_eq!(checked.reversed, BTreeMap::from([(1, 0)]));
         assert_eq!(
-            (gross, net["282"].minor(), net["254"].minor()),
+            (checked.gross, net["282"].minor(), net["254"].minor()),
             (1700, 580, -580)
         );
+        let mut cuts = [(first.clone(), 1), (p.clone(), 2)];
+        let history = history::History::from_fold(&cuts, &receipts, &fold, &checked).unwrap();
+        assert_eq!(history.corrections.len(), 1);
+        let change = &history.corrections[0];
+        assert_eq!(
+            change.get("replaces"),
+            Some(&J::string(first.source_digest.to_hex()))
+        );
+        let accounts = array(change.get("accounts").unwrap()).unwrap();
+        assert_eq!(accounts.len(), 2);
+        for (row, (account, before, delta, after)) in accounts
+            .iter()
+            .zip([("254", -560, -20, -580), ("282", 560, 20, 580)])
+        {
+            assert_eq!(row.get("account"), Some(&J::string(account)));
+            assert_eq!(row.get("before_cents"), Some(&money(before)));
+            assert_eq!(row.get("change_cents"), Some(&money(delta)));
+            assert_eq!(row.get("after_cents"), Some(&money(after)));
+        }
+        for line in fold.register.iter().filter(|r| r.log_index == 1) {
+            let mut row = Map::new();
+            history.explain(line, &receipts, &mut row).unwrap();
+            let expected = if line.reversed { &first } else { &p };
+            assert_eq!(
+                row["source_workpaper_digest"],
+                J::string(expected.source_digest.to_hex())
+            );
+        }
+        // An otherwise valid posting stream cannot be shifted into a
+        // different workpaper or attributed to a different reviewer.
+        cuts[0].1 = 0;
+        assert!(history::History::from_fold(&cuts, &receipts, &fold, &checked).is_err());
+        cuts[0].1 = 1;
+        cuts[1].0.approval = first.approval;
+        assert!(history::History::from_fold(&cuts, &receipts, &fold, &checked).is_err());
         assert_eq!(trial(&p, &fold, &receipts[..1]), Err(BAD_FOLD));
         let reversed = fold.register.iter().position(|r| r.reversed).unwrap();
         let original = fold.register[reversed].clone();

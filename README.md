@@ -396,6 +396,11 @@ after-tax income. Inspect payroll by worker and cost center and see how
 the monthly property tax reconciles to an annual levy. The standalone
 example uses synthetic workpapers and needs no metering simulation.
 
+Use [close status](crates/fpline-books/CONTRACT.md#find-the-next-missing-close-input)
+to identify missing receipts and see which of the eight metrics can run.
+The [correction history](crates/fpline-books/CONTRACT.md#read-corrections-across-workpapers)
+shows what changed on each account and which postings were reversed.
+
 The [plant spending example](crates/fpline-books/CONTRACT.md#trace-plant-spending-into-distributable-cash-flow)
 shows why the split matters. Total investment stays at $2 million. A
 $200,000 shift from maintenance to expansion and the $5 invoice correction
