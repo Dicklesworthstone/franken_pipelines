@@ -30,6 +30,10 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl976-", dir="/tmp"))
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
+    if "PCT_FIXTURE_DIR" in os.environ:
+        if (pins["bin:fpline"] != os.environ["PCT_CLI_DIGEST"]
+                or pins["bin:fplined"] != os.environ["PCT_DAEMON_DIGEST"]):
+            raise ValueError("candidate binary changed")
     pins.update({name: tl.blake3_file(path) for name, path in PATHS.items()})
     label, pins["commit"] = tl.commit_digest(str(Path.cwd()), list(pins.values()))
     log = tl.TestlogWriter("BD-976", str(Path.cwd()), __file__, "m0", pins, label,
@@ -55,6 +59,7 @@ def main():
         stage = step
         rc, frame, _, execution, ms = cli.invoke(cred, words, verb, {}, None, anchor_before=head)
         data, refusal = frame["data"], frame.get("refusal")
+        execution["certs"] = sorted({word for word in strings(frame) if word.startswith("cert_") and len(word) > 5})
         if code:
             ok = (rc == {201: 2, 221: 3, 270: 3, 305: 7}[code] and frame["event"] == "refusal"
                   and refusal and refusal["code"] == f"FPLINE-REF-{code}"
@@ -89,14 +94,19 @@ def main():
 
     try:
         start = time.monotonic_ns()
-        docs = subprocess.run([bins["fpline"], "robot-docs", "--verb", "question.run"],
+        argv = ["robot-docs", "--verb", "question.run"]
+        docs = subprocess.run([bins["fpline"], *argv],
                               capture_output=True, timeout=15, check=False,
                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TZ": "UTC", "LANG": "C.UTF-8"})
         if docs.returncode:
             raise RuntimeError("robot-docs")
         entry, = json.loads(docs.stdout)["data"]["catalog"]["verbs"]
+        execution = dict(bin="fpline", bin_digest=pins["bin:fpline"], argv=["fpline", *argv],
+                         env={"LANG": "C.UTF-8", "TZ": "UTC"}, exit=docs.returncode, signal=None,
+                         outcome="envelope", envelope_digest=tl.blake3_bytes(docs.stdout),
+                         envelope_event=json.loads(docs.stdout)["event"], anchor_before=None, anchor_after=None, certs=[])
         emit(entry["id"] == "question.run" and all(k in json.dumps(entry) for k in
-             ("index_year", "page_size", "cursor", Q)), elapsed=(time.monotonic_ns() - start) / 1_000_000)
+             ("index_year", "page_size", "cursor", Q)), execution, (time.monotonic_ns() - start) / 1_000_000)
         stage = "daemon"
         sock, cred, owner, ci = (scratch / name for name in ("s", "op", "owner", "ci"))
         proc = km._start_daemon(bins["fplined"], scratch / "node", sock, cred, owner, ci)
@@ -183,6 +193,14 @@ def main():
     report = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
     print(json.dumps(report, sort_keys=True))
     return 0 if report["verdict"] == "PASS" else 1
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for nested in value.values() if isinstance(value, dict) else value:
+            yield from strings(nested)
 
 
 def emit_failure(log, stage, pins):

@@ -151,6 +151,26 @@ pub(crate) fn resolve_pct(
     ledger: &LedgerStore, cas: &CasStore, input: &PctInput,
     scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
 ) -> Result<Projected<ResolvedPct>, PctInputError> {
+    pct_resolver(ledger, cas, scope, anchor, registry, context)(input)
+}
+
+/// Reconstruct the filing history once per request. The closure fixes every
+/// input to filing_consumer_state, including the reader and disclosure time.
+/// No history crosses a request or an authorization boundary.
+pub(crate) fn pct_resolver<'a>(
+    ledger: &'a LedgerStore, cas: &'a CasStore, scope: &'a FilingDecisionScope,
+    anchor: &'a Anchor, registry: &'a Registry, context: &'a ViewContext<'a>,
+) -> impl FnMut(&PctInput) -> Result<Projected<ResolvedPct>, PctInputError> + 'a {
+    let mut history = None;
+    move |input| resolve_one(ledger, cas, input, scope, anchor, registry, context, &mut history)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_one(
+    ledger: &LedgerStore, cas: &CasStore, input: &PctInput,
+    scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
+    history: &mut Option<Projected<FilingConsumerState>>,
+) -> Result<Projected<ResolvedPct>, PctInputError> {
     let legal_scope = FilingDecisionScope { context: ScopeId::parse(ContextId::CellReg.as_str())?, ..scope.clone() };
     let Projected::Visible(mut restrictions) = preflight(ledger, input, scope, &legal_scope, anchor, context)?
         else { return Ok(Projected::NotFound); };
@@ -181,15 +201,17 @@ pub(crate) fn resolve_pct(
     restrictions = restrictions.join(&mapping.restrictions)?;
     let mut refs: BTreeSet<_> = mapping.refs.into_iter().collect();
 
-    let Projected::Visible(state) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
-        else { return Ok(Projected::NotFound); };
+    if history.is_none() {
+        *history = Some(filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?);
+    }
+    let Some(Projected::Visible(state)) = history.as_ref() else { return Ok(Projected::NotFound); };
     restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     let mut filings = BTreeMap::new();
-    let Projected::Visible(earlier) = select_total(&state, &input.spec.earlier_total,
+    let Projected::Visible(earlier) = select_total(state, &input.spec.earlier_total,
         PctRole::EarlierFiledCos, &cut, &policy, context, &mut filings)?
         else { return Ok(Projected::NotFound); };
-    let Projected::Visible(later) = select_total(&state, &input.spec.later_total,
+    let Projected::Visible(later) = select_total(state, &input.spec.later_total,
         PctRole::LaterFiledCos, &cut, &policy, context, &mut filings)?
         else { return Ok(Projected::NotFound); };
 

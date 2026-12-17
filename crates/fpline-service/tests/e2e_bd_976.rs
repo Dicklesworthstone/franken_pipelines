@@ -94,10 +94,17 @@ fn pct_cli_reads_replay_after_a_cold_service_restart() {
     listener.set_nonblocking(true).unwrap();
     let resume = UnixListener::bind(dir.join("reopen")).unwrap();
     resume.set_nonblocking(true).unwrap();
+    let mut ctx = ValidationContext::default();
+    for (name, path) in [("fpline", cli.as_path()), ("fplined", daemon)] {
+        ctx.expected_bin_digests
+            .insert(name.into(), hash_binary_file(path).unwrap());
+    }
     let mut child = Command::new("bash")
         .arg(root.join("tests/e2e/bd-976.sh"))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
+        .env("PCT_CLI_DIGEST", &ctx.expected_bin_digests["fpline"])
+        .env("PCT_DAEMON_DIGEST", &ctx.expected_bin_digests["fplined"])
         .env("FPLINE_TESTLOG_OUT", &log)
         .env("PCT_FIXTURE_DIR", &dir)
         .stdout(Stdio::piped())
@@ -143,10 +150,11 @@ fn pct_cli_reads_replay_after_a_cold_service_restart() {
     let (manifest, _) = cas.put_bytes(&raw).unwrap();
     let restored = cas.get_verified(manifest.root).unwrap().1;
     assert_eq!(restored, raw);
-    let mut ctx = ValidationContext::default();
     for (name, path) in [("fpline", cli.as_path()), ("fplined", daemon)] {
-        ctx.expected_bin_digests
-            .insert(name.into(), hash_binary_file(path).unwrap());
+        assert_eq!(
+            ctx.expected_bin_digests[name],
+            hash_binary_file(path).unwrap()
+        );
     }
     for (key, path) in [
         ("fixtures", "tests/e2e/bd_976.py"),

@@ -13,5 +13,8 @@
 #[path = "filing_pct/rpc.rs"] mod rpc;
 #[path = "filing_pct/index_known_answer.rs"] mod index_known_answer;
 
+use fpline_core::WorldId;
+use fpline_regscreen::pct::{PctRole, PctUndecidableReason};
+use fpline_units::Rational;
 include!("filing_pct/setup.rs");
 #[path = "filing_pct/discovery.rs"] mod discovery;
