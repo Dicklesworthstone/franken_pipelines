@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import cargo_parent
 import testlog_v1 as tl
 
 ROOT = Path.cwd()
@@ -50,12 +51,12 @@ def counts(units, scale):
     return ticks.numerator
 
 
-def measurement(point, n, units, root=None, scale=2):
+def measurement(point, n, units, root=None, scale=2, claim=None):
     def block(data):
         return struct.pack("<I", len(data)) + data
     qty = frame(1, 1, counts(units, scale).to_bytes(16, "little", signed=True) + bytes([scale]*3)
                 + b"\3\0Dth\4\0dry1\0")
-    fields = b"".join(block(s.encode()) for s in [f"clm_{point}_{n}", point, "2026-03-07"])
+    fields = b"".join(block(s.encode()) for s in [claim or f"clm_{point}_{n}", point, "2026-03-07"])
     predecessor = b"\0" if n == 1 else b"\1" + struct.pack("<I", n - 2)
     reason = b"\0" if n == 1 else b"\1" + block(b"revised")
     body = (fields + struct.pack("<I", n - 1) + predecessor + block(qty) + b"\0"
@@ -163,7 +164,7 @@ def trace_digest(packet):
 
 def signed_pin(case):
     """Calculate the FMT-OUTBOX-1 body pin separately from the bridge signer."""
-    world = "sho.deplocal.1" if case in ("document_world", "retained_document") else WORLD
+    world = "sho.deplocal.1" if case in ("document_world", "retained_document", "retained_shared") else WORLD
     book = "BOOK2" if case == "document_book" else "BOOK1"
     period = "2026-04" if case == "document_period" else "2026-03"
     stamp = {"document_period": "2026-04-30", "document_date": "2026-03-30"}.get(case, "2026-03-31")
@@ -176,7 +177,8 @@ def signed_pin(case):
         refs.append("approval:approvalB")
     compat = "other" if case == "document_compat" else "fpline.books-replay/1"
     workpaper = dict(compat_version=compat, workpaper_digest="blake3:" + paper, expected_predecessor="genesis")
-    cents = 5 * 400 + int(case == "document_amount")
+    units = 10 if case in ("shared_posting", "retained_shared") else 5
+    cents = units * 400 + int(case == "document_amount")
     legs = [dict(account=account, entity="GasCo", amount=f"{cents//100}.{cents%100:02d} USD",
                  side=side, dimensions={}, memo=None, ecfr_citation="18 CFR Part 201 Account " + account)
             for account, side in [("131", "debit"), ("489.2", "credit")]]
@@ -205,6 +207,69 @@ def signed_case(first, original, case="document", failure=None):
     answer["backward"] = sorted(answer["forward"], key=lambda p: (p[3], p[0]))
     request = dict(packets=[packet], pins=[answer["digest"]], signed=case, body_digest=doc)
     return case, request, {"refused": failure} if failure else [answer], "signed." + case
+
+
+def shared_cases():
+    for case in ("shared_posting", "retained_shared"):
+        first, a = revision(1, None)
+        doc = signed_pin(case)
+        pin = doc.removeprefix("blake3:")
+        for row in first["destinations"]:
+            row.update(workpaper=h("paperA1"), approval=h("approvalA"), outbox=pin,
+                       entry=h("postA1"), certificate=h("certA1"))
+        for path in a["forward"]:
+            path[7:11] = [h("paperA1"), pin, h("postA1"), h("certA1")]
+        a.update(digest=tl.blake3_hex(encode(first)), backward=sorted(a["forward"], key=lambda p: (p[3], p[0])))
+        second, b = revision(2, a["digest"])
+        for row in second["destinations"]:
+            row.update(workpaper=h("paperA2"), approval=h("approvalA"), outbox=h("outA2"),
+                       entry=None, certificate=None, missing=dict(at="entry", reason="pending"))
+        for path in b["forward"]:
+            path[7:] = [h("paperA2"), h("outA2"), "absent", "absent", "entry/pending"]
+        b.update(digest=tl.blake3_hex(encode(second)), backward=sorted(b["forward"], key=lambda p: (p[3], p[0])))
+        if case == "retained_shared":
+            request, answers = service_inputs(first, second, a, b)
+        else:
+            request = dict(packets=[first, second], pins=[a["digest"], b["digest"]])
+            answers = [a, b]
+        request.update(signed=case, body_digest=doc)
+        yield case, request, answers, "signed.shared"
+        if case == "shared_posting":
+            yield from shared_edits(first, second, a)
+
+
+def shared_edits(first, second, a):
+    # Independently pin each contradictory posting, including a change to
+    # B alone. A check against the first contributing path would miss it.
+    for field in ("approval", "outbox", "entry", "certificate"):
+        wrong = deepcopy(first)
+        wrong["destinations"][1][field] = h("other " + field)
+        yield "shared_" + field, dict(packets=[wrong], pins=[tl.blake3_hex(encode(wrong))]), \
+            {"refused": field}, "destinations." + field
+    wrong = deepcopy(second)
+    wrong["destinations"][1]["missing"]["reason"] = "withdrawn"
+    yield "shared_stop", dict(packets=[first, wrong], pins=[a["digest"], tl.blake3_hex(encode(wrong))]), \
+        {"refused": "missing"}, "destinations.missing"
+    for name in ("shared_reallocated", "shared_repriced", "shared_detached"):
+        wrong = deepcopy(first)
+        wrong.update(anchor=anchor(2), predecessor=a["digest"])
+        if name == "shared_reallocated":
+            for link, amount in zip(wrong["links"], [3, 3, 2, 2]):
+                link["dth"] = str(amount)
+        elif name == "shared_repriced":
+            wrong["destinations"][1].update(recorded="2", price=h("new index"))
+        else:
+            wrong["destinations"][1].update(recorded="2", workpaper=h("new paper"),
+                                            outbox=h("new outbox"), entry=h("new entry"))
+        request = dict(packets=[first, wrong], pins=[a["digest"], tl.blake3_hex(encode(wrong))],
+                       cuts=[(1, 1, 1), (2, 2, 1)])
+        yield name, request, {"refused": "workpaper"}, "destinations.workpaper"
+    for n, name in [(1, "claim_peer"), (2, "claim_prior")]:
+        chain = deepcopy([first, second][:n])
+        row = chain[-1]["sources"][1]
+        row["content"] = measurement("N", n, row["dth"], claim="clm_M_1")
+        request = dict(packets=chain, pins=[tl.blake3_hex(encode(p)) for p in chain], reuse_claim=n)
+        yield name, request, {"refused": "claim"}, "sources.claim"
 
 
 def fractional_cases():
@@ -435,13 +500,14 @@ def cases():
         target[field] = value
         yield name, changed, {"refused": failure}, f"{kind}.{field}"
     yield from fractional_cases()
+    yield from shared_cases()
 
 
 def reader():
     if "BD1007_PROBE" not in os.environ:
         check(os.environ.get("XTASK_BIN") == "/usr/bin/false", "use the Cargo test")
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
-    path = Path(f"/proc/{os.getppid()}/exe").resolve(strict=True)
+    path = cargo_parent.executable()
     check(path == Path(os.environ["BD1007_PROBE"]) and path.name.startswith("e2e_bd_1007-")
           and path.parent.name == "deps", "unexpected Cargo parent")
     pin = tl.blake3_file(str(path))
@@ -469,6 +535,7 @@ pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
             stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
             fixtures=tl.blake3_file(__file__), script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1007.sh")),
             timezone="blake3:" + TZ)
+pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
 pins["bin:service"] = digest
 label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
 log = tl.TestlogWriter("BD-1007", str(ROOT), __file__, "integration", pins, label,

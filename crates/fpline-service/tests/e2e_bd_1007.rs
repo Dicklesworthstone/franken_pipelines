@@ -57,7 +57,11 @@ fn measurement(
     let vintage = (n - 1) as u32;
     let (mantissa, scale) = observation(input, point, n);
     let v = MeasVintageDelta {
-        claim_id: format!("clm_{point}_{n}"),
+        claim_id: if point == "N" && input.get("reuse_claim") == Some(&V::Number(n.to_string())) {
+            "clm_M_1".into()
+        } else {
+            format!("clm_{point}_{n}")
+        },
         point_id: point.into(),
         gas_day: "2026-03-07".into(),
         vintage,
@@ -419,7 +423,7 @@ fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> 
     let pick =
         |fault: &str, bad: &'static str, good: &'static str| if case == fault { bad } else { good };
     let world = match case {
-        "document_world" | "retained_document" => "sho.deplocal.1",
+        "document_world" | "retained_document" | "retained_shared" => "sho.deplocal.1",
         _ => "sim.w7kq2ma.3e81c0d9",
     };
     let book = pick("document_book", "BOOK2", "BOOK1");
@@ -436,14 +440,15 @@ fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> 
     } else {
         hash(b"decision test signer")
     };
+    let shared = matches!(case, "shared_posting" | "retained_shared");
     let line = |account: &str, side| PostingLine {
         entity: "GasCo".into(),
         account: account.into(),
         side,
-        amount: UsdMoney::new(if case == "document_amount" {
-            2001
-        } else {
-            2000
+        amount: UsdMoney::new(match case {
+            "document_amount" => 2001,
+            _ if shared => 4000,
+            _ => 2000,
         })
         .as_money(),
         dimensions: BTreeMap::new(),
@@ -497,18 +502,25 @@ fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> 
         raw.push(b'\n');
     }
     let edges = revision.trace_signed_outbox(&raw, reader.as_bytes())?;
-    assert_eq!(edges.len(), 2);
+    assert_eq!(edges.len(), if shared { 4 } else { 2 });
     assert_eq!(
         edges
             .iter()
             .try_fold(Rational::ZERO, |sum, r| sum.checked_add(r.dth)),
-        Ok(Rational::from_integer(5))
+        Ok(Rational::from_integer(if shared { 10 } else { 5 }))
     );
-    assert_eq!(
-        edges.into_iter().map(path).collect::<Vec<_>>(),
-        revision.backward("A").map(path).collect::<Vec<_>>()
-    );
-    if case == "retained_document" {
+    for id in if shared { &["A", "B"][..] } else { &["A"][..] } {
+        assert_eq!(
+            edges
+                .iter()
+                .copied()
+                .filter(|a| a.destination == *id)
+                .map(path)
+                .collect::<Vec<_>>(),
+            revision.backward(id).map(path).collect::<Vec<_>>()
+        );
+    }
+    if shared || case == "retained_document" {
         assert_eq!(
             history[1]
                 .trace_signed_outbox(&raw, reader.as_bytes())
@@ -756,7 +768,7 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        &steps[70..],
+        &steps[70..81],
         [
             "mixed_scales",
             "mixed_order",
@@ -771,7 +783,27 @@ fn replay_decision_revisions() {
             "mixed_meter",
         ]
     );
-    assert_eq!(refused, [&steps[9..70], &steps[73..]].concat());
-    assert_eq!(steps.len(), 81);
+    assert_eq!(
+        &steps[81..],
+        [
+            "shared_posting",
+            "shared_approval",
+            "shared_outbox",
+            "shared_entry",
+            "shared_certificate",
+            "shared_stop",
+            "shared_reallocated",
+            "shared_repriced",
+            "shared_detached",
+            "claim_peer",
+            "claim_prior",
+            "retained_shared",
+        ]
+    );
+    assert_eq!(
+        refused,
+        [&steps[9..70], &steps[73..81], &steps[82..92]].concat()
+    );
+    assert_eq!(steps.len(), 93);
     assert_eq!(rows.len(), steps.len() + 2);
 }

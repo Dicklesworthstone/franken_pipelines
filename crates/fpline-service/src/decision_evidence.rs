@@ -286,14 +286,17 @@ impl Explanation {
             .and_then(|s| Digest::parse_hex(s).ok())
             .ok_or("outbox")?;
         let edges: Vec<_> = self.trace(EvidenceRef::Outbox(pin)).collect();
-        let first = edges.first().ok_or("outbox")?;
-        // History binds each document to one immutable workpaper, including
-        // its approval, regardless of the number of contributing meters.
-        if binding.workpaper_digest != format!("blake3:{}", first.workpaper.to_hex()) {
-            return Err("workpaper");
+        if edges.is_empty() {
+            return Err("outbox");
         }
-        if hash(approval.as_bytes()) != first.approval {
-            return Err("approval");
+        let approved = hash(approval.as_bytes());
+        for edge in &edges {
+            if binding.workpaper_digest != format!("blake3:{}", edge.workpaper.to_hex()) {
+                return Err("workpaper");
+            }
+            if approved != edge.approval {
+                return Err("approval");
+            }
         }
         Ok(edges)
     }
@@ -422,6 +425,7 @@ fn stop(row: &V, at: Option<Stage>) -> Checked<Option<Stop>> {
 
 #[derive(Default)]
 struct History {
+    claims: BTreeMap<String, Digest>,
     sources: BTreeMap<String, (u64, u32, Digest)>,
     destinations: BTreeMap<String, (u64, Digest)>,
     agreements: BTreeMap<(String, String), (u64, Digest)>,
@@ -439,8 +443,8 @@ struct Posting {
 
 impl History {
     // Each signed document names one approved paper and each posted
-    // entry comes from one document. Check both directions, once per
-    // destination rather than once per meter feeding that destination.
+    // entry comes from one document. Check both directions once per
+    // paper, even when a posting covers several agreements.
     fn record_posting(&mut self, paper: Digest, posting: Posting) -> Checked<()> {
         if let Some(old) = self.papers.insert(paper, posting) {
             if old.terms != posting.terms {
@@ -504,6 +508,7 @@ impl History {
                     V::string(format_rational(path.dth)),
                 ]));
         }
+        let mut papers = BTreeMap::<Digest, (&V, Vec<String>)>::new();
         for row in rows(root, "destinations")? {
             let id = text(row, "id")?;
             let pair = (
@@ -541,12 +546,31 @@ impl History {
             .map(|k| get(row, k).cloned())
             .collect::<Checked<Vec<_>>>()?;
             terms.push(V::Array(incoming.remove(id).ok_or("join")?));
+            // Books can post several agreements as a single revenue entry.
+            // Their terms and weighted inputs remain distinct, but evidence
+            // for the common posting must agree at this cut.
+            let paper = digest(row, "workpaper")?;
+            let (first, members) = papers.entry(paper).or_insert_with(|| (row, Vec::new()));
+            for field in ["approval", "outbox", "entry", "certificate"] {
+                if get(first, field)? != get(row, field)? {
+                    return Err(field);
+                }
+            }
+            if !members.is_empty() && pin(get(first, "missing")?)? != pin(get(row, "missing")?)? {
+                return Err("missing");
+            }
+            members.push(pin(&V::Array(terms))?.to_hex());
+        }
+        for (paper, (row, mut members)) in papers {
+            // Local destination names may change. Bind all commercial
+            // identities in a name-independent order, including their splits.
+            members.sort_unstable();
             let posting = Posting {
-                terms: pin(&V::Array(terms))?,
+                terms: pin(&V::Array(members.into_iter().map(V::string).collect()))?,
                 outbox: optional_digest(row, "outbox")?,
                 entry: optional_digest(row, "entry")?,
             };
-            self.record_posting(digest(row, "workpaper")?, posting)?;
+            self.record_posting(paper, posting)?;
         }
         Ok(())
     }
@@ -669,7 +693,8 @@ impl Scope<'_> {
                     return Err("cut");
                 }
             }
-            let allocations = self.allocate(&root, cut, &mut label, &mut ceiling)?;
+            let allocations =
+                self.allocate(&root, cut, &mut versions.claims, &mut label, &mut ceiling)?;
             versions.record(&root, &allocations)?;
             let revision_digest = hash(&canonical);
             if revision_digest != cut.revision_digest {
@@ -696,6 +721,7 @@ impl Scope<'_> {
         &self,
         root: &V,
         cut: &Admission<'_>,
+        claims: &mut BTreeMap<String, Digest>,
         label: &mut Label,
         ceiling: &mut Ceiling,
     ) -> Checked<Vec<Allocation>> {
@@ -705,7 +731,6 @@ impl Scope<'_> {
         let mut agreements = BTreeSet::new();
         let mut allocated = BTreeMap::<&str, Vec<(String, i128)>>::new();
         let mut received = BTreeMap::<&str, Rational>::new();
-        let mut papers = BTreeSet::new();
         let sequence = |row: &V, ctx| -> Checked<()> {
             let s = text(row, "recorded")?;
             let seq = s.parse::<u64>().map_err(|_| "sequence")?;
@@ -761,6 +786,14 @@ impl Scope<'_> {
             if digest(row, "cas")? != v.source_cas_digest {
                 return Err("cas");
             }
+            // The same observation may survive several posting cuts. A
+            // correction needs its own claim, even on a different meter.
+            if claims
+                .insert(v.claim_id, content)
+                .is_some_and(|old| old != content)
+            {
+                return Err("claim");
+            }
             *label = label.join(&source.label).map_err(|_| "label")?;
             *ceiling = (*ceiling).min(source.ceiling);
             let origin = match text(row, "origin")? {
@@ -807,9 +840,6 @@ impl Scope<'_> {
             }
             for field in ["clause", "price", "approval"] {
                 digest(row, field)?;
-            }
-            if !papers.insert(digest(row, "workpaper")?) {
-                return Err("workpaper");
             }
             outputs.insert(id, (row, amount(row)?));
         }
