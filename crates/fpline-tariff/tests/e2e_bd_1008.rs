@@ -227,15 +227,24 @@ fn gas_day_compressor_contracts() {
             "negative",
             "missing_clause",
             "unauthorized",
+            "tracker_worse",
+            "tracker_baseline",
+            "retention_worse",
+            "retention_baseline",
             "sign",
             "duplicate",
             "shift",
             "imbalance",
             "inventory",
             "quality",
-            "scope"
+            "scope",
+            "misclassified",
+            "reversed_debit",
+            "double_debit",
+            "zero_credit"
         ]
     );
-    assert_eq!(refused, steps[11..]);
+    // Only the two missing authorities and the deliberate edits refuse.
+    assert_eq!(refused, [&steps[11..13], &steps[17..]].concat());
     assert_eq!(rows.len(), steps.len() + 2);
 }

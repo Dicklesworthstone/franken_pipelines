@@ -60,7 +60,13 @@ def check_answer(row, arms, scope):
     recovery = due = credit = F(0)
     if rule == "tracker_with_true_up":
         require(par == F(base["fuel"]), name)
-        credit = due = par - F(new["fuel"])
+        # The provisional bill stays fixed. Settle a shortfall on the
+        # bill and return only excess collections as a separate credit.
+        eligible = F(new["fuel"])
+        due = par - eligible
+        recovery = max(eligible - par, F(0))
+        credit = max(due, F(0))
+        require(par + recovery - credit == eligible and not (credit and recovery), name)
     elif rule == "fixed_retention":
         recovery = after * par - before * par
     else:
@@ -78,6 +84,23 @@ def check_answer(row, arms, scope):
     require(row["expected"] == expected, name + " independent derivation")
 
 
+def settlement_cases(terms):
+    """Cross the frozen clauses with the same no-change and higher-use arms."""
+    # An extra 10 Dth costs 4000 cents. Under retention, 10/11 Dth
+    # is billed and the owner bears 100/11 Dth plus the 1500 cent cost.
+    for clause, arm, saved, bill, due, owner, shipper, net, value in [
+        ("tracker", "worse", "-10", "10", "-10", "0", "-10", "-1500", "-4000"),
+        ("tracker", "baseline", "0", "0", "0", "0", "0", "-1500", "0"),
+        ("retention", "worse", "-10", "10/11", "0", "-100/11", "-10/11", "-5136", "-364"),
+        ("retention", "baseline", "0", "0", "0", "0", "0", "-1500", "0"),
+    ]:
+        expected = dict(saved_dth=saved, recovery_delta_dth=bill, tracker_due_dth=due, credit_dth="0",
+                        owner_dth=owner, shipper_dth=shipper, owner_net_cents=net,
+                        shipper_value_cents=value, preferred="baseline")
+        yield dict(terms[clause], id=clause + "_" + arm, arm=arm, billed_recovery_delta_dth=bill,
+                   credits_dth=[], expected=expected)
+
+
 def cases(source):
     scope, arms = source["scope"], source["arms"]
     require(scope["synthetic"] is True and scope["day"] == "2026-02-01"
@@ -88,15 +111,17 @@ def cases(source):
                 and arm["opening"] == arm["closing"] == "50" and arm["other_loss"] == "0"
                 and F(arm["fuel"]) == fuel and F(arm["delivered"]) == 1000
                 and F(arm["receipts"]) == 1000 + fuel, key)
+    terms = {row["id"]: row for row in source["cases"]}
+    require(len(terms) == len(source["cases"]) == 13, "frozen case coverage")
     saved = {}
-    for original in source["cases"]:
+    for original in [*source["cases"], *settlement_cases(terms)]:
         check_answer(original, arms, scope)
         row = original.copy()
         name, expected = row["id"], row.pop("expected")
         require(name not in saved, name)
         saved[name] = dict(schema=source["schema"], scope=scope, arms=arms, case=row)
         yield name, saved[name], expected
-    require(len(saved) == 13, "case coverage")
+    require(len(saved) == 17, "case coverage")
     for name, target, field, code in [
         ("sign", "retention", "recovery", "108"), ("duplicate", "tracker", "credit", "108"),
         ("shift", "fixed", "effective", "180"), ("imbalance", "tracker", "residual", "180"),
@@ -120,6 +145,16 @@ def cases(source):
         else:
             row["synthetic"] = False
         yield name, wrong, dict(refused=field, code="FPLINE-REF-" + code)
+    for name, arm, bill, credits, field in [
+        # Same net as a 10 Dth charge, wrong settlement route.
+        ("misclassified", "worse", "0", ["-10"], "recovery"),
+        ("reversed_debit", "worse", "-10", [], "recovery"),
+        ("double_debit", "worse", "10", ["-10"], "credit"),
+        ("zero_credit", "baseline", "0", ["0"], "credit"),
+    ]:
+        wrong = deepcopy(saved["tracker_" + arm])
+        wrong["case"].update(billed_recovery_delta_dth=bill, credits_dth=credits)
+        yield name, wrong, dict(refused=field, code="FPLINE-REF-108")
 
 
 raw = fixture.read_bytes()
