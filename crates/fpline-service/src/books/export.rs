@@ -44,6 +44,7 @@ struct Cut {
     paper: Digest,
     end: usize,
     billing: Option<BillingCut>,
+    station_anchor: Option<Digest>,
     approval: J,
     active: BTreeSet<String>,
     result: Map,
@@ -74,7 +75,7 @@ impl Archive {
         receipts: &[J],
         inventory: Vec<String>,
         transport: Option<&transport::Binding>,
-        accruals: bool,
+        accruals: Option<&accruals::Costs>,
         chart: &ChartOfAccounts,
         secret: &str,
     ) -> Checked<()> {
@@ -83,6 +84,7 @@ impl Archive {
             return Err("incomplete signed month");
         }
         let extended = accruals
+            .is_some()
             .then(ChartOfAccounts::part201_accruals)
             .transpose()
             .map_err(|_| "gas operating chart")?;
@@ -125,12 +127,20 @@ impl Archive {
             Some(t) => t.export_snapshot(node)?,
             None => (None, J::Null),
         };
-        // Standalone workpapers pin their own ledger vintage. A transport
-        // approval additionally requires the immutable Trench anchor.
+        // A cut combining billing with station measurements must describe
+        // one Trench snapshot, even if both snapshots independently verify.
+        let stations = accruals.and_then(|a| a.stations.as_ref());
+        if let (Some(b), Some(s)) = (&billing, stations)
+            && b.anchor != s.anchor
+        {
+            return Err("different station and billing cuts");
+        }
         let recorded = billing
             .as_ref()
-            .map_or_else(|| p.ledger.to_hex(), |b| b.anchor.clone());
-        let approval = obj([
+            .map(|b| b.anchor.clone())
+            .or_else(|| stations.map(|s| s.anchor.clone()))
+            .unwrap_or_else(|| p.ledger.to_hex());
+        let mut approval = obj([
             ("recorded", J::string(&recorded)),
             ("generation", J::string(p.generation.to_string())),
             ("workpaper", J::string(p.locator.to_string())),
@@ -158,6 +168,17 @@ impl Archive {
             ),
             ("transport", status),
         ]);
+        if let (Some(s), J::Object(row)) = (stations, &mut approval) {
+            let report = json::encode(&s.detail).map_err(|_| "station detail")?;
+            row.insert(
+                "stations".into(),
+                obj([
+                    ("anchor", J::string(&s.anchor)),
+                    ("anchor_digest", J::string(s.anchor_digest.to_hex())),
+                    ("detail_digest", J::string(hash(&report).to_hex())),
+                ]),
+            );
+        }
         let mut trial = Map::new();
         for (k, r) in &fold.trial_balance {
             if k.entity != p.book.entity
@@ -199,6 +220,7 @@ impl Archive {
             paper: p.source_digest,
             end,
             billing,
+            station_anchor: stations.map(|s| s.anchor_digest),
             approval,
             active,
             result,
@@ -234,6 +256,11 @@ impl Archive {
             .ok_or("unknown workpaper cut")?;
         let prefix = &self.cuts[..=index];
         for c in prefix {
+            if let Some(pin) = c.station_anchor
+                && node.anchor_at(&c.recorded).map(|a| a.digest()) != Some(pin)
+            {
+                return Err("stale station provenance");
+            }
             if let Some(b) = &c.billing
                 && !b.valid(node, period)
             {
@@ -252,7 +279,7 @@ impl Archive {
         );
         Ok((
             J::Object(result),
-            cut.billing.as_ref().map(|b| b.anchor.clone()),
+            (cut.billing.is_some() || cut.station_anchor.is_some()).then(|| cut.recorded.clone()),
         ))
     }
 }

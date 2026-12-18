@@ -60,6 +60,7 @@ struct Assessment {
 }
 
 pub(super) struct Costs {
+    pub(super) stations: Option<station::Evidence>,
     pub(super) detail: J,
     pub(super) income: UsdMoney,
     pub(super) operating_income: UsdMoney,
@@ -88,6 +89,7 @@ impl Schedule {
     fn add(
         &mut self,
         value: &J,
+        derived: bool,
         period: Month,
         sources: &mut Sources,
         prior: Option<&Costs>,
@@ -109,6 +111,14 @@ impl Schedule {
         ];
         let kind = text(doc.get("kind").ok_or("missing operating kind")?)?;
         let (slot, debit, credit) = match kind {
+            "station_gas" | "station_power" if derived => {
+                names.push("invoice_cents");
+                (
+                    "om-transmission",
+                    if kind == "station_gas" { "854" } else { "855" },
+                    "232",
+                )
+            }
             "compressor_maintenance" | "professional_services" => {
                 names.push("invoice_cents");
                 if kind == "compressor_maintenance" {
@@ -261,7 +271,7 @@ impl Summary {
                 "920" | "242" => " A",
                 "408.1" => " A-C",
                 "236" => " A-D",
-                "864" | "853" | "232" => "",
+                "864" | "853" | "854" | "855" | "232" => "",
                 _ => return Err("unsupported operating account"),
             };
             let citation = format!("18 CFR Part 201 Account {}{}", leg.account, paragraph);
@@ -314,6 +324,7 @@ impl Sources {
         value: &J,
         p: &Workpaper,
         world: &WorldId,
+        mut stations: Option<station::Evidence>,
         prior: Option<Costs>,
         log: &mut OutboxLog,
         secret: &str,
@@ -347,19 +358,41 @@ impl Sources {
         }
         let controls = fields(&doc["controls"], &slots)?;
         let items = array(&doc["items"])?;
-        if items.len() > 128 {
+        if items.len() + stations.as_ref().map_or(0, |s| s.documents.len()) > 128 {
             return Err(BUDGET);
         }
         let mut schedule = Schedule::default();
         for item in items {
-            schedule.add(item, p.period, self, prior.as_ref())?;
+            if stations.is_some()
+                && !matches!(
+                    item.get("document")
+                        .and_then(|d| d.get("kind"))
+                        .and_then(J::as_str),
+                    Some("professional_services" | "admin_payroll" | "ad_valorem")
+                )
+            {
+                return Err("duplicate station expense source");
+            }
+            schedule.add(item, false, p.period, self, prior.as_ref())?;
+        }
+        if let Some(s) = &mut stations {
+            for item in s.documents.drain(..) {
+                schedule.add(&item, true, p.period, self, prior.as_ref())?;
+            }
         }
         if let Some(old) = &prior {
-            if old.includes_tax() != tax
+            if old.stations.is_some() != stations.is_some()
+                || old.includes_tax() != tax
                 || old
                     .items
                     .keys()
-                    .any(|item| !schedule.items.contains_key(item))
+                    // A fully remeasured station window can legitimately
+                    // replace a purchase with zero. Its interval must still
+                    // be present. Ordinary invoices cannot disappear.
+                    .any(|item| {
+                        !schedule.items.contains_key(item)
+                            && !old.stations.as_ref().is_some_and(|s| s.ids.contains(item))
+                    })
             {
                 return Err("cannot drop operating items or change tax scope");
             }
@@ -392,7 +425,7 @@ impl Sources {
                 .checked_sub(provision.minor())
                 .ok_or("after-tax income overflow")?,
         );
-        let detail = obj([
+        let mut detail = obj([
             ("policy", doc["policy"].clone()),
             ("other_tax_scope", doc["other_tax_scope"].clone()),
             ("income_before_cents", money(before)),
@@ -403,6 +436,9 @@ impl Sources {
             ("controls", doc["controls"].clone()),
             ("items", J::Object(schedule.detail)),
         ]);
+        if let (Some(s), J::Object(detail)) = (&stations, &mut detail) {
+            detail.insert("stations".into(), s.detail.clone());
+        }
         let (mut keys, mut expected) = prior.map(|c| (c.keys, c.expected)).unwrap_or_default();
         for slot in slots {
             let summary = schedule
@@ -440,6 +476,7 @@ impl Sources {
             receipts.push(receipt);
         }
         Ok(Costs {
+            stations,
             detail,
             dues: schedule.dues,
             income,
@@ -761,6 +798,7 @@ mod tests {
                 &schedule,
                 &p,
                 &world,
+                None,
                 None,
                 &mut log,
                 &secret,

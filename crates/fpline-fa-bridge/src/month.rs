@@ -165,12 +165,28 @@ pub fn verify(
         }
         let policy = field(v, "policy")?;
         let recorded = field(v, "recorded")?;
+        let station_anchor = match v.get("stations") {
+            None => None,
+            Some(stations) if field(stations, "anchor")? == recorded => {
+                let pin = field(stations, "anchor_digest")?;
+                Digest::parse_hex(pin).map_err(|_| "invalid station pin")?;
+                Digest::parse_hex(field(stations, "detail_digest")?)
+                    .map_err(|_| "invalid station detail")?;
+                Some(pin)
+            }
+            _ => return Err("unbound station cut"),
+        };
         match v.get("billing") {
-            Some(V::Null) if recorded == ledger => {}
+            Some(V::Null) if recorded == ledger || station_anchor.is_some() => {}
             Some(b @ V::Object(_)) if field(b, "anchor")? == recorded => {
                 field(b, "system")?;
                 for name in ["meter_plan", "anchor_digest", "input"] {
                     Digest::parse_hex(field(b, name)?).map_err(|_| "invalid billing pin")?;
+                }
+                if let Some(pin) = station_anchor
+                    && field(b, "anchor_digest")? != pin
+                {
+                    return Err("different station and billing cuts");
                 }
             }
             _ => return Err("unbound recorded cut"),

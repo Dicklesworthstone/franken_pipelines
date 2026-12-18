@@ -22,6 +22,7 @@ mod history;
 pub(crate) mod refund;
 pub(crate) mod regulatory;
 mod replay;
+mod station;
 pub(crate) mod transport;
 pub(crate) mod windows;
 pub(crate) use refund::RefundQuote;
@@ -345,6 +346,30 @@ impl ServiceNode {
             if question_anchor.is_some() {
                 return usage();
             }
+        }
+        if let Some(stations) = p.costs.as_ref().and_then(|costs| costs.stations.as_ref()) {
+            let role = if matches!(session.world, WorldId::Sim { .. }) {
+                ServiceRoleCap::MeasurementAuthority
+            } else {
+                ServiceRoleCap::FilingWrite
+            };
+            if let Err(e) = self.sessions.require_role(session, role) {
+                return self.reply_auth_err(verb, &e);
+            }
+            if (!exporting || get("approved_digest") == p.current.source_digest.to_hex())
+                && !stations.current(self)
+            {
+                return self.reply_refusal(
+                    verb,
+                    561,
+                    "StaleAnchor",
+                    "Approve a workpaper at the revised station meter cut.",
+                    ExitCode::Conflict,
+                    vec![],
+                );
+            }
+        }
+        if exporting {
             // A historical prefix is checked against its own retained
             // billing inputs. The newest approval must also satisfy live
             // freshness, including prior periods feeding its opening fuel.

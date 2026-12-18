@@ -649,6 +649,7 @@ fn replay_month(
             "regulatory_origin",
             "regulatory_releases",
             "operating_accruals",
+            "station_windows",
         ] {
             if source.get(field).is_some() {
                 names.push(field);
@@ -777,11 +778,28 @@ fn replay_month(
         } else if capital.is_some() {
             return Err("cannot drop capital evidence on correction");
         }
+        if r.contains_key("station_windows") && !r.contains_key("operating_accruals") {
+            return Err("station windows require operating controls");
+        }
         if let Some(value) = r.get("operating_accruals") {
+            let stations = r
+                .get("station_windows")
+                .map(|v| {
+                    station::derive(
+                        intake.node,
+                        &paper,
+                        v,
+                        costs
+                            .as_ref()
+                            .and_then(|c: &accruals::Costs| c.stations.as_ref()),
+                    )
+                })
+                .transpose()?;
             costs = Some(intake.operating.replay(
                 value,
                 &paper,
                 world,
+                stations,
                 costs,
                 &mut log,
                 secret,
@@ -838,7 +856,7 @@ fn replay_month(
             &receipts,
             inventory,
             transport.as_ref(),
-            costs.is_some(),
+            costs.as_ref(),
             chart,
             secret,
         )?;

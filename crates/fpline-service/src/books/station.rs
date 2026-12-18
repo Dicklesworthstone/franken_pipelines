@@ -1,0 +1,582 @@
+//! BD-1017. Read only the approved CELL-MEAS prefix. The four metered
+//! quantities do not depend on a rate, a cash invoice, or a fitted residual.
+use super::replay::{array, cents, digest, fields, id, number, text};
+use super::*;
+use fpline_books::accruals::wages;
+use fpline_envelope::json;
+use fpline_formats::trench_m1::MeasVintageDelta;
+use fpline_ledger::ContextId;
+use fpline_prover::meters::{AXES, Parity};
+use fpline_time::{CivilDate, chicago::resolve_chicago_gas_day};
+use fpline_units::{
+    Rational as Q,
+    rational::{RoundingMode, format_rational, parse_rational_str},
+};
+use std::collections::BTreeSet;
+
+const METER: &str = "invalid station meter";
+const SOURCE: &str = "invalid station source";
+const RANGE: &str = "station arithmetic overflow";
+const COVERAGE: &str = "incomplete or duplicate station interval";
+const PRICE: &str = "missing or invalid station price";
+const BASIS_MISMATCH: &str = "incompatible station basis or quality";
+type PointDay = (String, String);
+type Ticket = (MeasVintageDelta, Digest);
+type Routing = BTreeMap<String, (String, String, [String; 4])>;
+
+pub(super) struct Evidence {
+    pub detail: J,
+    pub documents: Vec<J>,
+    pub ids: BTreeSet<fpline_claim::ScopeId>,
+    pub anchor: String,
+    pub anchor_digest: Digest,
+    cap: u64,
+    points: BTreeSet<PointDay>,
+    routing: Routing,
+}
+
+impl Evidence {
+    // Ignore corrections outside the stations and gas days admitted here.
+    pub(super) fn current(&self, node: &ServiceNode) -> bool {
+        node.anchor_at(&self.anchor)
+            .is_some_and(|a| a.digest() == self.anchor_digest)
+            && node
+                .ledger()
+                .batches_for(ContextId::CellMeas)
+                .iter()
+                .rev()
+                .take_while(|b| b.seq > self.cap)
+                .flat_map(|b| &b.deltas)
+                .filter(|d| d.kind.starts_with("meas.vintage"))
+                .all(|d| {
+                    MeasVintageDelta::decode_frame(&d.payload)
+                        .is_ok_and(|(t, _)| !self.points.contains(&(t.point_id, t.gas_day)))
+                })
+    }
+}
+
+fn tickets(
+    node: &ServiceNode,
+    cap: u64,
+    points: &BTreeSet<PointDay>,
+) -> Checked<BTreeMap<PointDay, Ticket>> {
+    let mut live = BTreeMap::<PointDay, Ticket>::new();
+    for d in node
+        .ledger()
+        .batches_for(ContextId::CellMeas)
+        .iter()
+        .take_while(|b| b.seq <= cap)
+        .flat_map(|b| &b.deltas)
+        .filter(|d| d.kind.starts_with("meas.vintage"))
+    {
+        let (t, _) = MeasVintageDelta::decode_frame(&d.payload).map_err(|_| METER)?;
+        let key = (t.point_id.clone(), t.gas_day.clone());
+        if !points.contains(&key) {
+            continue;
+        }
+        if t.supersedes_vintage != live.get(&key).map(|(t, _)| t.vintage)
+            || d.subject != t.vintage_subject()
+            || d.cas_root != Some(t.source_cas_digest)
+        {
+            return Err(METER);
+        }
+        live.insert(key, (t, hash(&d.payload)));
+    }
+    if live.len() != points.len() {
+        return Err("missing station observation");
+    }
+    Ok(live)
+}
+
+fn qty(v: &J) -> Checked<Q> {
+    let s = text(v)?;
+    let q = parse_rational_str(s).map_err(|_| SOURCE)?;
+    if q.numerator() < 0 || format_rational(q) != s {
+        return Err(SOURCE);
+    }
+    Ok(q)
+}
+fn rate(v: &J) -> Checked<Q> {
+    qty(v).ok().filter(|r| r.is_positive()).ok_or(PRICE)
+}
+fn add(x: Q, y: Q) -> Checked<Q> {
+    x.checked_add(y).map_err(|_| RANGE)
+}
+fn sub(x: Q, y: Q) -> Checked<Q> {
+    x.checked_sub(y).map_err(|_| RANGE)
+}
+fn mul(x: Q, y: Q) -> Checked<Q> {
+    x.checked_mul(y).map_err(|_| RANGE)
+}
+fn round(x: Q) -> Checked<i128> {
+    Ok(x.round(RoundingMode::HalfEven).map_err(|_| RANGE)?.value)
+}
+fn rational(x: Q) -> J {
+    J::string(format_rational(x))
+}
+fn pin(v: &J) -> Checked<Digest> {
+    Ok(hash(&json::encode(v).map_err(|_| SOURCE)?))
+}
+
+// Round the cumulative bill per station, month and account, carrying
+// subcent fractions across days. A wage is rounded per approved time record.
+fn accrue(carry: &mut Q, increment: Q) -> Checked<i128> {
+    let old = round(*carry)?;
+    *carry = add(*carry, increment)?;
+    round(*carry)?.checked_sub(old).ok_or(RANGE)
+}
+
+struct Boundary {
+    tracker: String,
+    totals: [Q; 9],
+}
+const COLUMNS: [&str; 9] = [
+    "receipts",
+    "deliveries",
+    "fuel",
+    "inventory_change",
+    "loss",
+    "unallocated",
+    "retained",
+    "purchased",
+    "balance_variance",
+];
+impl Boundary {
+    fn finish(self) -> Checked<J> {
+        let [r, d, f, l, loss, unknown, in_kind, bought, _] = self.totals;
+        if add(in_kind, bought)? != f
+            || sub(
+                Parity::measure([r, d, f, l]).map_err(|_| METER)?.residual,
+                loss,
+            )? != unknown
+        {
+            return Err("unbalanced station totals");
+        }
+        let mut result = Map::from([("tracker".into(), J::string(self.tracker))]);
+        for (name, v) in COLUMNS.into_iter().zip(self.totals) {
+            result.insert(name.into(), rational(v));
+        }
+        Ok(J::Object(result))
+    }
+}
+
+struct Charges {
+    due: String,
+    documents: Vec<J>,
+    ids: BTreeSet<fpline_claim::ScopeId>,
+}
+impl Charges {
+    fn post(
+        &mut self,
+        source: Digest,
+        station: &str,
+        date: &str,
+        kind: &str,
+        account: &str,
+        n: i128,
+        pay: Option<(i128, u16)>,
+    ) -> Checked<()> {
+        if n == 0 {
+            return Ok(());
+        }
+        let item = format!("st_{station}_{date}_{account}");
+        let mut doc = Map::from([
+            ("id".into(), J::string(item)),
+            ("date".into(), J::string(date)),
+            ("due".into(), J::string(&self.due)),
+            (
+                "party".into(),
+                J::string(format!("party_{station}_{account}")),
+            ),
+            ("cost_center".into(), J::string(station)),
+            ("kind".into(), J::string(kind)),
+            (
+                "source_digest".into(),
+                J::string(
+                    pin(&obj([
+                        ("source", J::string(source.to_hex())),
+                        ("account", J::string(account)),
+                        ("posted_cents", money(n)),
+                    ]))?
+                    .to_hex(),
+                ),
+            ),
+        ]);
+        if !self.ids.insert(id(&doc["id"])?) {
+            return Err(COVERAGE);
+        }
+        if let Some((hourly, minutes)) = pay {
+            doc.insert("hourly_cents".into(), money(hourly));
+            doc.insert("minutes".into(), J::unsigned(u64::from(minutes)));
+        } else {
+            doc.insert("invoice_cents".into(), money(n));
+        }
+        let doc = J::Object(doc);
+        self.documents.push(obj([
+            ("digest", J::string(pin(&doc)?.to_hex())),
+            ("document", doc),
+        ]));
+        Ok(())
+    }
+}
+
+pub(super) fn derive(
+    node: &ServiceNode,
+    p: &Workpaper,
+    value: &J,
+    prior: Option<&Evidence>,
+) -> Checked<Evidence> {
+    let root = fields(
+        value,
+        &[
+            "anchor",
+            "first",
+            "last",
+            "basis",
+            "quality",
+            "service",
+            "composition",
+            "due",
+            "fleet",
+            "windows",
+        ],
+    )?;
+    let anchor = node
+        .anchor_at(text(&root["anchor"])?)
+        .ok_or("unknown station cut")?;
+    let cap = anchor.contexts.get(&ContextId::CellMeas).ok_or(METER)?.seq;
+    let basis = id(&root["basis"])?;
+    id(&root["quality"])?;
+    id(&root["service"])?;
+    digest(&root["composition"])?;
+    let date = |x: &J| -> Checked<CivilDate> { text(x)?.parse().map_err(|_| COVERAGE) };
+    let first = date(&root["first"])?;
+    let last = date(&root["last"])?;
+    let days = last.unix_days() - first.unix_days() + 1;
+    let fleet = array(&root["fleet"])?;
+    let rows = array(&root["windows"])?;
+    if first.year() != p.period.year()
+        || first.month() != p.period.month()
+        || last > p.period.end_inclusive()
+        || days <= 0
+        || fleet.is_empty()
+        || fleet.len() > 8
+        || rows.len() > 128
+        || rows.len() != days as usize * fleet.len()
+    {
+        return Err(COVERAGE);
+    }
+    let mut routing = Routing::new();
+    let mut points = BTreeSet::new();
+    let mut boundaries = BTreeMap::new();
+    let mut trackers = BTreeMap::new();
+    for r in fleet {
+        let f = fields(r, &["station", "boundary", "tracker", "points"])?;
+        let name = id(&f["station"])?.to_string();
+        let boundary = id(&f["boundary"])?.to_string();
+        let tracker = id(&f["tracker"])?.to_string();
+        let loc = fields(&f["points"], &AXES)?;
+        let mut ids = [const { String::new() }; 4];
+        for (i, axis) in AXES.iter().enumerate() {
+            ids[i] = id(&loc[*axis])?.to_string();
+            for offset in 0..days {
+                let day = first.checked_add_days(offset).map_err(|_| COVERAGE)?;
+                if !points.insert((ids[i].clone(), day.to_string())) {
+                    return Err(COVERAGE);
+                }
+            }
+        }
+        if routing
+            .insert(name, (boundary.clone(), tracker.clone(), ids))
+            .is_some()
+            || trackers
+                .insert(tracker.clone(), boundary.clone())
+                .is_some_and(|old| old != boundary)
+        {
+            return Err(COVERAGE);
+        }
+        let b = boundaries.entry(boundary).or_insert_with(|| Boundary {
+            tracker: tracker.clone(),
+            totals: [Q::ZERO; 9],
+        });
+        if b.tracker != tracker {
+            return Err(COVERAGE);
+        }
+    }
+    if prior.is_some_and(|old| {
+        old.cap > cap
+            || old.routing != routing
+            || old.points != points
+            || ["basis", "service", "quality", "composition"]
+                .iter()
+                .any(|k| old.detail.get(k) != root.get(*k))
+    }) {
+        return Err("station correction changed scope or regressed");
+    }
+    let mut live = tickets(node, cap, &points)?;
+    let mut ordered = BTreeMap::new();
+    for input in rows {
+        let station = id(input.get("station").ok_or(COVERAGE)?)?.to_string();
+        let day = date(input.get("day").ok_or(COVERAGE)?)?;
+        if !routing.contains_key(&station)
+            || day < first
+            || day > last
+            || ordered.insert((station, day), input).is_some()
+        {
+            return Err(COVERAGE);
+        }
+    }
+    let mut charges = Charges {
+        due: text(&root["due"])?.into(),
+        ids: BTreeSet::new(),
+        documents: vec![],
+    };
+    let mut claims = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    let mut previous = BTreeMap::new();
+    let mut carries = BTreeMap::new();
+    let mut results = vec![];
+    for ((name, day), input) in ordered {
+        let row = fields(
+            input,
+            &[
+                "station",
+                "day",
+                "quality",
+                "composition",
+                "meters",
+                "opening",
+                "closing",
+                "loss",
+                "purchased_gas",
+                "power_kwh",
+                "runtime_minutes",
+                "labor_minutes",
+                "maintenance_cents",
+                "prices",
+                "source",
+            ],
+        )?;
+        let stamp = day.to_string();
+        let (boundary, tracker, ids) = &routing[&name];
+        let meter = fields(&row["meters"], &AXES)?;
+        if row["quality"] != root["quality"] || row["composition"] != root["composition"] {
+            return Err(BASIS_MISMATCH);
+        }
+        let mut observed = [Q::ZERO; 4];
+        let mut sigma = [Q::ZERO; 4];
+        let mut evidence = Map::new();
+        for (i, axis) in AXES.iter().enumerate() {
+            let spec = fields(&meter[*axis], &["claim", "sigma"])?;
+            let (v, payload) = live.remove(&(ids[i].clone(), stamp.clone())).ok_or(METER)?;
+            if v.quantity.basis != basis.as_str()
+                || v.quantity.kind != "Dth"
+                || v.quantity.currency.is_some()
+            {
+                return Err(BASIS_MISMATCH);
+            }
+            if text(&spec["claim"])? != v.claim_id
+                || !claims.insert(v.claim_id.clone())
+                || !node.has_verified_meter_source(&v)
+            {
+                return Err(METER);
+            }
+            observed[i] =
+                Q::from_decimal(v.quantity.mantissa, v.quantity.scale).map_err(|_| RANGE)?;
+            sigma[i] = rate(&spec["sigma"]).map_err(|_| METER)?;
+            evidence.insert(
+                (*axis).into(),
+                obj([
+                    ("point", J::string(&ids[i])),
+                    ("claim", J::string(v.claim_id)),
+                    ("vintage", J::unsigned(u64::from(v.vintage))),
+                    ("frame", J::string(payload.to_hex())),
+                    ("cas", J::string(v.source_cas_digest.to_hex())),
+                ]),
+            );
+        }
+        let [receipts, delivered, fuel, change] = observed;
+        let opening = qty(&row["opening"])?;
+        let closing = qty(&row["closing"])?;
+        if sub(closing, opening)? != change
+            || previous
+                .insert(name.clone(), closing)
+                .is_some_and(|last| last != opening)
+        {
+            return Err("station linepack discontinuity");
+        }
+        let loss = qty(&row["loss"])?;
+        let measured =
+            Parity::measure([receipts, add(delivered, loss)?, fuel, change]).map_err(|_| METER)?;
+        let estimate = measured.reconcile(sigma).map_err(|_| RANGE)?;
+        let purchased = qty(&row["purchased_gas"])?;
+        let retained = sub(fuel, purchased)?;
+        if retained.numerator() < 0 {
+            return Err("purchased fuel exceeds metered fuel");
+        }
+        let totals = [
+            receipts,
+            delivered,
+            fuel,
+            change,
+            loss,
+            measured.residual,
+            retained,
+            purchased,
+            estimate.balance_variance,
+        ];
+        let b = boundaries.get_mut(boundary).ok_or(COVERAGE)?;
+        for (total, x) in b.totals.iter_mut().zip(totals) {
+            *total = add(*total, x)?;
+        }
+        let (_, gas_day) = resolve_chicago_gas_day(day).map_err(|_| COVERAGE)?;
+        let seconds = gas_day.duration_seconds();
+        let runtime = number(&row["runtime_minutes"])?;
+        let kwh = qty(&row["power_kwh"])?;
+        if i64::from(runtime) * 60 > seconds
+            || (runtime == 0 && (fuel.is_positive() || kwh.is_positive()))
+        {
+            return Err("invalid gas-day runtime");
+        }
+        let price = fields(
+            &row["prices"],
+            &["day", "quote", "gas", "power", "hourly_cents"],
+        )
+        .map_err(|_| PRICE)?;
+        if price["day"] != row["day"] {
+            return Err(PRICE);
+        }
+        digest(&price["quote"])?;
+        if !sources.insert(digest(&row["source"])?) {
+            return Err("reused station source");
+        }
+        let hourly = cents(&price["hourly_cents"])?;
+        let minutes = number(&row["labor_minutes"])?;
+        let labor = wages(hourly, minutes)
+            .map_err(|_| "invalid station wages")?
+            .minor();
+        let maintenance = cents(&row["maintenance_cents"])?.minor();
+        if maintenance < 0 {
+            return Err(SOURCE);
+        }
+        let gas_rate = rate(&price["gas"])?;
+        let power_rate = rate(&price["power"])?;
+        let carry = carries.entry(name.clone()).or_insert([Q::ZERO; 2]);
+        let gas_bill = accrue(&mut carry[0], mul(purchased, gas_rate)?)?;
+        let power_bill = accrue(&mut carry[1], mul(kwh, power_rate)?)?;
+        let source = pin(&obj([
+            ("row", input.clone()),
+            ("meters", J::Object(evidence.clone())),
+            ("service", root["service"].clone()),
+            ("basis", root["basis"].clone()),
+            ("boundary", J::string(boundary)),
+            ("tracker", J::string(tracker)),
+        ]))?;
+        charges.post(source, &name, &stamp, "station_gas", "854", gas_bill, None)?;
+        charges.post(
+            source,
+            &name,
+            &stamp,
+            "station_power",
+            "855",
+            power_bill,
+            None,
+        )?;
+        charges.post(
+            source,
+            &name,
+            &stamp,
+            "compressor_maintenance",
+            "864",
+            maintenance,
+            None,
+        )?;
+        charges.post(
+            source,
+            &name,
+            &stamp,
+            "compressor_payroll",
+            "853",
+            labor,
+            Some((hourly.minor(), minutes)),
+        )?;
+        let mut report = Map::from([
+            ("station".into(), J::string(&name)),
+            ("day".into(), J::string(&stamp)),
+            ("boundary".into(), J::string(boundary)),
+            ("tracker".into(), J::string(tracker)),
+            ("runtime_minutes".into(), J::unsigned(u64::from(runtime))),
+            ("seconds".into(), J::unsigned(seconds as u64)),
+            ("meters".into(), J::Object(evidence)),
+            ("source".into(), J::string(source.to_hex())),
+            ("quote".into(), price["quote"].clone()),
+            ("gas_cents".into(), money(gas_bill)),
+            ("power_cents".into(), money(power_bill)),
+            ("maintenance_cents".into(), money(maintenance)),
+            ("labor_cents".into(), money(labor)),
+            (
+                "retained_value_cents".into(),
+                rational(mul(retained, gas_rate)?),
+            ),
+            (
+                "gas_carry".into(),
+                rational(sub(carry[0], Q::from_integer(round(carry[0])?))?),
+            ),
+            (
+                "power_carry".into(),
+                rational(sub(carry[1], Q::from_integer(round(carry[1])?))?),
+            ),
+        ]);
+        for (key, v) in COLUMNS.into_iter().zip(totals) {
+            report.insert(key.into(), rational(v));
+        }
+        results.push(J::Object(report));
+    }
+    if !live.is_empty() {
+        return Err(COVERAGE);
+    }
+    let totals = boundaries
+        .into_iter()
+        .map(|(k, v)| Ok((k, v.finish()?)))
+        .collect::<Checked<Map>>()?;
+    let detail = obj([
+        ("anchor", root["anchor"].clone()),
+        ("anchor_digest", J::string(anchor.digest().to_hex())),
+        ("basis", root["basis"].clone()),
+        ("quality", root["quality"].clone()),
+        ("composition", root["composition"].clone()),
+        ("service", root["service"].clone()),
+        (
+            "rounding",
+            J::string("HalfEven: station/month/account cumulative, wages per time record"),
+        ),
+        ("windows", J::Array(results)),
+        ("boundaries", J::Object(totals)),
+    ]);
+    Ok(Evidence {
+        detail,
+        documents: charges.documents,
+        ids: charges.ids,
+        cap,
+        points,
+        routing,
+        anchor: anchor.anchor_id.clone(),
+        anchor_digest: anchor.digest(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cumulative_half_even_conserves_signed_remainders() {
+        for d in 1..32 {
+            let mut carry = Q::ZERO;
+            let mut posted = 0;
+            for n in 0..32 {
+                posted += accrue(&mut carry, Q::new(n, d).unwrap()).unwrap();
+                assert_eq!(posted, round(Q::new(n * (n + 1) / 2, d).unwrap()).unwrap());
+            }
+        }
+    }
+}

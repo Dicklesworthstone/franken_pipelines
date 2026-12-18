@@ -245,7 +245,7 @@ signer directory with a missing or invalid key stops books startup.
 
 An operator runs `fpline books slot show --book bk_gas --period 2024-02`
 and repeats it with `--outbox-at` and `--approved-digest` from one row of
-`outbox_cuts`. The former names a retained transport anchor when available,
+`outbox_cuts`. The former names a retained station or transport anchor when available,
 otherwise the ledger vintage. The latter disambiguates approvals at that cut.
 Retain the `outbox_digest` independently. It pins the canonical JSON of
 `outbox` alone, so the same signed prefix survives package extensions.
@@ -253,6 +253,38 @@ Each document string contains the exact signed UTF-8 bytes. A trusted local
 consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
 chart and separately held signer key. Never put the key in requests or logs.
 The result remains synthetic and `ShadowUncertified`.
+
+## Metered compressor costs
+
+For `bk_gas`, a pinned workpaper may supply `station_windows` alongside
+`operating_accruals`. Each approval names an existing Trench anchor. The
+station and transport cuts must agree when both are present. The service
+reads the named CELL-MEAS claims at that cut and checks the original CAS
+evidence. Operator reads also require measurement authority in a simulation
+or filing write access in a shadow deployment, as for meter entry.
+
+The [independent example](../../tests/e2e/bd_1017.py) constructs the fleet,
+inclusive first and last gas days within one civil month, four point ids per
+station, and one window per station per day. The Cargo probe supplies the
+anchor returned by meter commit. Quantities are canonical rational strings.
+The station, tracker, boundary, quality, composition reference, basis and
+service remain fixed across corrections. Each observation has a positive
+standard deviation in Dth. Variance sums assume independent errors. The
+unallocated balance is receipts less deliveries, fuel, signed inventory
+change and identified losses. It stays outside every fuel charge.
+
+Each window carries its own source and dated quote references. Purchased
+gas and power use approved cents per Dth and cents per kWh respectively.
+For each station and account, post differences of cumulative HalfEven cents
+over the approved window series. The remainder carries into the next day
+within that series. In-kind fuel has a separate valuation and no cash charge.
+Labor uses hourly cents and minutes per time record. Maintenance uses invoice
+cents. Accounts 854, 855 and 864 credit 232. Account 853 credits 242.
+The service combines these with separate A&G and tax records and checks the
+independent controls and income before making the month available. A newer
+meter observation requires a fresh approval. Earlier approved signed cuts
+remain available with their station evidence digests. These are bounded
+synthetic observations, with no simulation, actual tariff or posting authority.
 
 ## Evidence class of outputs
 

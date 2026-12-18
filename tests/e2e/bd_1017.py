@@ -1,0 +1,271 @@
+"""Real CELL-MEAS writes and approved operating schedules, with an independent Fraction oracle."""
+from collections import Counter
+from copy import deepcopy
+from datetime import date, timedelta
+from fractions import Fraction as F
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from bd142_books import ROOT, FIXTURE, PIN, encode
+import testlog_v1 as tl
+
+GAS = ROOT / "fixtures/tariff/compressor_capture_1008.json"
+AXES = ("receipts", "deliveries", "fuel", "inventory_change")
+WORLD = "sim.w7kq2ma.3e81c0d9"
+BASIS = "dry_60F_14.73psia"
+ROUNDING = "HalfEven: station/month/account cumulative, wages per time record"
+GAS_PIN = "blake3:974f3dcd24e87e92335c62ef5e1c68ec109fafb7fc914ffc2cd5f8f9540e7b75"
+REFERENCE = json.loads(GAS.read_bytes())
+ARMS = REFERENCE["arms"]
+TAX = json.loads(FIXTURE.read_bytes())["gas"]
+
+
+def h(s):
+    return tl.blake3_hex(s.encode())
+
+
+def package(name):
+    spring = name in ("spring", "permutation", "runtime")
+    autumn = name == "autumn"
+    fleet = spring or autumn
+    first = date.fromisoformat("2026-03-07" if spring else "2026-10-31" if autumn else "2026-02-01")
+    length = 2 if spring else 1
+    period = first.isoformat()[:7]
+    due = "2026-12-01"
+    source = ARMS["save" if name == "save" else "baseline"]
+    root = dict(first=str(first), last=str(first+timedelta(days=length-1)), basis=BASIS,
+                quality=source["quality"], service=source["service"], composition=h("composition dry-1"),
+                due=due, fleet=[], windows=[])
+    writes = []
+    for station in (["east", "west"] if fleet else ["east"]):
+        points = {a: "pt_" + station + str(i) for i, a in enumerate(AXES)}
+        root["fleet"].append(dict(station=station, tracker="tracker_" + station,
+                                  boundary="boundary_" + station, points=points))
+        for j in range(length):
+            day = str(first+timedelta(days=j))
+            stamp = station + day.replace("-", "")
+            fuel, delivered = int(source["fuel"]), int(source["delivered"])
+            purchased = "0" if station == "west" else "1" if fleet else str(fuel)
+            opening, closing = ((50-j*2, 48-j*2) if fleet else (50, 50))
+            loss = 1 if fleet else 0
+            receipts = int(source["receipts"]) + closing-opening + loss + (3 if station == "west" else 0)
+            meters = {}
+            for i, (a, quantity) in enumerate(zip(AXES, [receipts, delivered, fuel, closing-opening])):
+                claim = "clm_" + stamp + str(i)
+                meters[a] = dict(claim=claim, sigma="1/2")
+                writes.append(dict(point_id=points[a], gas_day=day, claim_id=claim, vintage=0,
+                                   qty_mantissa=str(quantity), qty_scale=0, qty_unit="Dth", qty_basis=BASIS))
+            price = "801/2" if fleet else "500" if name == "reprice" else "400"
+            prices = dict(day=day, quote=h(day + price), gas=price, power="3/2", hourly_cents="2000")
+            maintenance = 700 if name == "maintenance" else 500
+            if name == "save":
+                maintenance += int(REFERENCE["scope"]["owner_cost_cents"])
+            root["windows"].append(dict(station=station, day=day, quality=root["quality"],
+                composition=root["composition"], meters=meters, opening=str(opening), closing=str(closing),
+                loss=str(loss), purchased_gas=purchased, power_kwh="1", runtime_minutes=1200,
+                labor_minutes=30, maintenance_cents=str(maintenance), prices=prices, source=h(stamp+str(maintenance))))
+    return dict(name=name, world=WORLD, period=period), root, writes
+
+
+def oracle(root, observations):
+    totals, charges, partial = {}, Counter(), {}
+    out = []
+    for r in sorted(root["windows"], key=lambda v: (v["station"], v["day"])):
+        station, day, prices = r["station"], r["day"], r["prices"]
+        boundary = "boundary_" + station
+        tracker = "tracker_" + station
+        claims = {k: c["claim"] for k, c in r["meters"].items()}
+        physical = {a: F(observations[claims[a]]) for a in AXES}
+        physical["loss"] = F(r["loss"])
+        physical["unallocated"] = physical["receipts"] - sum(physical[k] for k in
+            ("deliveries", "inventory_change", "fuel", "loss"))
+        physical["purchased"] = F(r["purchased_gas"])
+        physical["retained"] = physical["fuel"] - physical["purchased"]
+        physical["balance_variance"] = sum(F(spec["sigma"])**2 for spec in r["meters"].values())
+        totals.setdefault(boundary, Counter()).update(physical)
+
+        def bill(account, amount):
+            key = station, account
+            old = partial.get(key, F(0))
+            partial[key] = new = old + amount
+            n = round(new) - round(old)
+            charges[account] += n
+            return str(n), str(new - round(new))
+
+        gas, g = bill("854", physical["purchased"] * F(prices["gas"]))
+        power, p = bill("855", F(r["power_kwh"]) * F(prices["power"]))
+        labor = round(F(prices["hourly_cents"]) * F(r["labor_minutes"], 60))
+        charges["853"] += labor
+        charges["864"] += int(r["maintenance_cents"])
+        seconds = {"2026-03-07": 82800, "2026-10-31": 90000}.get(day, 86400)
+        out.append(dict(station=station, boundary=boundary, tracker=tracker, day=day, claims=claims,
+            seconds=seconds, runtime_minutes=r["runtime_minutes"], quote=prices["quote"],
+            gas_cents=gas, power_cents=power, gas_carry=g, power_carry=p, labor_cents=str(labor),
+            maintenance_cents=r["maintenance_cents"], retained_value_cents=str(physical["retained"]*F(prices["gas"])),
+            **{k: str(v) for k, v in physical.items()}))
+    boundaries = {k: dict(tracker=k.replace("boundary_", "tracker_"),
+                          **{a: str(q) for a, q in t.items()}) for k, t in totals.items()}
+    trial = {k: str(v) for k, v in charges.items()}
+    om = charges["854"] + charges["855"] + charges["864"]
+    trial.update({"232": str(-om-50), "242": str(-charges["853"])})
+    control = {"om-transmission": str(om), "om-ag": "50", "payroll-accrual": trial["853"]}
+    expense = sum(charges.values()) + 50
+    observed = dict(station=dict(basis=root["basis"], quality=root["quality"], composition=root["composition"],
+        service=root["service"], rounding=ROUNDING, windows=out, boundaries=boundaries), expense=str(expense), trial=trial)
+    return observed, control
+
+
+def cases():
+    denied = dict(missing="missing station observation", price="missing or invalid station price",
+        basis="incompatible station basis or quality", repeated="incomplete or duplicate station interval",
+        quality="incompatible station basis or quality", runtime="invalid gas-day runtime",
+        inventory="station linepack discontinuity", purchase="purchased fuel exceeds metered fuel",
+        control="513 operating control mismatch", authority="authority", stale="stale")
+    for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision", *denied]:
+        packet, root, writes = package(name)
+        if name == "permutation":
+            root["fleet"].reverse()
+            root["windows"].reverse()
+            writes.reverse()
+        packet["revisions"] = []
+        observations = {r["claim_id"]: r["qty_mantissa"] for r in writes}
+        for gen in range(2 if name == "revision" else 1):
+            batch = deepcopy(writes)
+            if gen or name == "stale":
+                revised = dict(writes[0], vintage=1, qty_mantissa="1101", claim_id="clm_revised",
+                               correction_reason="corrected receipt")
+                if gen:
+                    batch = [revised]
+                    root["windows"][0]["meters"]["receipts"]["claim"] = revised["claim_id"]
+                    observations[revised["claim_id"]] = revised["qty_mantissa"]
+                else:
+                    packet["later"] = [revised]
+            expected, control = oracle(root, observations)
+            expected["cuts"] = gen+1
+            window = root["windows"][0]
+            if name == "missing":
+                batch.pop()
+            elif name == "price":
+                window["prices"].pop("gas")
+            elif name == "basis":
+                batch[0]["qty_basis"] = "wet"
+            elif name == "repeated":
+                root["windows"].append(deepcopy(window))
+            elif name == "quality":
+                window["quality"] = "sour"
+            elif name == "runtime":
+                window["runtime_minutes"] = 1440
+            elif name == "inventory":
+                window["closing"] = "49"
+            elif name == "purchase":
+                window["purchased_gas"] = "101"
+            elif name == "control":
+                control["om-transmission"] = "37500000"
+            outside = dict(id="ag", kind="professional_services", party="audit", cost_center="office",
+                           source_digest=h("ag"), date=root["first"], due=root["due"], invoice_cents="50")
+            costs = dict(policy="pol_gas_operations_v1", income_before_cents="2000000", income_tax_cents="100000",
+                         other_tax_scope=None, controls=control,
+                         items=[dict(document=outside, digest=tl.blake3_hex(encode(outside)))])
+            returns = dict(income_cents=str(1900000-int(expected["expense"])), rate_base_cents="20000000",
+                           equity_bps=5000, debt_return_cents="100000")
+            paper = dict(book="bk_gas", world=WORLD, period=packet["period"], locator="wkp_station_"+str(gen),
+                         ledger=h("ledger"+str(gen)), policy="pol_station", generation=gen, returns=returns,
+                         tax=TAX, station_windows=deepcopy(root), operating_accruals=costs)
+            packet["revisions"].append(dict(batch=batch, paper=paper, digest=tl.blake3_hex(encode(paper))))
+        yield name, packet, dict(refused=denied[name]) if name in denied else expected
+
+
+def check_relations(positive):
+    """Cross-check literal physical and economic answers before running the probe."""
+    base, save, repriced, maintenance, spring, autumn, permutation, revision = positive
+    def first(r):
+        return r["station"]["windows"][0]
+
+    expected = next(c["expected"] for c in REFERENCE["cases"] if c["id"] == "fixed")
+    if not (first(base)["deliveries"] == first(save)["deliveries"] == "1000"
+            and F(first(base)["fuel"]) - F(first(save)["fuel"]) == F(expected["saved_dth"]) == 10
+            and int(first(save)["maintenance_cents"]) - int(first(base)["maintenance_cents"]) == 1500
+            and int(base["expense"]) - int(save["expense"]) == int(expected["owner_net_cents"]) == 2500
+            and base["station"]["boundaries"] == repriced["station"]["boundaries"] == maintenance["station"]["boundaries"]
+            and int(repriced["expense"]) - int(base["expense"]) == 10000
+            and int(maintenance["expense"]) - int(base["expense"]) == 200
+            and spring == permutation and first(spring)["seconds"] == 82800 and first(autumn)["seconds"] == 90000
+            and spring["trial"]["854"] == "801" and spring["trial"]["855"] == "6"
+            and spring["station"]["boundaries"]["boundary_west"]["unallocated"] == "6"
+            and revision["cuts"] == 2 and first(revision)["unallocated"] == "1"
+            and revision["trial"] == base["trial"]):
+        raise ValueError("station conservation or capture reference mismatch")
+
+
+def reader():
+    if "BD1017_PROBE" not in os.environ:
+        if os.environ.get("XTASK_BIN") != "/usr/bin/false":
+            raise ValueError("run through Cargo")
+        return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
+    path = Path(f"/proc/{os.getppid()}/exe").resolve(strict=True)
+    pin = tl.blake3_file(str(path))
+    if (path != Path(os.environ["BD1017_PROBE"]) or not path.name.startswith("e2e_bd_1017-")
+            or path.parent.name != "deps" or pin != "blake3:" + os.environ["BD1017_PROBE_DIGEST"]):
+        raise ValueError("unbound reader")
+    return str(path), pin
+
+
+def main():
+    probe, digest = reader()
+    if tl.blake3_file(str(FIXTURE)) != PIN or tl.blake3_file(str(GAS)) != GAS_PIN:
+        raise ValueError("unexpected station fixture")
+    entries = list(cases())
+    check_relations([expected for _, _, expected in entries if "refused" not in expected])
+    pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
+                stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
+                fixtures=tl.blake3_file(str(GAS)), tax=PIN, script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1017.sh")),
+                driver=tl.blake3_file(__file__))
+    pins["bin:service"] = digest
+    label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
+    log = tl.TestlogWriter("BD-1017", str(ROOT), __file__, "integration", pins, label,
+                           replay_argv=["bash", "tests/e2e/bd_1017.sh"])
+    cmd = [probe, "--ignored", "--exact", "station_reader", "--nocapture", "--test-threads=1"]
+    for name, packet, expected in entries:
+        raw = encode(packet)
+        started = time.monotonic_ns()
+        run = subprocess.run(cmd, input=raw, capture_output=True, timeout=120, check=False)
+        elapsed = (time.monotonic_ns() - started) / 1e6
+        marker = b"BD1017_JSON:"
+        lines = [line.split(marker, 1)[1] for line in run.stdout.splitlines() if marker in line]
+        rc = run.returncode
+        result = json.loads(lines[0]) if rc == 0 and len(lines) == 1 else {}
+        actual = result.get("observed", dict(exit=rc, replies=len(lines)))
+        denied = None
+        if "refused" in actual:
+            code, title = {"authority": ("306", "RoleNotHeld"), "stale": ("561", "StaleAnchor"),
+                           "basis": ("180", "BasisMismatch"), "control": ("513", "ControlMismatch")}.get(
+                               name, ("103", "SupportMismatch"))
+            denied = dict(code="FPLINE-REF-" + code, title=title)
+        execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
+                         signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
+                         envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
+        inputs = dict(pins, packet=tl.blake3_bytes(raw), paper="blake3:" + packet["revisions"][-1]["digest"])
+        for i, entry in enumerate(result.get("pins", [])):
+            inputs[f"window_{i}"] = "blake3:" + entry["source"]
+            for axis in AXES:
+                inputs[f"{axis}_{i}"] = "blake3:" + entry["meters"][axis]["frame"]
+        ok = actual == expected and rc == 0
+        log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
+                 expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),
+                 observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
+                 decision="refused" if denied else "accepted" if ok else "none",
+                 reason="station window " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+    out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
+        prefix="bd1017-", dir=os.environ.get("BIG_SCRATCH"))) / "station.ndjson")
+    report = log.finish_and_write(out)
+    print(json.dumps({k: str(v) for k, v in report.items()}))
+    sys.exit(int(report["verdict"] != "PASS"))
+
+
+if __name__ == "__main__":
+    main()
