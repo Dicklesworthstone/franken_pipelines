@@ -6,10 +6,11 @@
 //! These internal values are not cleared for export.
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
+use fpline_fa_bridge::{OutboxDocument, month::SigningKey};
 use fpline_formats::json::{self, Value as V};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_ledger::{Anchor, ContextId, GasAllocationCheck, verify_gas_allocation};
-use fpline_time::{CivilDate, GasDay};
+use fpline_time::{CivilDate, GasDay, Month};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Checked<T> = Result<T, &'static str>;
@@ -117,6 +118,15 @@ pub enum Origin {
     Derived,
 }
 
+struct Reading<'a> {
+    dth: i128,
+    origin: Origin,
+    content: Digest,
+    revision: u32,
+    cas: Digest,
+    uncertainty: &'a str,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Outbox,
@@ -130,6 +140,21 @@ pub struct Stop {
     pub reason: String,
 }
 
+/// Identify the kind of evidence before following its digest. A document
+/// is an individual posting request, not the entire monthly export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceRef {
+    Measurement(Digest),
+    Cas(Digest),
+    Clause(Digest),
+    Price(Digest),
+    Approval(Digest),
+    Workpaper(Digest),
+    Outbox(Digest),
+    Entry(Digest),
+    Certificate(Digest),
+}
+
 /// One complete, non-duplicated slice of the measurement. Money references
 /// belong to the destination as a whole and are not amounts on every edge.
 #[derive(Debug)]
@@ -137,10 +162,16 @@ pub struct Allocation {
     pub source: String,
     pub origin: Origin,
     pub source_digest: Digest,
+    pub source_cas: Digest,
+    pub source_revision: u32,
+    pub uncertainty: String,
     pub destination: String,
     pub agreement: String,
     pub tracker: String,
     pub dth: i128,
+    pub clause: Digest,
+    pub price: Digest,
+    pub approval: Digest,
     pub workpaper: Digest,
     pub outbox: Option<Digest>,
     pub entry: Option<Digest>,
@@ -158,6 +189,9 @@ pub struct Explanation {
     /// Includes source revisions and roots, uncertainty, price, clause,
     /// approval, mandate interval and the exact day and action coordinates.
     pub canonical: Vec<u8>,
+    world: WorldId,
+    book: String,
+    period: Month,
     rows: Vec<Allocation>,
 }
 
@@ -172,6 +206,86 @@ impl Explanation {
         self.rows
             .iter()
             .filter(move |r| r.destination == destination)
+    }
+
+    /// Follow a retained reference at this revision only. A report certificate
+    /// can cover several entries. Yield each contributing edge once, in
+    /// canonical order, with the same disclosure limits as the explanation.
+    pub fn trace(&self, reference: EvidenceRef) -> impl Iterator<Item = &Allocation> {
+        self.rows.iter().filter(move |row| match reference {
+            EvidenceRef::Measurement(d) => row.source_digest == d,
+            EvidenceRef::Cas(d) => row.source_cas == d,
+            EvidenceRef::Clause(d) => row.clause == d,
+            EvidenceRef::Price(d) => row.price == d,
+            EvidenceRef::Approval(d) => row.approval == d,
+            EvidenceRef::Workpaper(d) => row.workpaper == d,
+            EvidenceRef::Outbox(d) => row.outbox == Some(d),
+            EvidenceRef::Entry(d) => row.entry == Some(d),
+            EvidenceRef::Certificate(d) => row.certificate == Some(d),
+        })
+    }
+
+    /// Authenticate one synthetic Books document before following its
+    /// allocation. The packet pins the FMT-OUTBOX-1 body digest and the
+    /// BLAKE3 of the approval identifier (without the "approval:" prefix).
+    /// This proves the document link only. The caller still needs independent
+    /// evidence of any downstream FA posting or certificate.
+    pub fn trace_signed_outbox(&self, raw: &[u8], key: &SigningKey) -> Checked<Vec<&Allocation>> {
+        if key.iter().fold(0u8, |any, byte| any | byte) == 0 {
+            return Err("authentication");
+        }
+        let doc = OutboxDocument::decode_and_verify(raw, &Digest::from_bytes(*key).to_hex())
+            .map_err(|_| "authentication")?;
+        if doc.encode_json().map_err(|_| "encoding")? != raw {
+            return Err("encoding");
+        }
+        let body = &doc.body;
+        if !matches!(
+            self.world,
+            WorldId::Sim { .. } | WorldId::ShadowOperator { .. }
+        ) || body.key.world() != &self.world
+        {
+            return Err("world");
+        }
+        if body.key.book() != self.book {
+            return Err("book");
+        }
+        if body.key.period() != self.period.to_string()
+            || body.effective_date != self.period.end_inclusive()
+        {
+            return Err("period");
+        }
+        if body.principal_scope != "synthetic-books" || body.preparer != "fplined-books" {
+            return Err("principal");
+        }
+        let binding = body.workpaper.as_ref().ok_or("workpaper")?;
+        if binding.compat_version != "fpline.books-replay/1" {
+            return Err("workpaper");
+        }
+        let mut refs = body
+            .evidence_refs
+            .iter()
+            .filter_map(|s| s.strip_prefix("approval:"));
+        let approval = refs.next().filter(|s| !s.is_empty()).ok_or("approval")?;
+        if refs.next().is_some() {
+            return Err("approval");
+        }
+        let pin = doc
+            .body_digest
+            .strip_prefix("blake3:")
+            .and_then(|s| Digest::parse_hex(s).ok())
+            .ok_or("outbox")?;
+        let edges: Vec<_> = self.trace(EvidenceRef::Outbox(pin)).collect();
+        let first = edges.first().ok_or("outbox")?;
+        // History binds each document to one immutable workpaper, including
+        // its approval, regardless of the number of contributing meters.
+        if binding.workpaper_digest != format!("blake3:{}", first.workpaper.to_hex()) {
+            return Err("workpaper");
+        }
+        if hash(approval.as_bytes()) != first.approval {
+            return Err("approval");
+        }
+        Ok(edges)
     }
 }
 
@@ -290,10 +404,51 @@ struct History {
     sources: BTreeMap<String, (u64, u32, Digest)>,
     destinations: BTreeMap<String, (u64, Digest)>,
     agreements: BTreeMap<(String, String), (u64, Digest)>,
-    papers: BTreeMap<Digest, Digest>,
+    papers: BTreeMap<Digest, Posting>,
+    outboxes: BTreeMap<Digest, Digest>,
+    entries: BTreeMap<Digest, Digest>,
+}
+
+#[derive(Clone, Copy)]
+struct Posting {
+    terms: Digest,
+    outbox: Option<Digest>,
+    entry: Option<Digest>,
 }
 
 impl History {
+    // Each signed document names one approved paper and each posted
+    // entry comes from one document. Check both directions, once per
+    // destination rather than once per meter feeding that destination.
+    fn record_posting(&mut self, paper: Digest, posting: Posting) -> Checked<()> {
+        if let Some(old) = self.papers.insert(paper, posting) {
+            if old.terms != posting.terms {
+                return Err("workpaper");
+            }
+            if old.outbox.is_some() && old.outbox != posting.outbox {
+                return Err("outbox");
+            }
+            if old.entry.is_some() && old.entry != posting.entry {
+                return Err("entry");
+            }
+        }
+        if let Some(doc) = posting.outbox {
+            if self
+                .outboxes
+                .insert(doc, paper)
+                .is_some_and(|old| old != paper)
+            {
+                return Err("outbox");
+            }
+            if let Some(post) = posting.entry
+                && self.entries.insert(post, doc).is_some_and(|old| old != doc)
+            {
+                return Err("entry");
+            }
+        }
+        Ok(())
+    }
+
     // The packet is canonical and allocation has already checked every
     // endpoint. Group its sorted links once, preserving source order.
     fn record(&mut self, root: &V, paths: &[Allocation]) -> Checked<()> {
@@ -359,19 +514,18 @@ impl History {
                 "until",
                 "clause",
                 "price",
+                "approval",
             ]
             .into_iter()
             .map(|k| get(row, k).cloned())
             .collect::<Checked<Vec<_>>>()?;
             terms.push(V::Array(incoming.remove(id).ok_or("join")?));
-            let basis = pin(&V::Array(terms))?;
-            if self
-                .papers
-                .insert(digest(row, "workpaper")?, basis)
-                .is_some_and(|old| old != basis)
-            {
-                return Err("workpaper");
-            }
+            let posting = Posting {
+                terms: pin(&V::Array(terms))?,
+                outbox: optional_digest(row, "outbox")?,
+                entry: optional_digest(row, "entry")?,
+            };
+            self.record_posting(digest(row, "workpaper")?, posting)?;
         }
         Ok(())
     }
@@ -431,6 +585,8 @@ impl Scope<'_> {
         let mut last_number = None;
         let mut label = Label::public();
         let mut ceiling = Ceiling::Measured;
+        let day = self.day.date();
+        let period = Month::new(day.year(), day.month()).map_err(|_| "gas_day")?;
         for (i, (packet, cut)) in packets.iter().zip(cuts).enumerate() {
             let mut root = json::parse(packet).map_err(|_| "codec")?;
             shape(
@@ -505,6 +661,9 @@ impl Scope<'_> {
                 label: label.clone(),
                 ceiling,
                 canonical,
+                world: self.world.clone(),
+                book: self.book.into(),
+                period,
                 rows: allocations,
             });
             previous = Some(revision_digest);
@@ -543,7 +702,7 @@ impl Scope<'_> {
             )?;
             self.matched(row)?;
             sequence(row, ContextId::CellMeas)?;
-            text(row, "uncertainty")?;
+            let uncertainty = text(row, "uncertainty")?;
             let revision = text(row, "revision")?
                 .parse::<u32>()
                 .map_err(|_| "revision")?;
@@ -560,13 +719,14 @@ impl Scope<'_> {
             let source = cut.sources.get(&content).ok_or("unapproved")?;
             let (v, _) =
                 MeasVintageDelta::decode_frame(&source.frame).map_err(|_| "measurement")?;
+            let dth = amount(row)?;
             if content != hash(&source.frame)
                 || v.point_id != text(row, "id")?
                 || v.gas_day != self.day.date().to_string()
                 || v.quantity.kind != "Dth"
                 || v.quantity.basis != self.basis
                 || v.quantity.currency.is_some()
-                || amount(row)?.checked_mul(
+                || dth.checked_mul(
                     10_i128
                         .checked_pow(u32::from(v.quantity.scale))
                         .ok_or("overflow")?,
@@ -595,7 +755,17 @@ impl Scope<'_> {
                 "derived" => Origin::Derived,
                 _ => return Err("origin"),
             };
-            inputs.insert(text(row, "id")?, (amount(row)?, origin, content, revision));
+            inputs.insert(
+                text(row, "id")?,
+                Reading {
+                    dth,
+                    origin,
+                    content,
+                    revision,
+                    cas: v.source_cas_digest,
+                    uncertainty,
+                },
+            );
         }
         if sources.len() != cut.sources.len() {
             return Err("coverage");
@@ -637,7 +807,7 @@ impl Scope<'_> {
             if from == to || outputs.contains_key(from) || inputs.contains_key(to) {
                 return Err("cycle");
             }
-            let (_, origin, source_digest, _) = *inputs.get(from).ok_or("source")?;
+            let reading = inputs.get(from).ok_or("source")?;
             let dest = *outputs.get(to).ok_or("destination")?;
             let dth = amount(link)?;
             allocated.entry(from).or_default().push((to.into(), dth));
@@ -659,8 +829,14 @@ impl Scope<'_> {
                 agreement: text(dest, "agreement")?.into(),
                 tracker: text(dest, "tracker")?.into(),
                 dth,
-                origin,
-                source_digest,
+                origin: reading.origin,
+                source_digest: reading.content,
+                source_revision: reading.revision,
+                source_cas: reading.cas,
+                uncertainty: reading.uncertainty.into(),
+                clause: digest(dest, "clause")?,
+                price: digest(dest, "price")?,
+                approval: digest(dest, "approval")?,
                 workpaper: digest(dest, "workpaper")?,
                 outbox,
                 entry,
@@ -670,15 +846,15 @@ impl Scope<'_> {
         }
         // Check every source against the Trench law, then every destination.
         // A balanced grand total alone could hide a swap.
-        for (id, (n, _, _, vintage)) in inputs {
+        for (id, reading) in inputs {
             verify_gas_allocation(&GasAllocationCheck {
                 point_id: id.into(),
                 gas_day: self.day.date().to_string(),
-                vintage,
+                vintage: reading.revision,
                 unit: "Dth".into(),
                 shipper_allocations: allocated.remove(id).ok_or("unallocated")?,
                 oba_imbalance: 0,
-                metered_total: n,
+                metered_total: reading.dth,
             })
             .map_err(|_| "split")?;
         }
@@ -694,6 +870,43 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_correction_cannot_reclaim_an_older_posting() {
+        let posting = |n: u8| Posting {
+            terms: hash(&[n, 1]),
+            outbox: Some(hash(&[n, 2])),
+            entry: Some(hash(&[n, 3])),
+        };
+        let original = posting(0);
+        for (field, changed) in [
+            (
+                "outbox",
+                Posting {
+                    outbox: original.outbox,
+                    ..posting(3)
+                },
+            ),
+            (
+                "entry",
+                Posting {
+                    entry: original.entry,
+                    ..posting(3)
+                },
+            ),
+        ] {
+            let mut history = History::default();
+            for n in 0..3 {
+                history.record_posting(hash(&[n]), posting(n)).unwrap();
+            }
+            // An unchanged reappearance is legitimate. Reassigning just
+            // one side of its document/entry pair later is not.
+            history.record_posting(hash(&[0]), original).unwrap();
+            history.record_posting(hash(&[2]), posting(2)).unwrap();
+            assert_eq!(history.record_posting(hash(&[3]), changed), Err(field));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn retained_cuts_keep_their_own_meter_and_require_writer_provenance() {

@@ -131,6 +131,68 @@ def service_inputs(first, second, a, b):
     return dict(retained=True, packets=packets, pins=[tl.blake3_hex(encode(p)) for p in packets]), answers
 
 
+def trace_digest(packet):
+    """Index the independently specified weighted edges by typed evidence."""
+    sources = {s["id"]: s for s in packet["sources"]}
+    destinations = {d["id"]: d for d in packet["destinations"]}
+    index = {}
+    for link in sorted(packet["links"], key=lambda r: (r["from"], r["to"])):
+        s, d = sources[link["from"]], destinations[link["to"]]
+        edge = [s["id"], s["content"], s["revision"], s["cas"], s["uncertainty"], d["id"], link["dth"]]
+        for record, fields in [(s, ("content", "cas")),
+                               (d, ("clause", "price", "approval", "workpaper", "outbox", "entry", "certificate"))]:
+            for field in fields:
+                if record[field] is not None:
+                    index.setdefault(field + ":" + record[field], []).append(edge)
+    return tl.blake3_hex(encode(index))
+
+
+def signed_pin(case):
+    """Calculate the FMT-OUTBOX-1 body pin separately from the bridge signer."""
+    world = "sho.deplocal.1" if case in ("document_world", "retained_document") else WORLD
+    book = "BOOK2" if case == "document_book" else "BOOK1"
+    period = "2026-04" if case == "document_period" else "2026-03"
+    stamp = {"document_period": "2026-04-30", "document_date": "2026-03-30"}.get(case, "2026-03-31")
+    approval = "approvalB" if case == "document_approval" else "approvalA"
+    paper = h("paperB1" if case == "document_paper" else "paperA1")
+    refs = ["wkp_A", "policy:pol_A", "ledger:" + h("ledgerA")]
+    if case != "document_unapproved":
+        refs.append("approval:" + approval)
+    if case == "document_ambiguous":
+        refs.append("approval:approvalB")
+    compat = "other" if case == "document_compat" else "fpline.books-replay/1"
+    workpaper = dict(compat_version=compat, workpaper_digest="blake3:" + paper, expected_predecessor="genesis")
+    cents = 5 * 400 + int(case == "document_amount")
+    legs = [dict(account=account, entity="GasCo", amount=f"{cents//100}.{cents%100:02d} USD",
+                 side=side, dimensions={}, memo=None, ecfr_citation="18 CFR Part 201 Account " + account)
+            for account, side in [("131", "debit"), ("489.2", "credit")]]
+    body = dict(schema="fpline.outbox/1", intent_kind="PostEntry",
+                principal_scope="other" if case == "document_principal" else "synthetic-books",
+                preparer="other" if case == "document_preparer" else "fplined-books",
+                idempotency_key=f"fpline1:{world}:fa.rev-usage:{book}:GasCo.gas:PM{period}:g0",
+                effective_date=stamp, entry_class=dict(kind="Original"),
+                evidence_refs=sorted(refs), workpaper=None if case == "document_unbound" else workpaper,
+                entry=dict(description="Synthetic transportation collections", source_workflow=None, lines=legs))
+    return tl.blake3_bytes(encode(body))
+
+
+def signed_case(first, original, case="document", failure=None):
+    # Re-pin even the wrong-scope documents so the specific scope guard
+    # has to fire. A changed journal amount must fail the original pin.
+    packet, answer = deepcopy((first, original))
+    doc = signed_pin(case)
+    pin = (signed_pin("document") if case == "document_amount" else doc).removeprefix("blake3:")
+    packet["destinations"][0].update(outbox=pin, entry=None, certificate=None,
+                                     missing=dict(at="entry", reason="pending"))
+    answer["digest"] = tl.blake3_hex(encode(packet))
+    for path in answer["forward"]:
+        if path[3] == "A":
+            path[8:] = [pin, "absent", "absent", "entry/pending"]
+    answer["backward"] = sorted(answer["forward"], key=lambda p: (p[3], p[0]))
+    request = dict(packets=[packet], pins=[answer["digest"]], signed=case, body_digest=doc)
+    return case, request, {"refused": failure} if failure else [answer], "signed." + case
+
+
 def cases():
     first, a = revision(1, None)
     second, b = revision(2, a["digest"])
@@ -158,6 +220,40 @@ def cases():
     final["backward"] = sorted(final["forward"], key=lambda p: (p[3], p[0]))
     yield "posted", dict(packets=[first, second, posted], pins=pins+[final["digest"]],
                          cuts=[(1, 1, 1), (2, 2, 2), (3, 3, 2)]), [a, b, final], "certificate"
+
+    # Two agreements contribute to the same report certificate. A query
+    # from that certificate must find all four edges and exactly ten Dth.
+    partial = deepcopy(first)
+    partial["destinations"][0].update(outbox=None, entry=None, certificate=None,
+                                      missing=dict(at="outbox", reason="awaiting_dispatch"))
+    partial["destinations"][1].update(certificate=None, missing=dict(at="certificate", reason="awaiting_close"))
+    early = deepcopy(a)
+    early["digest"] = tl.blake3_hex(encode(partial))
+    for path in early["forward"]:
+        if path[3] == "A":
+            path[8:] = ["absent", "absent", "absent", "outbox/awaiting_dispatch"]
+        else:
+            path[10:] = ["absent", "certificate/awaiting_close"]
+    early["backward"] = sorted(early["forward"], key=lambda p: (p[3], p[0]))
+    complete = deepcopy(first)
+    complete.update(anchor=anchor(2), predecessor=early["digest"])
+    report = h("shared trial certificate")
+    for row in complete["destinations"]:
+        row.update(recorded="2", certificate=report)
+    late = deepcopy(a)
+    late.update(anchor=complete["anchor"], previous=early["digest"], digest=tl.blake3_hex(encode(complete)))
+    for path in late["forward"]:
+        path[10] = report
+    late["backward"] = sorted(late["forward"], key=lambda p: (p[3], p[0]))
+    yield "shared_report", dict(packets=[partial, complete], pins=[early["digest"], late["digest"]],
+                                cuts=[(1, 1, 1), (2, 2, 1)]), [early, late], "certificate"
+    yield signed_case(first, a)
+    # Reopen the shadow ledger before tracing the same kind of signed
+    # document. The corrected meter readings must not inherit it.
+    case, request, answers, kind = signed_case(first, a, "retained_document")
+    service, expected = service_inputs(request["packets"][0], second, answers[0], b)
+    service.update(signed=case, body_digest=request["body_digest"])
+    yield case, service, expected, kind
 
     # Same second and context heads. Only the decimal publication counter
     # orders these snapshots. Re-pin both endpoints in each direction.
@@ -198,6 +294,43 @@ def cases():
         packet = dict(packets=[first, edit], pins=[a["digest"], tl.blake3_hex(encode(edit))],
                       cuts=[(1, 1, 1), cut])
         yield name, packet, {"refused": "stale" if name == "renamed" else "workpaper"}, "destinations.workpaper"
+
+    # All quantities, source revisions and the independently supplied pins
+    # still agree. Only the financial reference was reassigned.
+    for field in ("outbox", "entry"):
+        for origin, donor in [("old", first["destinations"][0]), ("peer", first["destinations"][1])]:
+            changed = deepcopy(second if origin == "old" else first)
+            changed["destinations"][0][field] = donor[field]
+            chain = [first, changed] if origin == "old" else [changed]
+            yield origin + "_" + field, dict(packets=chain, pins=[tl.blake3_hex(encode(p)) for p in chain]), \
+                {"refused": field}, "destinations." + field
+    for field in ("approval", "outbox", "entry"):
+        changed = deepcopy(first)
+        changed.update(anchor=anchor(2), predecessor=a["digest"])
+        changed["destinations"][0].update(recorded="2", **{field: h("other " + field)})
+        packet = dict(packets=[first, changed], pins=[a["digest"], tl.blake3_hex(encode(changed))],
+                      cuts=[(1, 1, 1), (2, 2, 1)])
+        yield "retarget_" + field, packet, {"refused": "workpaper" if field == "approval" else field}, "destinations." + field
+
+    for field in ("outbox", "entry"):
+        changed = deepcopy(first)
+        changed.update(anchor=anchor(2), predecessor=a["digest"])
+        row = changed["destinations"][0]
+        row.update(recorded="2", entry=None, certificate=None, missing=dict(at=field, reason="pending"))
+        if field == "outbox":
+            row["outbox"] = None
+        packet = dict(packets=[first, changed], pins=[a["digest"], tl.blake3_hex(encode(changed))],
+                      cuts=[(1, 1, 1), (2, 2, 1)])
+        yield "drop_" + field, packet, {"refused": field}, "destinations." + field
+
+    for field, failure in [("world", "world"), ("book", "book"), ("period", "period"), ("date", "period"),
+                           ("principal", "principal"), ("preparer", "principal"), ("paper", "workpaper"),
+                           ("compat", "workpaper"), ("unbound", "workpaper"), ("approval", "approval"),
+                           ("unapproved", "approval"), ("ambiguous", "approval"),
+                           ("amount", "outbox"), ("mac", "authentication"), ("zero", "authentication"),
+                           ("encoding", "encoding")]:
+        yield signed_case(first, a, "document_" + field, failure)
+
     changes = [
         ("world", "sources", 0, "world", "sim.w7kq2ma.4e81c0d9", "world"),
         ("book", "destinations", 1, "book", "BOOK2", "book"),
@@ -280,6 +413,9 @@ log = tl.TestlogWriter("BD-1007", str(ROOT), __file__, "integration", pins, labe
                        replay_argv=["bash", "tests/e2e/bd_1007.sh"])
 cmd = [probe, "--ignored", "--exact", "explain_decision", "--nocapture", "--test-threads=1"]
 for name, packet, expected, kind in entries:
+    if isinstance(expected, list):
+        for row, answer in zip(packet["packets"], expected, strict=True):
+            answer["trace"] = trace_digest(row)
     if not packet.get("retained") and "cuts" not in packet:
         packet = dict(packet, cuts=[(n, n, n) for n in range(1, len(packet["packets"])+1)])
     raw = encode(packet)
@@ -295,6 +431,8 @@ for name, packet, expected, kind in entries:
                      signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                      envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
     inputs = dict(pins, packet=tl.blake3_bytes(raw), source="blake3:" + packet["pins"][-1])
+    if "body_digest" in packet:
+        inputs["outbox_body"] = packet["body_digest"]
     for i, row in enumerate(packet["packets"]):
         for j, source in enumerate(row["sources"]):
             inputs[f"frame_{i}_{j}"] = "blake3:" + source["content"]

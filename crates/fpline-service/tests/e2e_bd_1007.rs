@@ -5,13 +5,20 @@
 use fpline_claim::{Ceiling, Label, Restriction};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue as J};
+use fpline_fa_bridge::{
+    EntryClass, OutboxBody, OutboxDocument, OutboxKey, PostEntry, PostingLine, Side,
+    WorkpaperBinding, parse_civil_date_strict,
+};
 use fpline_formats::{QtyParts, trench_m1::MeasVintageDelta};
 use fpline_formats::{
     json::{Value as V, encode_sorted, parse},
     testlog,
 };
 use fpline_ledger::{Anchor, ContextHead, ContextId};
-use fpline_service::decision_evidence::{Admission, Allocation, Measurement, Origin, Scope, Stage};
+use fpline_money::UsdMoney;
+use fpline_service::decision_evidence::{
+    Admission, Allocation, EvidenceRef, Explanation, Measurement, Origin, Scope, Stage,
+};
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap};
 use fpline_time::{GasDay, Instant, TimeEvidence, TimeSource};
 use std::{collections::BTreeMap, fs, io::Read, path::Path, process::Command};
@@ -152,6 +159,58 @@ fn path(a: &Allocation) -> V {
     )
 }
 
+// Compare the complete reverse index to the independent packet oracle
+// without repeating many copies of each edge in the test log.
+fn trace_digest(revision: &Explanation) -> V {
+    let mut refs = BTreeMap::new();
+    for row in revision.allocations() {
+        for (name, pin, kind) in [
+            (
+                "content",
+                Some(row.source_digest),
+                EvidenceRef::Measurement as fn(Digest) -> EvidenceRef,
+            ),
+            ("cas", Some(row.source_cas), EvidenceRef::Cas),
+            ("clause", Some(row.clause), EvidenceRef::Clause),
+            ("price", Some(row.price), EvidenceRef::Price),
+            ("approval", Some(row.approval), EvidenceRef::Approval),
+            ("workpaper", Some(row.workpaper), EvidenceRef::Workpaper),
+            ("outbox", row.outbox, EvidenceRef::Outbox),
+            ("entry", row.entry, EvidenceRef::Entry),
+            ("certificate", row.certificate, EvidenceRef::Certificate),
+        ] {
+            if let Some(pin) = pin {
+                refs.insert(format!("{name}:{}", pin.to_hex()), kind(pin));
+            }
+        }
+        assert!(
+            revision
+                .trace(EvidenceRef::Entry(row.source_digest))
+                .next()
+                .is_none()
+        );
+    }
+    let mut index = Vec::new();
+    for (key, reference) in refs {
+        let edges = revision
+            .trace(reference)
+            .map(|a| {
+                V::Array(vec![
+                    V::string(&a.source),
+                    V::string(a.source_digest.to_hex()),
+                    V::string(a.source_revision.to_string()),
+                    V::string(a.source_cas.to_hex()),
+                    V::string(&a.uncertainty),
+                    V::string(&a.destination),
+                    V::string(a.dth.to_string()),
+                ])
+            })
+            .collect();
+        index.push((key, V::Array(edges)));
+    }
+    V::string(hash(&encode_sorted(&V::Object(index)).unwrap()).to_hex())
+}
+
 // Install the two dynamic fields only after the node publishes the cut.
 fn bind(template: &V, anchor: &Anchor, previous: Option<Digest>) -> Vec<u8> {
     let V::Object(mut row) = template.clone() else {
@@ -169,7 +228,7 @@ fn bind(template: &V, anchor: &Anchor, previous: Option<Digest>) -> Vec<u8> {
 
 // Use the shadow writer for physical measurements and real OB-CLOSE
 // transitions for the posting cut. Commercial pins are synthetic inputs.
-fn retained(templates: &[V], pins: &[V]) -> Result<V, &'static str> {
+fn retained(input: &V, templates: &[V], pins: &[V]) -> Result<V, &'static str> {
     use std::{
         collections::BTreeSet,
         time::{SystemTime, UNIX_EPOCH},
@@ -318,7 +377,7 @@ fn retained(templates: &[V], pins: &[V]) -> Result<V, &'static str> {
         })
         .collect();
     let bytes: Vec<_> = packets.iter().map(Vec::as_slice).collect();
-    let result = round_trip(&scope, &bytes, &cuts, Some(&node))?;
+    let result = round_trip(input, &scope, &bytes, &cuts, Some(&node))?;
     // Re-pinning an older ticket at the newer anchor is valid offline,
     // but the retained ledger knows that it has been superseded.
     let stale = bind(&templates[0], &anchors[1], None);
@@ -335,6 +394,107 @@ fn retained(templates: &[V], pins: &[V]) -> Result<V, &'static str> {
     Ok(result)
 }
 
+fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> {
+    let revision = &history[0];
+    let case = input.get("signed").and_then(V::as_str).unwrap();
+    let pick =
+        |fault: &str, bad: &'static str, good: &'static str| if case == fault { bad } else { good };
+    let world = match case {
+        "document_world" | "retained_document" => "sho.deplocal.1",
+        _ => "sim.w7kq2ma.3e81c0d9",
+    };
+    let book = pick("document_book", "BOOK2", "BOOK1");
+    let period = pick("document_period", "2026-04", "2026-03");
+    let date = match case {
+        "document_period" => "2026-04-30",
+        "document_date" => "2026-03-30",
+        _ => "2026-03-31",
+    };
+    let paper = hash(pick("document_paper", "paperB1", "paperA1").as_bytes());
+    let approval = pick("document_approval", "approvalB", "approvalA");
+    let key = if case == "document_zero" {
+        Digest::from_bytes([0; 32])
+    } else {
+        hash(b"decision test signer")
+    };
+    let line = |account: &str, side| PostingLine {
+        entity: "GasCo".into(),
+        account: account.into(),
+        side,
+        amount: UsdMoney::new(if case == "document_amount" {
+            2001
+        } else {
+            2000
+        })
+        .as_money(),
+        dimensions: BTreeMap::new(),
+        ecfr_citation: Some(format!("18 CFR Part 201 Account {account}")),
+        memo: None,
+    };
+    let mut refs = vec![
+        "wkp_A".into(),
+        "policy:pol_A".into(),
+        format!("ledger:{}", hash(b"ledgerA").to_hex()),
+    ];
+    if case != "document_unapproved" {
+        refs.push(format!("approval:{approval}"));
+    }
+    if case == "document_ambiguous" {
+        refs.push("approval:approvalB".into());
+    }
+    let body = OutboxBody {
+        key: OutboxKey::parse(&format!(
+            "fpline1:{world}:fa.rev-usage:{book}:GasCo.gas:PM{period}:g0"
+        ))
+        .unwrap(),
+        effective_date: parse_civil_date_strict(date).unwrap(),
+        principal_scope: pick("document_principal", "other", "synthetic-books").into(),
+        preparer: pick("document_preparer", "other", "fplined-books").into(),
+        entry_class: EntryClass::Original,
+        evidence_refs: refs,
+        workpaper: (case != "document_unbound").then(|| WorkpaperBinding {
+            workpaper_digest: format!("blake3:{}", paper.to_hex()),
+            expected_predecessor: "genesis".into(),
+            compat_version: pick("document_compat", "other", "fpline.books-replay/1").into(),
+        }),
+        entry: Some(PostEntry {
+            description: "Synthetic transportation collections".into(),
+            source_workflow: None,
+            lines: vec![line("131", Side::Debit), line("489.2", Side::Credit)],
+        }),
+    };
+    let doc = OutboxDocument::seal(body, &key.to_hex()).unwrap();
+    assert_eq!(
+        doc.body_digest,
+        input.get("body_digest").and_then(V::as_str).unwrap()
+    );
+    let reader = if case == "document_mac" {
+        hash(b"different signer")
+    } else {
+        key
+    };
+    let mut raw = doc.encode_json().unwrap();
+    if case == "document_encoding" {
+        raw.push(b'\n');
+    }
+    let edges = revision.trace_signed_outbox(&raw, reader.as_bytes())?;
+    assert_eq!(edges.len(), 2);
+    assert_eq!(edges.iter().map(|r| r.dth).sum::<i128>(), 5);
+    assert_eq!(
+        edges.into_iter().map(path).collect::<Vec<_>>(),
+        revision.backward("A").map(path).collect::<Vec<_>>()
+    );
+    if case == "retained_document" {
+        assert_eq!(
+            history[1]
+                .trace_signed_outbox(&raw, reader.as_bytes())
+                .unwrap_err(),
+            "outbox"
+        );
+    }
+    Ok(())
+}
+
 fn replay(input: &V) -> Result<V, &'static str> {
     let V::Array(packets) = input.get("packets").unwrap() else {
         panic!("packets")
@@ -343,7 +503,7 @@ fn replay(input: &V) -> Result<V, &'static str> {
         panic!("pins")
     };
     if input.get("retained") == Some(&V::Bool(true)) {
-        return retained(packets, pins);
+        return retained(input, packets, pins);
     }
     let day = day("2026-03-07");
     let world = WorldId::parse("sim.w7kq2ma.3e81c0d9").unwrap();
@@ -408,10 +568,11 @@ fn replay(input: &V) -> Result<V, &'static str> {
         .map(|v| encode_sorted(v).unwrap())
         .collect::<Vec<_>>();
     let bytes = bytes.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    round_trip(&scope, &bytes, &cuts, None)
+    round_trip(input, &scope, &bytes, &cuts, None)
 }
 
 fn round_trip(
+    input: &V,
     scope: &Scope<'_>,
     bytes: &[&[u8]],
     cuts: &[Admission<'_>],
@@ -421,6 +582,9 @@ fn round_trip(
         Some(node) => node.replay_retained_decision(scope, bytes, cuts)?,
         None => scope.replay(bytes, cuts)?,
     };
+    if input.get("signed").is_some() {
+        check_signed(input, &history)?;
+    }
     let canonical = history
         .iter()
         .map(|rev| rev.canonical.as_slice())
@@ -431,6 +595,8 @@ fn round_trip(
         assert_eq!(r.canonical, decoded.canonical);
         assert_eq!(hash(&r.canonical), decoded.revision_digest);
         assert_eq!(r.allocations().len(), 4);
+        let traced = trace_digest(r);
+        assert_eq!(traced, trace_digest(&decoded));
         let forward = ["M", "N"]
             .into_iter()
             .flat_map(|id| r.forward(id))
@@ -450,6 +616,7 @@ fn round_trip(
             ),
             ("restricted", V::Bool(!r.label.is_public())),
             ("ceiling", V::string(format!("{:?}", r.ceiling))),
+            ("trace", traced),
             ("forward", V::Array(forward)),
             ("backward", V::Array(backward)),
         ]));
@@ -519,21 +686,54 @@ fn replay_decision_revisions() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..6],
+        &steps[..9],
         [
             "original",
             "corrected",
             "permutation",
             "retained",
             "posted",
+            "shared_report",
+            "document",
+            "retained_document",
             "same_second"
         ]
     );
     assert_eq!(
-        &steps[6..10],
-        ["reverse_cut", "renamed", "reused", "reallocated"]
+        &steps[9..38],
+        [
+            "reverse_cut",
+            "renamed",
+            "reused",
+            "reallocated",
+            "old_outbox",
+            "peer_outbox",
+            "old_entry",
+            "peer_entry",
+            "retarget_approval",
+            "retarget_outbox",
+            "retarget_entry",
+            "drop_outbox",
+            "drop_entry",
+            "document_world",
+            "document_book",
+            "document_period",
+            "document_date",
+            "document_principal",
+            "document_preparer",
+            "document_paper",
+            "document_compat",
+            "document_unbound",
+            "document_approval",
+            "document_unapproved",
+            "document_ambiguous",
+            "document_amount",
+            "document_mac",
+            "document_zero",
+            "document_encoding",
+        ]
     );
-    assert_eq!(refused, steps[6..]);
-    assert_eq!(steps.len(), 42);
+    assert_eq!(refused, steps[9..]);
+    assert_eq!(steps.len(), 70);
     assert_eq!(rows.len(), steps.len() + 2);
 }
