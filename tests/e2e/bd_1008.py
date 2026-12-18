@@ -1,0 +1,164 @@
+"""Check BD-1008 by exact independent arithmetic and a compiled tariff probe."""
+from copy import deepcopy
+from fractions import Fraction as F
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import testlog_v1 as tl
+
+root = Path.cwd()
+fixture = root / "fixtures/tariff/compressor_capture_1008.json"
+script = root / "tests/e2e/bd_1008.sh"
+refusals = {"FPLINE-REF-108": "EditNotSupersede", "FPLINE-REF-180": "BasisMismatch",
+            "FPLINE-REF-286": "ValueWithoutCapture", "FPLINE-REF-704": "NegotiatedFormulaUnauthorized"}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def compiled_reader():
+    # Cargo supplies its own executable and its independently computed digest.
+    # The manual smoke path accepts only the documented always-failing probe.
+    if "BD1008_PROBE" not in os.environ:
+        require(os.environ.get("XTASK_BIN") == "/usr/bin/false", "run through Cargo")
+        return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
+    # The shell uses exec, so on a Linux worker the parent is the running
+    # Cargo test. The environment can confirm its identity, never choose it.
+    running = Path(f"/proc/{os.getppid()}/exe")
+    path = running.resolve(strict=True)
+    require(path == Path(os.environ["BD1008_PROBE"]) and path.is_file()
+            and path.name.startswith("e2e_bd_1008-") and path.parent.name == "deps",
+            "expected the Cargo integration test binary")
+    digest = tl.blake3_file(str(path))
+    require(digest == os.environ["BD1008_PROBE_DIGEST"], "unexpected reader executable")
+    return str(path), digest
+
+
+def unique(pairs):
+    require(len(dict(pairs)) == len(pairs), "duplicate source field")
+    return dict(pairs)
+
+
+def check_answer(row, arms, scope):
+    """Independent source reconciliation. Use changes in supplier purchases."""
+    name, rule, price = row["id"], row["rule"], row["approved_cents_per_dth"]
+    require(row["synthetic"] is True and row["effective"] == scope["day"], name)
+    if rule is None or price is None:
+        expected = ({"refused": "clause", "code": "FPLINE-REF-286"} if rule is None
+                    else {"refused": "price", "code": "FPLINE-REF-704"})
+        require(row["expected"] == expected and "credits_dth" not in row, name)
+        return
+    base, new = arms["baseline"], arms[row["arm"]]
+    before, after = F(base["receipts"]), F(new["receipts"])
+    saved, par = before - after, F(row["parameter"])
+    recovery = due = credit = F(0)
+    if rule == "tracker_with_true_up":
+        require(par == F(base["fuel"]), name)
+        credit = due = par - F(new["fuel"])
+    elif rule == "fixed_retention":
+        recovery = after * par - before * par
+    else:
+        require(rule == "contract_fixed", name)
+        credit = saved * (1 - par)
+    require(row["billed_recovery_delta_dth"] == str(recovery)
+            and row["credits_dth"] == ([str(credit)] if credit else []), name)
+    shipper = credit - recovery
+    owner = saved - shipper
+    net = round(owner * F(price) - F(scope["owner_cost_cents"]))
+    expected = dict(saved_dth=str(saved), recovery_delta_dth=str(recovery), tracker_due_dth=str(due),
+                    credit_dth=str(credit), owner_dth=str(owner), shipper_dth=str(shipper),
+                    owner_net_cents=str(net), shipper_value_cents=str(round(shipper * F(price))),
+                    preferred="intervention" if net > 0 else "baseline" if net < 0 else "tie")
+    require(row["expected"] == expected, name + " independent derivation")
+
+
+def cases(source):
+    scope, arms = source["scope"], source["arms"]
+    require(scope["synthetic"] is True and scope["day"] == "2026-02-01"
+            and scope["end_exclusive"] == "2026-02-02" and scope["owner_cost_cents"] == "1500", "scope")
+    for key, fuel in (("baseline", 100), ("save", 90), ("worse", 110)):
+        arm = arms[key]
+        require(arm["synthetic"] is True and arm["quality"] == "dry-1" and arm["service"] == "firm-1"
+                and arm["opening"] == arm["closing"] == "50" and arm["other_loss"] == "0"
+                and F(arm["fuel"]) == fuel and F(arm["delivered"]) == 1000
+                and F(arm["receipts"]) == 1000 + fuel, key)
+    saved = {}
+    for original in source["cases"]:
+        check_answer(original, arms, scope)
+        row = original.copy()
+        name, expected = row["id"], row.pop("expected")
+        require(name not in saved, name)
+        saved[name] = dict(schema=source["schema"], scope=scope, arms=arms, case=row)
+        yield name, saved[name], expected
+    require(len(saved) == 13, "case coverage")
+    for name, target, field, code in [
+        ("sign", "retention", "recovery", "108"), ("duplicate", "tracker", "credit", "108"),
+        ("shift", "fixed", "effective", "180"), ("imbalance", "tracker", "residual", "180"),
+        ("inventory", "fixed", "comparison", "180"), ("quality", "fixed", "comparison", "180"),
+        ("scope", "fixed", "source", "180"),
+    ]:
+        wrong = deepcopy(saved[target])
+        row, action = wrong["case"], wrong["arms"]["save"]
+        if name == "sign":
+            row["billed_recovery_delta_dth"] = "10/11"
+        elif name == "duplicate":
+            row["credits_dth"].append("10")
+        elif name == "shift":
+            row["effective"] = "2026-02-02"
+        elif name == "imbalance":
+            action["receipts"] = "1100"
+        elif name == "inventory":
+            action.update(closing="40", receipts="1080")
+        elif name == "quality":
+            action["quality"] = "wet-1"
+        else:
+            row["synthetic"] = False
+        yield name, wrong, dict(refused=field, code="FPLINE-REF-" + code)
+
+
+raw = fixture.read_bytes()
+entries = list(cases(json.loads(raw, object_pairs_hook=unique)))
+probe, probe_digest = compiled_reader()
+pins = dict(registry=tl.blake3_file(str(root / "registries/gates.toml")),
+            stack_lock=tl.blake3_file(str(root / "franken-stack.lock")),
+            fixtures=tl.blake3_bytes(raw), oracle=tl.blake3_file(__file__), wrapper=tl.blake3_file(str(script)))
+pins["bin:tariff"] = probe_digest
+label, pins["commit"] = tl.commit_digest(str(root), list(pins.values()))
+log = tl.TestlogWriter("BD-1008", str(root), str(script), "integration", pins, label,
+                       replay_argv=["bash", "tests/e2e/bd_1008.sh"])
+cmd = [probe, "--ignored", "--exact", "read_compressor_case", "--nocapture", "--test-threads=1"]
+for step, src, expected in entries:
+    packet = json.dumps(src, sort_keys=True, separators=(",", ":")).encode()
+    started = time.monotonic_ns()
+    run = subprocess.run(cmd, input=packet, capture_output=True, timeout=30, check=False)
+    elapsed = (time.monotonic_ns() - started) / 1e6
+    code = run.returncode
+    marker = b"BD1008_JSON:"
+    lines = [line.split(marker, 1)[1] for line in run.stdout.splitlines() if marker in line]
+    got = (json.loads(lines[0], object_pairs_hook=unique) if code == 0 and len(lines) == 1
+           else dict(exit=code, replies=len(lines)))
+    ok = got == expected and code == 0
+    refusal = None
+    if got.get("code") in refusals:
+        refusal = dict(code=got["code"], title=refusals[got["code"]])
+    execution = dict(bin="tariff", bin_digest=pins["bin:tariff"], argv=cmd, env={},
+                     exit=code if code >= 0 else None, signal=-code if code < 0 else None,
+                     outcome="exit_no_envelope" if code >= 0 else "signal", envelope_digest=None,
+                     envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
+    log.emit(step=step, inputs=dict(pins, packet=tl.blake3_bytes(packet)), seed=dict(kind="lab", value="0"),
+             expected=dict(tl.capture_typed_value(expected), src="spec:BD-1008"),
+             observed=tl.capture_typed_value(got), cmp_op="eq", verdict="PASS" if ok else "FAIL",
+             decision="refused" if refusal else "accepted" if ok else "none",
+             reason=None if ok else "wrong_compressor_result", refusal=refusal, fault=None,
+             exec_rec=execution, elapsed_ms=elapsed)
+out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
+    prefix="bd1008-", dir=os.environ.get("BIG_SCRATCH"))) / "capture.ndjson")
+report = log.finish_and_write(out)
+print(json.dumps({k: str(v) for k, v in report.items()}))
+sys.exit(int(report["verdict"] != "PASS"))
