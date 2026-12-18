@@ -1,0 +1,53 @@
+{
+  "schema": "fpline.synthetic.compressor/1",
+  "provenance": {
+    "author": "AzureGorge, BD-1008, 2026-12-18. Hand calculations from the stated quantities and contract terms.",
+    "review": "Cross-check with Python fractions in tests/e2e/bd_1008.sh. Independent human review and real tariff authority are absent.",
+    "derivation": "Dth saved = baseline fuel less new fuel. Shipper = separate credit less change in bill. Owner = saved less shipper. Value each principal once at the approved replacement price, deduct the owner cost once and round each net to cents, ties to even.",
+    "retention": "Bill falls from 1100/11 to 1090/11. The owner keeps 1090/11 - 90 = 100/11 Dth. The shipper saves the remaining 10/11.",
+    "break_even": "1500/(10*400) = 3/8. With full capture the threshold price is 150 cents/Dth."
+  },
+  "scope": {
+    "synthetic": true,
+    "day": "2026-02-01",
+    "end_exclusive": "2026-02-02",
+    "boundary": "09:00 UTC-06:00 at both ends. Hold to the exclusive end and settle once at that boundary.",
+    "title": "Shippers retain title to the 1000 Dth delivered. The operator buys the balance of receipts from the supplier. On-pipe inventory is separate and unchanged.",
+    "valuation": "Synthetic contract permits in-kind amounts to offset purchases of the same quality at the stated cents/Dth. No sale, tax, discount, other recovery or cash payment in addition to the Dth credit.",
+    "bill": "Same feasible demand, 1000 Dth delivered at unchanged service charge. Fixed terms leave fuel cost with the operator except for explicit sharing. Tracker bills 100 Dth provisionally in both arms and returns excess in the shipper account, never into inventory.",
+    "owner_cost_cents": "1500"
+  },
+  "arms": {
+    "baseline": {"synthetic":true,"service":"firm-1","quality":"dry-1","receipts":"1100","delivered":"1000","fuel":"100","other_loss":"0","opening":"50","closing":"50"},
+    "save": {"synthetic":true,"service":"firm-1","quality":"dry-1","receipts":"1090","delivered":"1000","fuel":"90","other_loss":"0","opening":"50","closing":"50"},
+    "worse": {"synthetic":true,"service":"firm-1","quality":"dry-1","receipts":"1110","delivered":"1000","fuel":"110","other_loss":"0","opening":"50","closing":"50"}
+  },
+  "cases": [
+    {"synthetic":true,"id":"fixed","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"400","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"10","shipper_dth":"0","owner_net_cents":"2500","shipper_value_cents":"0","preferred":"intervention"}},
+    {"synthetic":true,"id":"tracker","arm":"save","effective":"2026-02-01","rule":"tracker_with_true_up","parameter":"100","approved_cents_per_dth":"400","billed_recovery_delta_dth":"0","credits_dth":["10"],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"10","credit_dth":"10","owner_dth":"0","shipper_dth":"10","owner_net_cents":"-1500","shipper_value_cents":"4000","preferred":"baseline"}},
+    {"synthetic":true,"id":"retention","arm":"save","effective":"2026-02-01","rule":"fixed_retention","parameter":"1/11","approved_cents_per_dth":"400","billed_recovery_delta_dth":"-10/11","credits_dth":[],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"-10/11","tracker_due_dth":"0","credit_dth":"0","owner_dth":"100/11","shipper_dth":"10/11","owner_net_cents":"2136","shipper_value_cents":"364","preferred":"intervention"}},
+    {"synthetic":true,"id":"share_tie","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"3/8","approved_cents_per_dth":"400","billed_recovery_delta_dth":"0","credits_dth":["25/4"],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"25/4","owner_dth":"15/4","shipper_dth":"25/4","owner_net_cents":"0","shipper_value_cents":"2500","preferred":"tie"}},
+    {"synthetic":true,"id":"share_low","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"3/8","approved_cents_per_dth":"399","billed_recovery_delta_dth":"0","credits_dth":["25/4"],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"25/4","owner_dth":"15/4","shipper_dth":"25/4","owner_net_cents":"-4","shipper_value_cents":"2494","preferred":"baseline"}},
+    {"synthetic":true,"id":"share_high","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"3/8","approved_cents_per_dth":"401","billed_recovery_delta_dth":"0","credits_dth":["25/4"],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"25/4","owner_dth":"15/4","shipper_dth":"25/4","owner_net_cents":"4","shipper_value_cents":"2506","preferred":"intervention"}},
+    {"synthetic":true,"id":"price_low","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"149","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"10","shipper_dth":"0","owner_net_cents":"-10","shipper_value_cents":"0","preferred":"baseline"}},
+    {"synthetic":true,"id":"price_tie","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"150","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"10","shipper_dth":"0","owner_net_cents":"0","shipper_value_cents":"0","preferred":"tie"}},
+    {"synthetic":true,"id":"price_high","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"151","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"10","shipper_dth":"0","owner_net_cents":"10","shipper_value_cents":"0","preferred":"intervention"}},
+    {"synthetic":true,"id":"no_saving","arm":"baseline","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"400","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"0","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"0","shipper_dth":"0","owner_net_cents":"-1500","shipper_value_cents":"0","preferred":"baseline"}},
+    {"synthetic":true,"id":"negative","arm":"worse","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":"400","billed_recovery_delta_dth":"0","credits_dth":[],
+     "expected":{"saved_dth":"-10","recovery_delta_dth":"0","tracker_due_dth":"0","credit_dth":"0","owner_dth":"-10","shipper_dth":"0","owner_net_cents":"-5500","shipper_value_cents":"0","preferred":"baseline"}},
+    {"synthetic":true,"id":"missing_clause","arm":"save","effective":"2026-02-01","rule":null,"parameter":null,"approved_cents_per_dth":"400",
+     "expected":{"refused":"clause","code":"FPLINE-REF-286"}},
+    {"synthetic":true,"id":"unauthorized","arm":"save","effective":"2026-02-01","rule":"contract_fixed","parameter":"1","approved_cents_per_dth":null,
+     "expected":{"refused":"price","code":"FPLINE-REF-704"}}
+  ]
+}

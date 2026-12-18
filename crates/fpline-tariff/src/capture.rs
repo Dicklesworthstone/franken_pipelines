@@ -1,6 +1,8 @@
 //! BD-124. Separate a signed benefit from the entitlement to keep it.
 //! The service verifies the cited XML and the owner's exact interpretation.
 //! This kernel checks the governing interval and computes no tariff status.
+pub mod compressor;
+
 use crate::TariffFlags;
 use fpline_claim::{
     LegalFactId, LegalIntervalSegment, LegalIntervalSelection, LegalKind, LegalPayloadView,
