@@ -4,7 +4,7 @@
 use super::*;
 use fpline_envelope::json;
 use fpline_fa_bridge::{ChartOfAccounts, OutboxLog, ShadowExecutor, month};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct BillingCut {
     pub system: String,
@@ -44,7 +44,7 @@ struct Cut {
     paper: Digest,
     end: usize,
     billing: Option<BillingCut>,
-    station_anchor: Option<Digest>,
+    station: Option<Arc<station::Snapshot>>,
     approval: J,
     active: BTreeSet<String>,
     result: Map,
@@ -57,6 +57,25 @@ pub(super) struct Archive {
 }
 
 impl Archive {
+    // The newest earlier approval supplies linepack. If all approvals are
+    // later, return the first so an adjoining series can reject a future cut.
+    pub(super) fn station_at(&self, number: u64) -> Option<&station::Snapshot> {
+        let mut stations = self.cuts.iter().filter_map(|cut| cut.station.as_deref());
+        let first = stations.next()?;
+        Some(stations.rev().find(|s| s.number <= number).unwrap_or(first))
+    }
+
+    pub(super) fn station_sources_valid(&self, node: &ServiceNode) -> bool {
+        Self::check_stations(node, &self.cuts)
+    }
+
+    fn check_stations(node: &ServiceNode, cuts: &[Cut]) -> bool {
+        let mut checked = BTreeSet::new();
+        cuts.iter()
+            .filter_map(|c| c.station.as_ref())
+            .all(|s| s.valid(node, &mut checked))
+    }
+
     pub(super) fn matches_final(&self, fold: &ShadowFold) -> bool {
         self.cuts.last().is_some_and(|cut| {
             fold.basis_state().as_str() == BASIS
@@ -131,14 +150,14 @@ impl Archive {
         // one Trench snapshot, even if both snapshots independently verify.
         let stations = accruals.and_then(|a| a.stations.as_ref());
         if let (Some(b), Some(s)) = (&billing, stations)
-            && b.anchor != s.anchor
+            && b.anchor != s.snapshot.anchor
         {
             return Err("different station and billing cuts");
         }
         let recorded = billing
             .as_ref()
             .map(|b| b.anchor.clone())
-            .or_else(|| stations.map(|s| s.anchor.clone()))
+            .or_else(|| stations.map(|s| s.snapshot.anchor.clone()))
             .unwrap_or_else(|| p.ledger.to_hex());
         let mut approval = obj([
             ("recorded", J::string(&recorded)),
@@ -173,8 +192,11 @@ impl Archive {
             row.insert(
                 "stations".into(),
                 obj([
-                    ("anchor", J::string(&s.anchor)),
-                    ("anchor_digest", J::string(s.anchor_digest.to_hex())),
+                    ("anchor", J::string(&s.snapshot.anchor)),
+                    (
+                        "anchor_digest",
+                        J::string(s.snapshot.anchor_digest.to_hex()),
+                    ),
                     ("detail_digest", J::string(hash(&report).to_hex())),
                 ]),
             );
@@ -220,7 +242,7 @@ impl Archive {
             paper: p.source_digest,
             end,
             billing,
-            station_anchor: stations.map(|s| s.anchor_digest),
+            station: stations.map(|s| Arc::clone(&s.snapshot)),
             approval,
             active,
             result,
@@ -281,12 +303,10 @@ impl Archive {
             .position(|c| c.recorded == recorded && c.paper.to_hex() == approved)
             .ok_or("unknown workpaper cut")?;
         let prefix = &self.cuts[..=index];
+        if !Self::check_stations(node, prefix) {
+            return Err("stale station provenance");
+        }
         for c in prefix {
-            if let Some(pin) = c.station_anchor
-                && node.anchor_at(&c.recorded).map(|a| a.digest()) != Some(pin)
-            {
-                return Err("stale station provenance");
-            }
             if let Some(b) = &c.billing
                 && !b.valid(node, period)
             {
@@ -296,7 +316,7 @@ impl Archive {
         let cut = &self.cuts[index];
         Ok((
             self.materialize(&self.cuts[..index], cut),
-            (cut.billing.is_some() || cut.station_anchor.is_some()).then(|| cut.recorded.clone()),
+            (cut.billing.is_some() || cut.station.is_some()).then(|| cut.recorded.clone()),
         ))
     }
 }

@@ -292,6 +292,18 @@ the last approved closing inventory must equal the next opening inventory
 on the same basis, including across month-end. Correcting that prior
 closing day's inventory ticket makes the dependent read stale.
 
+The signed station detail includes `opening_inventory` for each station
+carried across month-end. It identifies the closing day, amount, meter,
+claim, CAS root and retained anchor that supplied the opening. The service
+omits this field for standalone periods to preserve their signed bytes.
+It selects the latest prior-month approval available at the recorded cut.
+An adjoining series with only future evidence or an already superseded
+inventory ticket cannot supply an opening.
+Live reads recheck the evidence behind the full fold. A historical export
+checks only the selected prefix. Missing or damaged evidence blocks the
+dependent reads until it is restored, including when a later correction
+has superseded the original posting.
+
 Each window carries its own source and dated quote references. Purchased
 gas and power use approved cents per Dth and cents per kWh respectively.
 Stations may share an identical dated quote. A price change requires a

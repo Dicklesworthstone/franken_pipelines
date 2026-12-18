@@ -356,14 +356,17 @@ impl ServiceNode {
             if let Err(e) = self.sessions.require_role(session, role) {
                 return self.reply_auth_err(verb, &e);
             }
-            if (!exporting || get("approved_digest") == p.current.source_digest.to_hex())
-                && !stations.current(self)
+            // An export checks its selected prefix inside Archive::select.
+            // Ordinary reads use the complete history behind the active fold.
+            if (!exporting && !p.archive.station_sources_valid(self))
+                || ((!exporting || get("approved_digest") == p.current.source_digest.to_hex())
+                    && !stations.current(self))
             {
                 return self.reply_refusal(
                     verb,
                     561,
                     "StaleAnchor",
-                    "Approve a workpaper at the revised station meter cut.",
+                    "Restore the retained station evidence or approve a workpaper at the revised meter cut.",
                     ExitCode::Conflict,
                     vec![],
                 );

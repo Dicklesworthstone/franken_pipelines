@@ -12,7 +12,7 @@ use fpline_units::{
     Rational as Q,
     rational::{RoundingMode, format_rational, parse_rational_str},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 const METER: &str = "invalid station meter";
 const SOURCE: &str = "invalid station source";
@@ -28,63 +28,66 @@ pub(super) struct Evidence {
     pub detail: J,
     pub documents: Vec<J>,
     pub ids: BTreeSet<fpline_claim::ScopeId>,
-    pub anchor: String,
-    pub anchor_digest: Digest,
-    meter_plan: Option<Digest>,
-    cap: u64,
+    pub snapshot: Arc<Snapshot>,
     points: BTreeMap<PointDay, u64>,
     routing: Routing,
     first: CivilDate,
+}
+
+// Keep only the admitted tickets, never a signing key or an entire ledger.
+// An archive prefix can then verify its own evidence after a later correction.
+pub(super) struct Snapshot {
+    pub anchor: String,
+    pub anchor_digest: Digest,
+    pub number: u64,
+    meter_plan: Option<Digest>,
+    cap: u64,
     last: CivilDate,
-    linepack: BTreeMap<String, (Q, Q)>,
+    basis: String,
+    closing: BTreeMap<String, (Q, String)>,
+    readings: BTreeMap<PointDay, MeasVintageDelta>,
+    carry_anchor: Option<(String, Digest)>,
+}
+
+impl Snapshot {
+    pub(super) fn valid(&self, node: &ServiceNode, checked: &mut BTreeSet<Digest>) -> bool {
+        let intact = |id: &str, pin| node.anchor_at(id).is_some_and(|a| a.digest() == pin);
+        self.meter_plan == node.meter_plan.as_ref().map(|plan| plan.digest())
+            && intact(&self.anchor, self.anchor_digest)
+            && self
+                .carry_anchor
+                .as_ref()
+                .is_none_or(|(id, pin)| intact(id, *pin))
+            && self
+                .readings
+                .values()
+                .all(|v| !checked.insert(v.source_cas_digest) || node.has_verified_meter_source(v))
+    }
 }
 
 impl Evidence {
-    // Compare the final approvals, after replaying corrections in each
-    // month. A gap between independently sampled series implies no carry.
-    pub(super) fn link_previous(&mut self, previous: &Self) -> Checked<()> {
-        if self.first.unix_days() - previous.last.unix_days() != 1 {
-            return Ok(());
-        }
-        for (name, (opening, _)) in &self.linepack {
-            let Some((_, closing)) = previous.linepack.get(name) else {
-                continue;
-            };
-            if closing != opening {
-                return Err("station linepack discontinuity");
-            }
-            if self.detail.get("basis") != previous.detail.get("basis") {
-                return Err(BASIS_MISMATCH);
-            }
-            let (_, _, [_, _, _, inventory]) = &previous.routing[name];
-            self.points
-                .insert((inventory.clone(), previous.last.to_string()), previous.cap);
-        }
-        Ok(())
-    }
-
     // Ignore corrections outside the stations and gas days admitted here.
     pub(super) fn current(&self, node: &ServiceNode) -> bool {
-        let earliest = self.points.values().copied().min().unwrap_or(self.cap);
-        self.meter_plan == node.meter_plan.as_ref().map(|plan| plan.digest())
-            && node
-                .anchor_at(&self.anchor)
-                .is_some_and(|a| a.digest() == self.anchor_digest)
-            && node
-                .ledger()
-                .batches_for(ContextId::CellMeas)
-                .iter()
-                .rev()
-                .take_while(|b| b.seq > earliest)
-                .flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d)))
-                .filter(|(_, d)| d.kind.starts_with("meas.vintage"))
-                .all(|(seq, d)| {
-                    MeasVintageDelta::decode_frame(&d.payload).is_ok_and(|(t, _)| {
-                        self.points
-                            .get(&(t.point_id, t.gas_day))
-                            .is_none_or(|cap| seq <= *cap)
-                    })
+        let earliest = self
+            .points
+            .values()
+            .copied()
+            .min()
+            .unwrap_or(self.snapshot.cap);
+        node.ledger()
+            .batches_for(ContextId::CellMeas)
+            .iter()
+            .rev()
+            .take_while(|b| b.seq > earliest)
+            .flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d)))
+            .filter(|(_, d)| d.kind.starts_with("meas.vintage"))
+            .all(|(seq, d)| {
+                MeasVintageDelta::decode_frame(&d.payload).is_ok_and(|(t, _)| {
+                    self.points
+                        .get(&(t.point_id, t.gas_day))
+                        .is_none_or(|cap| seq <= *cap)
                 })
+            })
     }
 }
 
@@ -270,6 +273,7 @@ pub(super) fn derive(
     p: &Workpaper,
     value: &J,
     prior: Option<&Evidence>,
+    previous_month: Option<&export::Archive>,
 ) -> Checked<Evidence> {
     let root = fields(
         value,
@@ -290,6 +294,7 @@ pub(super) fn derive(
         .anchor_at(text(&root["anchor"])?)
         .ok_or("unknown station cut")?;
     let cap = anchor.contexts.get(&ContextId::CellMeas).ok_or(METER)?.seq;
+    let number = fpline_ledger::anchor::anchor_number(&anchor.anchor_id).ok_or(METER)?;
     let plan = node.meter_plan.as_ref();
     if plan.is_none() && matches!(node.sessions().active_world(), WorldId::Sim { .. }) {
         return Err("missing station meter plan");
@@ -357,14 +362,31 @@ pub(super) fn derive(
         }
     }
     if prior.is_some_and(|old| {
-        old.cap > cap
+        old.snapshot.cap > cap
+            || old.snapshot.number > number
             || old.routing != routing
-            || old.points.keys().ne(points.keys())
+            || old.first != first
+            || old.snapshot.last != last
             || ["basis", "service", "quality", "composition"]
                 .iter()
                 .any(|k| old.detail.get(k) != root.get(*k))
     }) {
         return Err("station correction changed scope or regressed");
+    }
+    // Read adjoining closing meters at this approval's ledger cut too.
+    // A prior paper could already be obsolete when the new month opens.
+    let previous = previous_month
+        .and_then(|archive| archive.station_at(number))
+        .filter(|old| first.unix_days() - old.last.unix_days() == 1);
+    if let Some(old) = previous {
+        for name in routing.keys() {
+            if let Some((_, inventory)) = old.closing.get(name) {
+                if old.number > number || old.cap > cap {
+                    return Err("station opening depends on future evidence");
+                }
+                points.insert((inventory.clone(), old.last.to_string()), old.cap);
+            }
+        }
     }
     let mut live = tickets(node, cap, &points)?;
     let mut ordered = BTreeMap::new();
@@ -385,6 +407,7 @@ pub(super) fn derive(
         documents: vec![],
     };
     let mut claims = BTreeSet::new();
+    let mut readings = BTreeMap::new();
     let mut linepack = BTreeMap::new();
     let mut carries = BTreeMap::new();
     let mut results = vec![];
@@ -418,9 +441,11 @@ pub(super) fn derive(
         let mut observed = [Q::ZERO; 4];
         let mut sigma = [Q::ZERO; 4];
         let mut evidence = Map::new();
-        for (i, axis) in AXES.iter().enumerate() {
+        for (i, (axis, point)) in AXES.iter().zip(ids).enumerate() {
             let spec = fields(&meter[*axis], &["claim", "sigma"])?;
-            let (v, payload) = live.remove(&(ids[i].clone(), stamp.clone())).ok_or(METER)?;
+            let (key, (v, payload)) = live
+                .remove_entry(&(point.clone(), stamp.clone()))
+                .ok_or(METER)?;
             if v.quantity.basis != basis.as_str()
                 || v.quantity.kind != "Dth"
                 || v.quantity.currency.is_some()
@@ -439,13 +464,14 @@ pub(super) fn derive(
             evidence.insert(
                 (*axis).into(),
                 obj([
-                    ("point", J::string(&ids[i])),
-                    ("claim", J::string(v.claim_id)),
+                    ("point", J::string(point)),
+                    ("claim", J::string(&v.claim_id)),
                     ("vintage", J::unsigned(u64::from(v.vintage))),
                     ("frame", J::string(payload.to_hex())),
                     ("cas", J::string(v.source_cas_digest.to_hex())),
                 ]),
             );
+            readings.insert(key, v);
         }
         let [receipts, delivered, fuel, change] = observed;
         let opening = qty(&row["opening"])?;
@@ -586,14 +612,55 @@ pub(super) fn derive(
         }
         results.push(J::Object(report));
     }
-    if !live.is_empty() {
-        return Err(COVERAGE);
-    }
     let totals = boundaries
         .into_iter()
         .map(|(k, v)| Ok((k, v.finish()?)))
         .collect::<Checked<Map>>()?;
-    let detail = obj([
+    // Link before the approval is signed. Only the previous closing
+    // inventory, not unrelated receipts or later approvals, feeds this cut.
+    let mut closing = BTreeMap::new();
+    let mut carry = Map::new();
+    for (name, (opening, end)) in linepack {
+        let (_, _, [_, _, _, meter]) = routing.get(&name).ok_or(COVERAGE)?;
+        closing.insert(name.clone(), (end, meter.clone()));
+        let Some(old) = previous else {
+            continue;
+        };
+        let Some((prior_end, inventory)) = old.closing.get(&name) else {
+            continue;
+        };
+        if *prior_end != opening {
+            return Err("station linepack discontinuity");
+        }
+        if old.basis != basis.as_str() {
+            return Err(BASIS_MISMATCH);
+        }
+        let key = (inventory.clone(), old.last.to_string());
+        let (ticket, _) = live.remove(&key).ok_or(METER)?;
+        if old.readings.get(&key) != Some(&ticket) {
+            return Err("superseded station opening inventory");
+        }
+        carry.insert(
+            name,
+            obj([
+                ("anchor", J::string(&old.anchor)),
+                ("anchor_digest", J::string(old.anchor_digest.to_hex())),
+                ("day", J::string(&ticket.gas_day)),
+                ("point", J::string(&ticket.point_id)),
+                ("claim", J::string(&ticket.claim_id)),
+                ("cas", J::string(ticket.source_cas_digest.to_hex())),
+                ("closing", rational(*prior_end)),
+            ]),
+        );
+        readings.insert(key, ticket);
+    }
+    if !live.is_empty() {
+        return Err(COVERAGE);
+    }
+    let carry_anchor = previous
+        .filter(|_| !carry.is_empty())
+        .map(|old| (old.anchor.clone(), old.anchor_digest));
+    let mut detail = obj([
         ("anchor", root["anchor"].clone()),
         ("anchor_digest", J::string(anchor.digest().to_hex())),
         (
@@ -611,19 +678,31 @@ pub(super) fn derive(
         ("windows", J::Array(results)),
         ("boundaries", J::Object(totals)),
     ]);
+    // Preserve the existing signed bytes for standalone station periods.
+    if let J::Object(report) = &mut detail
+        && !carry.is_empty()
+    {
+        report.insert("opening_inventory".into(), J::Object(carry));
+    }
     Ok(Evidence {
         detail,
         documents: charges.documents,
         ids: charges.ids,
-        cap,
         points,
         routing,
         first,
-        last,
-        linepack,
-        anchor: anchor.anchor_id.clone(),
-        anchor_digest: anchor.digest(),
-        meter_plan,
+        snapshot: Arc::new(Snapshot {
+            anchor: anchor.anchor_id.clone(),
+            anchor_digest: anchor.digest(),
+            number,
+            meter_plan,
+            cap,
+            last,
+            basis: basis.to_string(),
+            closing,
+            readings,
+            carry_anchor,
+        }),
     })
 }
 

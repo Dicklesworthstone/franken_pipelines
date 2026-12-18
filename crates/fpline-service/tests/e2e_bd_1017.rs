@@ -7,8 +7,11 @@ use fpline_envelope::{
     ExitCode, JsonValue as J,
     json::{encode, parse},
 };
-use fpline_formats::{json::Value as V, testlog};
-use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap};
+use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
+use fpline_ledger::ContextId;
+use fpline_service::{
+    CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -40,6 +43,76 @@ fn current_books(node: &mut ServiceNode, req: &ServiceRequest) -> [J; 3] {
     let reply = node.dispatch(req.clone());
     assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
     ["fold_digest", "outbox_cuts", "operating_accruals"].map(|k| reply.envelope.data()[k].clone())
+}
+
+fn check_withheld(
+    node: &mut ServiceNode,
+    req: &ServiceRequest,
+    fault: &J,
+) -> (ServiceReply, Digest) {
+    let wanted = word(fault, "claim");
+    let ticket = node
+        .ledger()
+        .batches_for(ContextId::CellMeas)
+        .iter()
+        .flat_map(|b| &b.deltas)
+        .filter(|d| d.kind == "meas.vintage.v2")
+        .map(|d| MeasVintageDelta::decode_frame(&d.payload).unwrap().0)
+        .find(|v| v.claim_id == wanted)
+        .unwrap();
+    let root = ticket.source_cas_digest;
+    let manifest = node.cas().root_path(root);
+    let withheld = manifest.with_extension("withheld");
+    assert!(!withheld.exists());
+    let before = node.dispatch(req.clone());
+    assert_eq!(before.exit, ExitCode::Ok);
+    let cuts = rows(&before.envelope.data()["outbox_cuts"]);
+    let affected = rows(field(fault, "affected"));
+    assert_eq!(cuts.len(), affected.len());
+    let export = |node: &mut ServiceNode| {
+        cuts.iter()
+            .map(|c| {
+                let J::Object(selection) = c else { panic!() };
+                let mut request = req.clone();
+                request.args.extend(selection.clone());
+                node.dispatch(request)
+            })
+            .collect::<Vec<_>>()
+    };
+    let approved = export(node);
+    // Move only this fixture's own manifest. Restore before any assertions.
+    fs::rename(&manifest, &withheld).unwrap();
+    let live = node.dispatch(req.clone());
+    let during = export(node);
+    fs::rename(&withheld, &manifest).unwrap();
+    let recovered = export(node);
+    for (i, old) in approved.iter().enumerate() {
+        assert_eq!(old.exit, ExitCode::Ok);
+        assert_eq!(recovered[i].exit, ExitCode::Ok);
+        assert_eq!(recovered[i].envelope.data(), old.envelope.data());
+        let read = &during[i];
+        if affected[i] == J::Bool(true) {
+            assert_eq!(read.exit, ExitCode::Conflict);
+            assert_eq!(read.envelope.refusal().unwrap().code(), 561);
+            for k in [
+                "outbox",
+                "outbox_digest",
+                "receipts",
+                "fold_digest",
+                "operating_accruals",
+            ] {
+                assert!(!read.envelope.data().contains_key(k));
+            }
+        } else {
+            assert_eq!(read.exit, ExitCode::Ok);
+            assert_eq!(read.envelope.data(), old.envelope.data());
+        }
+    }
+    assert_eq!(
+        node.dispatch(req.clone()).envelope.data(),
+        before.envelope.data()
+    );
+    (live, root)
 }
 
 fn write(node: &mut ServiceNode, req: &ServiceRequest, batch: &J, installed: bool) -> String {
@@ -182,22 +255,47 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         ]),
         idempotency_key: None,
     };
-    let previous = input.get("previous").map(|rev| {
+    let approve_previous = |node: &mut ServiceNode, rev: &J| {
         let period = field(field(rev, "paper"), "period").clone();
-        let old = approve(&mut node, &req, rev, J::Null);
+        let old = approve(node, &req, rev, J::Null);
         obj([
             ("book", J::string("bk_gas")),
             ("period", period),
             ("vintages", J::Array(vec![old])),
         ])
-    });
+    };
+    let deferred = matches!(input.get("previous_recorded_later"), Some(J::Bool(true)));
+    let mut previous = input
+        .get("previous")
+        .filter(|_| !deferred)
+        .map(|rev| approve_previous(&mut node, rev));
+    if let Some(changes) = input.get("before_opening") {
+        write(&mut node, &req, changes, false);
+    }
     let mut vintages = vec![];
     let mut prior = J::Null;
-    for rev in rows(field(input, "revisions")) {
+    for (index, rev) in rows(field(input, "revisions")).iter().enumerate() {
+        if index == 1
+            && let Some(change) = input.get("prior_correction")
+        {
+            let J::Array(history) = map(previous.as_mut().unwrap()).get_mut("vintages").unwrap()
+            else {
+                panic!("expected preceding month approvals");
+            };
+            let predecessor = field(history.last().unwrap(), "approved_digest").clone();
+            history.push(approve(&mut node, &req, change, predecessor));
+        }
         let approved = approve(&mut node, &req, rev, prior);
         prior = field(&approved, "approved_digest").clone();
         vintages.push(approved);
     }
+    if deferred {
+        previous = Some(approve_previous(&mut node, field(input, "previous")));
+    }
+    let prior_anchor = previous.as_ref().map(|p| {
+        let paper = field(rows(field(p, "vintages")).last().unwrap(), "workpaper");
+        field(field(paper, "station_windows"), "anchor").clone()
+    });
     let month = obj([
         ("book", J::string("bk_gas")),
         ("period", field(input, "period").clone()),
@@ -232,7 +330,12 @@ fn run_case(input: &J) -> Result<J, &'static str> {
             501,
         );
     }
-    let reply = node.dispatch(req.clone());
+    let (reply, withheld) = if let Some(fault) = input.get("withhold") {
+        let (reply, root) = check_withheld(&mut node, &req, fault);
+        (reply, J::string(root.to_hex()))
+    } else {
+        (node.dispatch(req.clone()), J::Null)
+    };
     let view = reply.envelope.data();
     if !matches!(reply.exit, ExitCode::Ok) {
         for k in [
@@ -251,6 +354,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         let refusal = reply.envelope.refusal().expect("missing service refusal");
         return Ok(obj([
             ("observed", obj([("refused", J::string(reason))])),
+            ("withheld_cas", withheld),
             (
                 "refusal",
                 obj([
@@ -322,6 +426,17 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         }
     }
     let info = map(&mut station);
+    let mut carry_pins = Map::new();
+    if let Some(expected) = prior_anchor {
+        let inventory = map(info.get_mut("opening_inventory").unwrap());
+        let east = map(inventory.get_mut("east").unwrap());
+        assert_eq!(east.remove("anchor").unwrap(), expected);
+        for name in ["anchor_digest", "cas"] {
+            let value = east.remove(name).unwrap();
+            Digest::parse_hex(value.as_str().unwrap()).unwrap();
+            carry_pins.insert(format!("carry_{name}"), value);
+        }
+    }
     assert_eq!(
         info.remove("meter_plan_digest").unwrap(),
         J::string(pin.to_hex())
@@ -348,7 +463,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         r.insert("claims".into(), J::Object(claims));
         pins.push(obj([("meters", meters), ("source", source)]));
     }
-    Ok(obj([
+    let mut result = obj([
         (
             "observed",
             obj([
@@ -359,7 +474,10 @@ fn run_case(input: &J) -> Result<J, &'static str> {
             ]),
         ),
         ("pins", J::Array(pins)),
-    ]))
+        ("withheld_cas", withheld),
+    ]);
+    map(&mut result).extend(carry_pins);
+    Ok(result)
 }
 #[test]
 #[ignore = "invoked on each independent gas-day packet"]
@@ -426,7 +544,7 @@ fn replay_station_windows() {
         format!("blake3:{}", hash(&trace).to_hex())
     );
     assert_eq!(
-        &steps[..12],
+        &steps[..14],
         [
             "baseline",
             "save",
@@ -439,11 +557,24 @@ fn replay_station_windows() {
             "zero_delivery",
             "fresh_quote",
             "month_join",
-            "month_unrelated"
+            "month_unrelated",
+            "month_outside",
+            "month_revision"
         ]
     );
-    assert_eq!(denied, steps[12..]);
-    assert_eq!(service_refusals, ["authority", "stale", "month_stale"]);
+    assert_eq!(denied, steps[14..]);
+    assert_eq!(
+        service_refusals,
+        [
+            "authority",
+            "stale",
+            "month_stale",
+            "cas_original",
+            "cas_revision",
+            "month_cas",
+            "month_revision_missing"
+        ]
+    );
     assert_eq!(
         denied,
         [
@@ -467,8 +598,14 @@ fn replay_station_windows() {
             "month_stale",
             "cross_station",
             "cross_axis",
+            "cas_original",
+            "cas_revision",
+            "month_cas",
+            "month_future",
+            "month_revision_missing",
+            "month_unapproved",
         ]
     );
-    assert_eq!(steps.len(), 32);
+    assert_eq!(steps.len(), 40);
     assert_eq!(entries.len(), steps.len() + 2);
 }

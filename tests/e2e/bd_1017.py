@@ -183,9 +183,12 @@ def cases():
         changed_quote="conflicting station evidence", changed_invoice="conflicting station evidence",
         month_gap="station linepack discontinuity", month_source="conflicting station evidence",
         month_stale="stale", cross_station="station meter boundary mismatch",
-        cross_axis="station meter boundary mismatch")
+        cross_axis="station meter boundary mismatch", cas_original="stale", cas_revision="stale",
+        month_cas="stale", month_future="station opening depends on future evidence",
+        month_revision_missing="stale", month_unapproved="superseded station opening inventory")
     for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision",
-                 "zero_delivery", "fresh_quote", "month_join", "month_unrelated", *denied]:
+                 "zero_delivery", "fresh_quote", "month_join", "month_unrelated", "month_outside",
+                 "month_revision", *denied]:
         packet, root, writes = package(name)
         if name == "permutation":
             root["fleet"].reverse()
@@ -196,15 +199,34 @@ def cases():
             prior, series, batch = package("baseline", "2026-01-31")
             old = {r["claim_id"]: r["qty_mantissa"] for r in batch}
             packet["previous"] = approval(prior["period"], series, batch, 0, *oracle(series, old))
+            if name in ("month_cas", "month_outside"):
+                # Only the prior closing inventory supplies this opening.
+                index = 3 if name == "month_cas" else 0
+                packet["withhold"] = dict(claim=batch[index]["claim_id"], affected=[index == 3])
+            if name == "month_future":
+                packet["previous_recorded_later"] = True
+            if name in ("month_revision", "month_revision_missing"):
+                # The first February approval predates this January correction.
+                # Its opening remains 50. Only the next approval may use 51.
+                revised = dict(batch[3], vintage=1, claim_id="clm_jan_inventory",
+                               qty_mantissa="1", correction_reason="corrected inventory")
+                old[revised["claim_id"]] = "1"
+                close = series["windows"][0]
+                close.update(closing="51", source=h("revised January close"))
+                close["meters"]["inventory_change"]["claim"] = revised["claim_id"]
+                packet["prior_correction"] = approval(prior["period"], series, [revised], 1, *oracle(series, old))
+                if name == "month_revision_missing":
+                    packet["withhold"] = dict(claim=revised["claim_id"], affected=[False, True])
             window = root["windows"][0]
             if name == "month_gap":
                 # Both months conserve independently, but 20 Dth appear overnight.
                 window.update(opening="70", closing="70")
             if name == "month_source":
                 window["source"] = series["windows"][0]["source"]
-            if name in ("month_stale", "month_unrelated"):
-                old_reading = batch[3 if name == "month_stale" else 0]
-                packet["later"] = [dict(old_reading, vintage=1, claim_id="clm_prior_change",
+            if name in ("month_stale", "month_unrelated", "month_unapproved"):
+                old_reading = batch[0 if name == "month_unrelated" else 3]
+                when = "before_opening" if name == "month_unapproved" else "later"
+                packet[when] = [dict(old_reading, vintage=1, claim_id="clm_prior_change",
                     qty_mantissa=str(int(old_reading["qty_mantissa"])+1), correction_reason="prior adjustment")]
         stations = sorted(s["station"] for s in root["fleet"])
         if name in ("basis", "negative"):
@@ -232,7 +254,9 @@ def cases():
             for row in (root["fleet"][0]["points"], root["windows"][0]["meters"]):
                 row["fuel"], row["deliveries"] = row["deliveries"], row["fuel"]
         observations = {r["claim_id"]: r["qty_mantissa"] for r in writes}
-        for gen in range(2 if name in ("revision", "changed_quote", "changed_invoice", "fresh_quote") else 1):
+        corrected = "prior_correction" in packet or name in (
+            "revision", "changed_quote", "changed_invoice", "fresh_quote", "cas_original", "cas_revision")
+        for gen in range(2 if corrected else 1):
             batch = deepcopy(writes)
             if gen or name == "stale":
                 revised = dict(writes[0], vintage=1, qty_mantissa="1101", claim_id="clm_revised",
@@ -244,6 +268,8 @@ def cases():
                 else:
                     packet["later"] = [revised]
             window = root["windows"][0]
+            if gen and "prior_correction" in packet:
+                window.update(opening="51", closing="51", source=h("revised February opening"))
             if gen and name in ("changed_quote", "fresh_quote"):
                 window["prices"]["gas"] = "500"
                 if name == "fresh_quote":
@@ -252,6 +278,12 @@ def cases():
                 window["maintenance_cents"] = "700"
             expected, control = oracle(root, observations)
             expected["cuts"] = gen+1
+            if "previous" in packet:
+                prior_cut = packet["prior_correction"] if gen and "prior_correction" in packet else packet["previous"]
+                inventory = prior_cut["batch"][-1]
+                expected["station"]["opening_inventory"] = {"east": dict(
+                    point=inventory["point_id"], day=inventory["gas_day"], claim=inventory["claim_id"],
+                    closing=prior_cut["paper"]["station_windows"]["windows"][0]["closing"])}
             if name == "missing":
                 batch.pop()
             elif name == "price":
@@ -269,15 +301,22 @@ def cases():
             elif name == "control":
                 control["om-transmission"] = "37500000"
             packet["revisions"].append(approval(packet["period"], root, batch, gen, expected, control))
+        if name in ("cas_original", "cas_revision"):
+            index = 0 if name == "cas_original" else 1
+            packet["withhold"] = dict(claim=packet["revisions"][index]["batch"][0]["claim_id"],
+                                      affected=[index == 0, True])
         yield name, packet, dict(refused=denied[name]) if name in denied else expected
 
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
-     zero, fresh, joined, unrelated) = positive
+     zero, fresh, joined, unrelated, outside, carried) = positive
     def first(r):
         return r["station"]["windows"][0]
+
+    def without_opening(r):
+        return dict(r, station={k: v for k, v in r["station"].items() if k != "opening_inventory"})
 
     expected = next(c["expected"] for c in REFERENCE["cases"] if c["id"] == "fixed")
     if not (first(base)["deliveries"] == first(save)["deliveries"] == "1000"
@@ -295,7 +334,10 @@ def check_relations(positive):
             and first(zero)["deliveries"] == "0" and first(zero)["unallocated"] == "0"
             and zero["trial"] == spring["trial"] and fresh["trial"] == repriced["trial"]
             and fresh["station"]["boundaries"] == revision["station"]["boundaries"]
-            and joined == unrelated == base):
+            and joined == unrelated == outside
+            and joined["station"]["opening_inventory"]["east"]["closing"] == "50"
+            and carried["station"]["opening_inventory"]["east"]["closing"] == "51"
+            and without_opening(carried) == revision and without_opening(joined) == base):
         raise ValueError("station conservation or capture reference mismatch")
 
 
@@ -351,6 +393,13 @@ def main():
                       meter_plan="blake3:" + packet["plan_digest"])
         if "previous" in packet:
             inputs["previous_paper"] = "blake3:" + packet["previous"]["digest"]
+        if "prior_correction" in packet:
+            inputs["prior_correction"] = "blake3:" + packet["prior_correction"]["digest"]
+        if result.get("withheld_cas"):
+            inputs["withheld_cas"] = "blake3:" + result["withheld_cas"]
+        if "carry_anchor_digest" in result:
+            inputs["carry_anchor"] = "blake3:" + result["carry_anchor_digest"]
+            inputs["carry_cas"] = "blake3:" + result["carry_cas"]
         for i, entry in enumerate(result.get("pins", [])):
             inputs[f"window_{i}"] = "blake3:" + entry["source"]
             for axis in AXES:
