@@ -31,13 +31,40 @@ pub(super) struct Evidence {
     pub anchor: String,
     pub anchor_digest: Digest,
     cap: u64,
-    points: BTreeSet<PointDay>,
+    points: BTreeMap<PointDay, u64>,
     routing: Routing,
+    first: CivilDate,
+    last: CivilDate,
+    linepack: BTreeMap<String, (Q, Q)>,
 }
 
 impl Evidence {
+    // Compare the final approvals, after replaying corrections in each
+    // month. A gap between independently sampled series implies no carry.
+    pub(super) fn link_previous(&mut self, previous: &Self) -> Checked<()> {
+        if self.first.unix_days() - previous.last.unix_days() != 1 {
+            return Ok(());
+        }
+        for (name, (opening, _)) in &self.linepack {
+            let Some((_, closing)) = previous.linepack.get(name) else {
+                continue;
+            };
+            if closing != opening {
+                return Err("station linepack discontinuity");
+            }
+            if self.detail.get("basis") != previous.detail.get("basis") {
+                return Err(BASIS_MISMATCH);
+            }
+            let (_, _, [_, _, _, inventory]) = &previous.routing[name];
+            self.points
+                .insert((inventory.clone(), previous.last.to_string()), previous.cap);
+        }
+        Ok(())
+    }
+
     // Ignore corrections outside the stations and gas days admitted here.
     pub(super) fn current(&self, node: &ServiceNode) -> bool {
+        let earliest = self.points.values().copied().min().unwrap_or(self.cap);
         node.anchor_at(&self.anchor)
             .is_some_and(|a| a.digest() == self.anchor_digest)
             && node
@@ -45,12 +72,15 @@ impl Evidence {
                 .batches_for(ContextId::CellMeas)
                 .iter()
                 .rev()
-                .take_while(|b| b.seq > self.cap)
-                .flat_map(|b| &b.deltas)
-                .filter(|d| d.kind.starts_with("meas.vintage"))
-                .all(|d| {
-                    MeasVintageDelta::decode_frame(&d.payload)
-                        .is_ok_and(|(t, _)| !self.points.contains(&(t.point_id, t.gas_day)))
+                .take_while(|b| b.seq > earliest)
+                .flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d)))
+                .filter(|(_, d)| d.kind.starts_with("meas.vintage"))
+                .all(|(seq, d)| {
+                    MeasVintageDelta::decode_frame(&d.payload).is_ok_and(|(t, _)| {
+                        self.points
+                            .get(&(t.point_id, t.gas_day))
+                            .is_none_or(|cap| seq <= *cap)
+                    })
                 })
     }
 }
@@ -58,7 +88,7 @@ impl Evidence {
 fn tickets(
     node: &ServiceNode,
     cap: u64,
-    points: &BTreeSet<PointDay>,
+    points: &BTreeMap<PointDay, u64>,
 ) -> Checked<BTreeMap<PointDay, Ticket>> {
     let mut live = BTreeMap::<PointDay, Ticket>::new();
     for d in node
@@ -71,7 +101,7 @@ fn tickets(
     {
         let (t, _) = MeasVintageDelta::decode_frame(&d.payload).map_err(|_| METER)?;
         let key = (t.point_id.clone(), t.gas_day.clone());
-        if !points.contains(&key) {
+        if !points.contains_key(&key) {
             continue;
         }
         if t.supersedes_vintage != live.get(&key).map(|(t, _)| t.vintage)
@@ -124,6 +154,17 @@ fn accrue(carry: &mut Q, increment: Q) -> Checked<i128> {
     let old = round(*carry)?;
     *carry = add(*carry, increment)?;
     round(*carry)?.checked_sub(old).ok_or(RANGE)
+}
+
+// Validate each observation before subtracting known losses. Adding loss
+// to deliveries first could hide a negative delivery behind a positive loss.
+fn balance(observed: [Q; 4], loss: Q, sigma: [Q; 4]) -> Checked<(Q, Q)> {
+    let measured = Parity::measure(observed).map_err(|_| METER)?;
+    let variance = measured
+        .reconcile(sigma)
+        .map_err(|_| RANGE)?
+        .balance_variance;
+    Ok((sub(measured.residual, loss)?, variance))
 }
 
 struct Boundary {
@@ -222,6 +263,7 @@ impl Charges {
 
 pub(super) fn derive(
     node: &ServiceNode,
+    sources: &mut accruals::Sources,
     p: &Workpaper,
     value: &J,
     prior: Option<&Evidence>,
@@ -267,7 +309,7 @@ pub(super) fn derive(
         return Err(COVERAGE);
     }
     let mut routing = Routing::new();
-    let mut points = BTreeSet::new();
+    let mut points = BTreeMap::new();
     let mut boundaries = BTreeMap::new();
     let mut trackers = BTreeMap::new();
     for r in fleet {
@@ -281,7 +323,10 @@ pub(super) fn derive(
             ids[i] = id(&loc[*axis])?.to_string();
             for offset in 0..days {
                 let day = first.checked_add_days(offset).map_err(|_| COVERAGE)?;
-                if !points.insert((ids[i].clone(), day.to_string())) {
+                if points
+                    .insert((ids[i].clone(), day.to_string()), cap)
+                    .is_some()
+                {
                     return Err(COVERAGE);
                 }
             }
@@ -306,7 +351,7 @@ pub(super) fn derive(
     if prior.is_some_and(|old| {
         old.cap > cap
             || old.routing != routing
-            || old.points != points
+            || old.points.keys().ne(points.keys())
             || ["basis", "service", "quality", "composition"]
                 .iter()
                 .any(|k| old.detail.get(k) != root.get(*k))
@@ -332,8 +377,7 @@ pub(super) fn derive(
         documents: vec![],
     };
     let mut claims = BTreeSet::new();
-    let mut sources = BTreeSet::new();
-    let mut previous = BTreeMap::new();
+    let mut linepack = BTreeMap::new();
     let mut carries = BTreeMap::new();
     let mut results = vec![];
     for ((name, day), input) in ordered {
@@ -398,17 +442,13 @@ pub(super) fn derive(
         let [receipts, delivered, fuel, change] = observed;
         let opening = qty(&row["opening"])?;
         let closing = qty(&row["closing"])?;
-        if sub(closing, opening)? != change
-            || previous
-                .insert(name.clone(), closing)
-                .is_some_and(|last| last != opening)
-        {
+        let (_, previous) = linepack.entry(name.clone()).or_insert((opening, opening));
+        if sub(closing, opening)? != change || *previous != opening {
             return Err("station linepack discontinuity");
         }
+        *previous = closing;
         let loss = qty(&row["loss"])?;
-        let measured =
-            Parity::measure([receipts, add(delivered, loss)?, fuel, change]).map_err(|_| METER)?;
-        let estimate = measured.reconcile(sigma).map_err(|_| RANGE)?;
+        let (unallocated, variance) = balance(observed, loss, sigma)?;
         let purchased = qty(&row["purchased_gas"])?;
         let retained = sub(fuel, purchased)?;
         if retained.numerator() < 0 {
@@ -420,10 +460,10 @@ pub(super) fn derive(
             fuel,
             change,
             loss,
-            measured.residual,
+            unallocated,
             retained,
             purchased,
-            estimate.balance_variance,
+            variance,
         ];
         let b = boundaries.get_mut(boundary).ok_or(COVERAGE)?;
         for (total, x) in b.totals.iter_mut().zip(totals) {
@@ -446,10 +486,13 @@ pub(super) fn derive(
         if price["day"] != row["day"] {
             return Err(PRICE);
         }
-        digest(&price["quote"])?;
-        if !sources.insert(digest(&row["source"])?) {
-            return Err("reused station source");
-        }
+        sources.bind_station(digest(&price["quote"])?, pin(&row["prices"])?)?;
+        // A new measurement or price need not replace the underlying
+        // station record. Its own dated inputs must stay unchanged.
+        let mut record = row.clone();
+        record.remove("meters");
+        record.remove("prices");
+        sources.bind_station(digest(&row["source"])?, pin(&J::Object(record))?)?;
         let hourly = cents(&price["hourly_cents"])?;
         let minutes = number(&row["labor_minutes"])?;
         let labor = wages(hourly, minutes)
@@ -560,6 +603,9 @@ pub(super) fn derive(
         cap,
         points,
         routing,
+        first,
+        last,
+        linepack,
         anchor: anchor.anchor_id.clone(),
         anchor_digest: anchor.digest(),
     })
@@ -568,6 +614,23 @@ pub(super) fn derive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn loss_cannot_mask_negative_meter_readings() {
+        let sigma = [Q::new(1, 2).unwrap(); 4];
+        for loss in 1..=32 {
+            let mut observed = [98, 0, 100, -2].map(Q::from_integer);
+            let loss = Q::from_integer(loss);
+            observed[1] = Q::ZERO.checked_sub(loss).unwrap();
+            assert_eq!(balance(observed, loss, sigma), Err(METER));
+            observed[1] = Q::ZERO;
+            observed[0] = observed[0].checked_add(loss).unwrap();
+            assert_eq!(
+                balance(observed, loss, sigma),
+                Ok((Q::ZERO, Q::from_integer(1)))
+            );
+        }
+    }
+
     #[test]
     fn cumulative_half_even_conserves_signed_remainders() {
         for d in 1..32 {

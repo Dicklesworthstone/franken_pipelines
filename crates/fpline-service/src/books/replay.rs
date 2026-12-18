@@ -787,6 +787,7 @@ fn replay_month(
                 .map(|v| {
                     station::derive(
                         intake.node,
+                        &mut intake.operating,
                         &paper,
                         v,
                         costs
@@ -876,6 +877,14 @@ fn replay_month(
         .map_err(|_| "invalid shadow fold")?;
     let has_tax = previous_key.is_some();
     if let Some(c) = &mut costs {
+        if let (Some(current), Some(previous)) = (
+            c.stations.as_mut(),
+            previous
+                .and_then(|p| p.costs.as_ref())
+                .and_then(|c| c.stations.as_ref()),
+        ) {
+            current.link_previous(previous)?;
+        }
         c.reconcile(book.entity, &fold)?;
     }
     if let Some(rows) = &releases {

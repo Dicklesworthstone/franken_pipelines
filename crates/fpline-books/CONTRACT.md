@@ -272,9 +272,18 @@ service remain fixed across corrections. Each observation has a positive
 standard deviation in Dth. Variance sums assume independent errors. The
 unallocated balance is receipts less deliveries, fuel, signed inventory
 change and identified losses. It stays outside every fuel charge.
+Receipts, deliveries and fuel must each be nonnegative before any loss
+or boundary aggregation. For consecutive gas days at the same station,
+the last approved closing inventory must equal the next opening inventory
+on the same basis, including across month-end. Correcting that prior
+closing day's inventory ticket makes the dependent read stale.
 
 Each window carries its own source and dated quote references. Purchased
 gas and power use approved cents per Dth and cents per kWh respectively.
+Stations may share an identical dated quote. A price change requires a
+new quote reference. A change to the dated operating record, such as
+maintenance cents or labor minutes, requires a new source reference.
+Revising only the meter claims leaves these references available for reuse.
 For each station and account, post differences of cumulative HalfEven cents
 over the approved window series. The remainder carries into the next day
 within that series. In-kind fuel has a separate valuation and no cash charge.

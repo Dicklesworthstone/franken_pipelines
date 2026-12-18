@@ -29,11 +29,11 @@ def h(s):
     return tl.blake3_hex(s.encode())
 
 
-def package(name):
-    spring = name in ("spring", "permutation", "runtime")
+def package(name, first_day=None):
+    spring = name in ("spring", "permutation", "runtime", "negative", "zero_delivery", "quote_conflict")
     autumn = name == "autumn"
     fleet = spring or autumn
-    first = date.fromisoformat("2026-03-07" if spring else "2026-10-31" if autumn else "2026-02-01")
+    first = date.fromisoformat(first_day or ("2026-03-07" if spring else "2026-10-31" if autumn else "2026-02-01"))
     length = 2 if spring else 1
     period = first.isoformat()[:7]
     due = "2026-12-01"
@@ -54,6 +54,9 @@ def package(name):
             opening, closing = ((50-j*2, 48-j*2) if fleet else (50, 50))
             loss = 1 if fleet else 0
             receipts = int(source["receipts"]) + closing-opening + loss + (3 if station == "west" else 0)
+            if name in ("negative", "zero_delivery") and station == "east" and j == 0:
+                delivered = -1 if name == "negative" else 0
+                receipts = fuel + closing-opening + loss + delivered
             meters = {}
             for i, (a, quantity) in enumerate(zip(AXES, [receipts, delivered, fuel, closing-opening])):
                 claim = "clm_" + stamp + str(i)
@@ -62,6 +65,8 @@ def package(name):
                                    qty_mantissa=str(quantity), qty_scale=0, qty_unit="Dth", qty_basis=BASIS))
             price = "801/2" if fleet else "500" if name == "reprice" else "400"
             prices = dict(day=day, quote=h(day + price), gas=price, power="3/2", hourly_cents="2000")
+            if name == "quote_conflict" and station == "west" and j == 0:
+                prices["gas"] = "800"
             maintenance = 700 if name == "maintenance" else 500
             if name == "save":
                 maintenance += int(REFERENCE["scope"]["owner_cost_cents"])
@@ -120,21 +125,55 @@ def oracle(root, observations):
     return observed, control
 
 
+def approval(period, root, batch, gen, expected, control):
+    tag = period.replace("-", "")
+    outside = dict(id="ag_" + tag, kind="professional_services", party="audit", cost_center="office",
+                   source_digest=h("ag" + tag), date=root["first"], due=root["due"], invoice_cents="50")
+    costs = dict(policy="pol_gas_operations_v1", income_before_cents="2000000", income_tax_cents="100000",
+                 other_tax_scope=None, controls=control,
+                 items=[dict(document=outside, digest=tl.blake3_hex(encode(outside)))])
+    returns = dict(income_cents=str(1900000-int(expected["expense"])), rate_base_cents="20000000",
+                   equity_bps=5000, debt_return_cents="100000")
+    paper = dict(book="bk_gas", world=WORLD, period=period, locator=f"wkp_station_{tag}_{gen}",
+                 ledger=h(f"ledger{tag}_{gen}"), policy="pol_station", generation=gen, returns=returns,
+                 tax=TAX, station_windows=deepcopy(root), operating_accruals=costs)
+    return dict(batch=batch, paper=paper, digest=tl.blake3_hex(encode(paper)))
+
+
 def cases():
     denied = dict(missing="missing station observation", price="missing or invalid station price",
         basis="incompatible station basis or quality", repeated="incomplete or duplicate station interval",
         quality="incompatible station basis or quality", runtime="invalid gas-day runtime",
         inventory="station linepack discontinuity", purchase="purchased fuel exceeds metered fuel",
-        control="513 operating control mismatch", authority="authority", stale="stale")
-    for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision", *denied]:
+        control="513 operating control mismatch", authority="authority", stale="stale",
+        negative="invalid station meter", quote_conflict="conflicting station evidence",
+        changed_quote="conflicting station evidence", changed_invoice="conflicting station evidence",
+        month_gap="station linepack discontinuity", month_source="conflicting station evidence",
+        month_stale="stale")
+    for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision",
+                 "zero_delivery", "fresh_quote", "month_join", "month_unrelated", *denied]:
         packet, root, writes = package(name)
         if name == "permutation":
             root["fleet"].reverse()
             root["windows"].reverse()
             writes.reverse()
         packet["revisions"] = []
+        if name.startswith("month_"):
+            prior, series, batch = package("baseline", "2026-01-31")
+            old = {r["claim_id"]: r["qty_mantissa"] for r in batch}
+            packet["previous"] = approval(prior["period"], series, batch, 0, *oracle(series, old))
+            window = root["windows"][0]
+            if name == "month_gap":
+                # Both months conserve independently, but 20 Dth appear overnight.
+                window.update(opening="70", closing="70")
+            if name == "month_source":
+                window["source"] = series["windows"][0]["source"]
+            if name in ("month_stale", "month_unrelated"):
+                old_reading = batch[3 if name == "month_stale" else 0]
+                packet["later"] = [dict(old_reading, vintage=1, claim_id="clm_prior_change",
+                    qty_mantissa=str(int(old_reading["qty_mantissa"])+1), correction_reason="prior adjustment")]
         observations = {r["claim_id"]: r["qty_mantissa"] for r in writes}
-        for gen in range(2 if name == "revision" else 1):
+        for gen in range(2 if name in ("revision", "changed_quote", "changed_invoice", "fresh_quote") else 1):
             batch = deepcopy(writes)
             if gen or name == "stale":
                 revised = dict(writes[0], vintage=1, qty_mantissa="1101", claim_id="clm_revised",
@@ -145,9 +184,15 @@ def cases():
                     observations[revised["claim_id"]] = revised["qty_mantissa"]
                 else:
                     packet["later"] = [revised]
+            window = root["windows"][0]
+            if gen and name in ("changed_quote", "fresh_quote"):
+                window["prices"]["gas"] = "500"
+                if name == "fresh_quote":
+                    window["prices"]["quote"] = h(window["day"] + "500")
+            if gen and name == "changed_invoice":
+                window["maintenance_cents"] = "700"
             expected, control = oracle(root, observations)
             expected["cuts"] = gen+1
-            window = root["windows"][0]
             if name == "missing":
                 batch.pop()
             elif name == "price":
@@ -166,23 +211,14 @@ def cases():
                 window["purchased_gas"] = "101"
             elif name == "control":
                 control["om-transmission"] = "37500000"
-            outside = dict(id="ag", kind="professional_services", party="audit", cost_center="office",
-                           source_digest=h("ag"), date=root["first"], due=root["due"], invoice_cents="50")
-            costs = dict(policy="pol_gas_operations_v1", income_before_cents="2000000", income_tax_cents="100000",
-                         other_tax_scope=None, controls=control,
-                         items=[dict(document=outside, digest=tl.blake3_hex(encode(outside)))])
-            returns = dict(income_cents=str(1900000-int(expected["expense"])), rate_base_cents="20000000",
-                           equity_bps=5000, debt_return_cents="100000")
-            paper = dict(book="bk_gas", world=WORLD, period=packet["period"], locator="wkp_station_"+str(gen),
-                         ledger=h("ledger"+str(gen)), policy="pol_station", generation=gen, returns=returns,
-                         tax=TAX, station_windows=deepcopy(root), operating_accruals=costs)
-            packet["revisions"].append(dict(batch=batch, paper=paper, digest=tl.blake3_hex(encode(paper))))
+            packet["revisions"].append(approval(packet["period"], root, batch, gen, expected, control))
         yield name, packet, dict(refused=denied[name]) if name in denied else expected
 
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
-    base, save, repriced, maintenance, spring, autumn, permutation, revision = positive
+    (base, save, repriced, maintenance, spring, autumn, permutation, revision,
+     zero, fresh, joined, unrelated) = positive
     def first(r):
         return r["station"]["windows"][0]
 
@@ -198,7 +234,11 @@ def check_relations(positive):
             and spring["trial"]["854"] == "801" and spring["trial"]["855"] == "6"
             and spring["station"]["boundaries"]["boundary_west"]["unallocated"] == "6"
             and revision["cuts"] == 2 and first(revision)["unallocated"] == "1"
-            and revision["trial"] == base["trial"]):
+            and revision["trial"] == base["trial"]
+            and first(zero)["deliveries"] == "0" and first(zero)["unallocated"] == "0"
+            and zero["trial"] == spring["trial"] and fresh["trial"] == repriced["trial"]
+            and fresh["station"]["boundaries"] == revision["station"]["boundaries"]
+            and joined == unrelated == base):
         raise ValueError("station conservation or capture reference mismatch")
 
 
@@ -240,25 +280,28 @@ def main():
         rc = run.returncode
         result = json.loads(lines[0]) if rc == 0 and len(lines) == 1 else {}
         actual = result.get("observed", dict(exit=rc, replies=len(lines)))
-        denied = None
-        if "refused" in actual:
-            code, title = {"authority": ("306", "RoleNotHeld"), "stale": ("561", "StaleAnchor"),
-                           "basis": ("180", "BasisMismatch"), "control": ("513", "ControlMismatch")}.get(
-                               name, ("103", "SupportMismatch"))
-            denied = dict(code="FPLINE-REF-" + code, title=title)
+        # Only dispatch produces a coded refusal. Installation errors carry
+        # the actual workpaper diagnostic in observed.refused.
+        denied = result.get("refusal")
+        expected_refusal = {
+            "authority": dict(code="FPLINE-REF-306", title="RoleNotHeld"),
+            "stale": dict(code="FPLINE-REF-561", title="StaleAnchor"),
+        }.get(expected.get("refused"))
         execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
                          signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                          envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
         inputs = dict(pins, packet=tl.blake3_bytes(raw), paper="blake3:" + packet["revisions"][-1]["digest"])
+        if "previous" in packet:
+            inputs["previous_paper"] = "blake3:" + packet["previous"]["digest"]
         for i, entry in enumerate(result.get("pins", [])):
             inputs[f"window_{i}"] = "blake3:" + entry["source"]
             for axis in AXES:
                 inputs[f"{axis}_{i}"] = "blake3:" + entry["meters"][axis]["frame"]
-        ok = actual == expected and rc == 0
+        ok = actual == expected and denied == expected_refusal and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),
                  observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
-                 decision="refused" if denied else "accepted" if ok else "none",
+                 decision="refused" if "refused" in actual else "accepted" if ok else "none",
                  reason="station window " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1017-", dir=os.environ.get("BIG_SCRATCH"))) / "station.ndjson")

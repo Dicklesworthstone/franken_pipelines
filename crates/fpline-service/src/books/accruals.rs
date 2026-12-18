@@ -319,6 +319,20 @@ impl Summary {
 }
 
 impl Sources {
+    // The digest on a generated posting also commits to the meter vintage
+    // and rounded cents. Check the original references before that derivation
+    // so changing the posting cannot disguise a reused invoice or quote.
+    pub(super) fn bind_station(&mut self, reference: Digest, contents: Digest) -> Checked<()> {
+        if self
+            .evidence
+            .insert(reference, contents)
+            .is_some_and(|old| old != contents)
+        {
+            return Err("conflicting station evidence");
+        }
+        Ok(())
+    }
+
     pub(super) fn replay(
         &mut self,
         value: &J,
