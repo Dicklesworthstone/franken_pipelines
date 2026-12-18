@@ -33,11 +33,16 @@ fn gross_fuel_activity_and_tracker_drilldown() {
     );
     let mut trace = Vec::new();
     let mut calls = Vec::new();
+    let mut refused = Vec::new();
     for row in &records {
         trace.extend(row.encode_trace_line().unwrap());
         assert_eq!(row.get("verdict").and_then(Value::as_str), Some("PASS"));
         if matches!(row.get("exec"), Some(Value::Object(_))) {
-            calls.push(row.get("step").and_then(Value::as_str).unwrap());
+            let name = row.get("step").and_then(Value::as_str).unwrap();
+            calls.push(name);
+            if row.get("decision").and_then(Value::as_str) == Some("refused") {
+                refused.push(name);
+            }
         }
     }
     assert_eq!(
@@ -47,9 +52,31 @@ fn gross_fuel_activity_and_tracker_drilldown() {
     assert_eq!(
         calls,
         [
-            "compile", "original", "removed", "churn", "drill", "missing", "skipped", "repeated",
-            "entity", "unit", "swapped", "hash", "overlap"
+            "compile",
+            "original",
+            "removed",
+            "churn",
+            "drill",
+            "missing",
+            "skipped",
+            "repeated",
+            "entity",
+            "unit",
+            "swapped",
+            "mixed",
+            "mixed_drill",
+            "hash",
+            "overlap"
         ]
     );
-    assert_eq!(records.len(), 2 + calls.len() + 12);
+    // Gross totals still match on skipped, repeated, swapped and mixed.
+    // The separate source comparison must refuse each of them.
+    assert_eq!(
+        refused,
+        [
+            "removed", "churn", "missing", "skipped", "repeated", "entity", "unit", "swapped",
+            "mixed", "hash", "overlap"
+        ]
+    );
+    assert_eq!(records.len(), 2 + calls.len() + 14);
 }

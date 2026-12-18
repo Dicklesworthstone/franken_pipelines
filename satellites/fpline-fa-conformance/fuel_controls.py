@@ -119,16 +119,24 @@ class SourceControls:
         return data
 
     def first_difference(self, key, population, legs):
-        """Compare multisets without losing duplicate IDs or nonposting sources."""
+        """Find the earliest disagreement across nonposting sources and GL legs.
+
+        Use the source before its postings only for the same date and ID.
+        Row order never breaks a tie or cancels a duplicated posting.
+        """
         expected = self.read(key)
-        for name, actual in (("population", population), ("legs", legs)):
+        candidates = []
+        for rank, (name, actual) in enumerate((("population", population), ("legs", legs))):
             wanted = Counter(map(tuple, expected[name]))
             found = Counter(map(tuple, actual))
             delta = (wanted - found) + (found - wanted)
             if delta:
                 first = min(delta, key=lambda r: (r[1], r[0], r[2:]))
-                return name, first[0], first[2]
-        return None
+                candidates.append((first[1], first[0], rank, name, first[2]))
+        if not candidates:
+            return None
+        _, entry, _, name, field = min(candidates)
+        return name, entry, field
 
     def reconcile(self, reader, directory, key, population):
         """A clean aggregate report alone cannot settle source coverage."""
@@ -183,7 +191,11 @@ class Intake:
         detail = self.run(directory, [*base, *selector])
         leg = next((r for r in detail["legs"] if r["entry_id"] == entry_id), None)
         require(leg and leg["selector_argv"] == ["--entry=" + entry_id], "missing source selector")
-        entry = self.run(directory, [*base, *leg["selector_argv"]])
+        return self.entry(directory, base, entry_id)
+
+    def entry(self, directory, base, entry_id):
+        """Drill into a source even if the aggregate has no changed cell."""
+        entry = self.run(directory, [*base, "--entry=" + entry_id])
         group, = entry["groups"]
         require(len(group["legs"]) == 2 and all(r["entry_id"] == entry_id for r in group["legs"]),
                 "incomplete source entry")

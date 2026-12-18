@@ -67,12 +67,26 @@ def cases(population, legs):
         for row in changed:
             row[index] = value if value else ("B" if row[6] == "A" else "A")
         yield name, population, changed, 0 if name == "swapped" else 8, "OA"
+        if name == "swapped":
+            # A later omitted March 31 correction must not hide the March 1
+            # tracker swap. FA's three gross activity cells still match.
+            yield "mixed", [p for p in population if p[0] != "CB"], changed, 0, "OA"
 
 
 def exercise(work, reader, control, key, candidate, emit):
     population, legs = candidate["population"], candidate["legs"]
     require(control.first_difference(key, population, legs) is None, "wrong input population or legs")
     require(control.first_difference(key, population[::-1], legs[::-1]) is None, "order-dependent controls")
+    for i, source in enumerate(population):
+        for j, leg in enumerate(legs):
+            # Remove one from each independently. Check all date/ID ties
+            # against the missing records themselves, in both input orders.
+            wanted = (("population", source[0], source[2]) if (source[1], source[0]) <= (leg[1], leg[0])
+                      else ("legs", leg[0], leg[2]))
+            inputs, rows = population[:i]+population[i+1:], legs[:j]+legs[j+1:]
+            for step in (1, -1):
+                require(control.first_difference(key, inputs[::step], rows[::step]) == wanted,
+                        "incorrect earliest discrepancy across source and postings")
     for i, leg in enumerate(legs):
         for column in range(len(leg)):
             wrong = deepcopy(legs)
@@ -109,14 +123,22 @@ def exercise(work, reader, control, key, candidate, emit):
                         for d in report["differences"]), "did not isolate zero-net churn")
         metric = dict(cells=totals["observed"], legs=len(checked), mismatches=mismatches,
                       debits=sum(max(0, r[5]) for r in checked), credits=sum(max(0, -r[5]) for r in checked),
-                      export_sha256=sha(raw), control_sha256=control.pin)
-        emit(name, reader.last, dict(exit=status, first=first or "none"),
-             dict(exit=report["exit"], first=diff[1] if diff else "none"), metric)
+                      export_sha256=sha(raw), control_sha256=control.pin,
+                      population_digest=tl.blake3_hex(encode(inputs)))
+        emit(name, reader.last, dict(exit=status, first=first or "none", matched=name == "original"),
+             dict(exit=report["exit"], first=diff[1] if diff else "none", matched=comparison["matched"]), metric)
         if name == "churn":
             cell = next(d for d in report["differences"] if d["account"] == "854")
             found = reader.trace(directory, base, cell, first)
             emit("drill", reader.last, [["854", "4000"], ["254", "-4000"]],
                  [[r["account"], r["signed_minor"]] for r in found], dict(entry=first))
+        if name == "mixed":
+            require(diff == ("legs", "OA", "254") and report["status"] == "matched",
+                    "later population discrepancy hid the first posting")
+            found = reader.entry(directory, base, diff[1])
+            emit("mixed_drill", reader.last,
+                 [[PERIOD[0], "854", "4000"], [PERIOD[0], "254", "-4000"]],
+                 [[r["date"], r["account"], r["signed_minor"]] for r in found], dict(entry=diff[1]))
         require(file.read_bytes() == raw and list(directory.iterdir()) == [file], "intake modified source")
 
     for name, expected in (("hash", 8), ("overlap", 2)):
@@ -169,10 +191,11 @@ def main():
                        outcome="exit_no_envelope" if code >= 0 else "signal",
                        envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
         ok = wanted == got
+        rejected = bool(execution and execution[1]) or (isinstance(got, dict) and got.get("matched") is False)
         log.emit(step=name, inputs=pins, seed={"kind": "lab", "value": "0"},
                  expected=dict(tl.capture_typed_value(wanted), src="spec:BD-1009"),
                  observed=tl.capture_typed_value(got), cmp_op="eq", verdict="PASS" if ok else "FAIL",
-                 decision="refused" if execution and execution[1] else "none",
+                 decision="refused" if rejected else "none",
                  reason=None if ok else "control_failed", refusal=None, fault=None, exec_rec=rec,
                  elapsed_ms=(end-last)/1e6)
         if metrics:
