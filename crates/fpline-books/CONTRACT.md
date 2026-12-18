@@ -373,21 +373,41 @@ meter observation requires a fresh approval. Earlier approved signed cuts
 remain available with their station evidence digests. These are bounded
 synthetic observations, with no simulation, actual tariff or posting authority.
 
+### Recover the station report from a specific approval
+
+Run `fpline books slot show --book bk_gas --period 2026-02 --json`.
+Choose one row of `data.outbox_cuts`. Use its `outbox_at` and
+`approved_digest` together, even if two approvals share a recorded cut.
+
+```sh
+fpline books slot show --book bk_gas --period 2026-02 \
+    --outbox-at "$outbox_at" --approved-digest "$approved_digest" \
+    --station-detail --json
+```
+
+`data.station_detail` contains only the report for that approval.
+Its canonical BLAKE3 digest must match `stations.detail_digest` in the
+last vintage of `data.outbox`. The additional field leaves the signed
+month and its digest unchanged. Without the flag, the export omits the
+report. A request for detail on a workpaper without stations fails.
+The service requires the same operator and measurement permissions and
+checks the retained inputs through that approval. Losing a later
+correction's evidence does not invalidate an intact earlier prefix.
+
 ### Compare a compressor action with its baseline
 
 With the `m1` feature, use `fpline_service::station_capture` on two
 authorized synthetic gas books. For each run, retain the original approved
-`workpaper` object and `data.operating_accruals.stations` from
-`books slot show`. Export the matching signed month
-and retain its digest independently. A corrected report cannot stand in
-for the original. Keep the local books signing key outside the data.
+`workpaper` object and the complete JSON output line from the selected
+station export, including the final newline. Keep the expected month
+digest and the local books signing key independently of the response.
 
 ```rust
 use fpline_service::station_capture::{Alternatives, StationDay};
 use fpline_units::Rational;
 
-let baseline = StationDay::read(&base_bytes, &base_scope, &key, &base_paper, &base_detail)?;
-let action = StationDay::read(&action_bytes, &action_scope, &key, &action_paper, &action_detail)?;
+let baseline = StationDay::read_export(&base_line, &base_scope, &key, &base_paper)?;
+let action = StationDay::read_export(&action_line, &action_scope, &key, &action_paper)?;
 let change = baseline.compare(&action, Alternatives {
     effective,
     end_exclusive,
@@ -397,8 +417,9 @@ let change = baseline.compare(&action, Alternatives {
 })?;
 ```
 
-Each scope is a `fpline_fa_bridge::month::Expected`. The byte slices
-contain the canonical `data.outbox` objects. The reader checks the
+Each scope is a `fpline_fa_bridge::month::Expected`. For separately saved
+inputs, `StationDay::read` accepts canonical `data.outbox` bytes and the
+original `data.operating_accruals.stations` report. The reader checks the
 approved workpaper and station report against that cut, reconstructs
 the operating entries with their invoice references, and checks both
 sides against the active signed postings.

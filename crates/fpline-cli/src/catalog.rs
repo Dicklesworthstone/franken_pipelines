@@ -923,6 +923,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("period", "Production month, YYYY-MM.", true),
             str_arg("outbox_at", "Recorded anchor or ledger digest from outbox_cuts. Requires --approved-digest.", false),
             str_arg("approved_digest", "Exact approved workpaper digest for --outbox-at.", false),
+            bool_arg("station_detail", "Include the approved station report alongside the signed outbox. Requires --outbox-at and --approved-digest."),
         ],
         None,
     );

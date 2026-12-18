@@ -115,6 +115,17 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         selection.remove("approved_digest");
     }
     request.args.extend(selection);
+    if fault == "clean" {
+        // Tax-only and capital cuts have no approved station observations.
+        let mut detail = request.clone();
+        detail.args.insert("station_detail".into(), J::Bool(true));
+        let absent = node.dispatch(detail);
+        assert_eq!(absent.exit, ExitCode::DomainLaw);
+        assert_eq!(absent.envelope.refusal().unwrap().code(), 201);
+        for key in ["outbox", "outbox_digest", "station_detail"] {
+            assert!(!absent.envelope.data().contains_key(key));
+        }
+    }
     let response = node.dispatch(request);
     let data = response.envelope.data();
     if !matches!(response.exit, ExitCode::Ok) {

@@ -2307,7 +2307,7 @@ fn catalog_read_arguments(
             "--cut" if verb == "survey.vintage.get" => "--anchor",
             name => name,
         };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage" | "--awaiting-release") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage" | "--awaiting-release" | "--station-detail") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
@@ -2373,6 +2373,11 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let mut args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog arguments")?.into_arguments();
+    if verb == "books.slot.show" && args.contains_key("station_detail")
+        && !(args.contains_key("outbox_at") && args.contains_key("approved_digest"))
+    {
+        return Err("--station-detail requires --outbox-at and --approved-digest");
+    }
     if verb.ends_with(".prepare") || verb == "effect.withdraw" { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
@@ -2719,7 +2724,9 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
         _ => inv.verb,
     };
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
+    let station_detail = matches!(inv.args.get("station_detail"), Some(JsonValue::Bool(true)));
     let result_anchor = match inv.verb {
+        "books.slot.show" if station_detail => requested("outbox_at"),
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
         "survey.coverage.show" | "survey.source.show" | "legal.exposure.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
@@ -2750,6 +2757,34 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     if exit == ExitCode::Ok {
         let data = envelope.data();
         match inv.verb {
+            "books.slot.show" if station_detail => {
+                // Correlate the response with this specific approval. The
+                // operator's independent key is still required for MAC verification.
+                let outbox = data.get("outbox")?;
+                let JsonValue::Array(cuts) = outbox.get("vintages")? else { return None };
+                let cut = cuts.last()?;
+                let station = cut.get("stations")?;
+                let report = data.get("station_detail")?;
+                let digest = |value: &JsonValue| {
+                    Some(fpline_verbs::wire::snapshot_digest(&json::encode(value).ok()?).to_hex())
+                };
+                if data.get("synthetic")? != &JsonValue::Bool(true)
+                    || data.get("basis_state")?.as_str()? != "ShadowUncertified"
+                    || outbox.get("basis_state")? != data.get("basis_state")?
+                    || outbox.get("book")?.as_str()? != requested("book")?
+                    || outbox.get("period")?.as_str()? != requested("period")?
+                    || outbox.get("world")? != data.get("world")?
+                    || data.get("outbox_digest")?.as_str()? != digest(outbox)?
+                    || cut.get("digest")?.as_str()? != requested("approved_digest")?
+                    || cut.get("recorded")?.as_str()? != requested("outbox_at")?
+                    || station.get("anchor")?.as_str()? != requested("outbox_at")?
+                    || report.get("anchor")? != station.get("anchor")?
+                    || report.get("anchor_digest")? != station.get("anchor_digest")?
+                    || station.get("detail_digest")?.as_str()? != digest(report)?
+                {
+                    return None;
+                }
+            }
             "oracle.verify" => {
                 let version = oracle_version(data.get("oracle_version")?)?;
                 let expected = requested("expected_digest");
@@ -3121,6 +3156,37 @@ mod tests {
     }
 
     #[test]
+    fn books_station_detail_selects_one_approved_export() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let pin = "a".repeat(64);
+        let mut words = vec!["books", "slot", "show", "--book", "bk_gas", "--period", "2026-02",
+            "--station-detail"];
+        let parse = |argv: &[&str]| super::parse_daemon_command(argv, &catalog);
+        assert!(parse(&words).is_err());
+        words.extend(["--outbox-at", "anc_0000000000000007"]);
+        assert!(parse(&words).is_err());
+        words.extend(["--approved-digest", pin.as_str()]);
+        for (option, enabled) in [("--station-detail", true), ("--station-detail=false", false)] {
+            words[7] = option;
+            let request = parse(&words).unwrap().unwrap();
+            assert_eq!(request.verb, "books.slot.show");
+            assert_eq!(request.args["station_detail"], JsonValue::Bool(enabled));
+            assert_eq!(request.args["approved_digest"].as_str(), Some(pin.as_str()));
+            assert_eq!(request.args["outbox_at"].as_str(), Some("anc_0000000000000007"));
+            let mut argv = vec!["fpline".to_owned()];
+            argv.extend(words.iter().map(|s| s.to_string()));
+            let command = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&command).unwrap();
+            assert_eq!(catalog.parse_cli(&rendered).unwrap().into_arguments(), request.args);
+        }
+        words.push("--station-detail");
+        assert!(parse(&words).is_err());
+        words.pop();
+        words[7] = "--station-detail=invalid";
+        assert!(parse(&words).is_err());
+    }
+
+    #[test]
     fn refusal_commands_round_trip_to_read_only_requests() {
         let cut = "anc_0000000000000007";
         let cases: &[(&[&str], &str, &[(&str, &str)])] = &[
@@ -3174,6 +3240,57 @@ mod tests {
             ("envelope".into(), env.to_value().unwrap()),
             ("human".into(), JsonValue::string("message")),
         ]));
+        // Transport correlation only. The M1 service test exercises the
+        // signed documents and the reader with the separate books key.
+        let anchor = "anc_0000000000000007";
+        let pin = "a".repeat(64);
+        let books = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
+            "--period", "2026-02", "--station-detail", "--outbox-at", anchor,
+            "--approved-digest", &pin]).unwrap().unwrap();
+        let station_wire = |fault: &str| {
+            let digest = |v: &JsonValue| fpline_verbs::wire::snapshot_digest(&json::encode(v).unwrap()).to_hex();
+            let world = JsonValue::string("sim.w7kq2ma.3e81c0d9");
+            let basis = JsonValue::string("ShadowUncertified");
+            let mut report = BTreeMap::from([
+                ("anchor".into(), JsonValue::string(anchor)),
+                ("anchor_digest".into(), JsonValue::string("b".repeat(64))),
+            ]);
+            let mut station = report.clone();
+            station.insert("detail_digest".into(), JsonValue::string(digest(&JsonValue::Object(report.clone()))));
+            let approval = if fault == "approval" { "c".repeat(64) } else { pin.clone() };
+            let cut = JsonValue::Object(BTreeMap::from([
+                ("recorded".into(), JsonValue::string(anchor)),
+                ("digest".into(), JsonValue::string(approval)),
+                ("stations".into(), JsonValue::Object(station)),
+            ]));
+            let outbox = JsonValue::Object(BTreeMap::from([
+                ("world".into(), world.clone()),
+                ("basis_state".into(), basis.clone()),
+                ("book".into(), JsonValue::string("bk_gas")),
+                ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
+                ("vintages".into(), JsonValue::Array(vec![cut])),
+            ]));
+            let checksum = if fault == "outbox" { "d".repeat(64) } else { digest(&outbox) };
+            let mut fields = BTreeMap::from([
+                ("outbox".into(), outbox),
+                ("outbox_digest".into(), JsonValue::string(checksum)),
+                ("basis_state".into(), basis),
+                ("world".into(), world),
+                ("synthetic".into(), JsonValue::Bool(true)),
+            ]);
+            if fault == "report" {
+                report.insert("quality".into(), JsonValue::string("changed"));
+            }
+            if fault != "missing" {
+                fields.insert("station_detail".into(), JsonValue::Object(report));
+            }
+            let at = if fault == "anchor" { "anc_0000000000000008" } else { anchor };
+            wire(&Envelope::result(books.verb, Some(at.into()), Mode::Gym, fields).unwrap(), 0)
+        };
+        assert!(exchange(&books, station_wire("matching")).is_some());
+        for fault in ["approval", "period", "outbox", "report", "missing", "anchor"] {
+            assert!(exchange(&books, station_wire(fault)).is_none(), "{fault}");
+        }
         let coverage_cmd = ["survey", "coverage", "show", "main", "--year=2025",
             "--company-id", "C001060", "--as-of", "anc_0000000000000007"];
         assert!(needs_catalog_for_parse(&coverage_cmd));

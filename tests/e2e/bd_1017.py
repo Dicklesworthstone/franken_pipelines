@@ -543,9 +543,13 @@ def main():
         if "carry_anchor_digest" in result:
             inputs["carry_anchor"] = "blake3:" + result["carry_anchor_digest"]
             inputs["carry_cas"] = "blake3:" + result["carry_cas"]
+        for i, cut in enumerate(result.get("cut_pins", [])):
+            inputs[f"cut_month_{i}"] = "blake3:" + cut["signed_month"]
+            inputs[f"cut_report_{i}"] = "blake3:" + cut["station_detail"]
         for i, entry in enumerate(result.get("pins", [])):
             inputs[f"window_{i}"] = "blake3:" + entry["source"]
             inputs[f"signed_month_{i}"] = "blake3:" + entry["signed_month"]
+            inputs[f"station_detail_{i}"] = "blake3:" + entry["station_detail"]
             for axis in AXES:
                 inputs[f"{axis}_{i}"] = "blake3:" + entry["meters"][axis]["frame"]
         ok = actual == expected and denied == expected_refusal and rc == 0

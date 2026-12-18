@@ -173,6 +173,36 @@ fn meter_points(route: &J, row: &J, detail: &J, window: &J) -> Checked<Digest> {
 }
 
 impl StationDay {
+    /// Read one complete FMT-ENV-1 line from `books slot show` with
+    /// `--station-detail`. Keep the approved paper, expected pins and
+    /// local signing key independent of the service reply.
+    pub fn read_export(
+        line: &[u8],
+        expected: &month::Expected<'_>,
+        key: &month::SigningKey,
+        paper: &J,
+    ) -> Checked<Self> {
+        let reply = fpline_envelope::Envelope::decode_line(line).map_err(|_| INPUT)?;
+        reply
+            .check_rpc_terminal(
+                "books.slot.show",
+                Some(expected.recorded),
+                fpline_envelope::ExitCode::Ok,
+            )
+            .map_err(|_| INPUT)?;
+        let data = reply.data();
+        if data.get("synthetic") != Some(&J::Bool(true))
+            || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
+            || data.get("world") != Some(&J::string(expected.world.to_string()))
+            || data.get("outbox_digest") != Some(&J::string(expected.digest.to_hex()))
+        {
+            return Err("station approval mismatch");
+        }
+        let signed = encode(data.get("outbox").ok_or(INPUT)?).map_err(|_| INPUT)?;
+        let detail = data.get("station_detail").ok_or(INPUT)?;
+        Self::read(&signed, expected, key, paper, detail)
+    }
+
     /// Read one signed outbox, the workpaper object hashed at approval and
     /// the unmodified operating_accruals.stations from that same cut.
     /// Obtain the expected scope and signing key independently of these bytes.

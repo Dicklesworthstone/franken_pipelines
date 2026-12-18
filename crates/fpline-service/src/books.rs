@@ -217,8 +217,13 @@ fn metric_readiness(p: &Period) -> (J, String) {
     )
 }
 
-fn arguments(args: &Map, names: &[&str]) -> bool {
-    args.len() == names.len()
+fn arguments(args: &Map, names: &[&str], exporting: bool) -> bool {
+    let optional = match args.get("station_detail") {
+        None => 0,
+        Some(J::Bool(_)) if exporting => 1,
+        _ => return false,
+    };
+    args.len() == names.len() + optional
         && names.iter().all(|k| {
             args.get(*k)
                 .and_then(J::as_str)
@@ -323,9 +328,10 @@ impl ServiceNode {
             "books.metric.run" => &["book", "period", "metric", "definition"],
             _ => &["book", "period"],
         };
-        if !arguments(args, names) {
+        if !arguments(args, names, exporting) {
             return usage();
         }
+        let station_detail = matches!(args.get("station_detail"), Some(J::Bool(true)));
         let get = |k: &str| args.get(k).and_then(J::as_str).unwrap_or_default();
         let Some(replay) = self
             .books_replay
@@ -383,6 +389,7 @@ impl ServiceNode {
                     replay.pin,
                     get("outbox_at"),
                     get("approved_digest"),
+                    station_detail,
                 );
             }
         }
@@ -462,6 +469,7 @@ impl ServiceNode {
                 replay.pin,
                 get("outbox_at"),
                 get("approved_digest"),
+                station_detail,
             );
         }
         let whole_period = matches!(

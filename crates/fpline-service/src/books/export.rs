@@ -39,12 +39,19 @@ impl BillingCut {
     }
 }
 
+// Preserve exactly the bytes hashed into this approval. Rebuilding the
+// report from the period's current Costs would pick up later corrections.
+struct StationCut {
+    snapshot: Arc<station::Snapshot>,
+    report: Vec<u8>,
+}
+
 struct Cut {
     recorded: String,
     paper: Digest,
     end: usize,
     billing: Option<BillingCut>,
-    station: Option<Arc<station::Snapshot>>,
+    station: Option<StationCut>,
     approval: J,
     active: BTreeSet<String>,
     result: Map,
@@ -60,7 +67,10 @@ impl Archive {
     // The newest earlier approval supplies linepack. If all approvals are
     // later, return the first so an adjoining series can reject a future cut.
     pub(super) fn station_at(&self, number: u64) -> Option<&station::Snapshot> {
-        let mut stations = self.cuts.iter().filter_map(|cut| cut.station.as_deref());
+        let mut stations = self
+            .cuts
+            .iter()
+            .filter_map(|cut| cut.station.as_ref().map(|s| s.snapshot.as_ref()));
         let first = stations.next()?;
         Some(stations.rev().find(|s| s.number <= number).unwrap_or(first))
     }
@@ -73,7 +83,7 @@ impl Archive {
         let mut checked = BTreeSet::new();
         cuts.iter()
             .filter_map(|c| c.station.as_ref())
-            .all(|s| s.valid(node, &mut checked))
+            .all(|s| s.snapshot.valid(node, &mut checked))
     }
 
     pub(super) fn matches_final(&self, fold: &ShadowFold) -> bool {
@@ -195,7 +205,10 @@ impl Archive {
                 row.insert("settlement_inputs".into(), inputs);
             }
         }
-        if let (Some(s), J::Object(row)) = (stations, &mut approval) {
+        let station = if let Some(s) = stations {
+            let J::Object(row) = &mut approval else {
+                return Err("station approval");
+            };
             let report = json::encode(&s.detail).map_err(|_| "station detail")?;
             row.insert(
                 "stations".into(),
@@ -208,7 +221,13 @@ impl Archive {
                     ("detail_digest", J::string(hash(&report).to_hex())),
                 ]),
             );
-        }
+            Some(StationCut {
+                snapshot: Arc::clone(&s.snapshot),
+                report,
+            })
+        } else {
+            None
+        };
         let mut trial = Map::new();
         for (k, r) in &fold.trial_balance {
             if k.entity != p.book.entity
@@ -250,7 +269,7 @@ impl Archive {
             paper: p.source_digest,
             end,
             billing,
-            station: stations.map(|s| Arc::clone(&s.snapshot)),
+            station,
             approval,
             active,
             result,
@@ -304,7 +323,7 @@ impl Archive {
         period: &str,
         recorded: &str,
         approved: &str,
-    ) -> Checked<(J, Option<String>)> {
+    ) -> Checked<(&Cut, J)> {
         let index = self
             .cuts
             .iter()
@@ -322,10 +341,7 @@ impl Archive {
             }
         }
         let cut = &self.cuts[index];
-        Ok((
-            self.materialize(&self.cuts[..index], cut),
-            (cut.billing.is_some() || cut.station.is_some()).then(|| cut.recorded.clone()),
-        ))
+        Ok((cut, self.materialize(&self.cuts[..index], cut)))
     }
 }
 
@@ -337,6 +353,7 @@ impl ServiceNode {
         package: Digest,
         recorded: &str,
         approved: &str,
+        station_detail: bool,
     ) -> ServiceReply {
         const VERB: &str = "books.slot.show";
         if let Some(link) = &p.transport
@@ -344,7 +361,7 @@ impl ServiceNode {
         {
             return reply;
         }
-        let Ok((month, anchor)) =
+        let Ok((cut, month)) =
             p.archive
                 .select(self, &p.current.period.to_string(), recorded, approved)
         else {
@@ -370,7 +387,7 @@ impl ServiceNode {
         let pin = hash(&bytes).to_hex();
         // The response identifies the installation. Only the selected prefix
         // is part of the durable export and its pin.
-        let data = Map::from([
+        let mut data = Map::from([
             ("outbox".into(), month),
             ("outbox_digest".into(), J::string(&pin)),
             ("package_digest".into(), J::string(package.to_hex())),
@@ -378,7 +395,31 @@ impl ServiceNode {
             ("basis_state".into(), J::string(BASIS)),
             ("synthetic".into(), J::Bool(true)),
         ]);
-        self.reply_ok(
+        if station_detail {
+            let Some(station) = &cut.station else {
+                return self.reply_refusal(
+                    VERB,
+                    201,
+                    "NoClaimInDomain",
+                    "The selected workpaper has no station observations.",
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            };
+            let Ok(report) = json::parse(&station.report) else {
+                return self.reply_refusal(
+                    VERB,
+                    561,
+                    "StaleAnchor",
+                    "Restore the approved station report for this cut.",
+                    ExitCode::Conflict,
+                    vec![],
+                );
+            };
+            data.insert("station_detail".into(), report);
+        }
+        let anchor = (cut.billing.is_some() || cut.station.is_some()).then(|| cut.recorded.clone());
+        let reply = self.reply_ok(
             VERB,
             anchor,
             data,
@@ -386,6 +427,20 @@ impl ServiceNode {
                 "{BASIS} · signed synthetic month · {} {} · {pin}",
                 p.current.book.id, p.current.period
             ),
-        )
+        );
+        if station_detail
+            && reply.exit == ExitCode::Ok
+            && crate::daemon::check_success_wire_reply(&reply).is_err()
+        {
+            return self.reply_refusal(
+                VERB,
+                516,
+                "EntryBudgetExceeded",
+                "The station report and signed month exceed the read budget.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        reply
     }
 }

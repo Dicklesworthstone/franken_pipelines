@@ -113,6 +113,70 @@ fn retained_ticket(node: &ServiceNode, wanted: &str) -> MeasVintageDelta {
     ticket
 }
 
+// Compare each returned cut with the approved source and actual ledger
+// frames, including receipts superseded before the package was installed.
+fn check_report(node: &ServiceNode, detail: &J, paper: &J) {
+    let source = field(paper, "station_windows");
+    assert_eq!(word(detail, "anchor"), word(source, "anchor"));
+    let inputs = rows(field(source, "windows"));
+    let actual = rows(field(detail, "windows"));
+    assert_eq!(actual.len(), inputs.len());
+    for window in actual {
+        let input = inputs
+            .iter()
+            .find(|r| {
+                word(r, "station") == word(window, "station")
+                    && word(r, "day") == word(window, "day")
+            })
+            .unwrap();
+        assert_eq!(word(window, "quote"), word(field(input, "prices"), "quote"));
+        for axis in ["receipts", "deliveries", "fuel", "inventory_change"] {
+            let observed = field(field(window, "meters"), axis);
+            let claim = word(field(field(input, "meters"), axis), "claim");
+            let ticket = retained_ticket(node, claim);
+            assert_eq!(word(observed, "claim"), claim);
+            assert_eq!(word(observed, "point"), ticket.point_id);
+            assert_eq!(word(observed, "cas"), ticket.source_cas_digest.to_hex());
+            assert_eq!(
+                word(observed, "frame"),
+                ticket.canonical_digest().unwrap().to_hex()
+            );
+            assert_eq!(word(window, "day"), ticket.gas_day);
+            assert_eq!(
+                quantity(window, axis),
+                Q::from_decimal(ticket.quantity.mantissa, ticket.quantity.scale).unwrap()
+            );
+        }
+    }
+}
+
+fn check_selectors(node: &mut ServiceNode, get: &ServiceRequest, latest: &J) {
+    let denied = |reply: ServiceReply, exit| {
+        assert_eq!(reply.exit, exit);
+        for key in [
+            "station_detail",
+            "outbox",
+            "outbox_digest",
+            "operating_accruals",
+        ] {
+            assert!(!reply.envelope.data().contains_key(key));
+        }
+    };
+    for key in ["outbox_at", "approved_digest"] {
+        let mut missing = get.clone();
+        missing.args.remove(key);
+        denied(node.dispatch(missing), ExitCode::Usage);
+        let mut mixed = get.clone();
+        mixed.args.insert(key.into(), field(latest, key).clone());
+        denied(node.dispatch(mixed), ExitCode::Conflict);
+    }
+    let mut malformed = get.clone();
+    malformed
+        .args
+        .insert("station_detail".into(), J::string("true"));
+    denied(node.dispatch(malformed), ExitCode::Usage);
+}
+
 fn check_withheld(
     node: &mut ServiceNode,
     req: &ServiceRequest,
@@ -127,43 +191,53 @@ fn check_withheld(
     let cuts = rows(&before.envelope.data()["outbox_cuts"]);
     let affected = rows(field(fault, "affected"));
     assert_eq!(cuts.len(), affected.len());
-    let export = |node: &mut ServiceNode| {
+    let export = |node: &mut ServiceNode, detail: bool| {
         cuts.iter()
             .map(|c| {
                 let J::Object(selection) = c else { panic!() };
                 let mut request = req.clone();
                 request.args.extend(selection.clone());
+                if detail {
+                    request.args.insert("station_detail".into(), J::Bool(true));
+                }
                 node.dispatch(request)
             })
             .collect::<Vec<_>>()
     };
-    let approved = export(node);
+    let approved = [export(node, false), export(node, true)];
     // Move only this fixture's own manifest. Restore before any assertions.
     fs::rename(&manifest, &withheld).unwrap();
     let live = node.dispatch(req.clone());
-    let during = export(node);
+    let during = [export(node, false), export(node, true)];
     fs::rename(&withheld, &manifest).unwrap();
-    let recovered = export(node);
-    for (i, old) in approved.iter().enumerate() {
-        assert_eq!(old.exit, ExitCode::Ok);
-        assert_eq!(recovered[i].exit, ExitCode::Ok);
-        assert_eq!(recovered[i].envelope.data(), old.envelope.data());
-        let read = &during[i];
-        if affected[i] == J::Bool(true) {
-            assert_eq!(read.exit, ExitCode::Conflict);
-            assert_eq!(read.envelope.refusal().unwrap().code(), 561);
-            for k in [
-                "outbox",
-                "outbox_digest",
-                "receipts",
-                "fold_digest",
-                "operating_accruals",
-            ] {
-                assert!(!read.envelope.data().contains_key(k));
+    for (detail, (approved, during)) in approved.iter().zip(&during).enumerate() {
+        let recovered = export(node, detail == 1);
+        for (i, old) in approved.iter().enumerate() {
+            assert_eq!(old.exit, ExitCode::Ok);
+            assert_eq!(
+                old.envelope.data().contains_key("station_detail"),
+                detail == 1
+            );
+            assert_eq!(recovered[i].exit, ExitCode::Ok);
+            assert_eq!(recovered[i].envelope.data(), old.envelope.data());
+            let read = &during[i];
+            if affected[i] == J::Bool(true) {
+                assert_eq!(read.exit, ExitCode::Conflict);
+                assert_eq!(read.envelope.refusal().unwrap().code(), 561);
+                for k in [
+                    "outbox",
+                    "outbox_digest",
+                    "receipts",
+                    "fold_digest",
+                    "operating_accruals",
+                    "station_detail",
+                ] {
+                    assert!(!read.envelope.data().contains_key(k));
+                }
+            } else {
+                assert_eq!(read.exit, ExitCode::Ok);
+                assert_eq!(read.envelope.data(), old.envelope.data());
             }
-        } else {
-            assert_eq!(read.exit, ExitCode::Ok);
-            assert_eq!(read.envelope.data(), old.envelope.data());
         }
     }
     assert_eq!(
@@ -398,7 +472,10 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         (node.dispatch(req.clone()), J::Null)
     };
     let view = reply.envelope.data();
-    if input.get("prior_correction").is_some() && vintages.len() == 1 {
+    if (input.get("prior_correction").is_some()
+        || matches!(word(input, "name"), "authority" | "stale"))
+        && vintages.len() == 1
+    {
         // A direct export of the newest approval must honor the same
         // continuity check even if the ordinary read exposed no cuts.
         let approved = &vintages[0];
@@ -411,17 +488,38 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             "approved_digest".into(),
             field(approved, "approved_digest").clone(),
         );
-        let export_reply = node.dispatch(export);
-        assert_eq!(export_reply.exit, reply.exit);
-        match export_reply.exit {
-            ExitCode::Ok => assert!(export_reply.envelope.data().contains_key("outbox")),
-            ExitCode::Conflict => {
-                assert_eq!(export_reply.envelope.refusal().unwrap().code(), 561);
-                for key in ["outbox", "outbox_digest", "operating_accruals", "receipts"] {
-                    assert!(!export_reply.envelope.data().contains_key(key));
-                }
+        for detail in [false, true] {
+            if detail {
+                export.args.insert("station_detail".into(), J::Bool(true));
             }
-            _ => panic!("{}", export_reply.human),
+            let export_reply = node.dispatch(export.clone());
+            assert_eq!(export_reply.exit, reply.exit);
+            match export_reply.exit {
+                ExitCode::Ok => {
+                    assert!(export_reply.envelope.data().contains_key("outbox"));
+                    assert_eq!(
+                        export_reply.envelope.data().contains_key("station_detail"),
+                        detail
+                    );
+                }
+                ExitCode::Conflict | ExitCode::Authorization => {
+                    let code = export_reply.envelope.refusal().unwrap().code();
+                    assert!(matches!(
+                        (reply.exit, code),
+                        (ExitCode::Conflict, 561) | (ExitCode::Authorization, 306)
+                    ));
+                    for key in [
+                        "outbox",
+                        "outbox_digest",
+                        "operating_accruals",
+                        "receipts",
+                        "station_detail",
+                    ] {
+                        assert!(!export_reply.envelope.data().contains_key(key));
+                    }
+                }
+                _ => panic!("{}", export_reply.human),
+            }
         }
     }
     if !matches!(reply.exit, ExitCode::Ok) {
@@ -430,6 +528,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             "fold_digest",
             "receipts",
             "outbox_cuts",
+            "station_detail",
         ] {
             assert!(!view.contains_key(k));
         }
@@ -468,14 +567,23 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     let mut prefix = vec![];
     let mut amounts = Map::new();
     let mut signed_month = None;
+    let mut report_pins = Vec::new();
     let mut day = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
         let J::Object(selection) = cut else { panic!() };
         get.args.extend(selection.clone());
-        let reply = node.dispatch(get);
+        let reply = node.dispatch(get.clone());
         assert_eq!(reply.exit, ExitCode::Ok);
         let result = reply.envelope.data();
+        assert!(!result.contains_key("station_detail"));
+        get.args.insert("station_detail".into(), J::Bool(true));
+        let selected = node.dispatch(get.clone());
+        assert_eq!(selected.exit, ExitCode::Ok, "{}", selected.human);
+        let line = selected.envelope.encode_line().unwrap();
+        let mut unchanged = selected.envelope.data().clone();
+        let report = unchanged.remove("station_detail").unwrap();
+        assert_eq!(&unchanged, result);
         let out = &result["outbox"];
         let documents = rows(field(out, "documents"));
         assert!(documents.starts_with(&prefix) && documents.len() > prefix.len());
@@ -486,7 +594,16 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             "anchor",
         );
         assert_eq!(reply.envelope.anchor(), Some(recorded));
+        assert_eq!(selected.envelope.anchor(), Some(recorded));
+        let selected_cut = field(&rows(field(out, "vintages"))[index], "stations");
+        let report_digest = hash(&encode(&report).unwrap()).to_hex();
+        assert_eq!(word(selected_cut, "detail_digest"), report_digest);
+        report_pins.push(obj([
+            ("station_detail", J::string(report_digest)),
+            ("signed_month", result["outbox_digest"].clone()),
+        ]));
         if index + 1 == cuts.len() {
+            assert_eq!(report, station);
             let pins = field(&rows(field(out, "vintages"))[index], "stations");
             assert_eq!(
                 word(pins, "detail_digest"),
@@ -507,11 +624,17 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             fpline_fa_bridge::month::verify(&raw, &expected, &chart, signer.as_bytes()).unwrap();
         let last = index + 1 == cuts.len();
         let paper = field(approved, "workpaper");
+        check_report(&node, &report, paper);
         let read = |source: &J, detail: &J| {
             StationDay::read(&raw, &expected, signer.as_bytes(), source, detail)
         };
         if last && (compare_day || matches!(word(input, "name"), "revision" | "fresh_quote")) {
-            day = Some(read(paper, &station)?);
+            day = Some(StationDay::read_export(
+                &line,
+                &expected,
+                signer.as_bytes(),
+                paper,
+            )?);
             assert!(
                 StationDay::read(
                     &raw,
@@ -537,7 +660,44 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             if word(input, "name") == "revision" {
                 reject_rebound_meter(out.clone(), station.clone(), paper, &mut expected, signer);
             }
-        } else if !last && word(input, "name") == "revision" {
+        } else if !last {
+            StationDay::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
+            assert_ne!(report, station);
+            let original = &rows(field(&report, "windows"))[0];
+            assert_eq!(word(original, "receipts"), "1100");
+            assert_eq!(word(original, "unallocated"), "0");
+            assert_eq!(word(original, "gas_cents"), "40000");
+            if let Some(inventory) = report.get("opening_inventory") {
+                let opening = field(inventory, word(original, "station"));
+                assert_eq!(word(opening, "closing"), "50");
+                assert_eq!(word(opening, "claim"), "clm_east202601313");
+            }
+            check_selectors(&mut node, &get, cuts.last().unwrap());
+            // Transplant the current report into the historical reply.
+            // The original signed month and approval stay intact.
+            let mut mixed = selected.envelope.into_spec();
+            mixed.data.insert("station_detail".into(), station.clone());
+            let mixed = fpline_envelope::Envelope::new(mixed)
+                .unwrap()
+                .encode_line()
+                .unwrap();
+            assert_eq!(
+                StationDay::read_export(&mixed, &expected, signer.as_bytes(), paper).unwrap_err(),
+                "station approval mismatch"
+            );
+            get.args.insert("station_detail".into(), J::Bool(false));
+            let disabled = node.dispatch(get);
+            assert_eq!(disabled.exit, ExitCode::Ok);
+            assert_eq!(disabled.envelope.data(), result);
+            assert!(
+                StationDay::read_export(
+                    &disabled.envelope.encode_line().unwrap(),
+                    &expected,
+                    signer.as_bytes(),
+                    paper
+                )
+                .is_err()
+            );
             assert_eq!(
                 read(paper, &station).unwrap_err(),
                 "station approval mismatch"
@@ -619,6 +779,10 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             ("meters", meters),
             ("source", source),
             ("signed_month", month_pin.clone()),
+            (
+                "station_detail",
+                field(report_pins.last().unwrap(), "station_detail").clone(),
+            ),
         ]));
     }
     let mut result = obj([
@@ -632,6 +796,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             ]),
         ),
         ("pins", J::Array(pins)),
+        ("cut_pins", J::Array(report_pins)),
         ("withheld_cas", withheld),
     ]);
     map(&mut result).extend(carry_pins);
