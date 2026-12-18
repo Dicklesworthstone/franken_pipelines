@@ -917,10 +917,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "books.slot.show",
         "books_slot_show",
-        "Show approved workpapers and active shadow keys.",
+        "Show approved workpapers and shadow keys. Select a listed cut with --outbox-at and --approved-digest for the signed synthetic outbox.",
         vec![
             str_arg("book", "Synthetic book id.", true),
             str_arg("period", "Production month, YYYY-MM.", true),
+            str_arg("outbox_at", "Recorded anchor or ledger digest from outbox_cuts. Requires --approved-digest.", false),
+            str_arg("approved_digest", "Exact approved workpaper digest for --outbox-at.", false),
         ],
         None,
     );

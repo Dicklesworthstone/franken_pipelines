@@ -1,0 +1,319 @@
+//! An approved workpaper cuts a prefix of one authenticated month. Retain
+//! canonical signed bytes once, without the signing key. A historical read
+//! never includes a newer package digest or current balances.
+use super::*;
+use fpline_envelope::json;
+use fpline_fa_bridge::{ChartOfAccounts, OutboxLog, ShadowExecutor, month};
+use std::collections::BTreeSet;
+
+pub(super) struct BillingCut {
+    pub system: String,
+    pub plan: Digest,
+    pub anchor: String,
+    pub anchor_digest: Digest,
+    pub input: Digest,
+}
+
+impl BillingCut {
+    fn valid(&self, node: &ServiceNode, period: &str) -> bool {
+        node.anchor_at(&self.anchor)
+            .is_some_and(|a| a.digest() == self.anchor_digest)
+            && node
+                .billing_inputs(
+                    &self.system,
+                    period,
+                    self.plan,
+                    Some(&self.anchor),
+                    transport::OPERATOR,
+                )
+                .is_ok_and(|inputs| inputs.digest == self.input)
+    }
+    fn evidence(&self) -> J {
+        obj([
+            ("system", J::string(&self.system)),
+            ("meter_plan", J::string(self.plan.to_hex())),
+            ("anchor", J::string(&self.anchor)),
+            ("anchor_digest", J::string(self.anchor_digest.to_hex())),
+            ("input", J::string(self.input.to_hex())),
+        ])
+    }
+}
+
+struct Cut {
+    recorded: String,
+    paper: Digest,
+    end: usize,
+    billing: Option<BillingCut>,
+    approval: J,
+    active: BTreeSet<String>,
+    result: Map,
+}
+
+#[derive(Default)]
+pub(super) struct Archive {
+    frames: Vec<J>,
+    cuts: Vec<Cut>,
+}
+
+impl Archive {
+    pub(super) fn matches_final(&self, fold: &ShadowFold) -> bool {
+        self.cuts.last().is_some_and(|cut| {
+            fold.basis_state().as_str() == BASIS
+                && fold.active_keys == cut.active
+                && fold.applied_keys.len() == cut.end
+                && cut.result.get("fold_digest") == Some(&J::string(&fold.fold_digest))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record(
+        &mut self,
+        node: &ServiceNode,
+        p: &Workpaper,
+        log: &OutboxLog,
+        receipts: &[J],
+        inventory: Vec<String>,
+        transport: Option<&transport::Binding>,
+        accruals: bool,
+        chart: &ChartOfAccounts,
+        secret: &str,
+    ) -> Checked<()> {
+        let end = receipts.len();
+        if end != log.documents().len() || end < self.frames.len() {
+            return Err("incomplete signed month");
+        }
+        let extended = accruals
+            .then(ChartOfAccounts::part201_accruals)
+            .transpose()
+            .map_err(|_| "gas operating chart")?;
+        let fold = ShadowExecutor::new(extended.as_ref().unwrap_or(chart), BTreeMap::new())
+            .fold(log.documents(), secret)
+            .map_err(|_| "invalid shadow prefix")?;
+        let count = inventory.len();
+        let active: BTreeSet<_> = inventory.into_iter().collect();
+        if fold.basis_state().as_str() != BASIS
+            || count != active.len()
+            || active != fold.active_keys
+        {
+            return Err("inconsistent shadow receipt");
+        }
+        for (doc, receipt) in log.documents().iter().zip(receipts).skip(self.frames.len()) {
+            let raw = doc.encode_json().map_err(|_| "month encoding")?;
+            let key = &doc.body.key;
+            let wp = doc.body.workpaper.as_ref().ok_or("unbound workpaper")?;
+            if receipt.get("key").and_then(J::as_str) != Some(key.as_str())
+                || receipt.get("body_digest").and_then(J::as_str) != Some(doc.body_digest.as_str())
+                || receipt.get("predecessor").and_then(J::as_str)
+                    != Some(wp.expected_predecessor.as_str())
+                || wp.workpaper_digest != format!("blake3:{}", p.source_digest.to_hex())
+            {
+                return Err("outbox receipt mismatch");
+            }
+            self.frames.push(obj([
+                ("key", J::string(key.as_str())),
+                ("generation", J::string(key.generation().to_string())),
+                ("body_digest", J::string(&doc.body_digest)),
+                ("predecessor", J::string(&wp.expected_predecessor)),
+                ("digest", J::string(hash(&raw).to_hex())),
+                (
+                    "document",
+                    J::string(String::from_utf8(raw).map_err(|_| "month encoding")?),
+                ),
+            ]));
+        }
+        let (billing, status) = match transport {
+            Some(t) => t.export_snapshot(node)?,
+            None => (None, J::Null),
+        };
+        // Standalone workpapers pin their own ledger vintage. A transport
+        // approval additionally requires the immutable Trench anchor.
+        let recorded = billing
+            .as_ref()
+            .map_or_else(|| p.ledger.to_hex(), |b| b.anchor.clone());
+        let approval = obj([
+            ("recorded", J::string(&recorded)),
+            ("generation", J::string(p.generation.to_string())),
+            ("workpaper", J::string(p.locator.to_string())),
+            ("digest", J::string(p.source_digest.to_hex())),
+            ("approval", J::string(p.approval.to_string())),
+            ("policy", J::string(p.policy.to_string())),
+            ("ledger", J::string(p.ledger.to_hex())),
+            (
+                "effective_date",
+                J::string(p.period.end_inclusive().to_string()),
+            ),
+            (
+                "replaces",
+                p.replaces.map_or(J::Null, |d| J::string(d.to_hex())),
+            ),
+            ("end", J::string(end.to_string())),
+            ("head", J::string(log.head_digest())),
+            (
+                "active_keys",
+                J::Array(active.iter().map(J::string).collect()),
+            ),
+            (
+                "billing",
+                billing.as_ref().map_or(J::Null, BillingCut::evidence),
+            ),
+            ("transport", status),
+        ]);
+        let mut trial = Map::new();
+        for (k, r) in &fold.trial_balance {
+            if k.entity != p.book.entity
+                || k.currency != "USD"
+                || trial
+                    .insert(
+                        k.account.clone(),
+                        obj([
+                            ("credit", money(r.credit_minor)),
+                            ("debit", money(r.debit_minor)),
+                        ]),
+                    )
+                    .is_some()
+            {
+                return Err("mixed month trial");
+            }
+        }
+        let result = Map::from([
+            ("schema".into(), J::string(month::SCHEMA)),
+            ("basis_state".into(), J::string(BASIS)),
+            (
+                "world".into(),
+                J::string(node.sessions.active_world().to_string()),
+            ),
+            ("book".into(), J::string(p.book.id)),
+            ("entity".into(), J::string(p.book.entity)),
+            ("period".into(), J::string(p.period.to_string())),
+            ("chart_digest".into(), J::string(fold.chart_digest)),
+            ("fold_digest".into(), J::string(fold.fold_digest)),
+            ("active_count".into(), J::string(count.to_string())),
+            (
+                "register_count".into(),
+                J::string(fold.register.len().to_string()),
+            ),
+            ("trial_cents".into(), J::Object(trial)),
+        ]);
+        self.cuts.push(Cut {
+            recorded,
+            paper: p.source_digest,
+            end,
+            billing,
+            approval,
+            active,
+            result,
+        });
+        Ok(())
+    }
+
+    pub(super) fn selections(&self) -> J {
+        J::Array(
+            self.cuts
+                .iter()
+                .map(|c| {
+                    obj([
+                        ("outbox_at", J::string(&c.recorded)),
+                        ("approved_digest", J::string(c.paper.to_hex())),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    fn select(
+        &self,
+        node: &ServiceNode,
+        period: &str,
+        recorded: &str,
+        approved: &str,
+    ) -> Checked<(J, Option<String>)> {
+        let index = self
+            .cuts
+            .iter()
+            .position(|c| c.recorded == recorded && c.paper.to_hex() == approved)
+            .ok_or("unknown workpaper cut")?;
+        let prefix = &self.cuts[..=index];
+        for c in prefix {
+            if let Some(b) = &c.billing
+                && !b.valid(node, period)
+            {
+                return Err("stale transport provenance");
+            }
+        }
+        let cut = &self.cuts[index];
+        let mut result = cut.result.clone();
+        result.insert(
+            "vintages".into(),
+            J::Array(prefix.iter().map(|c| c.approval.clone()).collect()),
+        );
+        result.insert(
+            "documents".into(),
+            J::Array(self.frames[..cut.end].to_vec()),
+        );
+        Ok((
+            J::Object(result),
+            cut.billing.as_ref().map(|b| b.anchor.clone()),
+        ))
+    }
+}
+
+impl ServiceNode {
+    pub(super) fn export_month(
+        &self,
+        session: &VerifiedSession,
+        p: &Period,
+        package: Digest,
+        recorded: &str,
+        approved: &str,
+    ) -> ServiceReply {
+        const VERB: &str = "books.slot.show";
+        if let Some(link) = &p.transport
+            && let Err(reply) = link.authorize(self, session, VERB)
+        {
+            return reply;
+        }
+        let Ok((month, anchor)) =
+            p.archive
+                .select(self, &p.current.period.to_string(), recorded, approved)
+        else {
+            return self.reply_refusal(
+                VERB,
+                561,
+                "StaleAnchor",
+                "Use an intact approved workpaper and its recorded cut.",
+                ExitCode::Conflict,
+                vec![],
+            );
+        };
+        let Ok(bytes) = json::encode(&month) else {
+            return self.reply_refusal(
+                VERB,
+                516,
+                "EntryBudgetExceeded",
+                "Signed month exceeds the read budget.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let pin = hash(&bytes).to_hex();
+        // The response identifies the installation. Only the selected prefix
+        // is part of the durable export and its pin.
+        let data = Map::from([
+            ("outbox".into(), month),
+            ("outbox_digest".into(), J::string(&pin)),
+            ("package_digest".into(), J::string(package.to_hex())),
+            ("world".into(), J::string(session.world.to_string())),
+            ("basis_state".into(), J::string(BASIS)),
+            ("synthetic".into(), J::Bool(true)),
+        ]);
+        self.reply_ok(
+            VERB,
+            anchor,
+            data,
+            format!(
+                "{BASIS} · signed synthetic month · {} {} · {pin}",
+                p.current.book.id, p.current.period
+            ),
+        )
+    }
+}

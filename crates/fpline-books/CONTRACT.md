@@ -237,9 +237,22 @@ untagged capex (521). A missing economic denominator cannot yield zero.
 
 ## Determinism class
 
-`Exact` rational arithmetic and HalfEven cents. The ephemeral signing key
-is independent of the session key and excluded from canonical economic
-results. Restarting from identical pinned inputs preserves fold identities.
+`Exact` rational arithmetic and HalfEven cents. The daemon keeps the books
+signer in its private data directory at `ops/books/lane_secret.key` (0600),
+independent of session and operational keys. Preserve it across restarts.
+It never enters canonical economic results or service replies. An existing
+signer directory with a missing or invalid key stops books startup.
+
+An operator runs `fpline books slot show --book bk_gas --period 2024-02`
+and repeats it with `--outbox-at` and `--approved-digest` from one row of
+`outbox_cuts`. The former names a retained transport anchor when available,
+otherwise the ledger vintage. The latter disambiguates approvals at that cut.
+Retain the `outbox_digest` independently. It pins the canonical JSON of
+`outbox` alone, so the same signed prefix survives package extensions.
+Each document string contains the exact signed UTF-8 bytes. A trusted local
+consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
+chart and separately held signer key. Never put the key in requests or logs.
+The result remains synthetic and `ShadowUncertified`.
 
 ## Evidence class of outputs
 

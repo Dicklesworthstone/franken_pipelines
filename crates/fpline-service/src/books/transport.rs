@@ -703,13 +703,74 @@ impl Binding {
         Ok(())
     }
 
-    pub(super) fn current(
+    pub(super) fn export_snapshot(
+        &self,
+        node: &ServiceNode,
+    ) -> Checked<(Option<export::BillingCut>, J)> {
+        let cut = self
+            .cut
+            .as_ref()
+            .map(|c| {
+                let anchor = node
+                    .anchor_at(&c.anchor)
+                    .ok_or("missing transport anchor")?;
+                Ok::<_, &'static str>(export::BillingCut {
+                    system: self.system.clone(),
+                    plan: self.pin,
+                    anchor: c.anchor.clone(),
+                    anchor_digest: anchor.digest(),
+                    input: c.input,
+                })
+            })
+            .transpose()?;
+        Ok((cut, self.export_status()?))
+    }
+
+    fn export_status(&self) -> Checked<J> {
+        let mut status = Map::new();
+        for slot in ["rev-firm", "rev-usage", "close-refund"] {
+            status.insert(slot.into(), J::string("unapproved"));
+        }
+        if let Some(approval) = &self.approval {
+            for (slot, field, cents) in approval.revenue.components() {
+                status.insert(
+                    slot.into(),
+                    obj([
+                        ("cents", money(cents)),
+                        ("agreements", approval.revenue.split(field)?),
+                    ]),
+                );
+            }
+            if let Some(refund) = &approval.refund {
+                status.insert("close-refund".into(), money(refund.provision.total.minor()));
+            } else if self.keys.keys().any(|(k, _)| *k == "close-refund") {
+                status.insert("close-refund".into(), J::string("withdrawn"));
+            }
+        }
+        status.insert(
+            "close-tracker".into(),
+            match &self.valuation {
+                Some(v) => J::Object(
+                    v.prices
+                        .iter()
+                        .map(|(boundary, p)| (boundary.clone(), money(p.cents)))
+                        .collect(),
+                ),
+                None if self.keys.keys().any(|(k, _)| *k == "close-tracker") => {
+                    J::string("withdrawn")
+                }
+                None => J::string("unapproved"),
+            },
+        );
+        Ok(J::Object(status))
+    }
+
+    pub(super) fn authorize(
         &self,
         node: &ServiceNode,
         session: &VerifiedSession,
         verb: &str,
-        period: &str,
-    ) -> Result<(TransportInputs, bool), ServiceReply> {
+    ) -> Result<(), ServiceReply> {
         for role in [
             ServiceRoleCap::MeasurementAuthority,
             ServiceRoleCap::TrackerFiler,
@@ -729,6 +790,17 @@ impl Binding {
                 vec![],
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn current(
+        &self,
+        node: &ServiceNode,
+        session: &VerifiedSession,
+        verb: &str,
+        period: &str,
+    ) -> Result<(TransportInputs, bool), ServiceReply> {
+        self.authorize(node, session, verb)?;
         if node.anchor_lags_context(ContextId::CellMeas)
             || node.anchor_lags_context(ContextId::CellPost)
         {
@@ -978,6 +1050,15 @@ mod tests {
             });
             link.append(&p, &world, &mut log, &secret, &mut receipts)
                 .unwrap();
+            let status = link.export_status().unwrap();
+            assert_eq!(
+                status.get("rev-usage").unwrap().get("cents"),
+                Some(&money(usage))
+            );
+            assert_eq!(
+                status.get("rev-firm").unwrap().get("cents"),
+                Some(&money(firm))
+            );
             assert_eq!(receipts.len(), count);
             cuts.push((p.clone(), count));
             let fold = ShadowExecutor::new(&chart, BTreeMap::new())
@@ -1156,6 +1237,62 @@ mod tests {
     }
 
     #[test]
+    fn equal_collections_are_two_distinct_pieces_of_evidence() {
+        let mut charges = vec![];
+        let mut cash = vec![];
+        let mut agreements = vec![];
+        for id in ["sa_A", "sa_B"] {
+            let agreement = ScopeId::parse(id).unwrap();
+            charges.push(Charge {
+                agreement: agreement.clone(),
+                firm: UsdMoney::new(100),
+                usage: UsdMoney::new(10),
+                revenue: UsdMoney::new(110),
+            });
+            cash.push(Collection {
+                agreement,
+                receipt: ScopeId::parse(&format!("cash_{id}")).unwrap(),
+                amount: UsdMoney::new(110),
+            });
+            agreements.push(obj([
+                ("agreement", J::string(id)),
+                (
+                    "bills",
+                    J::Array(vec![obj([
+                        ("reference", J::string(format!("bill_{id}"))),
+                        ("delta_cents", money(110)),
+                    ])]),
+                ),
+            ]));
+        }
+        let data = Map::from([("agreements".into(), J::Array(agreements))]);
+        let revenue = Settlement::read(&data, &charges, &cash).unwrap();
+        let link = Binding {
+            system: "SYS-A".into(),
+            pin: hash(b"meter plan"),
+            cut: None,
+            valuation: None,
+            keys: BTreeMap::new(),
+            approval: Some(Approval {
+                revenue,
+                refund: None,
+                collections: J::Array(vec![]),
+            }),
+        };
+        let status = link.export_status().unwrap();
+        for (slot, n) in [("rev-firm", 100), ("rev-usage", 10)] {
+            let field = status.get(slot).unwrap();
+            assert_eq!(field.get("cents"), Some(&money(n * 2)));
+            assert_eq!(
+                field.get("agreements"),
+                Some(&obj([("sa_A", money(n)), ("sa_B", money(n))]))
+            );
+        }
+        cash[1].receipt = cash[0].receipt.clone();
+        assert!(Settlement::read(&data, &charges, &cash).is_err());
+    }
+
+    #[test]
     fn opposite_positions_keep_distinct_gross_legs_and_true_up_roots() {
         let position = |boundary: &str, root: &str, n| FuelPosition {
             boundary: boundary.into(),
@@ -1203,6 +1340,18 @@ mod tests {
             assert_eq!(
                 (excess.debit, excess.credit, excess.cents),
                 ("854", "254", 8)
+            );
+            let link = Binding {
+                system: "SYS-A".into(),
+                pin: hash(b"meter plan"),
+                cut: None,
+                approval: None,
+                valuation: Some(valued),
+                keys: BTreeMap::new(),
+            };
+            assert_eq!(
+                link.export_status().unwrap().get("close-tracker"),
+                Some(&obj([("sys_a", money(8)), ("sys_b", money(8))]))
             );
         }
         for bad in [

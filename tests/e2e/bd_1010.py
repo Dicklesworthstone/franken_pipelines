@@ -1,0 +1,108 @@
+"""BD-1010. Source-cents oracle for signed service months. No signed bytes in logs."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from bd142_books import ROOT, FIXTURE, PIN, VECTORS, VECTORS_PIN, capital_package, package, oracle_fold, encode
+import testlog_v1 as tl
+
+
+def reader():
+    if "BD1010_PROBE" not in os.environ:
+        if os.environ.get("XTASK_BIN") != "/usr/bin/false":
+            raise ValueError("use the owning Cargo test")
+        return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
+    path = Path(f"/proc/{os.getppid()}/exe").resolve(strict=True)
+    pin = tl.blake3_file(str(path))
+    if (path != Path(os.environ["BD1010_PROBE"]) or not path.name.startswith("e2e_bd_1010-")
+            or path.parent.name != "deps" or pin != "blake3:" + os.environ["BD1010_PROBE_DIGEST"]):
+        raise ValueError("unbound reader")
+    return str(path), pin
+
+
+def cases():
+    if tl.blake3_file(str(FIXTURE)) != PIN or tl.blake3_file(str(VECTORS)) != VECTORS_PIN:
+        raise ValueError("unexpected synthetic sources")
+    hand = json.loads(FIXTURE.read_bytes())
+    tax = package(hand)
+    tax["months"] = [m for m in tax["months"] if m["period"] == "2024-02" and m["book"] == "bk_gas"]
+    cap = capital_package(hand)
+    shuffled = deepcopy(cap)
+    shuffled["months"].reverse()
+    for name, payload, end in [("original", tax, 1), ("correction", tax, 2), ("capital", cap, 2),
+                               ("permutation", shuffled, 2)]:
+        month = next(m for m in payload["months"] if m["period"] == "2024-02")
+        vintages = month["vintages"][:end]
+        cut = vintages[-1]
+        packet = dict(package=payload, pin=tl.blake3_hex(encode(payload)), period=month["period"],
+                      approved=cut["approved_digest"], recorded=cut["workpaper"]["ledger"], fault="clean")
+        oracle = oracle_fold(dict(month, vintages=vintages))
+        slots = [dict(key=r["key"], generation=r["key"].rsplit(":g", 1)[1],
+                      anchor=r["ledger"], digest=r["body_digest"]) for r in oracle.receipts]
+        trial = {r["account"]: dict(debit=r["debit_cents"], credit=r["credit_cents"]) for r in oracle.accounts}
+        register = str(sum(map(len, oracle.explanations.values())))
+        yield name, packet, dict(slots=slots, trial=trial, register=register,
+                                 active=oracle.active_keys, fold=oracle.digest)
+        if name == "correction":
+            corrected = packet
+    for fault, refusal in [
+        ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
+        ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),
+        ("predecessor", "missing month field"), ("inventory", "incomplete active inventory"),
+        ("approval", "missing month field"), ("world", "outbox scope or predecessor"),
+        ("period", "outbox scope or predecessor"), ("principal", "outbox scope or predecessor"),
+        ("mac", "document authentication"), ("total", "shadow result mismatch"), ("pin", "month pin"),
+    ]:
+        yield fault, dict(corrected, fault=fault), dict(refused=refusal)
+
+
+def main():
+    probe, digest = reader()
+    pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
+                stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
+                fixtures=PIN, vectors=VECTORS_PIN, oracle=tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py")),
+                script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1010.sh")), driver=tl.blake3_file(__file__))
+    pins["bin:service"] = digest
+    label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
+    log = tl.TestlogWriter("BD-1010", str(ROOT), __file__, "integration", pins, label,
+                           replay_argv=["bash", "tests/e2e/bd_1010.sh"])
+    cmd = [probe, "--ignored", "--exact", "read_month", "--nocapture", "--test-threads=1"]
+    for name, packet, expected in cases():
+        raw = encode(packet)
+        started = time.monotonic_ns()
+        run = subprocess.run(cmd, input=raw, capture_output=True, timeout=45, check=False)
+        elapsed = (time.monotonic_ns() - started) / 1e6
+        marker = b"BD1010_JSON:"
+        lines = [line.split(marker, 1)[1] for line in run.stdout.splitlines() if marker in line]
+        rc = run.returncode
+        actual = json.loads(lines[0]) if rc == 0 and len(lines) == 1 else dict(exit=rc, replies=len(lines))
+        denied = None
+        if "refused" in actual:
+            code, title = {"unauthorized": ("306", "RoleNotHeld"), "stale": ("561", "StaleAnchor"),
+                           "incomplete selector": ("201", "InvalidArg")}.get(actual["refused"], ("103", "SupportMismatch"))
+            denied = dict(code="FPLINE-REF-" + code, title=title)
+        execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
+                         signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
+                         envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
+        inputs = dict(pins, packet=tl.blake3_bytes(raw), cutoff="blake3:" + packet["recorded"],
+                      source="blake3:" + packet["approved"], package="blake3:" + packet["pin"])
+        ok = actual == expected and rc == 0
+        log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
+                 expected=dict(tl.capture_typed_value(expected), src="spec:BD-1010"),
+                 observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
+                 decision="refused" if denied else "accepted" if ok else "none",
+                 reason="signed month " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+    out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
+        prefix="bd1010-", dir=os.environ.get("BIG_SCRATCH"))) / "month.ndjson")
+    report = log.finish_and_write(out)
+    print(json.dumps({k: str(v) for k, v in report.items()}))
+    sys.exit(int(report["verdict"] != "PASS"))
+
+
+if __name__ == "__main__":
+    main()

@@ -617,6 +617,7 @@ fn replay_month(
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
     let mut cuts = Vec::new();
+    let mut archive = export::Archive::default();
     for v in vintages {
         let approved = fields(v, &["workpaper", "approved_digest", "approval"])?;
         let source = &approved["workpaper"];
@@ -817,6 +818,30 @@ fn replay_month(
                 return Err("513 operating income does not reconcile");
             }
         }
+        let mut inventory: Vec<_> = previous_key.iter().cloned().collect();
+        if let Some(c) = &costs {
+            inventory.extend(c.active_keys());
+        }
+        if let Some(rows) = &releases {
+            inventory.extend(rows.active_key().cloned());
+        }
+        if let Some(link) = &transport {
+            inventory.extend(link.active_keys());
+        }
+        if let Some(rows) = &capital {
+            inventory.extend(rows.active_keys());
+        }
+        archive.record(
+            intake.node,
+            &paper,
+            &log,
+            &receipts,
+            inventory,
+            transport.as_ref(),
+            costs.is_some(),
+            chart,
+            secret,
+        )?;
         cuts.push((paper.clone(), receipts.len()));
         latest = Some((paper, returns, financials, bridge));
     }
@@ -832,27 +857,17 @@ fn replay_month(
         .fold(log.documents(), secret)
         .map_err(|_| "invalid shadow fold")?;
     let has_tax = previous_key.is_some();
-    let mut expected: Vec<_> = previous_key.into_iter().collect();
     if let Some(c) = &mut costs {
         c.reconcile(book.entity, &fold)?;
-        expected.extend(c.active_keys());
     }
     if let Some(rows) = &releases {
         rows.reconcile(&fold)?;
-        expected.extend(rows.active_key().cloned());
-    }
-    if let Some(link) = &transport {
-        expected.extend(link.active_keys());
     }
     if let Some(rows) = &capital {
         capital::reconcile_history(book.entity, &fold, &receipts)?;
         rows.reconcile(&fold)?;
-        expected.extend(rows.active_keys());
     }
-    if fold.basis_state().as_str() != BASIS
-        || fold.active_keys.len() != expected.len()
-        || !expected.iter().all(|k| fold.active_keys.contains(k))
-    {
+    if !archive.matches_final(&fold) {
         return Err("inconsistent shadow receipt");
     }
     let trial = basis::trial(&current, &fold, &receipts)?;
@@ -874,6 +889,7 @@ fn replay_month(
         .map(|input| basis::compare(input, &current, &fold, &trial))
         .transpose()?;
     Ok(Period {
+        archive,
         adjustment,
         transport_revenue,
         has_tax,

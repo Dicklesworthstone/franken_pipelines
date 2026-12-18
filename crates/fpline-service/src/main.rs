@@ -37,6 +37,59 @@ fn load_session_secret() -> Result<[u8; 32], String> {
     Ok(secret)
 }
 
+// A daemon restart must not silently change the MACs of an approved prefix.
+// Use the runtime's atomic private-key storage, with its own directory and
+// independent entropy. Never derive the signer from a session or lane key.
+#[cfg(feature = "m1")]
+fn books_signer(data: &Path) -> Result<[u8; 32], ()> {
+    let ops = data.join("ops");
+    let dir = ops.join("books");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(&dir) {
+        Ok(()) => File::open(&ops).and_then(|d| d.sync_all()).map_err(|_| ())?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                return Err(());
+            }
+            // A lost key requires operator recovery, never implicit rotation.
+            std::fs::symlink_metadata(dir.join("lane_secret.key")).map_err(|_| ())?;
+        }
+        Err(_) => return Err(()),
+    }
+    let mut seed = [0u8; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).map_err(|_| ())?;
+    fpline_runtime::fs_ops::load_or_create_lane_secret(&dir, &seed).map_err(|_| ())
+}
+
+#[cfg(all(test, unix, feature = "m1"))]
+#[test]
+fn books_signer_is_local_stable_and_does_not_replace_a_lost_key() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "books-signer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let ops = dir.join("ops");
+    fs::create_dir_all(&ops).unwrap();
+    let key = books_signer(&dir).unwrap();
+    assert!(books_signer(&dir).unwrap() == key);
+    let path = ops.join("books/lane_secret.key");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(books_signer(&dir).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&path, ops.join("preserved.key")).unwrap();
+    assert!(books_signer(&dir).is_err());
+    assert!(!path.exists());
+}
+
 fn main() -> process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut role = ProcessRole::Daemon;
@@ -426,12 +479,14 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(2);
         }
         let mut raw = Vec::new();
-        let mut signing_key = [0u8; 32];
-        if File::open(path).and_then(|f| f.take(fpline_envelope::json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err()
-            || File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut signing_key)).is_err() {
+        if File::open(path).and_then(|f| f.take(fpline_envelope::json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err() {
             eprintln!("cannot initialize offline books replay");
             return process::ExitCode::from(5);
         }
+        let Ok(signing_key) = books_signer(&data_dir) else {
+            eprintln!("cannot open private books signer");
+            return process::ExitCode::from(5);
+        };
         if let Err(reason) = node.install_books_replay(&raw, pin, signing_key) {
             eprintln!("invalid books replay: {reason}");
             return process::ExitCode::from(2);

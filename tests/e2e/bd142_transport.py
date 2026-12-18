@@ -1234,6 +1234,20 @@ def main():
                "refund approval differs from retained bills")
         party_history = [start, paper(dict(tender, refund_provision=cited), start)]
         launch("both", party_history)
+        show_month = ["books", "slot", "show", *suffix]
+
+        def export_cut(vintage):
+            source = vintage["workpaper"]
+            when = source["transport"]["settlement"]["anchor"] if "transport" in source else source["ledger"]
+            return [*show_month, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
+
+        def parties_match(data):
+            cut = data["outbox"]["vintages"][-1]["transport"]
+            return (cut["close-refund"] == "3000987"
+                    and cut["rev-firm"]["agreements"] == {"sa_A": "620000000", "sa_split": "620000000"}
+                    and cut["rev-usage"]["agreements"] == {"sa_A": "7440000", "sa_split": "7440000"})
+
+        cli("parties.export", export_cut(party_history[-1]), predicate=parties_match)
         reserve_text = ("Refund reserve accrued through 2027-03-31", "3000000 principal + 987 interest = 3000987 USD cents",
                         "ship_one (sa_A) · 2000000 principal + 658 interest = 2000658 USD cents",
                         "ship_two (sa_split) · 1000000 principal + 329 interest = 1000329 USD cents")
@@ -1361,6 +1375,12 @@ def main():
             and d["receipts"][6]["refund_provision"] == quote and d["receipts"][6]["amount_cents"] == "2000658"
             and d["receipts"][6]["debit"] == "496" and d["receipts"][6]["credit"] == "229"
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
+        cli("refund.export", export_cut(priced), predicate=lambda d:
+            d["outbox"]["vintages"][-1]["transport"]["close-refund"] == "2000658"
+            and d["outbox"]["vintages"][-1]["transport"]["close-tracker"] ==
+                {posted["receipts"][5]["boundary"]: posted["receipts"][5]["amount_cents"]}
+            and [r["body_digest"] for r in d["outbox"]["documents"]] ==
+                [r["body_digest"] for r in posted["receipts"]])
         liability = ["books", "trial-balance", "explain", "--account", "229"] + suffix
         cli("refund.party", liability, predicate=lambda d: len(d["lines"]) == 1
             and reserve_ok(d, quote["items"])
@@ -1545,6 +1565,14 @@ def main():
             predicate=lambda d: calculation_ok(d, "Leverage", corrected["workpaper"]["financials"])
             and (d["numerator"], d["denominator"]) == ("40", "21") and "capital_reconciliation" not in d)
         plant_slots = cli("plant.slots", slots, predicate=lambda d: plant_slots_ok(d, plant))
+        cli("plant.export", export_cut(corrected), predicate=lambda d:
+            d["outbox"]["active_count"] == "8" and d["outbox"]["fold_digest"] == plant_slots["fold_digest"]
+            and [r["key"] for r in d["outbox"]["documents"]] == [
+                plant_key(v, slot) for v in plant for slot in (
+                    "close-adit", "capex", "inservice", "close-depr", "om-transmission", "om-ag",
+                    "payroll-accrual", "close-advalorem")]
+            and [r["body_digest"] for r in d["outbox"]["documents"]] ==
+                [r["body_digest"] for r in plant_slots["receipts"]])
         plant_status = cli("plant.status", status, predicate=lambda d: readiness_ok(d) and plant_history_ok(d, plant),
             human=("next missing input prover_period_close", "8/8 metrics ready", "annual RegScreen receipt missing",
                    "Workpaper correction 1", "cost_center cc_station party vendor_parts 500",
@@ -1918,6 +1946,31 @@ def main():
         launch("first-payment", [seed, paid])
         cli("zero.before", trial_balance, predicate=lambda d: balance(d, 620000001)
             and revenue_ok(d, {"sa_A": (original, 620000001, [], {"cash_before": 620000001})}))
+
+        def signed(step, vintage, usage, earlier=None):
+            source = vintage["workpaper"]
+            cut = source["transport"]["settlement"]["anchor"]
+
+            def matches(data):
+                doc = data["outbox"]
+                history = doc["vintages"]
+                active = history[-1]
+                frames = doc["documents"]
+                return (doc["world"] == world and doc["basis_state"] == "ShadowUncertified"
+                        and data["outbox_digest"] == tl.blake3_hex(encode(doc))
+                        and history[0]["transport"]["rev-usage"] == "unapproved"
+                        and active["recorded"] == cut and active["approval"] == vintage["approval"]
+                        and active["billing"]["input"] == source["transport"]["settlement"]["input_digest"]
+                        and active["transport"]["rev-usage"] == dict(cents=usage, agreements={"sa_A": usage})
+                        and len(frames) == (4 if usage == "1" else 7)
+                        and (usage == "1" or json.loads(frames[-1]["document"])["body"]["entry_class"]["target_key"]
+                             == frames[3]["key"])
+                        and all(tl.blake3_hex(r["document"].encode()) == r["digest"] for r in frames)
+                        and (earlier is None or earlier == doc))
+
+            return cli(step, export_cut(vintage), predicate=matches)["outbox"]
+
+        paid_export = signed("zero.signed", paid, "1")
         changes = []
         for i, change in enumerate(case["signed_adjustments"], 1):
             source = change["source"]
@@ -1936,6 +1989,8 @@ def main():
                       and d["transport"]["settlement_state"] == "stale" and "transport_revenue" not in d)
         final = paper(settlement(updated, 620000000, "cash_after"), paid)
         launch("zero-usage", [seed, paid, final])
+        signed("zero.old", paid, "1", paid_export)
+        final_export = signed("zero.current", final, "0")
         one_cent = adjustment_proof(paid, final, original, changes, initial_close["windows"]["PT-100"], 1)
         expected = {"sa_A": (original, 620000001, changes, {"cash_after": 620000000})}
         zeroed = cli("zero.slots", slots, predicate=lambda d: revenue_ok(d, expected, 1)
@@ -1951,6 +2006,8 @@ def main():
         cli("zero.explain", revenue_command, predicate=lambda d: revenue_ok(d, expected, 1)
             and revenue_lines(d, "489.2", [(620000000, 1), (620000000, 0)]))
         launch("zero-restart", [seed, paid, final])
+        signed("zero.old.restart", paid, "1", paid_export)
+        signed("zero.current.restart", final, "0", final_export)
         cli("zero.restart", slots, predicate=lambda d: d == zeroed)
         reconfirmed = paper(final["workpaper"]["transport"]["settlement"], final)
         launch("reconfirmed", [seed, paid, final, reconfirmed])

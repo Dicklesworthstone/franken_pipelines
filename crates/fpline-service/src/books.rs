@@ -17,6 +17,7 @@ mod basis;
 mod bridge;
 mod capital;
 mod ending;
+mod export;
 mod history;
 pub(crate) mod refund;
 pub(crate) mod regulatory;
@@ -33,6 +34,7 @@ pub(crate) struct Replay {
     periods: BTreeMap<(String, String), Period>,
 }
 struct Period {
+    archive: export::Archive,
     adjustment: Option<adjustment::Close>,
     transport_revenue: Option<J>,
     reserve: Option<refund::Reserve>,
@@ -312,7 +314,10 @@ impl ServiceNode {
                 ),
             );
         }
+        let exporting = verb == "books.slot.show"
+            && (args.contains_key("outbox_at") || args.contains_key("approved_digest"));
         let names: &[&str] = match verb {
+            "books.slot.show" if exporting => &["book", "period", "outbox_at", "approved_digest"],
             "books.trial_balance.explain" => &["book", "period", "account"],
             "books.metric.run" => &["book", "period", "metric", "definition"],
             _ => &["book", "period"],
@@ -334,6 +339,25 @@ impl ServiceNode {
         else {
             return missing();
         };
+        if exporting {
+            // A question pins its own current cut, never accept a second
+            // selection inside the question or mix historical and live data.
+            if question_anchor.is_some() {
+                return usage();
+            }
+            // A historical prefix is checked against its own retained
+            // billing inputs. The newest approval must also satisfy live
+            // freshness, including prior periods feeding its opening fuel.
+            if get("approved_digest") != p.current.source_digest.to_hex() {
+                return self.export_month(
+                    session,
+                    p,
+                    replay.pin,
+                    get("outbox_at"),
+                    get("approved_digest"),
+                );
+            }
+        }
         let f = &p.fold;
         let current = &p.current;
         let mut prover = None;
@@ -402,6 +426,15 @@ impl ServiceNode {
             {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
+        }
+        if exporting {
+            return self.export_month(
+                session,
+                p,
+                replay.pin,
+                get("outbox_at"),
+                get("approved_digest"),
+            );
         }
         let whole_period = matches!(
             verb,
@@ -531,6 +564,9 @@ impl ServiceNode {
         }
         let mut summary = match verb {
             "books.slot.check" | "books.slot.show" => {
+                if verb == "books.slot.show" {
+                    data.insert("outbox_cuts".into(), p.archive.selections());
+                }
                 data.insert("receipts".into(), J::Array(p.receipts.clone()));
                 data.insert(
                     "active_keys".into(),
