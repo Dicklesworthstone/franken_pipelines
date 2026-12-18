@@ -6,8 +6,8 @@ use fpline_claim::{Ceiling, Label, Restriction};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue as J};
 use fpline_fa_bridge::{
-    EntryClass, OutboxBody, OutboxDocument, OutboxKey, PostEntry, PostingLine, Side,
-    WorkpaperBinding, parse_civil_date_strict,
+    ChartOfAccounts, EntryClass, OutboxBody, OutboxDocument, OutboxKey, PostEntry, PostingLine,
+    Side, WorkpaperBinding, month, parse_civil_date_strict,
 };
 use fpline_formats::{QtyParts, trench_m1::MeasVintageDelta};
 use fpline_formats::{
@@ -553,6 +553,242 @@ fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> 
     Ok(())
 }
 
+struct Export {
+    body: Digest,
+    paper: Digest,
+    recorded: String,
+    bytes: Vec<u8>,
+    digest: Digest,
+}
+
+// Ask the service for its ordinary receipts and independently fetch both
+// signed prefixes. Never copy the link under test out of the signed bytes.
+fn exports(input: &V, world: &WorldId, signer: Digest) -> Vec<Export> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let dir = std::env::temp_dir().join(format!(
+        "decision-month-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        world.clone(),
+        *hash(b"decision month session").as_bytes(),
+        None,
+    )
+    .unwrap();
+    let package = encode_sorted(input.get("books").unwrap()).unwrap();
+    let pin = Digest::parse_hex(input.get("package_pin").unwrap().as_str().unwrap()).unwrap();
+    assert_eq!(hash(&package), pin);
+    node.install_books_replay(&package, pin, *signer.as_bytes())
+        .unwrap();
+    let credential = node.sessions_mut().issue(
+        "reader",
+        [ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead].into(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        501,
+    );
+    let req = ServiceRequest {
+        credential,
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "books.slot.show".into(),
+        args: BTreeMap::from([
+            ("period".into(), J::string("2026-03")),
+            ("book".into(), J::string("bk_gas")),
+        ]),
+        idempotency_key: None,
+    };
+    let reply = node.dispatch(req.clone());
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    let J::Array(receipts) = &reply.envelope.data()["receipts"] else {
+        panic!()
+    };
+    let mut cuts = vec![];
+    for r in receipts
+        .iter()
+        .filter(|r| r.get("slot").and_then(J::as_str) == Some("om-transmission"))
+    {
+        let word = |key: &str| r.get(key).unwrap().as_str().unwrap();
+        let mut export = req.clone();
+        export
+            .args
+            .insert("outbox_at".into(), J::string(word("ledger")));
+        export.args.insert(
+            "approved_digest".into(),
+            J::string(word("workpaper_digest")),
+        );
+        let reply = node.dispatch(export);
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let data = reply.envelope.data();
+        let bytes = fpline_envelope::json::encode(&data["outbox"]).unwrap();
+        let digest = Digest::parse_hex(data["outbox_digest"].as_str().unwrap()).unwrap();
+        assert_eq!(digest, hash(&bytes));
+        cuts.push(Export {
+            body: Digest::parse_hex(word("body_digest").strip_prefix("blake3:").unwrap()).unwrap(),
+            paper: Digest::parse_hex(word("workpaper_digest")).unwrap(),
+            recorded: word("ledger").into(),
+            bytes,
+            digest,
+        });
+    }
+    assert_eq!(cuts.len(), 2);
+    assert_ne!(cuts[0].body, cuts[1].body);
+    cuts
+}
+
+fn field_mut<'a>(v: &'a mut V, key: &str) -> &'a mut V {
+    let V::Object(fields) = v else { panic!() };
+    &mut fields.iter_mut().find(|(k, _)| k == key).unwrap().1
+}
+
+fn replay_months(
+    input: &V,
+    scope: &Scope<'_>,
+    packets: &[&[u8]],
+    cuts: &mut [Admission<'_>],
+) -> Result<V, &'static str> {
+    let mode = input.get("mode").unwrap().as_str().unwrap();
+    let signer = hash(b"decision monthly signer");
+    let journal = exports(input, scope.world, signer);
+    let templates = scope.replay(packets, cuts).unwrap();
+    let mut previous = None;
+    let mut linked = Vec::new();
+    for ((template, cut), source) in templates.iter().zip(cuts.iter_mut()).zip(&journal) {
+        let mut packet = parse(&template.canonical).unwrap();
+        *field_mut(&mut packet, "predecessor") =
+            previous.map_or(V::Null, |pin: Digest| V::string(pin.to_hex()));
+        let V::Array(destinations) = field_mut(&mut packet, "destinations") else {
+            panic!()
+        };
+        for row in destinations {
+            if mode == "partial" && row.get("id").unwrap().as_str() == Some("B") {
+                continue;
+            }
+            *field_mut(row, "outbox") = V::string(source.body.to_hex());
+            *field_mut(row, "missing") =
+                object([("at", V::string("entry")), ("reason", V::string("pending"))]);
+            if mode == "wrong_approval" {
+                *field_mut(row, "approval") = V::string(hash(b"wrong mandate").to_hex());
+            }
+            if mode == "wrong_paper" {
+                *field_mut(row, "workpaper") = V::string(hash(source.paper.as_bytes()).to_hex());
+            }
+        }
+        let bytes = encode_sorted(&packet).unwrap();
+        cut.revision_digest = hash(&bytes);
+        previous = Some(cut.revision_digest);
+        linked.push(bytes);
+    }
+    let bytes = linked.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let history = scope.replay(&bytes, cuts).unwrap();
+    let chart = ChartOfAccounts::part201_accruals().unwrap();
+    let other = WorldId::parse("sho.deplocal.1").unwrap();
+    let mut months = vec![];
+    let mut proofs = vec![];
+    for (i, revision) in history.iter().enumerate() {
+        let selected = match mode {
+            "superseded" => &journal[1],
+            "later" => &journal[0],
+            _ => &journal[i],
+        };
+        let expected = month::Expected {
+            digest: if mode == "wrong_pin" {
+                journal[1].digest
+            } else {
+                selected.digest
+            },
+            world: if mode == "world" { &other } else { scope.world },
+            book: if mode == "book" { "bk_oil" } else { scope.book },
+            entity: "GasCo",
+            period: if mode == "period" {
+                "2026-04"
+            } else {
+                "2026-03"
+            },
+            recorded: &selected.recorded,
+            workpaper: selected.paper,
+        };
+        if mode == "superseded" && i == 0 {
+            // The exact old request is authentic and still in the archive.
+            let full =
+                month::verify(&selected.bytes, &expected, &chart, signer.as_bytes()).unwrap();
+            let old = full
+                .documents
+                .iter()
+                .find(|d| d.body_digest == format!("blake3:{}", journal[0].body))
+                .unwrap();
+            assert_eq!(
+                revision
+                    .trace_signed_outbox(&old.encode_json().unwrap(), signer.as_bytes())
+                    .unwrap()
+                    .len(),
+                4
+            );
+        }
+        let key = if mode == "wrong_key" {
+            hash(b"other signer")
+        } else {
+            signer
+        };
+        let result =
+            revision.trace_signed_month(&selected.bytes, &expected, &chart, key.as_bytes())?;
+        assert_eq!(result.label, &revision.label);
+        assert_eq!(result.ceiling, revision.ceiling);
+        let [posting] = result.postings.as_slice() else {
+            panic!("expected one shared request")
+        };
+        assert_eq!(posting.body_digest, journal[i].body);
+        let sum = |rows: &[&Allocation], stage, reason| {
+            rows.iter().fold(Rational::ZERO, |total, row| {
+                let stop = row.stop.as_ref().unwrap();
+                assert_eq!(stop.at, stage);
+                assert_eq!(stop.reason, reason);
+                total.checked_add(row.dth).unwrap()
+            })
+        };
+        let billed = sum(&posting.allocations, Stage::Entry, "pending");
+        let waiting = sum(&result.awaiting_outbox, Stage::Outbox, "awaiting_dispatch");
+        assert_eq!(
+            posting.allocations.len() + result.awaiting_outbox.len(),
+            revision.allocations().len()
+        );
+        let [credit, debit] = posting.request.lines.as_slice() else {
+            panic!("unexpected journal legs")
+        };
+        assert_eq!((&*credit.account, credit.side), ("232", Side::Credit));
+        assert_eq!((&*debit.account, debit.side), ("864", Side::Debit));
+        assert_eq!(debit.amount, credit.amount);
+        months.push(object([
+            ("count", V::string(result.postings.len().to_string())),
+            (
+                "generation",
+                V::string(posting.approval_generation.to_string()),
+            ),
+            ("key", V::string(posting.key.as_str())),
+            ("cents", V::string(debit.amount.minor().to_string())),
+            ("edges", V::string(posting.allocations.len().to_string())),
+            ("dth", V::string(format_rational(billed))),
+            ("pending", V::string(format_rational(waiting))),
+        ]));
+        proofs.push(object([
+            ("body", V::string(posting.body_digest.to_hex())),
+            ("revision", V::string(revision.revision_digest.to_hex())),
+            ("month", V::string(result.digest.to_hex())),
+            ("trace", trace_digest(revision)),
+        ]));
+    }
+    Ok(object([
+        ("months", V::Array(months)),
+        ("proofs", V::Array(proofs)),
+    ]))
+}
+
 fn replay(input: &V) -> Result<V, &'static str> {
     let V::Array(packets) = input.get("packets").unwrap() else {
         panic!("packets")
@@ -567,7 +803,11 @@ fn replay(input: &V) -> Result<V, &'static str> {
     let world = WorldId::parse("sim.w7kq2ma.3e81c0d9").unwrap();
     let scope = Scope {
         world: &world,
-        book: "BOOK1",
+        book: if input.get("books").is_some() {
+            "bk_gas"
+        } else {
+            "BOOK1"
+        },
         fork: "fork1",
         day: &day,
         basis: "dry1",
@@ -595,7 +835,7 @@ fn replay(input: &V) -> Result<V, &'static str> {
         })
         .collect();
     assert_eq!(pins.len(), anchors.len());
-    let cuts: Vec<_> = pins
+    let mut cuts: Vec<_> = pins
         .iter()
         .zip(&anchors)
         .map(|(pin, (anchor, source))| {
@@ -620,6 +860,9 @@ fn replay(input: &V) -> Result<V, &'static str> {
         .map(|v| encode_sorted(v).unwrap())
         .collect::<Vec<_>>();
     let bytes = bytes.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    if input.get("books").is_some() {
+        return replay_months(input, &scope, &bytes, &mut cuts);
+    }
     round_trip(input, &scope, &bytes, &cuts, None)
 }
 
@@ -823,7 +1066,7 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        &steps[93..],
+        &steps[93..98],
         [
             "evidence_peer",
             "evidence_prior",
@@ -833,9 +1076,33 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        refused,
-        [&steps[9..70], &steps[73..81], &steps[82..92], &steps[93..]].concat()
+        &steps[98..],
+        [
+            "month_active",
+            "month_permuted",
+            "month_superseded",
+            "month_later",
+            "month_wrong_approval",
+            "month_wrong_paper",
+            "month_wrong_pin",
+            "month_wrong_key",
+            "month_world",
+            "month_period",
+            "month_book",
+            "month_partial",
+        ]
     );
-    assert_eq!(steps.len(), 98);
+    assert_eq!(
+        refused,
+        [
+            &steps[9..70],
+            &steps[73..81],
+            &steps[82..92],
+            &steps[93..98],
+            &steps[100..109]
+        ]
+        .concat()
+    );
+    assert_eq!(steps.len(), 110);
     assert_eq!(rows.len(), steps.len() + 2);
 }

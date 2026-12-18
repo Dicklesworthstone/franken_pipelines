@@ -11,6 +11,7 @@ import tempfile
 import time
 import cargo_parent
 import testlog_v1 as tl
+from bd142_books import FIXTURE, PIN, approve
 
 ROOT = Path.cwd()
 WORLD = "sim.w7kq2ma.3e81c0d9"
@@ -524,6 +525,93 @@ def cases():
         yield "evidence_" + fault, request, {"refused": "cas"}, "sources.cas"
 
 
+def monthly_cases():
+    """Two approved compressor invoices. Each replaces the preceding charge in full."""
+    check(tl.blake3_file(str(FIXTURE)) == PIN, "tax input changed")
+    tax = json.loads(FIXTURE.read_bytes())["gas"]
+    for partial in (False, True):
+        papers, packets, expected = [], [], []
+        for i in range(2):
+            prior = tl.blake3_hex(encode(packets[-1])) if packets else None
+            packet, _ = revision(i + 1, prior)
+            for row in [packet["scope"], *packet["sources"], *packet["destinations"]]:
+                row["book"] = "bk_gas"
+            # The approved work order covers A alone when B awaits dispatch.
+            dth = (5, 4)[i] if partial else (10, 8)[i]
+            charge = dth * 400
+            documents = []
+            for item, kind, basis in [
+                ("maintenance", "compressor_maintenance", {"invoice_cents": str(charge)}),
+                ("audit", "professional_services", {"invoice_cents": "50"}),
+                ("labor", "compressor_payroll", {"hourly_cents": "2000", "minutes": 30}),
+            ]:
+                doc = {"id": item, "kind": kind, "party": item, "cost_center": "C1",
+                       "date": "2026-03-07", "due": "2026-04-01",
+                       "source_digest": h(item + encode(basis).decode()), **basis}
+                documents.append({"document": doc, "digest": tl.blake3_hex(encode(doc))})
+            costs = {"policy": "pol_gas_operations_v1", "income_before_cents": "2000000",
+                     "income_tax_cents": "100000", "other_tax_scope": None, "items": documents,
+                     "controls": {"om-transmission": str(charge), "om-ag": "50", "payroll-accrual": "1000"}}
+            paper = approve({"book": "bk_gas", "world": WORLD, "period": "2026-03", "generation": i,
+                             "replaces": papers[-1]["approved_digest"] if papers else None,
+                             "locator": f"wkp_compressor_{i}", "ledger": h(f"ledger{i}"),
+                             "policy": "pol_compressor", "tax": tax, "operating_accruals": costs,
+                             "returns": {"income_cents": str(1900000-charge-1050), "rate_base_cents": "20000000",
+                                         "equity_bps": 5000, "debt_return_cents": "100000"}})
+            papers.append(paper)
+            for dest in packet["destinations"]:
+                if not partial or dest["id"] == "A":
+                    dest.update(workpaper=paper["approved_digest"], approval=h(paper["approval"]))
+                dest.update(outbox=None, entry=None, certificate=None,
+                            missing={"at": "outbox", "reason": "awaiting_dispatch"})
+            packets.append(packet)
+            expected.append({"generation": str(i), "count": "1", "cents": str(charge),
+                             "key": f"fpline1:{WORLD}:fa.om-transmission:bk_gas:GasCo.gas:PM2026-03:g{i}",
+                             "edges": "2" if partial else "4", "dth": str(dth),
+                             "pending": str(dth) if partial else "0"})
+        books = {"schema": "fpline.books-replay/1", "world": WORLD,
+                 "months": [{"book": "bk_gas", "period": "2026-03", "vintages": papers}]}
+        request = {"books": books, "package_pin": tl.blake3_hex(encode(books)),
+                   "packets": packets, "pins": [tl.blake3_hex(encode(p)) for p in packets]}
+        if partial:
+            yield "month_partial", dict(request, mode="partial"), {"months": expected}, "month.partial"
+            continue
+        yield "month_active", dict(request, mode="active"), {"months": expected}, "month.active"
+        shuffled = deepcopy(request)
+        for packet in shuffled["packets"]:
+            for k in ("destinations", "links", "sources"):
+                packet[k].reverse()
+        yield "month_permuted", dict(shuffled, mode="active"), {"months": expected}, "month.order"
+        for mode, fault in [
+            ("superseded", "superseded"), ("later", "outbox"), ("wrong_approval", "approval"),
+            ("wrong_paper", "workpaper"), ("wrong_pin", "month pin"), ("wrong_key", "document authentication"),
+            ("world", "world"), ("period", "period"), ("book", "book"),
+        ]:
+            yield "month_" + mode, dict(request, mode=mode), {"refused": fault}, "month." + mode
+
+
+def check_month_trace(packet, result, inputs):
+    """Only the two body pins depend on the signed journal's predecessor chain."""
+    previous = None
+    proofs = result.pop("proofs", [])
+    if len(proofs) != len(packet["packets"]):
+        return False
+    for i, (template, proof) in enumerate(zip(packet["packets"], proofs, strict=True)):
+        canonical = deepcopy(template)
+        for k, fields in [("sources", ["id"]), ("destinations", ["id"]), ("links", ["from", "to"])]:
+            canonical[k].sort(key=lambda row: tuple(row[f] for f in fields))
+        canonical["predecessor"] = previous
+        for row in canonical["destinations"]:
+            if packet["mode"] != "partial" or row["id"] == "A":
+                row.update(outbox=proof["body"], missing={"at": "entry", "reason": "pending"})
+        previous = tl.blake3_hex(encode(canonical))
+        if previous != proof["revision"] or trace_digest(canonical) != proof["trace"]:
+            return False
+        for k in ("body", "month", "revision", "trace"):
+            inputs[f"{k}_{i}"] = "blake3:" + proof[k]
+    return proofs[0]["body"] != proofs[1]["body"] and proofs[0]["month"] != proofs[1]["month"]
+
+
 def reader():
     if "BD1007_PROBE" not in os.environ:
         check(os.environ.get("XTASK_BIN") == "/usr/bin/false", "use the Cargo test")
@@ -551,7 +639,7 @@ def refusal(field):
 
 
 probe, digest = reader()
-entries = list(cases())
+entries = [*cases(), *monthly_cases()]
 pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
             stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
             fixtures=tl.blake3_file(__file__), script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1007.sh")),
@@ -583,6 +671,12 @@ for name, packet, expected, kind in entries:
     inputs = dict(pins, packet=tl.blake3_bytes(raw), source="blake3:" + packet["pins"][-1])
     if "body_digest" in packet:
         inputs["outbox_body"] = packet["body_digest"]
+    if "books" in packet:
+        inputs["tax"] = PIN
+        inputs["package"] = "blake3:" + packet["package_pin"]
+        inputs["oracle"] = tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py"))
+        if "months" in actual and not check_month_trace(packet, actual, inputs):
+            actual["invalid_trace"] = True
     for i, row in enumerate(packet["packets"]):
         for j, source in enumerate(row["sources"]):
             inputs[f"frame_{i}_{j}"] = "blake3:" + source["content"]

@@ -448,6 +448,36 @@ The service requires the same operator and measurement permissions and
 checks the retained inputs through that approval. Losing a later
 correction's evidence does not invalidate an intact earlier prefix.
 
+### Follow a decision into a signed month
+
+An authentic outbox document can remain in the archive after a correction
+reverses its charge. For a decision from `decision_evidence::Scope::replay`
+or `ServiceNode::replay_retained_decision`, use the selected month's full
+signed outbox and independently supplied scope, chart and signing key.
+
+```rust
+let trace = decision.trace_signed_month(&signed_month, &expected, &chart, &key)?;
+for posting in &trace.postings {
+    // Read the journal amounts once for this request.
+    let lines = &posting.request.lines;
+    let contributors = &posting.allocations;
+}
+```
+
+Each request must be active at the selected cut and match its issuing
+approval and workpaper. Multiple meters and agreements can share one
+request. Its lines cover the complete request and do not price individual
+allocations. For example, the BD-1007 compressor work order with four
+contributing edges has a single 4,000-cent expense. A correction replaces
+it with 3,200 cents. The earlier decision still traces at the earlier cut.
+
+`awaiting_outbox` retains the allocations whose dispatch is explicitly
+pending. A claimed document that is absent or superseded fails the entire
+trace. An approval with a Trench anchor cannot postdate the decision.
+For ledger-only approvals the caller selects the cutoff by digest.
+Keep the decision's disclosure label and ceiling with the trace. A shadow
+request alone establishes neither a downstream FA entry nor a certificate.
+
 ### Reconcile an approved fleet
 
 Use `StationSeries` from `fpline_service::station_capture` with the `m1`

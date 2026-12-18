@@ -8,7 +8,10 @@
 //! These internal values are not cleared for export.
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
-use fpline_fa_bridge::{OutboxDocument, month::SigningKey};
+use fpline_fa_bridge::{
+    ChartOfAccounts, OutboxDocument, OutboxKey, PostEntry,
+    month::{self, SigningKey},
+};
 use fpline_formats::json::{self, Value as V};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_ledger::{Anchor, ContextId, GasAllocationCheck, verify_gas_allocation};
@@ -221,7 +224,28 @@ pub struct Explanation {
     world: WorldId,
     book: String,
     period: Month,
+    publication: (u64, Digest),
     rows: Vec<Allocation>,
+}
+
+/// One active Books request, regardless of how many meters and agreements
+/// contributed. The money belongs to the whole request, never to each edge.
+pub struct DecisionPosting<'a> {
+    pub key: OutboxKey,
+    pub body_digest: Digest,
+    pub approval_generation: usize,
+    pub request: PostEntry,
+    pub allocations: Vec<&'a Allocation>,
+}
+
+/// Only the selected decision's portion of an authenticated shadow journal.
+/// Retain the source restrictions even when some edges stop before dispatch.
+pub struct DecisionMonth<'a> {
+    pub digest: Digest,
+    pub label: &'a Label,
+    pub ceiling: Ceiling,
+    pub postings: Vec<DecisionPosting<'a>>,
+    pub awaiting_outbox: Vec<&'a Allocation>,
 }
 
 impl Explanation {
@@ -251,6 +275,78 @@ impl Explanation {
             EvidenceRef::Outbox(d) => row.outbox == Some(d),
             EvidenceRef::Entry(d) => row.entry == Some(d),
             EvidenceRef::Certificate(d) => row.certificate == Some(d),
+        })
+    }
+
+    /// Verify a complete Books month against independent pins before
+    /// following any links. A superseded document remains authentic but
+    /// cannot supply a charge at this cut. Use its earlier signed prefix
+    /// to explain the original decision. Ledger-only approvals have no
+    /// comparable Trench clock, so their cutoff comes from `expected`.
+    /// This does not certify downstream FA entries or certificates.
+    pub fn trace_signed_month(
+        &self,
+        raw: &[u8],
+        expected: &month::Expected<'_>,
+        chart: &ChartOfAccounts,
+        key: &SigningKey,
+    ) -> Checked<DecisionMonth<'_>> {
+        if expected.world != &self.world {
+            return Err("world");
+        }
+        if expected.book != self.book {
+            return Err("book");
+        }
+        if expected.period != self.period.to_string() {
+            return Err("period");
+        }
+        let verified = month::verify(raw, expected, chart, key)?;
+        let mut pending = BTreeMap::<Digest, Vec<&Allocation>>::new();
+        let mut awaiting_outbox = Vec::new();
+        for row in &self.rows {
+            match row.outbox {
+                Some(pin) => pending.entry(pin).or_default().push(row),
+                None => awaiting_outbox.push(row),
+            }
+        }
+        let mut postings = Vec::new();
+        for approval in &verified.approvals {
+            if let Some(pin) = approval.anchor_digest {
+                check_publication(self.publication, &approval.recorded, pin)?;
+            }
+            // An unchanged live slot may have been issued before the final
+            // approval. Check the paper and mandate that actually issued it.
+            for doc in verified
+                .documents
+                .get(approval.document_range.clone())
+                .ok_or("outbox")?
+            {
+                let pin = body_pin(doc)?;
+                let Some(edges) = pending.remove(&pin) else {
+                    continue;
+                };
+                if !verified.fold.active_keys.contains(doc.body.key.as_str()) {
+                    return Err("superseded");
+                }
+                check_authority(&edges, approval.workpaper_digest, &approval.approval)?;
+                postings.push(DecisionPosting {
+                    key: doc.body.key.clone(),
+                    body_digest: pin,
+                    approval_generation: approval.generation,
+                    request: doc.body.entry.clone().ok_or("entry")?,
+                    allocations: edges,
+                });
+            }
+        }
+        if !pending.is_empty() {
+            return Err("outbox");
+        }
+        Ok(DecisionMonth {
+            digest: expected.digest,
+            label: &self.label,
+            ceiling: self.ceiling,
+            postings,
+            awaiting_outbox,
         })
     }
 
@@ -299,26 +395,50 @@ impl Explanation {
         if refs.next().is_some() {
             return Err("approval");
         }
-        let pin = doc
-            .body_digest
-            .strip_prefix("blake3:")
-            .and_then(|s| Digest::parse_hex(s).ok())
-            .ok_or("outbox")?;
+        let pin = body_pin(&doc)?;
         let edges: Vec<_> = self.trace(EvidenceRef::Outbox(pin)).collect();
         if edges.is_empty() {
             return Err("outbox");
         }
-        let approved = hash(approval.as_bytes());
-        for edge in &edges {
-            if binding.workpaper_digest != format!("blake3:{}", edge.workpaper.to_hex()) {
-                return Err("workpaper");
-            }
-            if approved != edge.approval {
-                return Err("approval");
-            }
-        }
+        let paper = binding
+            .workpaper_digest
+            .strip_prefix("blake3:")
+            .and_then(|s| Digest::parse_hex(s).ok())
+            .ok_or("workpaper")?;
+        check_authority(&edges, paper, approval)?;
         Ok(edges)
     }
+}
+
+fn check_publication((cut, digest): (u64, Digest), recorded: &str, pin: Digest) -> Checked<()> {
+    let serial = fpline_ledger::anchor::anchor_number(recorded).ok_or("anchor")?;
+    if serial > cut {
+        return Err("future");
+    }
+    if (serial == cut) != (pin == digest) {
+        return Err("anchor");
+    }
+    Ok(())
+}
+
+fn body_pin(doc: &OutboxDocument) -> Checked<Digest> {
+    doc.body_digest
+        .strip_prefix("blake3:")
+        .and_then(|s| Digest::parse_hex(s).ok())
+        .ok_or("outbox")
+}
+
+fn check_authority(edges: &[&Allocation], paper: Digest, approval: &str) -> Checked<()> {
+    let approved = hash(approval.as_bytes());
+    for edge in edges {
+        if paper != edge.workpaper {
+            return Err("workpaper");
+        }
+        if approved != edge.approval {
+            return Err("approval");
+        }
+    }
+    Ok(())
 }
 
 fn shape(row: &V, keys: &str) -> Checked<()> {
@@ -729,6 +849,7 @@ impl Scope<'_> {
                 world: self.world.clone(),
                 book: self.book.into(),
                 period,
+                publication: (number, anchor),
                 rows: allocations,
             });
             previous = Some(revision_digest);
@@ -941,6 +1062,26 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_evidence_cannot_postdate_or_rebind_the_decision_cut() {
+        let current = hash(b"decision cut");
+        let other = hash(b"another publication");
+        for n in 1..=64 {
+            let admit = |number: u64, pin| {
+                check_publication((n, current), &format!("anc_{number:016}"), pin)
+            };
+            assert_eq!(admit(n, current), Ok(()));
+            assert_eq!(admit(n - 1, other), Ok(()));
+            assert_eq!(admit(n, other), Err("anchor"));
+            assert_eq!(admit(n - 1, current), Err("anchor"));
+            assert_eq!(admit(n + 1, other), Err("future"));
+        }
+        assert_eq!(
+            check_publication((1, current), "anc_1", current),
+            Err("anchor")
+        );
+    }
 
     #[test]
     fn both_frame_versions_bind_the_same_exact_meter_bytes() {
