@@ -41,6 +41,9 @@ def cases():
         cut = vintages[-1]
         packet = dict(package=payload, pin=tl.blake3_hex(encode(payload)), period=month["period"],
                       approved=cut["approved_digest"], recorded=cut["workpaper"]["ledger"], fault="clean")
+        if name == "original":
+            earlier = dict(payload, months=[dict(month, vintages=vintages)])
+            packet["before_correction"] = dict(packet, package=earlier, pin=tl.blake3_hex(encode(earlier)))
         oracle = oracle_fold(dict(month, vintages=vintages))
         slots = [dict(key=r["key"], generation=r["key"].rsplit(":g", 1)[1],
                       anchor=r["ledger"], digest=r["body_digest"]) for r in oracle.receipts]
@@ -57,8 +60,18 @@ def cases():
         ("approval", "missing month field"), ("world", "outbox scope or predecessor"),
         ("period", "outbox scope or predecessor"), ("principal", "outbox scope or predecessor"),
         ("mac", "document authentication"), ("total", "shadow result mismatch"), ("pin", "month pin"),
+        ("unlabelled", "month authentication"), ("false_zero", "month authentication"),
+        ("unsigned", "missing month authentication"), ("wrong_signer", "month authentication"),
     ]:
-        yield fault, dict(corrected, fault=fault), dict(refused=refusal)
+        expected = dict(refused=refusal)
+        diagnostic = {
+            "public": ("306", "RoleNotHeld"),
+            "stale": ("561", "StaleAnchor"),
+            "partial": ("201", "InvalidArg"),
+        }.get(fault)
+        if diagnostic:
+            expected["diagnostic"] = dict(code="FPLINE-REF-" + diagnostic[0], title=diagnostic[1])
+        yield fault, dict(corrected, fault=fault), expected
 
 
 def main():
@@ -81,21 +94,21 @@ def main():
         lines = [line.split(marker, 1)[1] for line in run.stdout.splitlines() if marker in line]
         rc = run.returncode
         actual = json.loads(lines[0]) if rc == 0 and len(lines) == 1 else dict(exit=rc, replies=len(lines))
-        denied = None
-        if "refused" in actual:
-            code, title = {"unauthorized": ("306", "RoleNotHeld"), "stale": ("561", "StaleAnchor"),
-                           "incomplete selector": ("201", "InvalidArg")}.get(actual["refused"], ("103", "SupportMismatch"))
-            denied = dict(code="FPLINE-REF-" + code, title=title)
+        # Preserve the raw usage diagnostic in observed. InvalidArg is not
+        # a registered 201 domain refusal. The bridge returns plain errors.
+        denied = actual.get("diagnostic") if actual.get("refused") in ("unauthorized", "stale") else None
         execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
                          signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                          envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
         inputs = dict(pins, packet=tl.blake3_bytes(raw), cutoff="blake3:" + packet["recorded"],
                       source="blake3:" + packet["approved"], package="blake3:" + packet["pin"])
+        if "before_correction" in packet:
+            inputs["prior_package"] = "blake3:" + packet["before_correction"]["pin"]
         ok = actual == expected and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1010"),
                  observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
-                 decision="refused" if denied else "accepted" if ok else "none",
+                 decision="refused" if "refused" in actual else "accepted" if ok else "none",
                  reason="signed month " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1010-", dir=os.environ.get("BIG_SCRATCH"))) / "month.ndjson")

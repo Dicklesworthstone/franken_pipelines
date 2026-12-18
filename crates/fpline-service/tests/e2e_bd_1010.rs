@@ -7,7 +7,7 @@ use fpline_envelope::{
     json::{self, encode},
 };
 use fpline_fa_bridge::{
-    ChartOfAccounts, OutboxDocument, OutboxKey,
+    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey,
     month::{self, Expected},
 };
 use fpline_formats::{
@@ -47,7 +47,7 @@ fn obj<const N: usize>(entries: [(&str, J); N]) -> J {
     J::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
-fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, &'static str> {
+fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
     let dir = std::env::temp_dir().join(format!(
         "books1010-{}-{}",
         std::process::id(),
@@ -121,12 +121,29 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, &'static str>
         for field in ["outbox", "outbox_digest", "receipts", "fold_digest"] {
             assert!(!data.contains_key(field));
         }
-        return Err(match response.exit {
+        let reason = match response.exit {
             ExitCode::Authorization => "unauthorized",
             ExitCode::Conflict => "stale",
             ExitCode::Usage => "incomplete selector",
             _ => panic!("unexpected refusal"),
-        });
+        };
+        let refusal = response
+            .envelope
+            .refusal()
+            .expect("missing service diagnostic");
+        return Err(obj([
+            ("refused", J::string(reason)),
+            (
+                "diagnostic",
+                obj([
+                    (
+                        "code",
+                        J::string(format!("FPLINE-REF-{:03}", refusal.code())),
+                    ),
+                    ("title", J::string(refusal.title())),
+                ]),
+            ),
+        ]));
     }
     assert_eq!(data["basis_state"], J::string("ShadowUncertified"));
     let out = &data["outbox"];
@@ -148,8 +165,19 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, &'static str>
 fn exercise(input: &J) -> Result<J, &'static str> {
     let key = hash(b"BD-1010 synthetic signer");
     let world = WorldId::parse(word(input.get("package").unwrap(), "world")).unwrap();
-    let mut data = fetch(input, &world, *key.as_bytes())?;
+    let mut data = match fetch(input, &world, *key.as_bytes()) {
+        Ok(data) => data,
+        Err(diagnostic) => return Ok(diagnostic),
+    };
     let mut out = data.remove("outbox").unwrap();
+    assert_eq!(word(&out, "schema"), "fpline.signed-month/2");
+    assert!(word(&out, "manifest_mac").starts_with(fpline_fa_bridge::PREPARER_SIG_PREFIX));
+    if let Some(earlier) = input.get("before_correction") {
+        let installed = fetch(earlier, &world, *key.as_bytes()).unwrap();
+        assert_eq!(installed["outbox"], out);
+        assert_eq!(installed["outbox_digest"], data["outbox_digest"]);
+        assert_ne!(installed["package_digest"], data["package_digest"]);
+    }
     let fault = word(input, "fault");
     let chart = if word(input, "period") == "2027-03" {
         ChartOfAccounts::part201_accruals().unwrap()
@@ -182,6 +210,27 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         "approval" => {
             map(&mut rows(&mut out, "vintages")[0]).remove("approval");
         }
+        "unlabelled" => {
+            map(&mut rows(&mut out, "vintages")[0]).remove("transport");
+        }
+        "false_zero" => {
+            map(&mut rows(&mut out, "vintages")[0]).insert(
+                "transport".into(),
+                obj([(
+                    "rev-usage",
+                    obj([("cents", J::string("0")), ("agreements", obj([]))]),
+                )]),
+            );
+        }
+        "unsigned" => {
+            map(&mut out).remove("manifest_mac");
+        }
+        "wrong_signer" => {
+            map(&mut out).remove("manifest_mac");
+            let tag = month::sign_manifest(&encode(&out).unwrap(), &hash(b"other signer").to_hex())
+                .unwrap();
+            map(&mut out).insert("manifest_mac".into(), J::string(tag));
+        }
         "world" | "period" | "principal" | "mac" => {
             let frame = &mut rows(&mut out, "documents")[1];
             let mut d = OutboxDocument::decode_and_verify(
@@ -201,19 +250,28 @@ fn exercise(input: &J) -> Result<J, &'static str> {
                 if fault == "principal" {
                     d.body.principal_scope = "another-principal".into();
                 } else {
-                    let k = d.body.key.as_str();
-                    let k = if fault == "world" {
-                        k.replace(&world.to_string(), "sho.deplocal.2")
-                    } else {
-                        k.replace("PM2024-02", "PM2024-03")
+                    // A validly sealed correction must name a predecessor
+                    // in its own slot. Only the month scope should disagree.
+                    let remap = |k: &str| {
+                        if fault == "world" {
+                            k.replace(&world.to_string(), "sho.deplocal.2")
+                        } else {
+                            k.replace("PM2024-02", "PM2024-03")
+                        }
                     };
-                    d.body.key = OutboxKey::parse(&k).unwrap();
+                    let EntryClass::Supersession { supersedes_key, .. } = &mut d.body.entry_class
+                    else {
+                        panic!("expected corrected tax entry");
+                    };
+                    *supersedes_key = remap(supersedes_key);
+                    d.body.key = OutboxKey::parse(&remap(d.body.key.as_str())).unwrap();
                     if fault == "period" {
                         d.body.effective_date =
                             fpline_time::Month::new(2024, 3).unwrap().end_inclusive();
                     }
                 }
                 d = OutboxDocument::seal(d.body, &key.to_hex()).unwrap();
+                d.verify(&key.to_hex()).unwrap();
             }
             let raw = d.encode_json().unwrap();
             map(frame).extend(Map::from([
@@ -321,14 +379,18 @@ fn signed_month() {
     let mut trace = vec![];
     let mut steps = vec![];
     let mut refused = vec![];
+    let mut registered = vec![];
     for row in &rows {
         trace.extend(row.encode_trace_line().unwrap());
         assert_eq!(row.get("verdict").and_then(V::as_str), Some("PASS"));
         if matches!(row.get("exec"), Some(V::Object(_))) {
             let step = row.get("step").and_then(V::as_str).unwrap();
             steps.push(step);
-            if matches!(row.get("refusal"), Some(V::Object(_))) {
+            if row.get("decision").and_then(V::as_str) == Some("refused") {
                 refused.push(step);
+            }
+            if matches!(row.get("refusal"), Some(V::Object(_))) {
+                registered.push(step);
             }
         }
     }
@@ -342,6 +404,30 @@ fn signed_month() {
         ["original", "correction", "capital", "permutation"]
     );
     assert_eq!(refused, steps[4..]);
-    assert_eq!(steps.len(), 18);
+    assert_eq!(registered, ["public", "stale"]);
+    assert_eq!(
+        refused,
+        [
+            "public",
+            "stale",
+            "partial",
+            "missing",
+            "duplicate",
+            "predecessor",
+            "inventory",
+            "approval",
+            "world",
+            "period",
+            "principal",
+            "mac",
+            "total",
+            "pin",
+            "unlabelled",
+            "false_zero",
+            "unsigned",
+            "wrong_signer",
+        ]
+    );
+    assert_eq!(steps.len(), 22);
     assert_eq!(rows.len(), steps.len() + 2);
 }

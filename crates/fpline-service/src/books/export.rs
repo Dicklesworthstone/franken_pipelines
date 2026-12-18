@@ -215,7 +215,7 @@ impl Archive {
             ),
             ("trial_cents".into(), J::Object(trial)),
         ]);
-        self.cuts.push(Cut {
+        let mut cut = Cut {
             recorded,
             paper: p.source_digest,
             end,
@@ -224,8 +224,34 @@ impl Archive {
             approval,
             active,
             result,
-        });
+        };
+        // Sign exactly this prefix while the replay still holds its key.
+        // Do not keep the secret in the archive or include the package pin.
+        let unsigned =
+            json::encode(&self.materialize(&self.cuts, &cut)).map_err(|_| "month encoding")?;
+        let mac = month::sign_manifest(&unsigned, secret)?;
+        cut.result.insert("manifest_mac".into(), J::string(mac));
+        self.cuts.push(cut);
         Ok(())
+    }
+
+    fn materialize(&self, earlier: &[Cut], cut: &Cut) -> J {
+        let mut result = cut.result.clone();
+        result.insert(
+            "vintages".into(),
+            J::Array(
+                earlier
+                    .iter()
+                    .chain(std::iter::once(cut))
+                    .map(|c| c.approval.clone())
+                    .collect(),
+            ),
+        );
+        result.insert(
+            "documents".into(),
+            J::Array(self.frames[..cut.end].to_vec()),
+        );
+        J::Object(result)
     }
 
     pub(super) fn selections(&self) -> J {
@@ -268,17 +294,8 @@ impl Archive {
             }
         }
         let cut = &self.cuts[index];
-        let mut result = cut.result.clone();
-        result.insert(
-            "vintages".into(),
-            J::Array(prefix.iter().map(|c| c.approval.clone()).collect()),
-        );
-        result.insert(
-            "documents".into(),
-            J::Array(self.frames[..cut.end].to_vec()),
-        );
         Ok((
-            J::Object(result),
+            self.materialize(&self.cuts[..index], cut),
             (cut.billing.is_some() || cut.station_anchor.is_some()).then(|| cut.recorded.clone()),
         ))
     }

@@ -695,7 +695,7 @@ pub fn sign_body_digest(
     ))
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

@@ -3,10 +3,10 @@
 //! The document MAC key comes from the verifier, never from the export.
 use crate::{ChartOfAccounts, OutboxDocument, OutboxLog, ShadowExecutor, ShadowFold};
 use fpline_core::{Digest, WorldId, hash::hash};
-use fpline_formats::json::{Value as V, parse};
+use fpline_formats::json::{Value as V, encode_sorted, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA: &str = "fpline.signed-month/1";
+pub const SCHEMA: &str = "fpline.signed-month/2";
 
 /// Raw private MAC key supplied independently by the local books operator.
 pub type SigningKey = [u8; 32];
@@ -27,6 +27,39 @@ pub struct Verified {
 }
 
 type Checked<T> = Result<T, &'static str>;
+
+/// Authenticate the canonical export before adding its manifest_mac field.
+/// The preparer domain separates this tag from the journal document MACs.
+/// Even a zero-cent approval with no new journal lines is covered.
+pub fn sign_manifest(unsigned: &[u8], signing_secret: &str) -> Checked<String> {
+    crate::sign_body_digest(
+        "fplined-books-month-v2",
+        signing_secret,
+        &format!("blake3:{}", hash(unsigned)),
+    )
+    .map_err(|_| "month authentication")
+}
+
+fn verify_manifest(mut root: V, secret: &str) -> Checked<()> {
+    let V::Object(fields) = &mut root else {
+        return Err("month encoding");
+    };
+    let index = fields
+        .iter()
+        .position(|(k, _)| k == "manifest_mac")
+        .ok_or("missing month authentication")?;
+    let (_, tag) = fields.remove(index);
+    let unsigned = encode_sorted(&root).map_err(|_| "month encoding")?;
+    let wanted = sign_manifest(&unsigned, secret)?;
+    if !tag
+        .as_str()
+        .is_some_and(|s| crate::outbox::ct_eq(s.as_bytes(), wanted.as_bytes()))
+    {
+        return Err("month authentication");
+    }
+    Ok(())
+}
+
 fn field<'a>(v: &'a V, name: &str) -> Checked<&'a str> {
     v.get(name)
         .and_then(V::as_str)
@@ -261,8 +294,38 @@ pub fn verify(
             return Err("trial cents");
         }
     }
+    // No consumer-visible result until the entire approval history, including
+    // non-posting decisions and evidence references, authenticates as a unit.
+    verify_manifest(root, &secret)?;
     Ok(Verified {
         documents: log.documents().to_owned(),
         fold,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agreement_allocation_is_bound_even_when_the_total_is_unchanged() {
+        let original = br#"{"agreements":{"a":"400","b":"600"},"cents":"1000"}"#;
+        let key = "synthetic-manifest-test";
+        let tag = sign_manifest(original, key).unwrap();
+        // Independent b3sum vector using the length-prefixed preparer and digest.
+        assert_eq!(
+            tag,
+            "blake3-mac-v1:f9644585d852aaa5b9f233d5d2331f18dc6937e14765752122baa6bdb1ec0af6"
+        );
+        for a in 395..=405 {
+            let raw = format!(
+                r#"{{"manifest_mac":"{tag}","cents":"1000","agreements":{{"b":"{}","a":"{a}"}}}}"#,
+                1000 - a
+            );
+            let parsed = parse(raw.as_bytes()).unwrap();
+            assert!(verify_manifest(parsed.clone(), "other-signer").is_err());
+            assert_eq!(verify_manifest(parsed, key).is_ok(), a == 400);
+        }
+        assert!(verify_manifest(parse(original).unwrap(), key).is_err());
+    }
 }

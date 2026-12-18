@@ -254,6 +254,14 @@ consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
 chart and separately held signer key. Never put the key in requests or logs.
 The result remains synthetic and `ShadowUncertified`.
 
+In `fpline.signed-month/2`, `manifest_mac` covers the canonical export
+with that field omitted. It uses the outbox signing routine with preparer
+`fplined-books-month-v2`. This binds agreement splits, station evidence,
+zero amounts and withdrawals even when no new journal entry is required.
+The journal documents retain their own signatures. A version 1 export
+lacks the month signature. Re-export the approved cut with the original
+books key and retain the new digest before using the version 2 reader.
+
 ## Metered compressor costs
 
 For `bk_gas`, a pinned workpaper may supply `station_windows` alongside
