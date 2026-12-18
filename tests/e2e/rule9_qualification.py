@@ -1,6 +1,6 @@
 """BD-276 Rule-9 early-log qualification driver and FMT-TESTLOG-1 emitter.
 
-Validates the six early test logs (`BD-010`, `BD-021`, `BD-030`, `BD-031`, `BD-039`, `BD-040`)
+Validates candidate logs when FPLINE_RULE9_LOG_DIR is set. Otherwise exercises only the six shape fixtures
 through BOTH the compiled Rust `fpline-coupon::testlog` validator (exit 0 / exit 8) and the
 independent Python `testlog_v1` validator, proving bit-for-bit `log_digest` and `trace_digest`
 parity, order-independence, idempotence, and refusal of tampered / malformed copies without
@@ -11,23 +11,15 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
 import testlog_v1 as tl
 
-EARLY_BEADS: tuple[str, ...] = (
-    "BD-010",
-    "BD-021",
-    "BD-030",
-    "BD-031",
-    "BD-039",
-    "BD-040",
-)
+import rule9_evidence as evidence
+from rule9_evidence import EARLY_BEADS
 
 EARLY_FAULT_LIB_DIGEST = "blake3:e8f9438c7c46d8dcf437f369450d7f6e80d26d61add358c4437264c4c729e8eb"
 EARLY_FAULT_LIBRARY = {
@@ -62,43 +54,26 @@ def _exp_counts(n: int, passed: int, failed: int, not_run: int, src: str = "spec
     }
 
 
-def _run_rust_validator(
-    probe_bin: str, probe_dig: str, target_log: Path
-) -> tuple[int, dict[str, Any], dict[str, Any], float]:
-    argv = [probe_bin, "--exact", "bd276_rust_validator_probe", "--ignored", "--nocapture"]
-    proc_env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "TZ": "UTC",
-        "LANG": "C.UTF-8",
-        "FPLINE_BD276_TARGET_LOG": str(target_log),
-    }
-    t0 = time.monotonic_ns()
-    proc = subprocess.run(argv, capture_output=True, text=True, env=proc_env, check=False, timeout=30)
-    elapsed_ms = (time.monotonic_ns() - t0) / 1_000_000.0
-    if proc.returncode < 0:
-        raise RuntimeError(f"rust validator probe killed by signal {-proc.returncode}")
-    parsed: dict[str, Any] | None = None
-    for line in proc.stdout.splitlines():
-        if line.startswith("FPLINE_BD276_VALIDATE:"):
-            parsed = json.loads(line[len("FPLINE_BD276_VALIDATE:") :])
-    if parsed is None:
-        err = proc.stderr.strip() or proc.stdout.strip()
-        raise RuntimeError(f"rust validator probe exited rc={proc.returncode} without FPLINE_BD276_VALIDATE line: {err}")
-    exec_rec: dict[str, Any] = {
-        "bin": "testlog",
-        "bin_digest": probe_dig,
-        "argv": ["testlog", "validate", str(target_log.name)],
-        "env": {"LANG": "C.UTF-8", "TZ": "UTC"},
-        "exit": proc.returncode,
-        "signal": None,
-        "outcome": "exit_no_envelope",
-        "envelope_digest": None,
-        "envelope_event": None,
-        "anchor_before": None,
-        "anchor_after": None,
-        "certs": [],
-    }
-    return proc.returncode, parsed, exec_rec, elapsed_ms
+def _run_rust_validator(probe_bin: str, probe_dig: str, target_log: Path):
+    return evidence.probe(probe_bin, probe_dig, target_log.read_bytes(), "fixture")
+
+
+def _seal(writer, out_log, probe_bin, probe_dig, manifest):
+    raw = tl.canonical_json(manifest).encode()
+    _, stored, execution, elapsed = evidence.probe(probe_bin, probe_dig, raw, "BD-276", store_manifest=True)
+    writer.emit(
+        step="qualification.store", inputs={"qualification_manifest": stored["digest"], "manifest_cas": stored["cas_root"]},
+        expected={"t": "digest", "v": tl.blake3_bytes(raw), "src": "spec:BD-276"},
+        observed={"t": "digest", "v": stored["digest"]}, cmp_op="eq", decision="accepted", verdict="PASS",
+        reason=None, refusal=None, fault=None, exec_rec=execution, elapsed_ms=elapsed,
+    )
+    written = writer.finish_and_write(str(out_log))
+    rc, receipt, _, _ = evidence.probe(probe_bin, probe_dig, out_log.read_bytes(), "BD-276")
+    if rc or any(receipt[key] != written[key] for key in ("log_digest", "trace_digest")):
+        raise RuntimeError(f"qualification CAS verification failed: {receipt['failures']}")
+    return {**manifest, "qualification_manifest_digest": stored["digest"], "manifest_cas": stored["cas_root"],
+            "log_digest": receipt["log_digest"], "log_cas": receipt["cas_root"], "trace_digest": receipt["trace_digest"],
+            "report_cas": receipt["report_digest"], "verdict": written["verdict"]}
 
 
 def _py_validate(raw: bytes, bead: str) -> tuple[bool, str | None, str | None, str | None]:
@@ -128,6 +103,8 @@ def _locate_early_log(early_dir: Path, bead: str) -> tuple[Path | None, str | No
 
 def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[str, Any]:
     early_dir = repo_root / "data" / "fixtures" / "testlog" / "early"
+    captures = json.loads((early_dir.parent / "capture_records.json").read_bytes())
+    pins = {row["path"]: row["outputs_digest"] for row in captures["records"]}
     probe_dig = tl.blake3_file(probe_bin)
     lock_dig = tl.blake3_file(str(repo_root / "franken-stack.lock"))
     reg_dig = tl.blake3_file(str(repo_root / "registries" / "refusals.toml"))
@@ -146,6 +123,8 @@ def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[s
     for bead in EARLY_BEADS:
         path, dig = _locate_early_log(early_dir, bead)
         if path is not None and dig is not None:
+            if pins.get(path.relative_to(repo_root).as_posix()) != dig:
+                raise RuntimeError(f"{bead} shape golden disagrees with capture record")
             located_paths[bead] = path
             located_digests[bead] = dig
             start_inputs[f"log:{bead}"] = dig
@@ -215,7 +194,7 @@ def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[s
         )
 
         raw = path.read_bytes()
-        rc, r_rep, exec_rec, elapsed_ms = _run_rust_validator(probe_bin, probe_dig, path)
+        rc, r_rep, exec_rec, elapsed_ms = evidence.probe(probe_bin, probe_dig, raw, "fixture")
         py_ok, py_log_dig, py_trace_dig, py_err = _py_validate(raw, bead)
         rust_ok = rc == 0 and r_rep.get("valid") is True and len(r_rep.get("failures", [])) == 0
         parity_ok = (
@@ -231,7 +210,7 @@ def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[s
         )
         emit(
             f"validate.{bt}",
-            inputs={f"log:{bead}": dig},
+            inputs={f"log:{bead}": dig, "report": r_rep["report_digest"], "log_cas": r_rep["cas_root"]},
             expected=_exp_counts(1, 1, 0, 0, src="spec:BD-042"),
             observed=obs_counts,
             cmp_op="eq",
@@ -246,6 +225,8 @@ def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[s
         qualified[bead] = {
             "log_digest": dig,
             "trace_digest": py_trace_dig,
+            "log_cas": r_rep["cas_root"],
+            "report_cas": r_rep["report_digest"],
             "rust_valid": True,
             "py_valid": True,
         }
@@ -395,34 +376,11 @@ def _run_qualification(repo_root: Path, out_log: Path, probe_bin: str) -> dict[s
             reason=None if blocks_ok else "missing_log_did_not_block",
         )
 
-    manifest_obj = {
-        "mode": "early_goldens_and_negatives",
-        "early_beads": qualified,
-        "rust_python_parity": True,
-        "negative_checks_passed": 5,
-    }
-    manifest_dig = tl.blake3_bytes(tl.canonical_json(manifest_obj).encode("utf-8"))
-    emit(
-        "qualification.store",
-        inputs={"qualification_manifest": manifest_dig},
-        expected=_exp_bool(True),
-        observed=_tbool(True),
-        cmp_op="eq",
-        verdict="PASS",
-        decision="accepted",
-    )
-
-    rcpt = writer.finish_and_write(str(out_log))
-    return {
-        "bead": "BD-276",
-        "mode": "early_goldens_and_negatives",
-        "early_count": len(qualified),
-        "qualified": qualified,
-        "qualification_manifest_digest": manifest_dig,
-        "log_digest": rcpt["log_digest"],
-        "trace_digest": rcpt["trace_digest"],
-        "verdict": rcpt["verdict"],
-    }
+    return _seal(writer, out_log, probe_bin, probe_dig, {
+        "bead": "BD-276", "mode": "early_goldens_and_negatives", "eligible": False,
+        "early_count": len(qualified), "qualified": {}, "sources": qualified,
+        "rust_python_parity": rev_ok, "negative_checks_passed": 5,
+    })
 
 
 def main() -> int:
@@ -433,12 +391,15 @@ def main() -> int:
     out_log = Path(sys.argv[2])
     probe_bin = sys.argv[3]
     try:
-        summary = _run_qualification(repo_root, out_log, probe_bin)
+        if "FPLINE_RULE9_LOG_DIR" in os.environ:
+            summary = evidence.run_candidate(repo_root, out_log, probe_bin, _seal)
+        else:
+            summary = _run_qualification(repo_root, out_log, probe_bin)
     except Exception as exc:
         sys.stderr.write(f"rule9_qualification: {exc}\n")
         return 1
     sys.stdout.write(json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n")
-    return 0
+    return 0 if summary["verdict"] == "PASS" else 8
 
 
 if __name__ == "__main__":

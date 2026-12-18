@@ -11,7 +11,7 @@
 
 use fpline_core::hash::hash;
 use fpline_core::{CanonicalF64, WorldId};
-use fpline_coupon::mutation::{ControlId, FaultLibrary, MutationKind};
+use fpline_coupon::mutation::FaultLibrary;
 use fpline_coupon::testlog::{
     RunnerManifest, Seed, StepInput, TestLog, TypedValue, ValidationContext, hash_binary_file,
     validate_log_bytes,
@@ -31,47 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-struct Bd039ControlLib {
-    digest: fpline_core::Digest,
-    ctrls: BTreeMap<&'static str, Vec<ControlId>>,
-}
-
-impl Bd039ControlLib {
-    fn new() -> Self {
-        let mut ctrls = BTreeMap::new();
-        for (cls, ctrl) in [
-            ("width_inflation", "tol_score_sharpness_and_proper_loss"),
-            ("constant_climatology", "n_clim_skill_nonpositive"),
-            ("late_registration", "fpline_ref_608_pre_disclosure_receipt"),
-            ("leaked_truth", "sec35_5_clairvoyant_zero_loss_detector"),
-            ("always_refuse", "e_refuse_denominator_gate"),
-        ] {
-            ctrls.insert(cls, vec![ControlId(ctrl.to_owned())]);
-        }
-        Self {
-            digest: hash(b"bd039.scorer_control_library.v1"),
-            ctrls,
-        }
-    }
-}
-
-impl FaultLibrary for Bd039ControlLib {
-    fn library_digest(&self) -> fpline_core::Digest {
-        self.digest
-    }
-    fn has_class(&self, class_id: &str) -> bool {
-        self.ctrls.contains_key(class_id)
-    }
-    fn controls(&self, class_id: &str) -> &[ControlId] {
-        self.ctrls.get(class_id).map_or(&[], Vec::as_slice)
-    }
-    fn trials(&self, _class_id: &str) -> u32 {
-        8
-    }
-    fn kind(&self, _class_id: &str) -> Option<MutationKind> {
-        Some(MutationKind::Deterministic)
-    }
-}
+#[path = "rule9/faults.rs"]
+mod faults;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -151,7 +112,7 @@ fn bd039_probe_score_kernel_ka() {
 
     let self_exe = std::env::current_exe().expect("current_exe");
     let self_dig = hash_binary_file(&self_exe).expect("hash score_kernel_ka probe binary");
-    let flib = Bd039ControlLib::new();
+    let flib = faults::registered("BD-039").unwrap();
     let lib_dig = format!("blake3:{}", flib.library_digest().to_hex());
 
     let base_inputs = BTreeMap::from([

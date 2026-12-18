@@ -8,7 +8,7 @@
 //! validator AND `tests/e2e/testlog_v1.py`.
 
 use fpline_core::hash::hash;
-use fpline_coupon::mutation::{ControlId, FaultLibrary, MutationKind};
+use fpline_coupon::mutation::FaultLibrary;
 use fpline_coupon::testlog::{
     RunnerManifest, Seed, StepInput, TestLog, TypedValue, ValidationContext, validate_log_bytes,
 };
@@ -30,50 +30,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-struct Bd031FaultLib {
-    digest: fpline_core::Digest,
-    ctrls: BTreeMap<&'static str, Vec<ControlId>>,
-}
-
-impl Bd031FaultLib {
-    fn new() -> Self {
-        let mut ctrls = BTreeMap::new();
-        for (cls, ctrl) in [
-            ("lost_unflushed_write", "po_trench_9_checksum_and_crash_rollback"),
-            ("reordered_unflushed_write", "po_trench_9_flush_barrier"),
-            ("torn_segment", "f2a_quarantine_no_rewrite"),
-            ("failed_dir_publish", "po_trench_9_dir_sync_rollback"),
-            ("flush_error", "writer_degraded_542_and_505"),
-            ("lost_cas_chunk", "ob_seal_abort_or_restage"),
-            ("duplicate_apply", "idempotent_batch_dedup"),
-            ("mid_commit_crash", "f2b_staged_tx_stop_and_repair"),
-        ] {
-            ctrls.insert(cls, vec![ControlId(ctrl.to_owned())]);
-        }
-        Self {
-            digest: hash(b"bd031.spine_fault_library.v1"),
-            ctrls,
-        }
-    }
-}
-
-impl FaultLibrary for Bd031FaultLib {
-    fn library_digest(&self) -> fpline_core::Digest {
-        self.digest
-    }
-    fn has_class(&self, class_id: &str) -> bool {
-        self.ctrls.contains_key(class_id)
-    }
-    fn controls(&self, class_id: &str) -> &[ControlId] {
-        self.ctrls.get(class_id).map_or(&[], Vec::as_slice)
-    }
-    fn trials(&self, _class_id: &str) -> u32 {
-        1_000
-    }
-    fn kind(&self, _class_id: &str) -> Option<MutationKind> {
-        Some(MutationKind::Deterministic)
-    }
-}
+#[path = "rule9/faults.rs"]
+mod faults;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -258,7 +216,7 @@ fn bd031_probe_emit_e2e_log() {
     let mut ledger = LedgerStore::open(work.join("ledger"), "ext4-candidate").expect("open ledger");
     let gate_head_before = ledger.head(ContextId::CellGate);
 
-    let flib = Bd031FaultLib::new();
+    let flib = faults::registered("BD-031").unwrap();
     let lib_dig = format!("blake3:{}", flib.library_digest().to_hex());
     let base_inputs = BTreeMap::from([
         ("commit".into(), b3(b"bd031.e2e.commit")),

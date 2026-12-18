@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # BD-276 Rule-9 early-log qualification E2E script:
-# Validates the six early test logs (BD-010, BD-021, BD-030, BD-031, BD-039, BD-040)
+# FPLINE_RULE9_LOG_DIR selects candidate intake. Without it only shape fixtures run
 # through both the compiled Rust fpline-coupon::testlog validator and Python testlog_v1,
 # asserts bit-for-bit Rust=Python log_digest and trace_digest parity, checks exit-8
 # negative rejections on tampered/malformed copies, and emits a conforming BD-276
@@ -42,11 +42,19 @@ if [[ ! -f "$PROBE_BIN" || ! -x "$PROBE_BIN" ]]; then
   exit 1
 fi
 
+export FPLINE_BD276_CAS="${FPLINE_BD276_CAS:-$LOG_PATH.cas}"
+export FPLINE_BD276_DEST="$LOG_PATH"
 TMP_LOG="$(mktemp "$LOG_DIR/.bd276_rule9.XXXXXX")"
-trap 'rm -f "$TMP_LOG" "${TMP_LOG}".*.crash_pack.json' EXIT
 
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 "$SCRIPT_DIR/rule9_qualification.py" "$REPO_ROOT" "$TMP_LOG" "$PROBE_BIN"
+rc=0
+python3 -B "$SCRIPT_DIR/rule9_qualification.py" "$REPO_ROOT" "$TMP_LOG" "$PROBE_BIN" || rc=$?
+# A blocked candidate produces a complete, verified NOT-RUN receipt. Do
+# not publish partial files from a failed probe or an interrupted writer.
+if [[ "$rc" != 0 && "$rc" != 8 ]]; then
+  exit "$rc"
+fi
+[[ -s "$TMP_LOG" ]] || exit 1
 
 if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
   echo "rule9_qualification: log path became a symlink or directory: $LOG_PATH" >&2
@@ -57,3 +65,4 @@ if [[ ! -f "$LOG_PATH" || -L "$LOG_PATH" ]]; then
   echo "rule9_qualification: staged log destination is not a regular file: $LOG_PATH" >&2
   exit 1
 fi
+exit "$rc"

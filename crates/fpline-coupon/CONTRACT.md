@@ -141,6 +141,32 @@ reviewed process arguments. For a non-process failure, `canonical_only`
 indicates a byte round trip. Reproducing the observation requires its
 domain runner.
 
+## Rule 9 qualification (BD-276)
+
+`tests/e2e/rule9_qualification` uses the compiled `e2e_bd_276` integration
+probe supplied via `FPLINE_BD276_PROBE_BIN`. The default run checks the six
+frozen shape fixtures and negative controls. Its summary always has
+`eligible=false` and an empty `qualified` map, even on success.
+
+For candidate intake set `FPLINE_RULE9_COMMIT` to the full revision and
+`FPLINE_RULE9_LOG_DIR` to the directory of original `BD-NNN.ndjson` files.
+Provide separate same-seed runs in `rerun/` and `repeat/`. The reader never
+executes commands from a log. It follows blocking edges in
+`.beads/issues.jsonl` or the worker snapshot in `FPLINE_RULE9_GRAPH`.
+Candidate evidence requires a matching RCH build revision, stack lock and
+covered runner. Supply `FPLINE_BD276_ORACLES` for BD-041 assertions.
+
+For read-only gate checks supply `FPLINE_BIN`, `FPLINE_RULE9_SOCKET`,
+`FPLINE_RULE9_CREDENTIAL` and one `FPLINE_RULE9_ANCHOR`. BD-031 also
+requires its own `FPLINE_RULE9_REHEARSAL_SUBJECT`. Missing or unverified
+citations keep the candidate at `NOT-RUN` (exit 8).
+
+`FPLINE_BD276_CAS` defaults to the output path plus `.cas`. The reader
+verifies stored logs, validator reports and the qualification manifest on
+readback. Use the historical CAS when checking a rejected original. The
+reader checks its existing bytes without importing rejected data. The
+summary distinguishes the flat `log_digest` from the Merkle root `log_cas`.
+
 ## Invariants
 
 - **Anti-circularity (`GATE-COUP-01`):** `reviewer != captured_by`; candidate
@@ -194,8 +220,9 @@ exact scalar KA records, and BLS monthly multiplier replay (`m0-ratebase`).
   `fpline_coupon::testlog::cli_dispatch` plus compiled `#[ignore]` integration probe executables
   (`tests/e2e_bd_042.rs`, mirroring `BD-013` and `BD-029`) rather than undeclared `[[bin]]`
   targets named `testlog` or `testlog-fixture-bin`.
-- **Re-validation of the six early real logs:** Owned by `BD-276` (`fpl-bd-276-wjxq`); `BD-042`
-  ships shape goldens under `data/fixtures/testlog/early/`.
+- **Live Rule 9 evidence:** The registered runners must supply producer logs
+  and shipped CLI replays. CI owns gate registration and supersession.
+  BD-107 must cite the verified candidate receipt in GATE-DLV-00.
 - **M1 `GATE-TRENCH-LAB-01` & backend support ADR (`BD-031`):** `BD-031` is the M0 candidate
   rehearsal (`support_status = candidate_only_unsupported` under `OPEN-SUB-13`); independent M1
   qualification belongs to `BD-109`.
