@@ -295,10 +295,14 @@ standard deviation in Dth. Variance sums assume independent errors. The
 unallocated balance is receipts less deliveries, fuel, signed inventory
 change and identified losses. It stays outside every fuel charge.
 Receipts, deliveries and fuel must each be nonnegative before any loss
-or boundary aggregation. For consecutive gas days at the same station,
-the last approved closing inventory must equal the next opening inventory
-on the same basis, including across month-end. Correcting that prior
-closing day's inventory ticket makes the dependent read stale.
+or boundary aggregation. For consecutive gas days the last approved closing
+inventory must equal the next opening inventory on the same basis. At
+month-end, match by station name or inventory point. A station rename
+preserves the link through the meter, and a meter replacement preserves it
+through the station. Reject a name and point that identify different prior
+balances or two openings claiming one close. A station sharing neither
+identifier starts independently. Correcting the prior closing day's inventory
+ticket makes the dependent read stale.
 
 The signed station detail includes `opening_inventory` for each station
 carried across month-end. It identifies the closing day, amount, meter,
@@ -328,6 +332,14 @@ independent controls and income before making the month available. A newer
 meter observation requires a fresh approval. Earlier approved signed cuts
 remain available with their station evidence digests. These are bounded
 synthetic observations, with no simulation, actual tariff or posting authority.
+
+The BD-1017 integration test also feeds two independently verified station
+months into the BD-1008 gas-day comparison. At 400 cents per Dth, saving
+10 Dth lowers account 854 by 4,000 cents. Account 864 adds 1,500 cents.
+Under the fixed bill, the owner keeps 2,500 cents. Under full true-up,
+the shipper receives 10 Dth and the owner bears the 1,500-cent cost.
+These are alternative allocations of the same benefit. The comparison
+creates no additional journal entries and requires zero unexplained gas.
 
 ## Evidence class of outputs
 

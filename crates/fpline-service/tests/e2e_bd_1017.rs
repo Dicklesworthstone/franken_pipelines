@@ -12,6 +12,11 @@ use fpline_ledger::ContextId;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
 };
+use fpline_tariff::capture::compressor::{Clause, GasDay, Terms, compare};
+use fpline_units::{
+    Rational as Q,
+    rational::{format_rational, parse_rational_str},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -45,22 +50,26 @@ fn current_books(node: &mut ServiceNode, req: &ServiceRequest) -> [J; 3] {
     ["fold_digest", "outbox_cuts", "operating_accruals"].map(|k| reply.envelope.data()[k].clone())
 }
 
-fn check_withheld(
-    node: &mut ServiceNode,
-    req: &ServiceRequest,
-    fault: &J,
-) -> (ServiceReply, Digest) {
-    let wanted = word(fault, "claim");
-    let ticket = node
+fn retained_ticket(node: &ServiceNode, wanted: &str) -> MeasVintageDelta {
+    let mut matches = node
         .ledger()
         .batches_for(ContextId::CellMeas)
         .iter()
         .flat_map(|b| &b.deltas)
         .filter(|d| d.kind == "meas.vintage.v2")
         .map(|d| MeasVintageDelta::decode_frame(&d.payload).unwrap().0)
-        .find(|v| v.claim_id == wanted)
-        .unwrap();
-    let root = ticket.source_cas_digest;
+        .filter(|v| v.claim_id == wanted);
+    let ticket = matches.next().unwrap();
+    assert!(matches.next().is_none(), "ambiguous fixture claim {wanted}");
+    ticket
+}
+
+fn check_withheld(
+    node: &mut ServiceNode,
+    req: &ServiceRequest,
+    fault: &J,
+) -> (ServiceReply, Digest) {
+    let root = retained_ticket(node, word(fault, "claim")).source_cas_digest;
     let manifest = node.cas().root_path(root);
     let withheld = manifest.with_extension("withheld");
     assert!(!withheld.exists());
@@ -377,6 +386,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     let chart = fpline_fa_bridge::ChartOfAccounts::part201_accruals().unwrap();
     let mut prefix = vec![];
     let mut amounts = Map::new();
+    let mut signed_month = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
         let J::Object(selection) = cut else { panic!() };
@@ -417,6 +427,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         )
         .unwrap();
         assert_eq!(verified.fold.active_keys.len(), 4);
+        signed_month = Some(result["outbox_digest"].clone());
         for account in ["853", "854", "855", "864", "232", "242"] {
             let balance = verified.fold.balance("GasCo", account, "USD");
             amounts.insert(
@@ -427,12 +438,32 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     }
     let info = map(&mut station);
     let mut carry_pins = Map::new();
-    if let Some(expected) = prior_anchor {
+    if word(input, "name") == "month_independent" {
+        assert!(prior_anchor.is_some());
+        assert!(!info.contains_key("opening_inventory"));
+    } else if let Some(expected) = prior_anchor {
         let inventory = map(info.get_mut("opening_inventory").unwrap());
-        let east = map(inventory.get_mut("east").unwrap());
-        assert_eq!(east.remove("anchor").unwrap(), expected);
+        assert_eq!(inventory.len(), 1);
+        let name = if word(input, "name").starts_with("month_alias_") {
+            "east_new"
+        } else {
+            "east"
+        };
+        let opening = inventory.get_mut(name).unwrap();
+        let ticket = retained_ticket(&node, word(opening, "claim"));
+        assert_eq!(word(opening, "point"), ticket.point_id);
+        assert_eq!(word(opening, "day"), ticket.gas_day);
+        assert_eq!(word(opening, "cas"), ticket.source_cas_digest.to_hex());
+        let id = expected.as_str().unwrap();
+        let stored = fs::read(dir.join("ops").join(format!("{id}.json"))).unwrap();
+        let (_, anchor) =
+            fpline_ledger::anchor::decode_stored_anchor_json(&stored, id, &world.to_string())
+                .unwrap();
+        assert_eq!(word(opening, "anchor_digest"), anchor.digest().to_hex());
+        let row = map(opening);
+        assert_eq!(row.remove("anchor").unwrap(), expected);
         for name in ["anchor_digest", "cas"] {
-            let value = east.remove(name).unwrap();
+            let value = row.remove(name).unwrap();
             Digest::parse_hex(value.as_str().unwrap()).unwrap();
             carry_pins.insert(format!("carry_{name}"), value);
         }
@@ -447,6 +478,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     let J::Array(windows) = info.get_mut("windows").unwrap() else {
         panic!()
     };
+    let month_pin = signed_month.unwrap();
     for window in windows {
         let r = map(window);
         let meters = r.remove("meters").unwrap();
@@ -461,7 +493,11 @@ fn run_case(input: &J) -> Result<J, &'static str> {
             claims.insert(axis.into(), field(m, "claim").clone());
         }
         r.insert("claims".into(), J::Object(claims));
-        pins.push(obj([("meters", meters), ("source", source)]));
+        pins.push(obj([
+            ("meters", meters),
+            ("source", source),
+            ("signed_month", month_pin.clone()),
+        ]));
     }
     let mut result = obj([
         (
@@ -479,6 +515,121 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     map(&mut result).extend(carry_pins);
     Ok(result)
 }
+
+fn quantity(row: &J, key: &str) -> Q {
+    parse_rational_str(word(row, key)).unwrap()
+}
+
+// Meter quantities come from the service's authenticated station detail.
+// The approved input supplies the absolute inventory and the dated quote.
+fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> GasDay<'a> {
+    let station = field(field(result, "observed"), "station");
+    let [window] = rows(field(station, "windows")) else {
+        panic!("one gas day")
+    };
+    let [revision] = rows(field(packet, "revisions")) else {
+        panic!("one approval")
+    };
+    let series = field(field(revision, "paper"), "station_windows");
+    let [row] = rows(field(series, "windows")) else {
+        panic!("one window")
+    };
+    let prices = field(row, "prices");
+    assert_eq!(word(prices, "quote"), word(window, "quote"));
+    assert_eq!(quantity(prices, "gas"), price);
+    assert_eq!(quantity(window, "purchased"), quantity(window, "fuel"));
+    let arm = GasDay {
+        day: word(window, "day").parse().unwrap(),
+        service: word(station, "service"),
+        quality: word(station, "quality"),
+        receipts: quantity(window, "receipts"),
+        delivered: quantity(window, "deliveries"),
+        fuel: quantity(window, "fuel"),
+        other_loss: quantity(window, "loss"),
+        opening: quantity(row, "opening"),
+        closing: quantity(row, "closing"),
+    };
+    assert_eq!(arm.residual().unwrap(), quantity(window, "unallocated"));
+    arm
+}
+
+// The fixed bill exposes the full change in expense. The tracker allocates
+// that same benefit between the owner and the shipper, without posting it again.
+fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
+    let baseline = field(terms, "baseline");
+    let base = run_case(baseline)?;
+    let action = run_case(input)?;
+    let price = quantity(terms, "price");
+    let before = capture_arm(baseline, &base, price);
+    let after = capture_arm(input, &action, price);
+    let delta = |account: &str| {
+        let amount = |r: &J| {
+            word(field(field(r, "observed"), "trial"), account)
+                .parse::<i128>()
+                .unwrap()
+        };
+        amount(&action).checked_sub(amount(&base)).unwrap()
+    };
+    let cost = delta("864");
+    assert_eq!((delta("853"), delta("855")), (0, 0));
+    let fixed = Terms {
+        effective: word(terms, "effective").parse().unwrap(),
+        end_exclusive: word(terms, "end_exclusive").parse().unwrap(),
+        clause: Some(Clause::Fixed {
+            owner_share: quantity(terms, "owner_share"),
+        }),
+        approved_cents_per_dth: Some(price),
+        owner_cost_cents: Q::from_integer(cost),
+    };
+    let tracker = Terms {
+        clause: Some(Clause::Tracker {
+            provisional: quantity(terms, "provisional"),
+        }),
+        ..fixed
+    };
+    let owner = compare(before, after, fixed);
+    let shared = compare(before, after, tracker);
+    let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
+    let residual = after.residual().unwrap();
+    assert_eq!(before.residual().unwrap(), Q::ZERO);
+    if residual != Q::ZERO {
+        let invalid = Err(fpline_tariff::capture::Error::Incompatible);
+        assert_eq!(owner, invalid);
+        assert_eq!(shared, invalid);
+        let observed = obj([
+            ("refused", J::string("unbalanced capture")),
+            ("unallocated_dth", J::string(format_rational(residual))),
+        ]);
+        return Ok(obj([("observed", observed), ("pins", J::Array(pins))]));
+    }
+    let (owner, shared) = (owner.unwrap(), shared.unwrap());
+    assert_eq!(owner.saved_dth, shared.saved_dth);
+    assert_eq!(owner.owner_net_cents, -delta("854") - cost);
+    assert_eq!((delta("232"), delta("242")), (owner.owner_net_cents, 0));
+    assert_eq!(
+        owner.owner_net_cents,
+        shared.owner_net_cents + shared.shipper_value_cents
+    );
+    let observed = obj([
+        ("saved_dth", J::string(format_rational(owner.saved_dth))),
+        ("fixed_owner", J::string(owner.owner_net_cents.to_string())),
+        ("owner_cost", J::string(cost.to_string())),
+        (
+            "tracker_owner",
+            J::string(shared.owner_net_cents.to_string()),
+        ),
+        (
+            "returned_dth",
+            J::string(format_rational(shared.credit_dth)),
+        ),
+        (
+            "shipper_value",
+            J::string(shared.shipper_value_cents.to_string()),
+        ),
+    ]);
+    Ok(obj([("observed", observed), ("pins", J::Array(pins))]))
+}
+
 #[test]
 #[ignore = "invoked on each independent gas-day packet"]
 fn station_reader() {
@@ -487,8 +638,12 @@ fn station_reader() {
         .take(1048577)
         .read_to_end(&mut raw)
         .unwrap();
-    let response = run_case(&parse(&raw).unwrap())
-        .unwrap_or_else(|e| obj([("observed", obj([("refused", J::string(e))]))]));
+    let input = parse(&raw).unwrap();
+    let response = match input.get("comparison") {
+        Some(terms) => capture(&input, terms),
+        None => run_case(&input),
+    }
+    .unwrap_or_else(|e| obj([("observed", obj([("refused", J::string(e))]))]));
     println!(
         "BD1017_JSON:{}",
         String::from_utf8(encode(&response).unwrap()).unwrap()
@@ -544,7 +699,7 @@ fn replay_station_windows() {
         format!("blake3:{}", hash(&trace).to_hex())
     );
     assert_eq!(
-        &steps[..14],
+        &steps[..18],
         [
             "baseline",
             "save",
@@ -559,10 +714,24 @@ fn replay_station_windows() {
             "month_join",
             "month_unrelated",
             "month_outside",
-            "month_revision"
+            "month_revision",
+            "month_alias_join",
+            "month_alias_revision",
+            "month_replacement",
+            "month_independent"
         ]
     );
-    assert_eq!(denied, steps[14..]);
+    assert_eq!(
+        &steps[52..],
+        [
+            "capture_fixed",
+            "capture_price_low",
+            "capture_price_tie",
+            "capture_price_high",
+            "capture_residual"
+        ]
+    );
+    assert_eq!(&denied[..34], &steps[18..52]);
     assert_eq!(
         service_refusals,
         [
@@ -572,7 +741,10 @@ fn replay_station_windows() {
             "cas_original",
             "cas_revision",
             "month_cas",
-            "month_revision_missing"
+            "month_revision_missing",
+            "month_alias_stale",
+            "month_alias_cas",
+            "month_alias_revision_missing"
         ]
     );
     assert_eq!(
@@ -604,8 +776,17 @@ fn replay_station_windows() {
             "month_future",
             "month_revision_missing",
             "month_unapproved",
+            "month_conflict",
+            "month_duplicate",
+            "month_alias_gap",
+            "month_alias_stale",
+            "month_alias_cas",
+            "month_alias_future",
+            "month_alias_unapproved",
+            "month_alias_revision_missing",
+            "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 40);
+    assert_eq!(steps.len(), 57);
     assert_eq!(entries.len(), steps.len() + 2);
 }

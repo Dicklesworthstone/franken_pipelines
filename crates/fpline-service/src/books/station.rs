@@ -18,11 +18,34 @@ const METER: &str = "invalid station meter";
 const SOURCE: &str = "invalid station source";
 const RANGE: &str = "station arithmetic overflow";
 const COVERAGE: &str = "incomplete or duplicate station interval";
+const AMBIGUOUS_CARRY: &str = "ambiguous station opening inventory";
 const PRICE: &str = "missing or invalid station price";
 const BASIS_MISMATCH: &str = "incompatible station basis or quality";
 type PointDay = (String, String);
 type Ticket = (MeasVintageDelta, Digest);
 type Routing = BTreeMap<String, (String, String, [String; 4])>;
+
+// Either a station name or the physical inventory point can survive a
+// month boundary. Resolve each pair once, before selecting ledger tickets.
+// A replacement meter and a renamed station cannot both claim one close.
+fn link_inventory<'a>(
+    routing: &'a Routing,
+    closing: &'a BTreeMap<String, (Q, String)>,
+) -> Checked<BTreeMap<&'a str, &'a (Q, String)>> {
+    let mut links = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (name, (_, _, [_, _, _, point])) in routing {
+        for (prior, close) in closing {
+            if name != prior && point != &close.1 {
+                continue;
+            }
+            if !used.insert(prior) || links.insert(name.as_str(), close).is_some() {
+                return Err(AMBIGUOUS_CARRY);
+            }
+        }
+    }
+    Ok(links)
+}
 
 pub(super) struct Evidence {
     pub detail: J,
@@ -378,16 +401,18 @@ pub(super) fn derive(
     let previous = previous_month
         .and_then(|archive| archive.station_at(number))
         .filter(|old| first.unix_days() - old.last.unix_days() == 1);
-    if let Some(old) = previous {
-        for name in routing.keys() {
-            if let Some((_, inventory)) = old.closing.get(name) {
-                if old.number > number || old.cap > cap {
-                    return Err("station opening depends on future evidence");
-                }
-                points.insert((inventory.clone(), old.last.to_string()), old.cap);
-            }
+    let openings = if let Some(old) = previous {
+        let links = link_inventory(&routing, &old.closing)?;
+        if !links.is_empty() && (old.number > number || old.cap > cap) {
+            return Err("station opening depends on future evidence");
         }
-    }
+        for (_, inventory) in links.values().copied() {
+            points.insert((inventory.clone(), old.last.to_string()), old.cap);
+        }
+        links
+    } else {
+        BTreeMap::new()
+    };
     let mut live = tickets(node, cap, &points)?;
     let mut ordered = BTreeMap::new();
     for input in rows {
@@ -626,7 +651,7 @@ pub(super) fn derive(
         let Some(old) = previous else {
             continue;
         };
-        let Some((prior_end, inventory)) = old.closing.get(&name) else {
+        let Some((prior_end, inventory)) = openings.get(name.as_str()).copied() else {
             continue;
         };
         if *prior_end != opening {
@@ -709,6 +734,43 @@ pub(super) fn derive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_follows_a_rename_or_replacement_exactly_once() {
+        let route = |name: &str, point: &str| {
+            let mut points = [const { String::new() }; 4];
+            points[3] = point.into();
+            (
+                name.to_owned(),
+                (String::from("boundary"), String::from("tracker"), points),
+            )
+        };
+        let closing = BTreeMap::from([
+            ("east".to_owned(), (Q::from_integer(50), "m1".to_owned())),
+            ("west".to_owned(), (Q::from_integer(70), "m2".to_owned())),
+        ]);
+        for renamed in ["east", "north"] {
+            let routes = Routing::from([
+                route(renamed, "m1"),
+                route("west", "replacement"),
+                route("new", "independent"),
+            ]);
+            let links = link_inventory(&routes, &closing).unwrap();
+            assert_eq!(links.len(), 2);
+            assert_eq!(links[renamed], &closing["east"]);
+            assert_eq!(links["west"], &closing["west"]);
+            assert!(!links.contains_key("new"));
+        }
+        // A single opening points to two closes, or two openings point
+        // to the same close. Neither has a unique inventory assignment.
+        for routes in [
+            Routing::from([route("east", "m2")]),
+            Routing::from([route("east", "replacement"), route("north", "m1")]),
+        ] {
+            assert_eq!(link_inventory(&routes, &closing), Err(AMBIGUOUS_CARRY));
+        }
+    }
+
     #[test]
     fn loss_cannot_mask_negative_meter_readings() {
         let sigma = [Q::new(1, 2).unwrap(); 4];
