@@ -456,6 +456,25 @@ def settlement_matches(cut, preview, tender):
             and cut["settlement_inputs"] == {"billing": source, "collections": tender["collections"]})
 
 
+def refund_cut(cut, originals):
+    """Replay the single-chunk bill commitment from the tariff CLI reply."""
+    bills = cut.get("refund_bills", {})
+    if bills.keys() != originals.keys():
+        return False
+    total = 0
+    for agreement, original in originals.items():
+        record = {k: v for k, v in original.items() if k not in ("effect_id", "effect_digest", "cas_root")}
+        raw = encode(record)
+        leaf = b"fpline.cas.v1.leaf\0" + bytes(4) + len(raw).to_bytes(4, "little") + bytes.fromhex(tl.blake3_hex(raw))
+        if bills[agreement] != record or tl.blake3_hex(leaf) != original["cas_root"]:
+            return False
+        amount = record["refund_provision"]
+        if int(amount["principal_cents"]) + int(amount["interest_cents"]) != int(amount["total_cents"]):
+            return False
+        total += int(amount["total_cents"])
+    return cut["transport"]["close-refund"] == str(total)
+
+
 def priced_cut(data, papers, true_up, amounts, preview):
     """Compare signed prices with the approved papers and retained true-up."""
     cuts = data["outbox"]["vintages"]
@@ -973,6 +992,10 @@ def main():
         digest = tl.blake3_hex(raw)
         if digest != data["outbox_digest"] or probe is None:
             return False
+        for vintage in data["outbox"]["vintages"]:
+            reserve = (vintage["transport"] or {}).get("close-refund")
+            if ("refund_bills" in vintage) != (isinstance(reserve, str) and reserve.isdecimal()):
+                return False
         if sys.platform == "darwin" and (cargo_parent.executable() != probe
                                          or tl.blake3_file(str(probe)) != inputs["month_reader"]):
             return False
@@ -1365,6 +1388,7 @@ def main():
             preview, active = data["outbox"]["vintages"]
             cut = active["transport"]
             return ("settlement_inputs" not in preview and settlement_matches(active, both, tender)
+                    and refund_cut(active, {"sa_A": one, "sa_split": two})
                     and cut["close-refund"] == "3000987"
                     and cut["rev-firm"]["agreements"] == {"sa_A": "620000000", "sa_split": "620000000"}
                     and cut["rev-usage"]["agreements"] == {"sa_A": "7440000", "sa_split": "7440000"})
@@ -1497,8 +1521,9 @@ def main():
             and d["receipts"][6]["refund_provision"] == quote and d["receipts"][6]["amount_cents"] == "2000658"
             and d["receipts"][6]["debit"] == "496" and d["receipts"][6]["credit"] == "229"
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
-        cli("refund.export", export_cut(priced), predicate=lambda d:
+        issued_refund = cli("refund.export", export_cut(priced), predicate=lambda d:
             d["outbox"]["vintages"][-1]["transport"]["close-refund"] == "2000658"
+            and refund_cut(d["outbox"]["vintages"][-1], {"sa_A": a})
             and priced_cut(d, history, t, [None, None, -93164610], prepared)
             and d["outbox"]["vintages"][-1]["transport"]["close-tracker"] ==
                 {posted["receipts"][5]["boundary"]: posted["receipts"][5]["amount_cents"]}
@@ -2019,6 +2044,18 @@ def main():
             and d["transport"]["refund_state"] == "ineligible" and "refund_candidate" not in d["transport"]
             and d["receipts"][16]["withdraws"] == d["receipts"][11]["key"]
             and d["receipts"][16]["slot"] == "close-refund" and d["receipts"][16]["amount_cents"] == "0")
+
+        def refund_history(data):
+            out = data["outbox"]
+            cuts = out["vintages"]
+            return ([c["transport"]["close-refund"] for c in cuts] ==
+                    ["unapproved", "unapproved", "2000658", "2000658", "withdrawn"]
+                    and cuts[:3] == issued_refund["outbox"]["vintages"]
+                    and all(refund_cut(cut, {"sa_A": a}) for cut in cuts[2:4])
+                    and [row["body_digest"] for row in out["documents"]] ==
+                        [row["body_digest"] for row in withdrawn["receipts"]])
+
+        retired_refund = cli("refund.retired", export_cut(revised), predicate=refund_history)
         cli("refund.withdrawn.question", ask_liability, human=("Refund reserve withdrawn", "0 principal + 0 interest = 0 USD cents"),
             absent=("ship_one (sa_A)", "Refund reserve accrued"),
             predicate=lambda d: reserve_question(d, "229", result, withdrawn))
@@ -2040,6 +2077,11 @@ def main():
             and d["steps"][0]["envelope"]["data"] == result and d["steps"][1]["envelope"]["data"] == register)
         launch("restart", vintages)
         cli("replay", trial_balance, predicate=lambda d: d == result)
+        cli("refund.original.restart", export_cut(priced), predicate=lambda d:
+            d["outbox"] == issued_refund["outbox"] and d["outbox_digest"] == issued_refund["outbox_digest"])
+        cli("refund.retired.restart", export_cut(revised), predicate=lambda d:
+            refund_history(d) and d["outbox"] == retired_refund["outbox"]
+            and d["outbox_digest"] == retired_refund["outbox_digest"])
         cli("adjustment.restart", status, predicate=lambda d: d == change_status)
         cli("withdraw", ["effect", "withdraw", prior["effect_id"], "--expect-digest", prior["effect_digest"]],
             key=f"fpline1:{world}:withdraw:SYS-A:{prior['effect_id']}:NT:g0",

@@ -25,6 +25,77 @@ fn last_cut(export: &mut BTreeMap<String, J>) -> &mut BTreeMap<String, J> {
     cut
 }
 
+fn assert_refunds(step: &str, verified: &month::Verified) {
+    use month::RefundState::{Accrued, Unapproved, Withdrawn};
+    let paid = &verified.settlements;
+    if step == "parties.export" {
+        let Accrued(reserve) = &paid[0].refund else {
+            panic!()
+        };
+        assert_eq!(reserve.through, "2027-03-31");
+        assert!(verified.fold.active_keys.contains(&reserve.key));
+        assert_eq!(reserve.agreements.len(), 2);
+        assert_eq!(reserve.by_shipper_cents.len(), 2);
+        assert_eq!(
+            (
+                reserve.principal_cents,
+                reserve.interest_cents,
+                reserve.total_cents
+            ),
+            (3000000, 987, 3000987)
+        );
+        for (id, party, principal, interest) in [
+            ("sa_A", "ship_one", 2000000, 658),
+            ("sa_split", "ship_two", 1000000, 329),
+        ] {
+            let item = &reserve.agreements[id];
+            assert_eq!(item.shipper, party);
+            assert_eq!(item.filing, "TRF-FT-1");
+            assert_eq!(item.bill_root, paid[0].agreements[id].bills[0].cas_root);
+            assert_eq!(
+                (item.principal_cents, item.interest_cents),
+                (principal, interest)
+            );
+            assert_eq!(item.total_cents, principal + interest);
+            assert_eq!(reserve.by_shipper_cents[party], item.total_cents);
+        }
+    } else if step.starts_with("refund.") {
+        assert_eq!(paid[0].refund, Unapproved);
+        let Accrued(first) = &paid[1].refund else {
+            panic!()
+        };
+        assert_eq!(first.total_cents, 2000658);
+        assert_eq!(first.agreements["sa_A"].interest_cents, 658);
+        assert_eq!(first.by_shipper_cents["ship_one"], 2000658);
+        assert_eq!(first.key, verified.documents[6].body.key.as_str());
+        if step.starts_with("refund.retired") {
+            assert_eq!(paid.len(), 4);
+            let Accrued(second) = &paid[2].refund else {
+                panic!()
+            };
+            assert_eq!(first.agreements, second.agreements);
+            assert_eq!(second.key, verified.documents[11].body.key.as_str());
+            let Withdrawn { key, withdraws } = &paid[3].refund else {
+                panic!()
+            };
+            assert_eq!(key, verified.documents[16].body.key.as_str());
+            assert_eq!(*withdraws, second.key);
+            assert!(
+                !verified
+                    .fold
+                    .active_keys
+                    .iter()
+                    .any(|k| k.contains(":fa.close-refund:"))
+            );
+        } else {
+            assert_eq!(paid.len(), 2);
+            assert!(verified.fold.active_keys.contains(&first.key));
+        }
+    } else {
+        assert!(paid.iter().all(|p| p.refund == Unapproved));
+    }
+}
+
 // Read the real synthetic daemon's signed month with the independent
 // consumer. Its key stays in the fixture data directory, outside the
 // request, the driver, the log and the daemon's exported bytes.
@@ -64,6 +135,7 @@ fn read_transport_month() {
         .unwrap();
     let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
+    assert_refunds(&step, &checked);
     if step == "parties.export" {
         let [paid] = checked.settlements.as_slice() else {
             panic!()
@@ -287,8 +359,56 @@ fn read_transport_month() {
         cut.insert("tracker_billing".into(), source);
         reject(duplicate);
     }
+    if step == "parties.export" || step.starts_with("refund.") {
+        for change in ["missing", "party", "split", "cutoff", "extra"] {
+            let mut candidate = export.clone();
+            let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
+                panic!()
+            };
+            // Select the original provision even after two later corrections.
+            let J::Object(cut) = &mut cuts[if step == "parties.export" { 1 } else { 2 }] else {
+                panic!()
+            };
+            let Some(J::Object(bills)) = cut.get_mut("refund_bills") else {
+                panic!()
+            };
+            let Some(J::Object(bill)) = bills.get_mut("sa_A") else {
+                panic!()
+            };
+            let Some(J::Object(amount)) = bill.get_mut("refund_provision") else {
+                panic!()
+            };
+            match change {
+                "missing" => {
+                    assert!(cut.remove("refund_bills").is_some());
+                }
+                "party" => {
+                    bill.insert("shipper".into(), J::string("ship_two"));
+                }
+                "split" => {
+                    // All reserve postings and even the per-shipper totals still match.
+                    amount.insert("principal_cents".into(), J::string("2000001"));
+                    amount.insert("interest_cents".into(), J::string("657"));
+                }
+                "cutoff" => {
+                    amount.insert("through".into(), J::string("2027-04-02"));
+                }
+                "extra" => {
+                    bills.insert("sa_other".into(), bills["sa_A"].clone());
+                }
+                _ => unreachable!(),
+            }
+            reject(candidate);
+        }
+    }
     if step == "parties.export" {
-        for change in ["offset", "missing", "duplicate", "wrong_bill"] {
+        for change in [
+            "offset",
+            "missing",
+            "duplicate",
+            "wrong_bill",
+            "other_tracker",
+        ] {
             let mut candidate = export.clone();
             let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
                 panic!()
@@ -337,6 +457,33 @@ fn read_transport_month() {
                         panic!()
                     };
                     pin.insert("input".into(), J::string(hash(b"another bill").to_hex()));
+                }
+                "other_tracker" => {
+                    // No price was approved here. A correctly rehashed billing
+                    // cut must still agree with the original exposed bill.
+                    let Some(J::Object(inputs)) = cut.get_mut("settlement_inputs") else {
+                        panic!()
+                    };
+                    let source = inputs.get_mut("billing").unwrap();
+                    let J::Object(fields) = source else { panic!() };
+                    let Some(J::Array(agreements)) = fields.get_mut("agreements") else {
+                        panic!()
+                    };
+                    let J::Object(second) = &mut agreements[1] else {
+                        panic!()
+                    };
+                    let Some(J::Object(event)) = second.get_mut("true_up") else {
+                        panic!()
+                    };
+                    event.insert(
+                        "cas_root".into(),
+                        J::string(hash(b"other tracker").to_hex()),
+                    );
+                    let changed = hash(&encode(source).unwrap());
+                    let Some(J::Object(pin)) = cut.get_mut("billing") else {
+                        panic!()
+                    };
+                    pin.insert("input".into(), J::string(changed.to_hex()));
                 }
                 _ => unreachable!(),
             }
@@ -426,8 +573,11 @@ fn read_transport_month() {
                 parts.insert("sa_A".into(), J::string(share));
             }
         }
-        "refund.export" => {
+        "refund.export" | "refund.original.restart" => {
             summary.insert("close-refund".into(), J::string("2000659"));
+        }
+        "refund.retired" | "refund.retired.restart" => {
+            summary.insert("close-refund".into(), J::string("unapproved"));
         }
         "tracker.zero.original" | "tracker.zero.retired" | "tracker.zero.replay" => {
             summary.insert("close-tracker".into(), J::string("unapproved"));
@@ -769,11 +919,14 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "adjustment.question",
         "fuel.withdrawal",
         "refund.withdrawal",
+        "refund.retired",
         "refund.withdrawn.question",
         "explain",
         "cash.revised",
         "revenue.question",
         "replay",
+        "refund.original.restart",
+        "refund.retired.restart",
         "adjustment.restart",
         "withdraw",
         "withdrawn.balance",

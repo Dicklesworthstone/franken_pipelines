@@ -19,6 +19,7 @@ pub struct VerifiedSettlement {
     pub firm_key: Option<String>,
     pub usage_key: Option<String>,
     pub agreements: BTreeMap<String, AgreementSettlement>,
+    pub refund: super::RefundState,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -258,6 +259,7 @@ pub(super) fn verify(
     mut keys: BTreeMap<&str, String>,
     receipts: &mut Receipts,
     prior: Option<&VerifiedSettlement>,
+    refund_event: Option<&super::OutboxDocument>,
 ) -> Checked<VerifiedSettlement> {
     let inputs = vintage.get("settlement_inputs").ok_or(TRANSPORT)?;
     let Billing {
@@ -310,6 +312,13 @@ pub(super) fn verify(
         return Err(TRANSPORT);
     }
     collect(list(inputs, "collections")?, &mut agreements, receipts)?;
+    let refund = super::refund::verify(
+        vintage,
+        billing,
+        &agreements,
+        prior.map(|p| &p.refund),
+        refund_event,
+    )?;
     Ok(VerifiedSettlement {
         approval: field(vintage, "approval")?.into(),
         recorded: field(vintage, "recorded")?.into(),
@@ -321,6 +330,7 @@ pub(super) fn verify(
         firm_key: keys.remove("rev-firm"),
         usage_key: keys.remove("rev-usage"),
         agreements,
+        refund,
     })
 }
 

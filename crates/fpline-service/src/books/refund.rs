@@ -223,6 +223,9 @@ pub(crate) fn describe(value: &J) -> Option<String> {
 pub(crate) struct RefundQuote {
     pub(super) document: J,
     pub(super) provision: RefundProvision,
+    // Original prepared records for the exposed agreements only. The
+    // docket checked these against CAS before returning the billing cut.
+    pub(super) bills: J,
 }
 
 impl RefundQuote {
@@ -230,6 +233,7 @@ impl RefundQuote {
     /// An illustration without a cutoff amount is not a zero provision.
     pub(crate) fn from_bills(charges: &[Charge], originals: &[(&Map, String)]) -> Checked<Self> {
         let mut items = Map::new();
+        let mut bills = Map::new();
         let mut exposures = Vec::new();
         for (bill, through) in originals {
             let get = |name: &str| bill.get(name).ok_or("incomplete refund bill");
@@ -280,6 +284,11 @@ impl RefundQuote {
             {
                 return Err("duplicate refund agreement");
             }
+            // cas_root was added after the write. Keep the exact object
+            // committed by the root already present in settlement_inputs.
+            let mut original = (**bill).clone();
+            original.remove("cas_root");
+            bills.insert(exposure.agreement.to_string(), J::Object(original));
             exposures.push(exposure);
         }
         if exposures.is_empty() {
@@ -297,6 +306,7 @@ impl RefundQuote {
         Ok(Self {
             document,
             provision,
+            bills: J::Object(bills),
         })
     }
 

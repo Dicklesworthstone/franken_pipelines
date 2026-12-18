@@ -12,7 +12,9 @@ use fpline_units::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod refund;
 mod settlement;
+pub use refund::{RefundItem, RefundState, VerifiedRefund};
 pub use settlement::{Adoption, AgreementSettlement, Bill, VerifiedSettlement};
 
 pub const SCHEMA: &str = "fpline.signed-month/2";
@@ -412,7 +414,21 @@ fn verify_transport(
     let mut fuel_history = Vec::with_capacity(vintages.len());
     let mut billing_scope = None;
     let mut receipts = BTreeMap::new();
+    let mut start = 0;
     for vintage in vintages {
+        // Withdrawals have no live key. Inspect this approval's actual
+        // journal interval as well as its resulting active inventory.
+        let end = number(vintage, "end")?;
+        let mut refunds = documents
+            .get(start..end)
+            .ok_or(TRANSPORT)?
+            .iter()
+            .filter(|d| d.body.key.slot_kind() == "close-refund");
+        start = end;
+        let refund_event = refunds.next();
+        if refunds.next().is_some() {
+            return Err(TRANSPORT);
+        }
         let active = rows(vintage, "active_keys")?;
         let mut posted = BTreeMap::new();
         let mut revenue_keys = BTreeMap::new();
@@ -456,6 +472,7 @@ fn verify_transport(
             || (inputs.is_none() && !fuel.is_empty())
             || paid != matches!(status.get("rev-firm"), Some(V::Object(_)))
             || vintage.get("tracker_billing").is_some() != (inputs.is_some() && !paid)
+            || (!paid && (refund_event.is_some() || vintage.get("refund_bills").is_some()))
         {
             return Err(TRANSPORT);
         }
@@ -526,6 +543,7 @@ fn verify_transport(
                     revenue_keys,
                     &mut receipts,
                     settlements.last(),
+                    refund_event,
                 )
                 .map_err(|_| TRANSPORT)?,
             );
@@ -1110,7 +1128,7 @@ mod tests {
             };
             let mut value = parse(
                 format!(
-                    r#"{{"billing":{billing},"active_keys":[],"transport":{{
+                    r#"{{"billing":{billing},"end":"0","active_keys":[],"transport":{{
                 "rev-firm":"unapproved","rev-usage":"unapproved",
                 "close-refund":"unapproved","close-tracker":{label}}}}}"#
                 )

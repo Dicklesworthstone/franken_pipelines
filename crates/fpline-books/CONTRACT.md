@@ -288,6 +288,23 @@ meter store or a bank. For an older version 2 month containing payments
 without this evidence, re-export the cut and retain its new digest.
 The billing digest and signed journal documents stay unchanged.
 
+For each approval that accrues a refund, `refund_bills` holds the original
+prepared bill for every exposed agreement. It contains the exact synthetic
+records committed to storage, without the response-only root and effect
+identifiers. A reader recomputes each FMT-CAS-1 root and compares it with
+the original bill on the paid agreement. It checks the filing, original
+close and month-end provision, then reconciles both 496 and 229 by shipper.
+Principal cannot exceed collections on that agreement. Interest due after
+month end stays out of the provision.
+
+Read `VerifiedSettlement::refund` in approval order. `Accrued` gives the
+posting key, cutoff, principal, interest, agreement details and total for
+each shipper. A replacement supersedes the earlier amount. `Withdrawn`
+identifies the reversal and its target. `Unapproved` means there was no
+approved provision. Neither state carries new bills. Re-export older
+version 2 months containing refund postings without this evidence and keep
+the new export digest. The billing digest and journal bytes stay unchanged.
+
 Every priced vintage includes `tracker_inputs` in the signed manifest.
 These are the same boundary records as `tracker_valuation.prices` in the
 approved transport view. Each retains opening and closing Dth, the approved

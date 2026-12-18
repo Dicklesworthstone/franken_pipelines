@@ -207,6 +207,9 @@ impl Archive {
             if let Some(inputs) = binding.settlement_inputs()? {
                 row.insert("settlement_inputs".into(), inputs);
             }
+            if let Some(quote) = binding.refund() {
+                row.insert("refund_bills".into(), quote.bills.clone());
+            }
         }
         let station = if let Some(s) = stations {
             let J::Object(row) = &mut approval else {
