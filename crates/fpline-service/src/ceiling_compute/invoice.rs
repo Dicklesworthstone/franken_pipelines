@@ -9,6 +9,7 @@ use fpline_tariff::CeilingComparison;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod component;
+mod revenue;
 mod tickets;
 
 type Map = BTreeMap<String, J>;
@@ -59,7 +60,10 @@ fn seconds(row: &Map, key: &str) -> Result<i64> {
 }
 
 fn document(row: &Map) -> Result<&str> {
-    let sha = string(row, "document_sha256")?;
+    document_hash(string(row, "document_sha256")?)
+}
+
+fn document_hash(sha: &str) -> Result<&str> {
     if sha.len() != 64
         || !sha
             .bytes()
@@ -93,6 +97,10 @@ fn whole(digits: &str) -> Result<i128> {
 }
 
 fn microbarrels(raw: &str) -> Result<i128> {
+    register_volume(raw).and_then(|v| if v > 0 { Ok(v) } else { Err(RANGE) })
+}
+
+fn register_volume(raw: &str) -> Result<i128> {
     let (units, frac) = match raw.split_once('.') {
         Some((u, f)) if (1..=6).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_digit()) => {
             (u, f)
@@ -104,7 +112,6 @@ fn microbarrels(raw: &str) -> Result<i128> {
     whole(units)?
         .checked_mul(1_000_000)
         .and_then(|v| v.checked_add(fraction))
-        .filter(|v| *v > 0)
         .ok_or(RANGE)
 }
 
@@ -189,6 +196,7 @@ pub(super) fn screen(
         Some("fpline.freight-invoices/1") => (1, false),
         Some("fpline.freight-invoices/2") => (2, true),
         Some("fpline.freight-invoices/3") => (3, batch.get("tickets").is_some()),
+        Some("fpline.freight-invoices/4") => (4, true),
         _ => return Err(INVALID),
     };
     let mut keys = vec![
@@ -201,8 +209,11 @@ pub(super) fn screen(
         "currency",
         "lines",
     ];
-    if version == 3 {
+    if version >= 3 {
         keys.push("rate_reference");
+    }
+    if version == 4 {
+        keys.push("registers");
     }
     let request = fields(batch, &keys, reconcile.then_some("tickets"))?;
     if string(request, "currency")? != "USD"
@@ -223,7 +234,7 @@ pub(super) fn screen(
     let Some(J::Array(lines)) = request.get("lines") else {
         return Err(INVALID);
     };
-    if !(1..=256).contains(&lines.len()) {
+    if lines.is_empty() && version != 4 || lines.len() > 256 {
         return Err("Supply 1 to 256 base freight invoice lines.");
     }
     let mut seen = BTreeSet::new();
@@ -273,7 +284,7 @@ pub(super) fn screen(
             whole(string(row, "base_transport_cents")?)?,
         )?;
         totals.add(&comparison)?;
-        let rate_above = rate
+        let at_rate = rate
             .as_mut()
             .map(|screen| screen.line(invoice, line, quantity, &comparison))
             .transpose()?;
@@ -284,7 +295,7 @@ pub(super) fn screen(
                 service,
                 quantity,
                 &comparison,
-                rate_above,
+                at_rate.as_ref(),
             )?;
         }
         let status = if comparison.above > 0 {
@@ -335,11 +346,27 @@ pub(super) fn screen(
             J::Array(ranked.into_iter().map(|(_, row)| row).collect()),
         ),
     ]);
+    let mut revenue = request
+        .get("registers")
+        .map(|controls| {
+            revenue::Screen::new(
+                controls,
+                period,
+                lines.len(),
+                volume,
+                totals.charged,
+                rate.as_ref().ok_or(INVALID)?.units(),
+            )
+        })
+        .transpose()?;
     if let Some(tickets) = manifest {
         output.insert(
             "ticket_screen".into(),
-            tickets.finish(ceiling.units(), rate.as_mut())?,
+            tickets.finish(ceiling.units(), rate.as_mut(), revenue.as_mut())?,
         );
+    }
+    if let Some(screen) = revenue {
+        output.insert("revenue_screen".into(), screen.finish()?);
     }
     if let Some(screen) = rate {
         output.insert("rate_screen".into(), screen.finish());

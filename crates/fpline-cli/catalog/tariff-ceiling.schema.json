@@ -36,21 +36,29 @@
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
     "invoice_batch": {
       "title": "Value for invoice_batch or the contents of --invoice-batch-file",
-      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets. Keep all splits for a ticket together. An empty tickets array means missing evidence.",
+      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets, /4 for closed registers with that component and all billable tickets. Keep all splits for a ticket together. Use lines=[] only for /4 with confirmed zero billing.",
       "type": "object", "additionalProperties": false,
       "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2", "fpline.freight-invoices/3"]}, "currency": {"const": "USD"},
+        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2", "fpline.freight-invoices/3", "fpline.freight-invoices/4"]}, "currency": {"const": "USD"},
+        "registers": {"$ref": "#/$defs/registers"},
         "rate_reference": {"$ref": "#/$defs/rate_reference"},
         "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
         "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
         "basis_id": {"type": "string"},
         "tickets": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/ticket"}},
-        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true,
+        "lines": {"type": "array", "maxItems": 256, "uniqueItems": true,
           "items": {"$ref": "#/$defs/line", "unevaluatedProperties": false}}
       },
       "allOf": [
-        {"if": {"properties": {"schema": {"const": "fpline.freight-invoices/3"}}},
+        {"if": {"properties": {"schema": {"const": "fpline.freight-invoices/4"}}},
+         "then": {"required": ["registers", "tickets"], "properties": {"tickets": {"minItems": 1}},
+           "if": {"properties": {"lines": {"maxItems": 0}}},
+           "then": {"properties": {"registers": {"properties": {"line_count": {"const": 0},
+             "billed_quantity_bbl": {"pattern": "^0([.]0{1,6})?$"}, "base_transport_cents": {"const": "0"}}}}},
+           "else": {"properties": {"registers": {"properties": {"line_count": {"minimum": 1}, "billed_quantity_bbl": {"$ref": "#/$defs/quantity"}}}}}},
+         "else": {"not": {"required": ["registers"]}, "properties": {"lines": {"minItems": 1}}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-invoices/3", "fpline.freight-invoices/4"]}}},
          "then": {"required": ["rate_reference"]},
          "else": {"not": {"required": ["rate_reference"]},
            "if": {"properties": {"schema": {"const": "fpline.freight-invoices/2"}}},
@@ -59,6 +67,53 @@
          "then": {"properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
          "else": {"properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}}
       ]
+    },
+    "registers": {
+      "description": "Closed exports for the same service window, customer and single base component. Supply two distinct SHA-256 hashes and independent control totals from the exports. Every ticket must be inside this half-open interval. Every line must link to a ticket. Hashes and completeness are caller assertions.",
+      "type": "object", "additionalProperties": false,
+      "required": ["from_unix_seconds", "until_unix_seconds", "ticket_register_sha256", "invoice_register_sha256",
+        "ticket_count", "ticket_quantity_bbl", "line_count", "billed_quantity_bbl", "base_transport_cents"],
+      "properties": {
+        "from_unix_seconds": {"type": "integer"}, "until_unix_seconds": {"type": "integer"},
+        "ticket_register_sha256": {"$ref": "#/$defs/document"}, "invoice_register_sha256": {"$ref": "#/$defs/document"},
+        "ticket_count": {"type": "integer", "minimum": 1, "maximum": 256}, "ticket_quantity_bbl": {"$ref": "#/$defs/quantity"},
+        "line_count": {"$ref": "#/$defs/count"},
+        "billed_quantity_bbl": {"type": "string", "pattern": "^(0|[1-9][0-9]*)([.][0-9]{1,6})?$"},
+        "base_transport_cents": {"$ref": "#/$defs/uint"}
+      }
+    },
+    "revenue_screen": {
+      "description": "Potential missing USD base freight using the selected component. Join tickets and lines by ticket_id. Rank by gap_cents descending, then ticket ID. Resolve excess_volume before using a complete total. Do not combine with overbilling flags. No billing authority or verification of source exports, customer terms, payment or collectibility.",
+      "type": "object", "additionalProperties": false,
+      "required": ["registers", "register_source", "complete", "conflict_count", "known_billed_rate_gap_cents",
+        "known_unbilled_gap_cents", "known_gap_cents", "gap_cents", "rows"],
+      "properties": {
+        "registers": {"$ref": "#/$defs/registers"}, "register_source": {"const": "caller_unverified"},
+        "complete": {"type": "boolean"}, "conflict_count": {"$ref": "#/$defs/count"},
+        "known_billed_rate_gap_cents": {"$ref": "#/$defs/uint"}, "known_unbilled_gap_cents": {"$ref": "#/$defs/uint"},
+        "known_gap_cents": {"$ref": "#/$defs/uint"}, "gap_cents": {},
+        "rows": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/revenue_row"}}
+      },
+      "if": {"properties": {"complete": {"const": true}}},
+      "then": {"properties": {"conflict_count": {"const": 0}, "gap_cents": {"$ref": "#/$defs/uint"},
+        "rows": {"items": {"properties": {"reason": {"not": {"const": "excess_volume"}}}}}}},
+      "else": {"properties": {"conflict_count": {"minimum": 1}, "gap_cents": {"type": "null"},
+        "rows": {"contains": {"properties": {"reason": {"const": "excess_volume"}}}}}}
+    },
+    "revenue_row": {
+      "description": "Use the lower adjacent cent on each billed split and one residual extension. Apply all charges on this ticket against billed barrels first, then the residual. The two uncovered amounts sum to gap_cents. Conflicted rows have no amount.",
+      "type": "object", "additionalProperties": false,
+      "required": ["ticket_id", "reason", "billed_floor_cents", "unbilled_floor_cents", "billed_rate_gap_cents", "unbilled_gap_cents", "gap_cents"],
+      "properties": {
+        "ticket_id": {"$ref": "#/$defs/id"},
+        "reason": {"enum": ["unbilled", "partial_volume", "billed_rate", "rate_and_volume", "no_gap", "excess_volume"]},
+        "billed_floor_cents": {}, "unbilled_floor_cents": {}, "billed_rate_gap_cents": {}, "unbilled_gap_cents": {}, "gap_cents": {}
+      },
+      "if": {"properties": {"reason": {"const": "excess_volume"}}},
+      "then": {"properties": {"billed_floor_cents": {"type": "null"}, "unbilled_floor_cents": {"type": "null"},
+        "billed_rate_gap_cents": {"type": "null"}, "unbilled_gap_cents": {"type": "null"}, "gap_cents": {"type": "null"}}},
+      "else": {"properties": {"billed_floor_cents": {"$ref": "#/$defs/uint"}, "unbilled_floor_cents": {"$ref": "#/$defs/uint"},
+        "billed_rate_gap_cents": {"$ref": "#/$defs/uint"}, "unbilled_gap_cents": {"$ref": "#/$defs/uint"}, "gap_cents": {"$ref": "#/$defs/uint"}}}
     },
     "rate_reference": {
       "type": "object", "additionalProperties": false,
@@ -109,7 +164,8 @@
       "required": ["schema", "batch_digest", "calculation_digest", "invoice_source", "recovery_assessed", "currency", "basis_id",
         "ceiling_units_per_bbl", "line_count", "invoice_count", "above_count", "quantity_microbbl", "totals", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2", "fpline.freight-screen/3"]},
+        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2", "fpline.freight-screen/3", "fpline.freight-screen/4"]},
+        "revenue_screen": {"$ref": "#/$defs/revenue_screen"},
         "rate_screen": {"$ref": "#/$defs/rate_screen"},
         "ticket_screen": {"$ref": "#/$defs/ticket_screen"},
         "batch_digest": {"$ref": "#/$defs/hash"}, "calculation_digest": {"$ref": "#/$defs/hash"},
@@ -117,17 +173,26 @@
         "currency": {"const": "USD"}, "basis_id": {"type": "string"},
         "ceiling_units_per_bbl": {"$ref": "#/$defs/uint", "description": "USD 0.0001 per unit per barrel."},
         "quantity_microbbl": {"$ref": "#/$defs/uint"},
-        "line_count": {"type": "integer", "minimum": 1, "maximum": 256},
-        "invoice_count": {"type": "integer", "minimum": 1, "maximum": 256},
+        "line_count": {"$ref": "#/$defs/count"},
+        "invoice_count": {"$ref": "#/$defs/count"},
         "above_count": {"type": "integer", "minimum": 0, "maximum": 256},
         "totals": {"$ref": "#/$defs/amounts"},
-        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+        "lines": {"type": "array", "maxItems": 256, "items": {
           "allOf": [{"$ref": "#/$defs/line"}, {"$ref": "#/$defs/amounts"}],
           "required": ["status"], "properties": {"status": {"enum": ["above_ceiling", "below_ceiling", "within_cent_rounding", "at_ceiling"]}}
         }}
       },
       "allOf": [
-        {"if": {"properties": {"schema": {"const": "fpline.freight-screen/3"}}},
+        {"if": {"properties": {"schema": {"const": "fpline.freight-screen/4"}}},
+         "then": {"required": ["ticket_screen", "revenue_screen"], "properties": {
+           "ticket_screen": {"properties": {"complete": {"const": true}, "ticket_count": {"minimum": 1}}}}},
+         "else": {"not": {"required": ["revenue_screen"]}, "properties": {"line_count": {"minimum": 1}}}},
+        {"if": {"properties": {"line_count": {"const": 0}}},
+         "then": {"properties": {"lines": {"maxItems": 0}, "invoice_count": {"const": 0}, "above_count": {"const": 0},
+           "quantity_microbbl": {"const": "0"}, "rate_screen": {"properties": {"lines": {"maxItems": 0}}}}},
+         "else": {"properties": {"lines": {"minItems": 1}, "invoice_count": {"minimum": 1},
+           "rate_screen": {"properties": {"lines": {"minItems": 1}}}}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-screen/3", "fpline.freight-screen/4"]}}},
          "then": {"required": ["rate_screen"]},
          "else": {"not": {"required": ["rate_screen"]},
            "if": {"properties": {"schema": {"const": "fpline.freight-screen/2"}}},
@@ -152,7 +217,7 @@
         "above_cents": {"$ref": "#/$defs/uint"}, "below_cents": {"$ref": "#/$defs/uint"},
         "known_review_cents": {"$ref": "#/$defs/uint"}, "additional_review_cents": {"$ref": "#/$defs/uint"},
         "review_cents": {}, "tickets": {},
-        "lines": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+        "lines": {"type": "array", "maxItems": 256, "items": {
           "type": "object", "additionalProperties": false,
           "required": ["invoice_id", "line_id", "rate_floor_cents", "rate_ceil_cents", "above_cents", "below_cents"],
           "properties": {

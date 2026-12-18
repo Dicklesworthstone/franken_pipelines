@@ -1,6 +1,7 @@
 //! Reconcile each billable ticket once across the whole batch. The ticket
 //! and invoice hashes identify caller evidence, never a verified payment.
 use super::component::Screen;
+use super::revenue;
 use super::{
     Amounts, BTreeMap, BTreeSet, INVALID, J, Map, RANGE, RateBasisInterval, Result, document,
     fields, id, interval, microbarrels, string,
@@ -16,7 +17,7 @@ struct Group<'a> {
     service: (i64, i64),
     ticket: Option<(&'a str, i128)>,
     billing: Billing,
-    rate_above: i128,
+    component: Amounts,
 }
 
 #[derive(Default)]
@@ -98,7 +99,7 @@ impl<'a> Manifest<'a> {
                 service: interval(row, period)?,
                 ticket: Some((sha, quantity)),
                 billing: Billing::default(),
-                rate_above: 0,
+                component: Amounts::default(),
             };
             if !documents.insert(sha) || groups.insert(key, group).is_some() {
                 return Err("Supply one independent document per unique ticket.");
@@ -114,7 +115,7 @@ impl<'a> Manifest<'a> {
         service: (i64, i64),
         quantity: i128,
         amount: &Amounts,
-        rate_above: Option<i128>,
+        at_rate: Option<&Amounts>,
     ) -> Result<()> {
         if self.documents.contains(invoice_sha) {
             return Err("A ticket cannot reuse an invoice document.");
@@ -123,19 +124,23 @@ impl<'a> Manifest<'a> {
             service,
             ticket: None,
             billing: Billing::default(),
-            rate_above: 0,
+            component: Amounts::default(),
         });
         if group.service != service {
             return Err("All lines for a ticket must match its exact service interval.");
         }
-        group.rate_above = group
-            .rate_above
-            .checked_add(rate_above.unwrap_or(0))
-            .ok_or(RANGE)?;
+        if let Some(amount) = at_rate {
+            group.component.add(amount)?;
+        }
         group.billing.add(quantity, amount)
     }
 
-    pub(super) fn finish(self, units: i128, mut rate: Option<&mut Screen>) -> Result<J> {
+    pub(super) fn finish(
+        self,
+        units: i128,
+        mut rate: Option<&mut Screen>,
+        mut revenue: Option<&mut revenue::Screen>,
+    ) -> Result<J> {
         let mut ranked = Vec::with_capacity(self.groups.len());
         let mut missing = 0;
         let mut excess = 0;
@@ -152,7 +157,7 @@ impl<'a> Manifest<'a> {
                 service,
                 ticket,
                 billing,
-                rate_above,
+                component,
             },
         ) in self.groups
         {
@@ -216,17 +221,22 @@ impl<'a> Manifest<'a> {
                     row.insert(name.into(), J::Null);
                 }
             }
+            if let Some(screen) = revenue.as_deref_mut() {
+                let (_, supported) = ticket
+                    .ok_or("A closed register needs a billable ticket for every invoice line.")?;
+                screen.ticket(key, service, supported, billing.quantity, &component)?;
+            }
             if let Some(screen) = rate.as_deref_mut() {
                 // Reconcile the same quantity and splits independently at both
                 // prices. One dollar can move from volume to price on repricing.
                 let at_rate = Billing {
-                    price_above: rate_above,
+                    price_above: component.above,
                     ..billing
                 };
                 let extra = ticket
                     .map(|(_, q)| at_rate.compare(screen.units(), q).map(|(_, v)| v))
                     .transpose()?;
-                screen.ticket(key, known, rate_above, extra)?;
+                screen.ticket(key, known, component.above, extra)?;
             }
             row.insert("status".into(), J::string(status));
             row.insert("known_review_cents".into(), decimal(known));

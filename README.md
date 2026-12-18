@@ -528,6 +528,41 @@ flags. Do not add the two totals or add the line flags to the ticket flags.
 The result identifies a discrepancy to investigate. The system has not
 determined the authorized charge, verified payment or assessed recovery.
 
+### Find delivered freight missing from billing
+
+For a closed billing period, use the same pinned agent request with
+`schema` set to `fpline.freight-invoices/4`. Include the matched
+`rate_reference`, **every billable ticket**, and all corresponding base
+freight lines. A confirmed empty invoice register takes `lines: []`.
+Never substitute an empty array for an unavailable invoice export.
+
+Populate `registers` from independent control totals on the original shipment
+and invoice exports. Use the same customer, movement, component and service
+window for both. Keep the original files and supply their distinct SHA-256
+hashes. The service checks the counts, volumes, freight cents and intervals
+against the supplied rows. It cannot verify the exports or their completeness.
+The exact fields are in `output_schema.$defs.registers`.
+
+| Synthetic shipment at $1.25/bbl | Already billed | Potential gap |
+|---|---:|---:|
+| 1 million barrels, no invoice | $0 | $1,250,000 |
+| 1 million barrels, 600,000 billed at the component rate | $750,000 | $500,000 |
+| 1 million barrels, 600,000 billed for $800,000 | $800,000 | $450,000 |
+
+Read `data.invoice_screen.revenue_screen.rows` in descending `gap_cents`.
+Join by `ticket_id` to `ticket_screen.rows` and invoice `lines`. Each
+comparison uses the lower adjacent cent for every billed split and one
+extension for the remaining volume. Charges cover the billed portion first,
+then reduce the gap on the remaining barrels. A surplus on a different
+ticket never reduces this gap.
+
+Use `known_billed_rate_gap_cents` and `known_unbilled_gap_cents` to separate
+pricing from missing volume. Their sum is `known_gap_cents`. When
+`revenue_screen.complete` is false, resolve the `excess_volume` tickets and
+replay before using the total `gap_cents`. Keep overbilling flags separate.
+Check discounts, timing, credits and contract terms before treating any gap
+as missed revenue. This read creates no invoice or accounting entry.
+
 ## Which rate cases could use up the cash reserve?
 
 An agent can discover the refund contract with

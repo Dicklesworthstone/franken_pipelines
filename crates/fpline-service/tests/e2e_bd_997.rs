@@ -83,8 +83,14 @@ fn agent_reconciles_the_matched_rate_below_the_ceiling() {
     run_freight("BD-1000");
 }
 
+#[test]
+fn agent_identifies_delivered_freight_missing_from_closed_invoices() {
+    run_freight("BD-1002");
+}
+
 fn run_freight(bead: &str) {
-    let component = bead == "BD-1000";
+    let revenue = bead == "BD-1002";
+    let component = bead == "BD-1000" || revenue;
     let tickets = bead == "BD-998";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -206,6 +212,15 @@ fn run_freight(bead: &str) {
                 .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
         }
     }
+    if revenue {
+        for (key, path) in [
+            ("revenue_cases", "tests/e2e/bd_1002.py"),
+            ("revenue_script", "tests/e2e/bd-1002.sh"),
+        ] {
+            ctx.expected_inputs
+                .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+        }
+    }
     // Capture the exact machine contract that the agent will consume.
     let discovery = Command::new(&cli)
         .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
@@ -286,7 +301,51 @@ fn run_freight(bead: &str) {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected: &[&str] = if component {
+    let expected: &[&str] = if revenue {
+        assert_eq!(report.counts, (38, 38, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "no_invoices",
+            "partial",
+            "rate_short",
+            "combined",
+            "higher_partial",
+            "covered",
+            "split_rounding",
+            "offsets",
+            "excess",
+            "rank",
+            "permutation",
+            "inline",
+            "maximum",
+            "missing_registers",
+            "empty_tickets",
+            "unmatched",
+            "line_count",
+            "ticket_count",
+            "ticket_volume",
+            "billed_volume",
+            "freight_cents",
+            "duplicate_ticket",
+            "duplicate_line",
+            "hash_reuse",
+            "bad_hash",
+            "wrong_window",
+            "late_ticket",
+            "stale",
+            "override",
+            "bad_component",
+            "bad_quantity",
+            "missing_rate",
+            "old_version",
+            "v3_empty",
+            "overflow",
+            "unchanged",
+            "run.end",
+        ]
+    } else if component {
         assert_eq!(report.counts, (24, 24, 0, 0));
         &[
             "run.start",

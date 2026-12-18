@@ -153,7 +153,7 @@ impl Screen {
         line: &str,
         quantity: i128,
         ceiling: &Amounts,
-    ) -> Result<i128> {
+    ) -> Result<Amounts> {
         let amount = Amounts::compare(self.units, quantity, ceiling.charged)?;
         self.totals.add(&amount)?;
         // In ticket mode only ticket-level comparisons enter review totals.
@@ -172,7 +172,7 @@ impl Screen {
             (Reverse(amount.above), (invoice.into(), line.into())),
             J::Object(row),
         ));
-        Ok(amount.above)
+        Ok(amount)
     }
 
     pub(super) fn ticket(

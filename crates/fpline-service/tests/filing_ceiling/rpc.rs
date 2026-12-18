@@ -174,6 +174,33 @@ fn equal_pct_values_do_not_make_movement_archives_interchangeable() {
     assert_eq!(s.rig.node.cas().published_roots(), &roots);
 }
 
+fn closed_unbilled(component: &Args) -> Args {
+    let mut batch = component.clone();
+    let controls = Args::from([
+        ("from_unix_seconds".into(), JsonValue::Number(current_span().start().unix_seconds().to_string())),
+        ("until_unix_seconds".into(), JsonValue::Number(current_span().end().unix_seconds().to_string())),
+        ("ticket_register_sha256".into(), JsonValue::string("b".repeat(64))),
+        ("invoice_register_sha256".into(), JsonValue::string("d".repeat(64))),
+        ("ticket_count".into(), JsonValue::unsigned(1)),
+        ("ticket_quantity_bbl".into(), JsonValue::string("1000000")),
+        ("line_count".into(), JsonValue::unsigned(0)),
+        ("billed_quantity_bbl".into(), JsonValue::string("0")),
+        ("base_transport_cents".into(), JsonValue::string("0")),
+    ]);
+    let mut ticket = Args::from([
+        ("ticket_id".into(), JsonValue::string("T")),
+        ("document_sha256".into(), JsonValue::string("c".repeat(64))),
+        ("quantity_bbl".into(), JsonValue::string("1000000")),
+    ]);
+    for k in ["company_id", "movement_id", "basis_id"] { ticket.insert(k.into(), batch[k].clone()); }
+    for k in ["from_unix_seconds", "until_unix_seconds"] { ticket.insert(k.into(), controls[k].clone()); }
+    batch.insert("schema".into(), JsonValue::string("fpline.freight-invoices/4"));
+    batch.insert("registers".into(), JsonValue::Object(controls));
+    batch.insert("lines".into(), JsonValue::Array(vec![]));
+    batch.insert("tickets".into(), JsonValue::Array(vec![JsonValue::Object(ticket)]));
+    batch
+}
+
 #[test]
 fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_request() {
     let mut s = setup(Case::default());
@@ -249,6 +276,18 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let at_rate = audit.get("rate_screen").unwrap();
     assert_eq!(at_rate.get("additional_review_cents"), Some(&JsonValue::string("0")));
     assert_eq!(at_rate.get("review_cents"), Some(&JsonValue::string("79080000")));
+    let closed = closed_unbilled(&component);
+    let unbilled = submit(&mut s, closed.clone());
+    ok(&unbilled);
+    let mut data = unbilled.envelope.data().clone();
+    let audit = data.remove("invoice_screen").unwrap();
+    assert_eq!(&data, source);
+    assert_eq!(audit.get("revenue_screen").unwrap().get("gap_cents"), Some(&JsonValue::string("141840000")));
+    let mut wrong = closed.clone();
+    wrong.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
+    let stale_register = submit(&mut s, wrong);
+    refused(&stale_register, 201);
+    assert!(!stale_register.envelope.data().contains_key("invoice_screen"));
     let mut forged_ticket = ticket_batch.clone();
     forged_ticket.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
     let stale = submit(&mut s, forged_ticket);
@@ -291,6 +330,9 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let restricted_rate = submit(&mut s, component);
     hidden(&restricted_rate);
     assert!(!restricted_rate.envelope.data().contains_key("invoice_screen"));
+    let restricted_register = submit(&mut s, closed);
+    hidden(&restricted_register);
+    assert!(!restricted_register.envelope.data().contains_key("invoice_screen"));
     assert_eq!(s.rig.node.ledger().all_heads(), heads);
     assert_eq!(s.rig.node.cas().published_roots(), &roots);
 }
@@ -333,9 +375,14 @@ fn freight_requires_current_final_evidence_even_when_the_mathematical_ceiling_pa
         for key in ["company_id", "index_year", "movement_id", "calculation_digest"] {
             batch.insert(key.into(), source.envelope.data()[key].clone());
         }
+        let mut register = req.clone();
+        register.insert("invoice_batch".into(), JsonValue::Object(closed_unbilled(&batch)));
+        let missing = call(&mut s, "tariff.ceiling", register, None);
         req.insert("invoice_batch".into(), JsonValue::Object(batch));
         let result = call(&mut s, "tariff.ceiling", req, None);
         if filed_only || proposed.is_none() {
+            refused(&missing, 201);
+            assert!(!missing.envelope.data().contains_key("invoice_screen"));
             refused(&result, 201);
             assert!(!result.envelope.data().contains_key("invoice_screen"));
         } else {
@@ -343,6 +390,9 @@ fn freight_requires_current_final_evidence_even_when_the_mathematical_ceiling_pa
             let screen = &result.envelope.data()["invoice_screen"];
             assert_eq!(screen.get("above_count"), Some(&JsonValue::unsigned(0)));
             assert_eq!(screen.get("rate_screen").unwrap().get("additional_review_cents"), Some(&JsonValue::string("15000000")));
+            ok(&missing);
+            let revenue = missing.envelope.data()["invoice_screen"].get("revenue_screen").unwrap();
+            assert_eq!(revenue.get("gap_cents"), Some(&JsonValue::string("125000000")));
         }
     }
 }
