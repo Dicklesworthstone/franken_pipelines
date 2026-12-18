@@ -563,6 +563,49 @@ replay before using the total `gap_cents`. Keep overbilling flags separate.
 Check discounts, timing, credits and contract terms before treating any gap
 as missed revenue. This read creates no invoice or accounting entry.
 
+### Separate open freight discrepancies from cash already paid
+
+Use `fpline.freight-invoices/5` for a closed batch with at least one line
+and an independent accounts payable statement. Keep the original charges
+in `lines` and the shipment and invoice controls from version 4. Add
+`settlement` per `output_schema.$defs.settlement`. The statement cutoff
+must be at or after the service window close. Use its SHA-256, allocation
+count and totals for the same base freight, currency, customer and period.
+
+Provide one cumulative allocation per invoice line, including unpaid lines.
+Match `invoice_id`, `line_id` and the original invoice `document_sha256`.
+Use a distinct `allocation_id` for each statement row. All four balances
+are nonnegative integer cents encoded as strings.
+
+| Field | What to include |
+|---|---|
+| `paid_cents` | Gross cash paid before refunds |
+| `refunded_cents` | Cash actually returned against those payments |
+| `credited_cents` | Posted credits applied against the unpaid balance only |
+| `open_cents` | Remaining unpaid base freight after credits |
+
+Paid plus credited plus open must equal the line charge. Refunds cannot
+exceed payments. Exclude pending adjustments. Count an adjustment once.
+If the source cannot allocate amounts to lines, keep the gross screen
+and obtain the missing breakdown.
+
+Read `data.invoice_screen.settlement_screen`. Follow `open_priority` for
+review before payment and `paid_priority` for cash already out. Both
+contain ticket IDs, largest exposure first. Join to `rows` and invoice
+`lines` by ticket ID. Keep the full ticket together across invoices.
+
+For example, a synthetic one-million-barrel bill at $1.40 against a
+$1.25 component starts with a $150,000 flag. With $1,350,000 paid,
+$10,000 refunded, a $20,000 credit and $30,000 still open, the remaining
+flag is $120,000. Of that, $90,000 is in net cash paid and $30,000 is
+incremental if the open amount is paid.
+
+The two amounts sum to `remaining_review_cents`. Add
+`relieved_review_cents` only to reconcile to the original gross flag.
+Keep gross rate and revenue comparisons separate. The service checks the
+supplied numbers and identities. It cannot verify cash transfers or the
+truth of a statement. This read authorizes no payment, hold or recovery.
+
 ## Which rate cases could use up the cash reserve?
 
 An agent can discover the refund contract with

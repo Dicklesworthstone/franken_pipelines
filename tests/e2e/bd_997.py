@@ -32,7 +32,8 @@ def line(invoice, key, quantity, cents, period):
 
 
 def main(tickets, bead):
-    revenue = bead == "BD-1002"
+    settlement = bead == "BD-1003"
+    revenue = bead == "BD-1002" or settlement
     component = bead == "BD-1000" or revenue
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
@@ -50,6 +51,9 @@ def main(tickets, bead):
     if revenue:
         pins["revenue_cases"] = tl.blake3_file("tests/e2e/bd_1002.py")
         pins["revenue_script"] = tl.blake3_file("tests/e2e/bd-1002.sh")
+    if settlement:
+        pins["settlement_cases"] = tl.blake3_file("tests/e2e/bd_1003.py")
+        pins["settlement_script"] = tl.blake3_file("tests/e2e/bd-1003.sh")
     if "FREIGHT_FIXTURE_DIR" in os.environ:
         directory = Path(os.environ["FREIGHT_FIXTURE_DIR"])
         discovery = (directory / "discovery.json").read_bytes()
@@ -113,13 +117,13 @@ def main(tickets, bead):
                 v2 = batch["schema"] == "fpline.freight-invoices/2"
                 v3 = batch["schema"] == "fpline.freight-invoices/3"
                 v4 = batch["schema"] == "fpline.freight-invoices/4"
+                v5 = batch["schema"] == "fpline.freight-invoices/5"
                 ok = (ok and screen["invoice_source"] == "caller_unverified" and not screen["recovery_assessed"]
-                      and screen["schema"] == ("fpline.freight-screen/4" if v4 else
-                                               "fpline.freight-screen/3" if v3 else
-                                               "fpline.freight-screen/2" if v2 else "fpline.freight-screen/1")
-                      and ("ticket_screen" in screen) == (v4 or v2 or (v3 and "tickets" in batch))
-                      and ("rate_screen" in screen) == (v3 or v4)
-                      and ("revenue_screen" in screen) == v4
+                      and screen["schema"] == batch["schema"].replace("freight-invoices/", "freight-screen/")
+                      and ("ticket_screen" in screen) == (v5 or v4 or v2 or (v3 and "tickets" in batch))
+                      and ("rate_screen" in screen) == (v3 or v4 or v5)
+                      and ("revenue_screen" in screen) == (v4 or v5)
+                      and ("settlement_screen" in screen) == v5
                       and screen["batch_digest"] == digest.split(":")[1]
                       and screen["calculation_digest"] == d["calculation_digest"] == source["calculation_digest"]
                       and screen["line_count"] == len(batch["lines"]) == len(screen["lines"])
@@ -138,6 +142,8 @@ def main(tickets, bead):
         emit(contract["input_schema"]["properties"]["invoice_batch"]["type"] == "object"
              and contract["output_schema"] == json.loads(Path(PATHS["schema"]).read_bytes())
              and "invoice_batch" in contract["output_schema"]["$defs"]
+             and (not settlement or {"settlement", "allocation", "settlement_screen", "settlement_amounts"}
+                  <= contract["output_schema"]["$defs"].keys())
              and (not revenue or {"registers", "revenue_screen", "revenue_row"} <= contract["output_schema"]["$defs"].keys())
              and (not component or {"rate_reference", "rate_screen", "rate_ticket"} <= contract["output_schema"]["$defs"].keys())
              and (not tickets or {"ticket", "ticket_row", "ticket_screen"} <= contract["output_schema"]["$defs"].keys()))
@@ -152,7 +158,10 @@ def main(tickets, bead):
         period = source["movement"]["effective"]
         base = {k: source[k] for k in ("company_id", "index_year", "movement_id", "calculation_digest")}
         base.update(currency="USD", basis_id=source["ceiling"]["single"]["basis_id"])
-        if revenue:
+        if settlement:
+            import bd_1003
+            bd_1003.exercise(call, base, period, line, source)
+        elif revenue:
             import bd_1002
             bd_1002.exercise(call, base, period, line, source)
         elif component:
@@ -220,6 +229,8 @@ if __name__ == "__main__":
     bead_id = "BD-1000" if sys.argv[1:] == ["--component"] else "BD-998" if use_tickets else "BD-997"
     if sys.argv[1:] == ["--revenue"]:
         bead_id = "BD-1002"
+    if sys.argv[1:] == ["--settlement"]:
+        bead_id = "BD-1003"
     try:
         sys.exit(main(use_tickets, bead_id))
     except (AssertionError, KeyError, ValueError, OSError) as error:

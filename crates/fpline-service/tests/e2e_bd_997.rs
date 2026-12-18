@@ -88,8 +88,14 @@ fn agent_identifies_delivered_freight_missing_from_closed_invoices() {
     run_freight("BD-1002");
 }
 
+#[test]
+fn agent_separates_open_and_paid_freight_after_credits_and_cash_refunds() {
+    run_freight("BD-1003");
+}
+
 fn run_freight(bead: &str) {
-    let revenue = bead == "BD-1002";
+    let settlement = bead == "BD-1003";
+    let revenue = bead == "BD-1002" || settlement;
     let component = bead == "BD-1000" || revenue;
     let tickets = bead == "BD-998";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -221,6 +227,15 @@ fn run_freight(bead: &str) {
                 .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
         }
     }
+    if settlement {
+        for (key, path) in [
+            ("settlement_cases", "tests/e2e/bd_1003.py"),
+            ("settlement_script", "tests/e2e/bd-1003.sh"),
+        ] {
+            ctx.expected_inputs
+                .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+        }
+    }
     // Capture the exact machine contract that the agent will consume.
     let discovery = Command::new(&cli)
         .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
@@ -301,7 +316,61 @@ fn run_freight(bead: &str) {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected: &[&str] = if revenue {
+    let expected: &[&str] = if settlement {
+        assert_eq!(report.counts, (48, 48, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "unpaid",
+            "paid",
+            "mixed",
+            "full_credit",
+            "full_refund",
+            "offsets",
+            "duplicate",
+            "repeated_cash",
+            "split",
+            "rounding",
+            "rank",
+            "tie",
+            "permuted",
+            "inline",
+            "maximum",
+            "missing_snapshot",
+            "no_lines",
+            "missing_line",
+            "duplicate_id",
+            "duplicate_key",
+            "wrong_invoice",
+            "wrong_line",
+            "wrong_document",
+            "bad_id",
+            "bad_hash",
+            "reuse_register",
+            "reuse_ticket",
+            "reuse_invoice",
+            "stale_statement",
+            "bad_count",
+            "paid_total",
+            "refunded_total",
+            "credited_total",
+            "open_total",
+            "excess_refund",
+            "imbalance",
+            "wrong_split",
+            "negative",
+            "noncanonical",
+            "overflow",
+            "extra",
+            "stale",
+            "wrong_rate",
+            "missing_ticket",
+            "old_version",
+            "unchanged",
+            "run.end",
+        ]
+    } else if revenue {
         assert_eq!(report.counts, (38, 38, 0, 0));
         &[
             "run.start",

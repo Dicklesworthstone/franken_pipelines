@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod component;
 mod revenue;
+mod settlement;
 mod tickets;
 
 type Map = BTreeMap<String, J>;
@@ -197,6 +198,7 @@ pub(super) fn screen(
         Some("fpline.freight-invoices/2") => (2, true),
         Some("fpline.freight-invoices/3") => (3, batch.get("tickets").is_some()),
         Some("fpline.freight-invoices/4") => (4, true),
+        Some("fpline.freight-invoices/5") => (5, true),
         _ => return Err(INVALID),
     };
     let mut keys = vec![
@@ -212,8 +214,11 @@ pub(super) fn screen(
     if version >= 3 {
         keys.push("rate_reference");
     }
-    if version == 4 {
+    if version >= 4 {
         keys.push("registers");
+    }
+    if version == 5 {
+        keys.push("settlement");
     }
     let request = fields(batch, &keys, reconcile.then_some("tickets"))?;
     if string(request, "currency")? != "USD"
@@ -252,6 +257,17 @@ pub(super) fn screen(
         .get("rate_reference")
         .map(|pin| component::Screen::new(input, resolved, pin, ceiling.units(), reconcile))
         .transpose()?;
+    let mut settlement = request
+        .get("settlement")
+        .map(|snapshot| {
+            settlement::Screen::new(
+                snapshot,
+                request.get("registers").ok_or(INVALID)?,
+                lines.len(),
+                rate.as_ref().ok_or(INVALID)?.units(),
+            )
+        })
+        .transpose()?;
     for item in lines {
         let row = fields(
             item,
@@ -289,8 +305,12 @@ pub(super) fn screen(
             .map(|screen| screen.line(invoice, line, quantity, &comparison))
             .transpose()?;
         if let Some(tickets) = &mut manifest {
+            let ticket = id(row, "ticket_id")?;
+            if let Some(screen) = &mut settlement {
+                screen.line(ticket, (invoice, line), sha, quantity, comparison.charged)?;
+            }
             tickets.bill(
-                id(row, "ticket_id")?,
+                ticket,
                 sha,
                 service,
                 quantity,
@@ -362,11 +382,19 @@ pub(super) fn screen(
     if let Some(tickets) = manifest {
         output.insert(
             "ticket_screen".into(),
-            tickets.finish(ceiling.units(), rate.as_mut(), revenue.as_mut())?,
+            tickets.finish(
+                ceiling.units(),
+                rate.as_mut(),
+                revenue.as_mut(),
+                settlement.as_mut(),
+            )?,
         );
     }
     if let Some(screen) = revenue {
         output.insert("revenue_screen".into(), screen.finish()?);
+    }
+    if let Some(screen) = settlement {
+        output.insert("settlement_screen".into(), screen.finish()?);
     }
     if let Some(screen) = rate {
         output.insert("rate_screen".into(), screen.finish());

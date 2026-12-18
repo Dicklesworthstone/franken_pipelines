@@ -36,11 +36,12 @@
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
     "invoice_batch": {
       "title": "Value for invoice_batch or the contents of --invoice-batch-file",
-      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets, /4 for closed registers with that component and all billable tickets. Keep all splits for a ticket together. Use lines=[] only for /4 with confirmed zero billing.",
+      "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets, /4 for closed registers with that component and all billable tickets, /5 to add a reconciled payable statement. Keep all splits for a ticket together. Use lines=[] only for /4 with confirmed zero billing.",
       "type": "object", "additionalProperties": false,
       "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2", "fpline.freight-invoices/3", "fpline.freight-invoices/4"]}, "currency": {"const": "USD"},
+        "schema": {"enum": ["fpline.freight-invoices/1", "fpline.freight-invoices/2", "fpline.freight-invoices/3", "fpline.freight-invoices/4", "fpline.freight-invoices/5"]}, "currency": {"const": "USD"},
+        "settlement": {"$ref": "#/$defs/settlement"},
         "registers": {"$ref": "#/$defs/registers"},
         "rate_reference": {"$ref": "#/$defs/rate_reference"},
         "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
@@ -51,14 +52,17 @@
           "items": {"$ref": "#/$defs/line", "unevaluatedProperties": false}}
       },
       "allOf": [
-        {"if": {"properties": {"schema": {"const": "fpline.freight-invoices/4"}}},
+        {"if": {"properties": {"schema": {"const": "fpline.freight-invoices/5"}}},
+         "then": {"required": ["settlement"], "properties": {"lines": {"minItems": 1}}},
+         "else": {"not": {"required": ["settlement"]}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-invoices/4", "fpline.freight-invoices/5"]}}},
          "then": {"required": ["registers", "tickets"], "properties": {"tickets": {"minItems": 1}},
            "if": {"properties": {"lines": {"maxItems": 0}}},
            "then": {"properties": {"registers": {"properties": {"line_count": {"const": 0},
              "billed_quantity_bbl": {"pattern": "^0([.]0{1,6})?$"}, "base_transport_cents": {"const": "0"}}}}},
            "else": {"properties": {"registers": {"properties": {"line_count": {"minimum": 1}, "billed_quantity_bbl": {"$ref": "#/$defs/quantity"}}}}}},
          "else": {"not": {"required": ["registers"]}, "properties": {"lines": {"minItems": 1}}}},
-        {"if": {"properties": {"schema": {"enum": ["fpline.freight-invoices/3", "fpline.freight-invoices/4"]}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-invoices/3", "fpline.freight-invoices/4", "fpline.freight-invoices/5"]}}},
          "then": {"required": ["rate_reference"]},
          "else": {"not": {"required": ["rate_reference"]},
            "if": {"properties": {"schema": {"const": "fpline.freight-invoices/2"}}},
@@ -67,6 +71,64 @@
          "then": {"properties": {"lines": {"items": {"required": ["ticket_id"]}}}},
          "else": {"properties": {"lines": {"items": {"not": {"required": ["ticket_id"]}}}}}}
       ]
+    },
+    "ap_balance": {
+      "type": "object", "required": ["paid_cents", "refunded_cents", "credited_cents", "open_cents"],
+      "properties": {
+        "paid_cents": {"$ref": "#/$defs/uint", "description": "Cash paid before any refunds."},
+        "refunded_cents": {"$ref": "#/$defs/uint", "description": "Cash returned against that payment. Cannot exceed paid."},
+        "credited_cents": {"$ref": "#/$defs/uint", "description": "Posted credit applied to unpaid base freight only. Exclude cash refunds and pending credits."},
+        "open_cents": {"$ref": "#/$defs/uint", "description": "Unpaid balance after posted credits. Paid plus credited plus open must equal gross."}
+      }
+    },
+    "allocation": {
+      "$ref": "#/$defs/ap_balance", "unevaluatedProperties": false,
+      "required": ["allocation_id", "invoice_id", "line_id", "document_sha256"],
+      "properties": {
+        "allocation_id": {"$ref": "#/$defs/id"}, "invoice_id": {"$ref": "#/$defs/id"},
+        "line_id": {"$ref": "#/$defs/id"}, "document_sha256": {"$ref": "#/$defs/document"}
+      }
+    },
+    "ap_controls": {
+      "$ref": "#/$defs/ap_balance",
+      "required": ["statement_sha256", "as_of_unix_seconds", "allocation_count"],
+      "properties": {
+        "statement_sha256": {"$ref": "#/$defs/document"}, "as_of_unix_seconds": {"type": "integer"},
+        "allocation_count": {"type": "integer", "minimum": 1, "maximum": 256}
+      }
+    },
+    "settlement": {
+      "description": "One independent USD accounts payable snapshot at or after the register close. Use the statement hash, cutoff, allocation count and independent control totals. Supply one cumulative allocation with a unique ID per base freight line, including unpaid lines. Match invoice ID, line ID and invoice document SHA-256 exactly. Never infer missing balances or reuse a credit as a cash refund.",
+      "$ref": "#/$defs/ap_controls", "unevaluatedProperties": false, "required": ["allocations"],
+      "properties": {
+        "allocations": {"type": "array", "minItems": 1, "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/allocation"}}
+      }
+    },
+    "settlement_amounts": {
+      "type": "object",
+      "required": ["gross_review_cents", "relieved_review_cents", "remaining_review_cents", "paid_review_cents", "open_review_cents"],
+      "properties": {
+        "gross_review_cents": {"$ref": "#/$defs/uint"}, "relieved_review_cents": {"$ref": "#/$defs/uint"},
+        "remaining_review_cents": {"$ref": "#/$defs/uint"}, "paid_review_cents": {"$ref": "#/$defs/uint"},
+        "open_review_cents": {"$ref": "#/$defs/uint"}
+      }
+    },
+    "priority": {
+      "type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}
+    },
+    "settlement_screen": {
+      "description": "Review open_priority before paying and paid_priority for cash already out, each positive ticket list descending by its own review cents then ticket ID. Join rows and invoice lines by ticket_id. Paid review uses net cash. Open review is the incremental flag if open balances were paid. Their sum is remaining review. Add relief to reconcile to the gross rate_screen, never add gross flags again. No verified payment, recovery assessment or authority to act.",
+      "$ref": "#/$defs/ap_controls", "unevaluatedProperties": false,
+      "required": ["statement_source", "totals", "rows", "paid_priority", "open_priority"],
+      "properties": {
+        "statement_source": {"const": "caller_unverified"},
+        "paid_priority": {"$ref": "#/$defs/priority"}, "open_priority": {"$ref": "#/$defs/priority"},
+        "totals": {"$ref": "#/$defs/settlement_amounts", "unevaluatedProperties": false},
+        "rows": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+          "$ref": "#/$defs/settlement_amounts", "unevaluatedProperties": false,
+          "required": ["ticket_id"], "properties": {"ticket_id": {"$ref": "#/$defs/id"}}
+        }}
+      }
     },
     "registers": {
       "description": "Closed exports for the same service window, customer and single base component. Supply two distinct SHA-256 hashes and independent control totals from the exports. Every ticket must be inside this half-open interval. Every line must link to a ticket. Hashes and completeness are caller assertions.",
@@ -164,7 +226,8 @@
       "required": ["schema", "batch_digest", "calculation_digest", "invoice_source", "recovery_assessed", "currency", "basis_id",
         "ceiling_units_per_bbl", "line_count", "invoice_count", "above_count", "quantity_microbbl", "totals", "lines"],
       "properties": {
-        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2", "fpline.freight-screen/3", "fpline.freight-screen/4"]},
+        "schema": {"enum": ["fpline.freight-screen/1", "fpline.freight-screen/2", "fpline.freight-screen/3", "fpline.freight-screen/4", "fpline.freight-screen/5"]},
+        "settlement_screen": {"$ref": "#/$defs/settlement_screen"},
         "revenue_screen": {"$ref": "#/$defs/revenue_screen"},
         "rate_screen": {"$ref": "#/$defs/rate_screen"},
         "ticket_screen": {"$ref": "#/$defs/ticket_screen"},
@@ -183,7 +246,10 @@
         }}
       },
       "allOf": [
-        {"if": {"properties": {"schema": {"const": "fpline.freight-screen/4"}}},
+        {"if": {"properties": {"schema": {"const": "fpline.freight-screen/5"}}},
+         "then": {"required": ["settlement_screen"], "properties": {"line_count": {"minimum": 1}}},
+         "else": {"not": {"required": ["settlement_screen"]}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-screen/4", "fpline.freight-screen/5"]}}},
          "then": {"required": ["ticket_screen", "revenue_screen"], "properties": {
            "ticket_screen": {"properties": {"complete": {"const": true}, "ticket_count": {"minimum": 1}}}}},
          "else": {"not": {"required": ["revenue_screen"]}, "properties": {"line_count": {"minimum": 1}}}},
@@ -192,7 +258,7 @@
            "quantity_microbbl": {"const": "0"}, "rate_screen": {"properties": {"lines": {"maxItems": 0}}}}},
          "else": {"properties": {"lines": {"minItems": 1}, "invoice_count": {"minimum": 1},
            "rate_screen": {"properties": {"lines": {"minItems": 1}}}}}},
-        {"if": {"properties": {"schema": {"enum": ["fpline.freight-screen/3", "fpline.freight-screen/4"]}}},
+        {"if": {"properties": {"schema": {"enum": ["fpline.freight-screen/3", "fpline.freight-screen/4", "fpline.freight-screen/5"]}}},
          "then": {"required": ["rate_screen"]},
          "else": {"not": {"required": ["rate_screen"]},
            "if": {"properties": {"schema": {"const": "fpline.freight-screen/2"}}},

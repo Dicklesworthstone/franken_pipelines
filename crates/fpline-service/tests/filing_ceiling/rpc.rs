@@ -201,6 +201,39 @@ fn closed_unbilled(component: &Args) -> Args {
     batch
 }
 
+fn payable_snapshot(component: &Args) -> Option<Args> {
+    let mut batch = closed_unbilled(component);
+    let JsonValue::Array(rows) = component.get("lines")? else { return None };
+    let [JsonValue::Object(line)] = rows.as_slice() else { return None };
+    let mut line = line.clone();
+    line.insert("ticket_id".into(), JsonValue::string("T"));
+    let charge = line["base_transport_cents"].as_str()?.parse::<u64>().ok()?;
+    let JsonValue::Object(row) = batch.get_mut("registers")? else { return None };
+    row.insert("line_count".into(), JsonValue::unsigned(1));
+    row.insert("billed_quantity_bbl".into(), line["quantity_bbl"].clone());
+    row.insert("base_transport_cents".into(), line["base_transport_cents"].clone());
+    row.insert("invoice_register_sha256".into(), JsonValue::string("f".repeat(64)));
+    let mut snapshot = Args::from([
+        ("paid_cents".into(), JsonValue::string("135000000")),
+        ("refunded_cents".into(), JsonValue::string("1000000")),
+        ("credited_cents".into(), JsonValue::string("2000000")),
+        ("open_cents".into(), JsonValue::string(charge.checked_sub(137_000_000)?.to_string())),
+    ]);
+    let mut allocation = snapshot.clone();
+    for k in ["invoice_id", "line_id", "document_sha256"] {
+        allocation.insert(k.into(), line[k].clone());
+    }
+    allocation.insert("allocation_id".into(), JsonValue::string("AP1"));
+    snapshot.insert("as_of_unix_seconds".into(), line["until_unix_seconds"].clone());
+    snapshot.insert("statement_sha256".into(), JsonValue::string("e".repeat(64)));
+    snapshot.insert("allocation_count".into(), JsonValue::unsigned(1));
+    snapshot.insert("allocations".into(), JsonValue::Array(vec![JsonValue::Object(allocation)]));
+    batch.insert("lines".into(), JsonValue::Array(vec![JsonValue::Object(line)]));
+    batch.insert("schema".into(), JsonValue::string("fpline.freight-invoices/5"));
+    batch.insert("settlement".into(), JsonValue::Object(snapshot));
+    Some(batch)
+}
+
 #[test]
 fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_request() {
     let mut s = setup(Case::default());
@@ -288,6 +321,22 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let stale_register = submit(&mut s, wrong);
     refused(&stale_register, 201);
     assert!(!stale_register.envelope.data().contains_key("invoice_screen"));
+    let payable = payable_snapshot(&component).unwrap();
+    let checked = submit(&mut s, payable.clone());
+    ok(&checked);
+    let mut data = checked.envelope.data().clone();
+    let audit = data.remove("invoice_screen").unwrap();
+    assert_eq!(&data, source);
+    let totals = audit.get("settlement_screen").unwrap().get("totals").unwrap();
+    assert_eq!(totals.get("gross_review_cents"), Some(&JsonValue::string("8160000")));
+    assert_eq!(totals.get("relieved_review_cents"), Some(&JsonValue::string("3000000")));
+    assert_eq!(totals.get("paid_review_cents"), Some(&JsonValue::string("0")));
+    assert_eq!(totals.get("open_review_cents"), Some(&JsonValue::string("5160000")));
+    let mut stale_payable = payable.clone();
+    stale_payable.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
+    let stale = submit(&mut s, stale_payable);
+    refused(&stale, 201);
+    assert!(!stale.envelope.data().contains_key("invoice_screen"));
     let mut forged_ticket = ticket_batch.clone();
     forged_ticket.insert("calculation_digest".into(), JsonValue::string("0".repeat(64)));
     let stale = submit(&mut s, forged_ticket);
@@ -333,6 +382,9 @@ fn freight_screen_rechecks_the_source_cut_and_current_notice_rights_on_every_req
     let restricted_register = submit(&mut s, closed);
     hidden(&restricted_register);
     assert!(!restricted_register.envelope.data().contains_key("invoice_screen"));
+    let restricted_payable = submit(&mut s, payable);
+    hidden(&restricted_payable);
+    assert!(!restricted_payable.envelope.data().contains_key("invoice_screen"));
     assert_eq!(s.rig.node.ledger().all_heads(), heads);
     assert_eq!(s.rig.node.cas().published_roots(), &roots);
 }
@@ -378,9 +430,14 @@ fn freight_requires_current_final_evidence_even_when_the_mathematical_ceiling_pa
         let mut register = req.clone();
         register.insert("invoice_batch".into(), JsonValue::Object(closed_unbilled(&batch)));
         let missing = call(&mut s, "tariff.ceiling", register, None);
+        let mut ap = req.clone();
+        ap.insert("invoice_batch".into(), JsonValue::Object(payable_snapshot(&batch).unwrap()));
+        let payable = call(&mut s, "tariff.ceiling", ap, None);
         req.insert("invoice_batch".into(), JsonValue::Object(batch));
         let result = call(&mut s, "tariff.ceiling", req, None);
         if filed_only || proposed.is_none() {
+            refused(&payable, 201);
+            assert!(!payable.envelope.data().contains_key("invoice_screen"));
             refused(&missing, 201);
             assert!(!missing.envelope.data().contains_key("invoice_screen"));
             refused(&result, 201);
@@ -393,6 +450,10 @@ fn freight_requires_current_final_evidence_even_when_the_mathematical_ceiling_pa
             ok(&missing);
             let revenue = missing.envelope.data()["invoice_screen"].get("revenue_screen").unwrap();
             assert_eq!(revenue.get("gap_cents"), Some(&JsonValue::string("125000000")));
+            ok(&payable);
+            let totals = payable.envelope.data()["invoice_screen"].get("settlement_screen").unwrap().get("totals").unwrap();
+            assert_eq!(totals.get("paid_review_cents"), Some(&JsonValue::string("9000000")));
+            assert_eq!(totals.get("open_review_cents"), Some(&JsonValue::string("3000000")));
         }
     }
 }

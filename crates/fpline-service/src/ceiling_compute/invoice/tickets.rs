@@ -1,11 +1,11 @@
 //! Reconcile each billable ticket once across the whole batch. The ticket
 //! and invoice hashes identify caller evidence, never a verified payment.
 use super::component::Screen;
-use super::revenue;
 use super::{
     Amounts, BTreeMap, BTreeSet, INVALID, J, Map, RANGE, RateBasisInterval, Result, document,
     fields, id, interval, microbarrels, string,
 };
+use super::{revenue, settlement};
 use std::cmp::Reverse;
 
 pub(super) struct Manifest<'a> {
@@ -21,7 +21,7 @@ struct Group<'a> {
 }
 
 #[derive(Default)]
-struct Billing {
+pub(super) struct Billing {
     lines: u64,
     quantity: i128,
     charged: i128,
@@ -29,7 +29,7 @@ struct Billing {
 }
 
 impl Billing {
-    fn add(&mut self, quantity: i128, amount: &Amounts) -> Result<()> {
+    pub(super) fn add(&mut self, quantity: i128, amount: &Amounts) -> Result<()> {
         self.quantity = self.quantity.checked_add(quantity).ok_or(RANGE)?;
         self.charged = self.charged.checked_add(amount.charged).ok_or(RANGE)?;
         self.price_above = self.price_above.checked_add(amount.above).ok_or(RANGE)?;
@@ -52,6 +52,11 @@ impl Billing {
             0
         };
         Ok((bound, incremental))
+    }
+
+    pub(super) fn review(&self, units: i128, supported: i128) -> Result<i128> {
+        let (_, extra) = self.compare(units, supported)?;
+        self.price_above.checked_add(extra).ok_or(RANGE)
     }
 }
 
@@ -140,6 +145,7 @@ impl<'a> Manifest<'a> {
         units: i128,
         mut rate: Option<&mut Screen>,
         mut revenue: Option<&mut revenue::Screen>,
+        mut settlement: Option<&mut settlement::Screen<'_>>,
     ) -> Result<J> {
         let mut ranked = Vec::with_capacity(self.groups.len());
         let mut missing = 0;
@@ -236,6 +242,14 @@ impl<'a> Manifest<'a> {
                 let extra = ticket
                     .map(|(_, q)| at_rate.compare(screen.units(), q).map(|(_, v)| v))
                     .transpose()?;
+                if let Some(snapshot) = settlement.as_deref_mut() {
+                    let (sha, supported) = ticket.ok_or(INVALID)?;
+                    let gross = component
+                        .above
+                        .checked_add(extra.ok_or(INVALID)?)
+                        .ok_or(RANGE)?;
+                    snapshot.ticket(key, sha, supported, gross)?;
+                }
                 screen.ticket(key, known, component.above, extra)?;
             }
             row.insert("status".into(), J::string(status));
