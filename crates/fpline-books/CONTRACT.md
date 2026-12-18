@@ -262,6 +262,14 @@ The journal documents retain their own signatures. A version 1 export
 lacks the month signature. Re-export the approved cut with the original
 books key and retain the new digest before using the version 2 reader.
 
+The reader reconciles each approval's transport summary against its own
+active journal entries. Firm and usage splits must cover the same agreements
+and add to their respective totals. Refunds and each fuel boundary must
+match their gross posted cents. A priced tracker that rounds to zero has
+an explicit zero amount and no active entry. Withdrawing it still changes
+its label to `withdrawn`. It stays withdrawn until a new valuation, even
+if it never produced a journal entry.
+
 ## Metered compressor costs
 
 For `bk_gas`, a pinned workpaper may supply `station_windows` alongside

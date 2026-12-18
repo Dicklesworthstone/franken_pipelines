@@ -213,6 +213,32 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         "unlabelled" => {
             map(&mut rows(&mut out, "vintages")[0]).remove("transport");
         }
+        "signed_omission" | "signed_phantom" | "signed_withdrawal" => {
+            // Check the historical approval, even when the latest one
+            // and every monetary document are intact and authenticated.
+            let first = map(&mut rows(&mut out, "vintages")[0]);
+            if fault == "signed_omission" {
+                first.remove("transport");
+            } else {
+                let tracker = if fault == "signed_phantom" {
+                    obj([("sys_clock", J::string("0"))])
+                } else {
+                    J::string("withdrawn")
+                };
+                first.insert(
+                    "transport".into(),
+                    obj([
+                        ("rev-firm", J::string("unapproved")),
+                        ("rev-usage", J::string("unapproved")),
+                        ("close-refund", J::string("unapproved")),
+                        ("close-tracker", tracker),
+                    ]),
+                );
+            }
+            map(&mut out).remove("manifest_mac");
+            let tag = month::sign_manifest(&encode(&out).unwrap(), &key.to_hex()).unwrap();
+            map(&mut out).insert("manifest_mac".into(), J::string(tag));
+        }
         "false_zero" => {
             map(&mut rows(&mut out, "vintages")[0]).insert(
                 "transport".into(),
@@ -426,8 +452,11 @@ fn signed_month() {
             "false_zero",
             "unsigned",
             "wrong_signer",
+            "signed_omission",
+            "signed_phantom",
+            "signed_withdrawal",
         ]
     );
-    assert_eq!(steps.len(), 22);
+    assert_eq!(steps.len(), 25);
     assert_eq!(rows.len(), steps.len() + 2);
 }

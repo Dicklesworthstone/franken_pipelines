@@ -858,6 +858,15 @@ def linked_question(env, qid, anchor, first, second):
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
+    # Run the parent Cargo executable itself, even if a parallel build
+    # replaces its path. Only the false-binary smoke lacks a parent probe.
+    probe = Path(f"/proc/{os.getppid()}/exe")
+    if "BD142_MONTH_PROBE" in os.environ:
+        owner = probe.resolve(strict=True)
+        if (owner != Path(os.environ["BD142_MONTH_PROBE"]) or owner.parent.name != "deps"
+                or not owner.name.startswith("e2e_bd_142_transport-")):
+            raise ValueError("unbound month reader")
+        inputs["month_reader"] = tl.blake3_file(str(probe))
     inputs.update(tax=tl.blake3_file(str(FIXTURE)), fixtures=tl.blake3_file(str(FIX)), windows=tl.blake3_file(str(meters.FIXTURE)),
                   flags=tl.blake3_file(str(FLAGS)), basis_reasons=tl.blake3_file(str(REASONS)),
                   question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
@@ -901,6 +910,23 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
+    def read_month(step, words, data):
+        # The parent Cargo test also owns the isolated reader. Only signed
+        # bytes go through stdin. The reader opens the fixture signer itself.
+        raw = json.dumps(data["outbox"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        digest = tl.blake3_hex(raw)
+        if digest != data["outbox_digest"]:
+            return False
+        proof["month_reader"] = inputs["month_reader"]
+        proof["signed_month"] = "blake3:" + digest
+        run = subprocess.run([str(probe), "--ignored", "--exact", "read_transport_month",
+                              "--nocapture", "--test-threads=1"],
+                             cwd=root / "data", input=raw, timeout=45, capture_output=True,
+                             env=dict(os.environ, BD142_WORLD=world, BD142_DIGEST=digest, BD142_STEP=step,
+                                      BD142_RECORDED=words[words.index("--outbox-at")+1],
+                                      BD142_APPROVED=words[words.index("--approved-digest")+1]))
+        return run.returncode == 0 and run.stdout.count(b"BD142_MONTH_VERIFIED") == 1
+
     def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None):
         verb = ".".join(words[:3] if words[0] in ("tariff", "books", "prover") else words[:2]).replace("-", "_")
         stderr = bytearray()
@@ -924,10 +950,21 @@ def main():
                        and data["synthetic"] and data["world"] == world and data["package_digest"] == package_pin)))
         if verify is not None:
             ok = ok and verify(env)
+        if ok and not expect and "--outbox-at" in words:
+            ok = read_month(step, words, data)
         ok = ok and all(s in message for s in human) and not any(s in message for s in absent)
         emit(step, ok and flags_ok(env, flags), execution=execution, elapsed=ms,
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
+        proof.pop("month_reader", None)
+        proof.pop("signed_month", None)
         return data
+
+    def export_cut(vintage):
+        source = vintage["workpaper"]
+        link = source.get("transport", {})
+        selected = link.get("settlement") or link.get("tracker_valuation")
+        when = selected["anchor"] if selected else source["ledger"]
+        return ["books", "slot", "show", *suffix, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
 
     def paper(settlement=None, previous=None, **options):
         generation = previous["workpaper"]["generation"] + 1 if previous else 0
@@ -1184,6 +1221,25 @@ def main():
             and d["transport"]["settlement_state"] == "unapproved" and "collections" not in d["transport"]
             and d["tasks"][1]["state"] == "missing")
 
+        # First approval rounded to zero, so no tracker journal key ever
+        # existed. Its withdrawal must remain visible on subsequent reads.
+        first_zero = paper(None, preview, tracker_valuation=valuation(
+            cut, credit, cents_per_dth="1/1000000", accounts=[]))
+        retired = paper(None, first_zero, tracker_valuation=retire)
+        replayed = paper(None, retired)
+        launch("zero-without-key", [preview, first_zero, retired, replayed])
+        labels = ["unapproved", {"sys_clock": "0"}, "withdrawn", "withdrawn"]
+
+        def zero_labels(data, count):
+            doc = data["outbox"]
+            return ([v["transport"]["close-tracker"] for v in doc["vintages"]] == labels[:count]
+                    and len(doc["documents"]) == count
+                    and all(":fa.close-adit:" in d["key"] for d in doc["documents"]))
+
+        cli("tracker.zero.original", export_cut(first_zero), predicate=lambda d: zero_labels(d, 2))
+        cli("tracker.zero.retired", export_cut(retired), predicate=lambda d: zero_labels(d, 3))
+        cli("tracker.zero.replay", export_cut(replayed), predicate=lambda d: zero_labels(d, 4))
+
         # The original illustration begins in August. Only this second plan
         # collects subject to refund in March and remains unpaid at the cut.
         spec["billing"]["agreements"][0]["refund_illustration"] = dict(
@@ -1234,13 +1290,6 @@ def main():
                "refund approval differs from retained bills")
         party_history = [start, paper(dict(tender, refund_provision=cited), start)]
         launch("both", party_history)
-        show_month = ["books", "slot", "show", *suffix]
-
-        def export_cut(vintage):
-            source = vintage["workpaper"]
-            when = source["transport"]["settlement"]["anchor"] if "transport" in source else source["ledger"]
-            return [*show_month, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
-
         def parties_match(data):
             cut = data["outbox"]["vintages"][-1]["transport"]
             return (cut["close-refund"] == "3000987"

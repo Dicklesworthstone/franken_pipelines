@@ -62,6 +62,9 @@ def cases():
         ("mac", "document authentication"), ("total", "shadow result mismatch"), ("pin", "month pin"),
         ("unlabelled", "month authentication"), ("false_zero", "month authentication"),
         ("unsigned", "missing month authentication"), ("wrong_signer", "month authentication"),
+        ("signed_omission", "inconsistent transport approval"),
+        ("signed_phantom", "inconsistent transport approval"),
+        ("signed_withdrawal", "inconsistent transport approval"),
     ]:
         expected = dict(refused=refusal)
         diagnostic = {

@@ -1,7 +1,7 @@
 //! Read an operator-approved, synthetic service month without a daemon or FA.
 //! The caller must supply the separately retained export digest and scope.
 //! The document MAC key comes from the verifier, never from the export.
-use crate::{ChartOfAccounts, OutboxDocument, OutboxLog, ShadowExecutor, ShadowFold};
+use crate::{ChartOfAccounts, OutboxDocument, OutboxLog, ShadowExecutor, ShadowFold, Side};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_formats::json::{Value as V, encode_sorted, parse};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ pub fn sign_manifest(unsigned: &[u8], signing_secret: &str) -> Checked<String> {
     .map_err(|_| "month authentication")
 }
 
-fn verify_manifest(mut root: V, secret: &str) -> Checked<()> {
+fn verify_manifest(mut root: V, secret: &str) -> Checked<V> {
     let V::Object(fields) = &mut root else {
         return Err("month encoding");
     };
@@ -57,7 +57,7 @@ fn verify_manifest(mut root: V, secret: &str) -> Checked<()> {
     {
         return Err("month authentication");
     }
-    Ok(())
+    Ok(root)
 }
 
 fn field<'a>(v: &'a V, name: &str) -> Checked<&'a str> {
@@ -129,6 +129,154 @@ fn verify_inventory(v: &V, log: &OutboxLog) -> Checked<()> {
         || field(v, "head")? != log.head_digest()
     {
         return Err("incomplete active inventory");
+    }
+    Ok(())
+}
+
+const TRANSPORT: &str = "inconsistent transport approval";
+const SLOTS: [&str; 4] = ["rev-firm", "rev-usage", "close-refund", "close-tracker"];
+
+fn cents(value: &V) -> Checked<i128> {
+    let raw = value.as_str().ok_or(TRANSPORT)?;
+    raw.parse::<i128>()
+        .ok()
+        .filter(|n| *n >= 0 && n.to_string() == raw)
+        .ok_or(TRANSPORT)
+}
+
+fn amounts(value: &V) -> Checked<BTreeMap<&str, i128>> {
+    let V::Object(items) = value else {
+        return Err(TRANSPORT);
+    };
+    if items.is_empty() {
+        return Err(TRANSPORT);
+    }
+    items
+        .iter()
+        .map(|(id, n)| {
+            if id.is_empty() {
+                return Err(TRANSPORT);
+            }
+            Ok((id.as_str(), cents(n)?))
+        })
+        .collect()
+}
+
+// Every settlement names the same agreements for both components, even
+// when one component is zero. Compare each gross component separately.
+fn revenue(value: &V) -> Checked<(i128, BTreeMap<&str, i128>)> {
+    let split = amounts(value.get("agreements").ok_or(TRANSPORT)?)?;
+    let total = cents(value.get("cents").ok_or(TRANSPORT)?)?;
+    if split
+        .values()
+        .try_fold(0_i128, |sum, n| sum.checked_add(*n))
+        != Some(total)
+    {
+        return Err(TRANSPORT);
+    }
+    Ok((total, split))
+}
+
+// The journal already passed MAC, predecessor, per-approval inventory
+// and balanced-fold verification. Match the signed explanations against
+// those active entries, including historical approvals before a correction.
+fn verify_transport(vintages: &[V], documents: &[OutboxDocument]) -> Checked<()> {
+    let mut previous: Option<&V> = None;
+    for vintage in vintages {
+        let active = rows(vintage, "active_keys")?;
+        let mut posted = BTreeMap::new();
+        for doc in documents {
+            let key = &doc.body.key;
+            let kind = key.slot_kind();
+            if !SLOTS.contains(&kind) || !active.iter().any(|v| v.as_str() == Some(key.as_str())) {
+                continue;
+            }
+            let entry = doc.body.entry.as_ref().ok_or(TRANSPORT)?;
+            let total = entry
+                .lines
+                .iter()
+                .filter(|l| l.side == Side::Debit)
+                .try_fold(0_i128, |sum, l| sum.checked_add(l.amount.minor()))
+                .ok_or(TRANSPORT)?;
+            // Tracker amounts belong to individual boundaries. The other
+            // three slots each have a single system-wide posting.
+            let boundary = if kind == "close-tracker" {
+                key.scope_unit()
+            } else {
+                ""
+            };
+            if posted.insert((kind, boundary), total).is_some() {
+                return Err(TRANSPORT);
+            }
+        }
+        let billed = matches!(vintage.get("billing"), Some(V::Object(_)));
+        let status = vintage.get("transport").ok_or(TRANSPORT)?;
+        match status {
+            V::Null if previous.is_none() && !billed && posted.is_empty() => continue,
+            V::Object(fields) if fields.len() == SLOTS.len() => {}
+            _ => return Err(TRANSPORT),
+        }
+        let [Some(firm), Some(usage), Some(refund), Some(tracker)] = SLOTS.map(|k| status.get(k))
+        else {
+            return Err(TRANSPORT);
+        };
+        let was_unapproved =
+            |k| previous.is_none_or(|p| p.get(k).and_then(V::as_str) == Some("unapproved"));
+        // A billing cut is retained exactly for a settlement, a price
+        // (including zero), or an explicit withdrawal of the last price.
+        // A carried withdrawal does not by itself consume a fresh cut.
+        let retiring = tracker.as_str() == Some("withdrawn")
+            && matches!(
+                previous.and_then(|p| p.get("close-tracker")),
+                Some(V::Object(_))
+            );
+        if billed != (matches!(firm, V::Object(_)) || matches!(tracker, V::Object(_)) || retiring) {
+            return Err(TRANSPORT);
+        }
+        if firm.as_str() == Some("unapproved") {
+            if !was_unapproved("rev-firm")
+                || usage.as_str() != Some("unapproved")
+                || refund.as_str() != Some("unapproved")
+            {
+                return Err(TRANSPORT);
+            }
+        } else {
+            let (firm_total, firm_split) = revenue(firm)?;
+            let (usage_total, usage_split) = revenue(usage)?;
+            if firm_split.keys().ne(usage_split.keys())
+                || firm_total.checked_add(usage_total).is_none()
+                || firm_split
+                    .values()
+                    .zip(usage_split.values())
+                    .any(|(&a, &b)| a == 0 && b == 0)
+                || posted.remove(&("rev-firm", "")).unwrap_or(0) != firm_total
+                || posted.remove(&("rev-usage", "")).unwrap_or(0) != usage_total
+            {
+                return Err(TRANSPORT);
+            }
+            match refund.as_str() {
+                Some("unapproved") if was_unapproved("close-refund") => {}
+                Some("withdrawn") if !was_unapproved("close-refund") => {}
+                _ if posted.remove(&("close-refund", "")) == Some(cents(refund)?) => {}
+                _ => return Err(TRANSPORT),
+            }
+        }
+        match tracker.as_str() {
+            Some("unapproved") if was_unapproved("close-tracker") => {}
+            Some("withdrawn") if !was_unapproved("close-tracker") => {}
+            None => {
+                for (boundary, n) in amounts(tracker)? {
+                    if posted.remove(&("close-tracker", boundary)).unwrap_or(0) != n {
+                        return Err(TRANSPORT);
+                    }
+                }
+            }
+            _ => return Err(TRANSPORT),
+        }
+        if !posted.is_empty() {
+            return Err(TRANSPORT);
+        }
+        previous = Some(status);
     }
     Ok(())
 }
@@ -296,7 +444,8 @@ pub fn verify(
     }
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
-    verify_manifest(root, &secret)?;
+    let authenticated = verify_manifest(root, &secret)?;
+    verify_transport(rows(&authenticated, "vintages")?, log.documents())?;
     Ok(Verified {
         documents: log.documents().to_owned(),
         fold,
@@ -306,6 +455,69 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_tracker_keeps_approval_history_without_a_posting() {
+        let cut = |billed: bool, label: &str| {
+            let billing = if billed { "{}" } else { "null" };
+            parse(
+                format!(
+                    r#"{{"billing":{billing},"active_keys":[],"transport":{{
+                "rev-firm":"unapproved","rev-usage":"unapproved",
+                "close-refund":"unapproved","close-tracker":{label}}}}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let preview = cut(false, r#""unapproved""#);
+        let zero = cut(true, r#"{"sys_clock":"0"}"#);
+        let withdraw = cut(true, r#""withdrawn""#);
+        let carried = cut(false, r#""withdrawn""#);
+        let history = [
+            preview.clone(),
+            zero.clone(),
+            withdraw.clone(),
+            carried.clone(),
+            zero.clone(),
+        ];
+        for end in 1..=history.len() {
+            assert_eq!(verify_transport(&history[..end], &[]), Ok(()));
+        }
+        for bad in [
+            [preview.clone(), withdraw.clone()],
+            [zero.clone(), preview.clone()],
+            [zero.clone(), carried],
+            [withdraw, zero],
+            [preview.clone(), cut(true, r#""unapproved""#)],
+            [preview.clone(), cut(false, r#"{"sys_clock":"0"}"#)],
+            [preview.clone(), cut(true, r#"{"sys_clock":"1"}"#)],
+            [preview, cut(true, r#"{"sys_clock":"00"}"#)],
+        ] {
+            assert_eq!(verify_transport(&bad, &[]), Err(TRANSPORT));
+        }
+    }
+
+    #[test]
+    fn agreement_splits_are_exact_unsigned_cents() {
+        for n in 0..=100 {
+            let row = format!(
+                r#"{{"cents":"100","agreements":{{"a":"{n}","b":"{}"}}}}"#,
+                100 - n
+            );
+            let value = parse(row.as_bytes()).unwrap();
+            assert_eq!(revenue(&value).unwrap().0, 100);
+        }
+        for bad in [
+            r#"{"cents":"100","agreements":{"a":"99"}}"#,
+            r#"{"cents":"0","agreements":{}}"#,
+            r#"{"cents":"1","agreements":{"a":"-1","b":"2"}}"#,
+            r#"{"cents":"1","agreements":{"a":"01"}}"#,
+            r#"{"cents":"0","agreements":{"a":"170141183460469231731687303715884105727","b":"1"}}"#,
+        ] {
+            assert_eq!(revenue(&parse(bad.as_bytes()).unwrap()), Err(TRANSPORT));
+        }
+    }
 
     #[test]
     fn agreement_allocation_is_bound_even_when_the_total_is_unchanged() {

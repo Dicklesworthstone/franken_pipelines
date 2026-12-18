@@ -409,6 +409,9 @@ pub(super) struct Binding {
     cut: Option<Cut>,
     approval: Option<Approval>,
     valuation: Option<Valuation>,
+    // A positive price can round to zero cents on every boundary. That
+    // approval has no journal key, but a later withdrawal still retires it.
+    previously_priced: bool,
     keys: BTreeMap<(&'static str, String), Slot>,
 }
 
@@ -533,6 +536,7 @@ impl Binding {
             cut,
             valuation,
             approval,
+            previously_priced: was_priced || prior.is_some_and(|p| p.previously_priced),
             keys: prior.map(|p| p.keys.clone()).unwrap_or_default(),
         })
     }
@@ -756,9 +760,7 @@ impl Binding {
                         .map(|(boundary, p)| (boundary.clone(), money(p.cents)))
                         .collect(),
                 ),
-                None if self.keys.keys().any(|(k, _)| *k == "close-tracker") => {
-                    J::string("withdrawn")
-                }
+                None if self.previously_priced => J::string("withdrawn"),
                 None => J::string("unapproved"),
             },
         );
@@ -1003,6 +1005,7 @@ mod tests {
             cut: None,
             approval: None,
             valuation: None,
+            previously_priced: false,
             keys: BTreeMap::new(),
         };
         let mut receipts = Vec::new();
@@ -1272,6 +1275,7 @@ mod tests {
             pin: hash(b"meter plan"),
             cut: None,
             valuation: None,
+            previously_priced: false,
             keys: BTreeMap::new(),
             approval: Some(Approval {
                 revenue,
@@ -1347,6 +1351,7 @@ mod tests {
                 cut: None,
                 approval: None,
                 valuation: Some(valued),
+                previously_priced: false,
                 keys: BTreeMap::new(),
             };
             assert_eq!(

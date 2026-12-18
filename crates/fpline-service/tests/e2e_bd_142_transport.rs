@@ -1,13 +1,121 @@
 //! BD-142. Require the transport, correction and restart trace.
 #![cfg(all(unix, feature = "m1"))]
+use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
+use fpline_envelope::json::{Value as J, encode, parse};
+use fpline_fa_bridge::{ChartOfAccounts, month};
 use std::{
     fs,
+    io::Read,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+// Read the real synthetic daemon's signed month with the independent
+// consumer. Its key stays in the fixture data directory, outside the
+// request, the driver, the log and the daemon's exported bytes.
+#[test]
+#[ignore = "called for each signed export by bd142_transport.py"]
+fn read_transport_month() {
+    let arg = |name| std::env::var(name).unwrap();
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .take(1_048_577)
+        .read_to_end(&mut raw)
+        .unwrap();
+    let world = WorldId::parse(&arg("BD142_WORLD")).unwrap();
+    let recorded = arg("BD142_RECORDED");
+    let mut expected = month::Expected {
+        digest: Digest::parse_hex(&arg("BD142_DIGEST")).unwrap(),
+        world: &world,
+        book: "bk_gas",
+        entity: "GasCo",
+        period: "2027-03",
+        recorded: &recorded,
+        workpaper: Digest::parse_hex(&arg("BD142_APPROVED")).unwrap(),
+    };
+    let step = arg("BD142_STEP");
+    let chart = if step == "plant.export" {
+        ChartOfAccounts::part201_accruals().unwrap()
+    } else {
+        ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_201.toml"
+        ))
+        .unwrap()
+    };
+    let key: [u8; 32] = fs::read("ops/books/lane_secret.key")
+        .unwrap()
+        .try_into()
+        .ok()
+        .unwrap();
+    let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
+    assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
+
+    // A producer can make an accounting error before it signs. Preserve
+    // every journal byte and give the changed summary a genuine test MAC.
+    let J::Object(mut export) = parse(&raw).unwrap() else {
+        panic!()
+    };
+    let Some(J::Array(cuts)) = export.get_mut("vintages") else {
+        panic!()
+    };
+    let Some(J::Object(last)) = cuts.last_mut() else {
+        panic!()
+    };
+    let Some(J::Object(summary)) = last.get_mut("transport") else {
+        assert_eq!(step, "plant.export");
+        println!("BD142_MONTH_VERIFIED");
+        return;
+    };
+    match step.as_str() {
+        "parties.export" => {
+            // Shift a cent between components without changing the total,
+            // each agreement's combined amount or either split's arithmetic.
+            for (slot, total, share) in [
+                ("rev-firm", "1240000001", "620000001"),
+                ("rev-usage", "14879999", "7439999"),
+            ] {
+                let Some(J::Object(row)) = summary.get_mut(slot) else {
+                    panic!()
+                };
+                row.insert("cents".into(), J::string(total));
+                let Some(J::Object(parts)) = row.get_mut("agreements") else {
+                    panic!()
+                };
+                parts.insert("sa_A".into(), J::string(share));
+            }
+        }
+        "refund.export" => {
+            summary.insert("close-refund".into(), J::string("2000659"));
+        }
+        "tracker.zero.original" | "tracker.zero.retired" | "tracker.zero.replay" => {
+            summary.insert("close-tracker".into(), J::string("unapproved"));
+        }
+        _ => {
+            summary.remove("rev-usage");
+        }
+    }
+    export.remove("manifest_mac");
+    let mut changed = J::Object(export);
+    let tag = month::sign_manifest(
+        &encode(&changed).unwrap(),
+        &Digest::from_bytes(key).to_hex(),
+    )
+    .unwrap();
+    let J::Object(fields) = &mut changed else {
+        panic!()
+    };
+    fields.insert("manifest_mac".into(), J::string(tag));
+    let bad = encode(&changed).unwrap();
+    expected.digest = hash(&bad);
+    assert_eq!(
+        month::verify(&bad, &expected, &chart, &key).err(),
+        Some("inconsistent transport approval")
+    );
+    println!("BD142_MONTH_VERIFIED");
+}
 
 #[test]
 fn transport_settlement_replays_the_full_compensating_chain() {
@@ -31,10 +139,13 @@ fn transport_settlement_replays_the_full_compensating_chain() {
     ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let path = dir.join("transport.ndjson");
+    let probe = std::env::current_exe().unwrap();
+    let probe_digest = hash_binary_file(&probe).unwrap();
     let output = Command::new("bash")
         .arg(root.join("tests/e2e/bd142_transport.sh"))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
+        .env("BD142_MONTH_PROBE", &probe)
         .env("FPLINE_TESTLOG_OUT", &path)
         .output()
         .unwrap();
@@ -43,6 +154,8 @@ fn transport_settlement_replays_the_full_compensating_chain() {
     let (manifest, _) = cas.put_bytes(&raw).unwrap();
     assert_eq!(cas.get_verified(manifest.root).unwrap().1, raw);
     let mut ctx = ValidationContext::default();
+    ctx.expected_inputs
+        .insert("month_reader".into(), probe_digest);
     for (name, file) in [("fplined", daemon), ("fpline", cli.as_path())] {
         ctx.expected_bin_digests
             .insert(name.into(), hash_binary_file(file).unwrap());
@@ -112,6 +225,9 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "reject.base.withdrawn",
         "unpaid.reversal",
         "unpaid.status",
+        "tracker.zero.original",
+        "tracker.zero.retired",
+        "tracker.zero.replay",
         "parties.tracker",
         "parties.first",
         "parties.second",
