@@ -1,7 +1,7 @@
 """Real CELL-MEAS writes and approved operating schedules, with an independent Fraction oracle."""
 from collections import Counter
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction as F
 import json
 import os
@@ -29,8 +29,38 @@ def h(s):
     return tl.blake3_hex(s.encode())
 
 
+def points_for(station):
+    start = {"east": 100, "west": 200, "control": 300}[station]
+    return {axis: f"pt_syn_PT-{start+i}" for i, axis in enumerate(AXES)}
+
+
+def meter_plan(packet, stations):
+    """Specify the physical boundary independently of the workpaper assignments."""
+    periods, windows = [], []
+    tariff = {"transporter": "SYS-TEST", "id": "station-test", "version": "v1", "clause": "test-11.6",
+              "from": "PM2026-01", "until": "PM2028-01", "submit_months": 6,
+              "rebuttal_months": 3, "boundary": "gas-day-cct"}
+    months = [packet["period"]]
+    if "previous" in packet:
+        months.insert(0, packet["previous"]["paper"]["period"])
+    for month in months:
+        # During the first open correction month, well after the gas-day boundary.
+        at = datetime.fromisoformat(month + "-01").replace(tzinfo=timezone.utc) + timedelta(days=35)
+        for station in stations:
+            points = points_for(station)
+            basis = "wet" if station == "control" and packet["name"] == "basis" else BASIS
+            periods.append(dict(system="sys_" + station, period=month, basis=basis, points=points,
+                                sigma_dth=None, assumed_tariff=None))
+            for point in points.values():
+                windows.append(dict(point=point.removeprefix("pt_syn_"), period="PM" + month,
+                                    scope="CTR-42", as_of=int(at.timestamp()), verified_until=1854021600,
+                                    tariff=tariff))
+    return dict(schema="fpline.synthetic-meters/1", world=WORLD, periods=periods, correction_windows=windows)
+
+
 def package(name, first_day=None):
-    spring = name in ("spring", "permutation", "runtime", "negative", "zero_delivery", "quote_conflict")
+    spring = name in ("spring", "permutation", "runtime", "negative", "zero_delivery", "quote_conflict",
+                      "cross_station")
     autumn = name == "autumn"
     fleet = spring or autumn
     first = date.fromisoformat(first_day or ("2026-03-07" if spring else "2026-10-31" if autumn else "2026-02-01"))
@@ -43,7 +73,7 @@ def package(name, first_day=None):
                 due=due, fleet=[], windows=[])
     writes = []
     for station in (["east", "west"] if fleet else ["east"]):
-        points = {a: "pt_" + station + str(i) for i, a in enumerate(AXES)}
+        points = points_for(station)
         root["fleet"].append(dict(station=station, tracker="tracker_" + station,
                                   boundary="boundary_" + station, points=points))
         for j in range(length):
@@ -54,6 +84,9 @@ def package(name, first_day=None):
             opening, closing = ((50-j*2, 48-j*2) if fleet else (50, 50))
             loss = 1 if fleet else 0
             receipts = int(source["receipts"]) + closing-opening + loss + (3 if station == "west" else 0)
+            if name == "cross_axis":
+                delivered = fuel
+                receipts = delivered + fuel
             if name in ("negative", "zero_delivery") and station == "east" and j == 0:
                 delivered = -1 if name == "negative" else 0
                 receipts = fuel + closing-opening + loss + delivered
@@ -149,7 +182,8 @@ def cases():
         negative="invalid station meter", quote_conflict="conflicting station evidence",
         changed_quote="conflicting station evidence", changed_invoice="conflicting station evidence",
         month_gap="station linepack discontinuity", month_source="conflicting station evidence",
-        month_stale="stale")
+        month_stale="stale", cross_station="station meter boundary mismatch",
+        cross_axis="station meter boundary mismatch")
     for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision",
                  "zero_delivery", "fresh_quote", "month_join", "month_unrelated", *denied]:
         packet, root, writes = package(name)
@@ -172,6 +206,31 @@ def cases():
                 old_reading = batch[3 if name == "month_stale" else 0]
                 packet["later"] = [dict(old_reading, vintage=1, claim_id="clm_prior_change",
                     qty_mantissa=str(int(old_reading["qty_mantissa"])+1), correction_reason="prior adjustment")]
+        stations = sorted(s["station"] for s in root["fleet"])
+        if name in ("basis", "negative"):
+            # Legal tickets at ingress. The workpaper then mixes a wet receipt
+            # into a dry station or labels signed inventory as a delivery.
+            stations.append("control")
+            axis, origin = ("receipts", "receipts") if name == "basis" else ("deliveries", "inventory_change")
+            points = root["fleet"][0]["points"]
+            for reading in writes:
+                if reading["point_id"] == points[axis]:
+                    reading["point_id"] = points_for("control")[origin]
+                    if name == "basis":
+                        reading["qty_basis"] = "wet"
+            points[axis] = points_for("control")[origin]
+        packet["plan"] = meter_plan(packet, stations)
+        packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+        # Exchange equal amounts together with their authentic claim IDs.
+        # Every control and daily balance remains correct.
+        if name == "cross_station":
+            east, west = (s["points"] for s in root["fleet"])
+            east["fuel"], west["fuel"] = west["fuel"], east["fuel"]
+            for a, b in zip(root["windows"][:2], root["windows"][2:]):
+                a["meters"]["fuel"], b["meters"]["fuel"] = b["meters"]["fuel"], a["meters"]["fuel"]
+        elif name == "cross_axis":
+            for row in (root["fleet"][0]["points"], root["windows"][0]["meters"]):
+                row["fuel"], row["deliveries"] = row["deliveries"], row["fuel"]
         observations = {r["claim_id"]: r["qty_mantissa"] for r in writes}
         for gen in range(2 if name in ("revision", "changed_quote", "changed_invoice", "fresh_quote") else 1):
             batch = deepcopy(writes)
@@ -197,8 +256,6 @@ def cases():
                 batch.pop()
             elif name == "price":
                 window["prices"].pop("gas")
-            elif name == "basis":
-                batch[0]["qty_basis"] = "wet"
             elif name == "repeated":
                 root["windows"].append(deepcopy(window))
             elif name == "quality":
@@ -290,7 +347,8 @@ def main():
         execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
                          signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                          envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
-        inputs = dict(pins, packet=tl.blake3_bytes(raw), paper="blake3:" + packet["revisions"][-1]["digest"])
+        inputs = dict(pins, packet=tl.blake3_bytes(raw), paper="blake3:" + packet["revisions"][-1]["digest"],
+                      meter_plan="blake3:" + packet["plan_digest"])
         if "previous" in packet:
             inputs["previous_paper"] = "blake3:" + packet["previous"]["digest"]
         for i, entry in enumerate(result.get("pins", [])):

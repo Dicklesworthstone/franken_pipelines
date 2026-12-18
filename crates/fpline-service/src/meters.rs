@@ -27,6 +27,22 @@ mod plan;
 mod ppa;
 pub(crate) use plan::Plan;
 
+impl Plan {
+    pub(crate) fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    // Validate the entire ordered boundary. Valid tickets from unrelated
+    // systems can have identical amounts and still belong to different trackers.
+    pub(crate) fn covers_station(&self, day: &str, basis: &str, points: &[String; 4]) -> bool {
+        self.periods.values().any(|p| {
+            &p.points == points
+                && p.basis == basis
+                && p.days.binary_search_by(|d| d.as_str().cmp(day)).is_ok()
+        })
+    }
+}
+
 const TOLERANCES: &str = include_str!("../../../registries/tolerances.toml");
 const EXAMPLE: &[u8] = include_bytes!("../../../fixtures/prover/ka_meas_01.json");
 

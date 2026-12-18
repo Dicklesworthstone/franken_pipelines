@@ -36,10 +36,17 @@ fn map(v: &mut J) -> &mut Map {
     let J::Object(m) = v else { panic!() };
     m
 }
-fn write(node: &mut ServiceNode, req: &ServiceRequest, batch: &J) -> String {
+fn current_books(node: &mut ServiceNode, req: &ServiceRequest) -> [J; 3] {
+    let reply = node.dispatch(req.clone());
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    ["fold_digest", "outbox_cuts", "operating_accruals"].map(|k| reply.envelope.data()[k].clone())
+}
+
+fn write(node: &mut ServiceNode, req: &ServiceRequest, batch: &J, installed: bool) -> String {
     let mut anchor = None;
     for v in rows(batch) {
         let J::Object(args) = v else { panic!() };
+        let before = installed.then(|| current_books(node, req));
         let reply = node.dispatch(ServiceRequest {
             verb: "meas.vintage.commit".into(),
             args: args.clone(),
@@ -50,13 +57,63 @@ fn write(node: &mut ServiceNode, req: &ServiceRequest, batch: &J) -> String {
             reply.envelope.data()["claim_id"],
             field(v, "claim_id").clone()
         );
+        let staged = reply.envelope.data();
+        if v.get("correction_reason").is_none() {
+            assert_eq!(staged["status"], J::string("committed"));
+            anchor = reply.envelope.anchor().map(str::to_owned);
+            continue;
+        }
+        // A reserved ticket and a prepared proposal must both leave the
+        // effective meter stream and already approved books unchanged.
+        assert_eq!(staged["status"], J::string("reserved"));
+        if let Some(old) = &before {
+            assert_eq!(&current_books(node, req), old);
+        }
+        let point = word(v, "point_id").strip_prefix("pt_syn_").unwrap();
+        let month = format!("PM{}", &word(v, "gas_day")[..7]);
+        let source = word(v, "claim_id");
+        let world = node.sessions().active_world();
+        let key = format!("fpline1:{world}:ppa:CTR-42:{point}.{source}:{month}:g0");
+        let proposal = node.dispatch(ServiceRequest {
+            verb: "prover.ppa.prepare".into(),
+            args: Map::from([
+                ("point_or_meter".into(), J::string(point)),
+                ("production_month".into(), J::string(month)),
+                ("source_vintage".into(), J::string(source)),
+                (
+                    "expect_predecessor".into(),
+                    staged["expect_predecessor"].clone(),
+                ),
+            ]),
+            idempotency_key: Some(key),
+            ..req.clone()
+        });
+        assert_eq!(proposal.exit, ExitCode::Ok, "{}", proposal.human);
+        let prepared = proposal.envelope.data();
+        assert_eq!(prepared["status"], J::string("prepared"));
+        assert_eq!(prepared["ticket_digest"], staged["ticket_digest"]);
+        assert_eq!(prepared["delta_dth"], J::string("1"));
+        if let Some(old) = &before {
+            assert_eq!(&current_books(node, req), old);
+        }
+        let reply = node.dispatch(ServiceRequest {
+            verb: "meas.vintage.commit".into(),
+            args: Map::from([("ppa_ref".into(), prepared["ppa_ref"].clone())]),
+            ..req.clone()
+        });
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let adopted = reply.envelope.data();
+        assert_eq!(adopted["status"], J::string("adopted"));
+        for key in ["claim_id", "ticket_digest", "ppa_ref", "delta_dth"] {
+            assert_eq!(adopted[key], prepared[key]);
+        }
         anchor = reply.envelope.anchor().map(str::to_owned);
     }
     anchor.unwrap()
 }
 
 fn approve(node: &mut ServiceNode, req: &ServiceRequest, rev: &J, prior: J) -> J {
-    let anchor = write(node, req, field(rev, "batch"));
+    let anchor = write(node, req, field(rev, "batch"), false);
     let mut source = field(rev, "paper").clone();
     assert_eq!(
         hash(&encode(&source).unwrap()).to_hex(),
@@ -95,6 +152,13 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         None,
     )
     .unwrap();
+    let plan = encode(field(input, "plan")).unwrap();
+    let pin = Digest::parse_hex(word(input, "plan_digest")).unwrap();
+    assert!(
+        node.install_meter_plan(&plan, hash(b"wrong meter plan"))
+            .is_err()
+    );
+    node.install_meter_plan(&plan, pin).unwrap();
     let credential = node.sessions_mut().issue(
         "operator-local",
         BTreeSet::from([
@@ -157,7 +221,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         return Err(reason);
     }
     if let Some(changes) = input.get("later") {
-        write(&mut node, &req, changes);
+        write(&mut node, &req, changes, true);
     }
     if word(input, "name") == "authority" {
         req.credential = node.sessions_mut().issue(
@@ -258,6 +322,10 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         }
     }
     let info = map(&mut station);
+    assert_eq!(
+        info.remove("meter_plan_digest").unwrap(),
+        J::string(pin.to_hex())
+    );
     let anchor = info.remove("anchor_digest").unwrap();
     Digest::parse_hex(anchor.as_str().unwrap()).unwrap();
     info.remove("anchor");
@@ -397,8 +465,10 @@ fn replay_station_windows() {
             "month_gap",
             "month_source",
             "month_stale",
+            "cross_station",
+            "cross_axis",
         ]
     );
-    assert_eq!(steps.len(), 30);
+    assert_eq!(steps.len(), 32);
     assert_eq!(entries.len(), steps.len() + 2);
 }

@@ -30,6 +30,7 @@ pub(super) struct Evidence {
     pub ids: BTreeSet<fpline_claim::ScopeId>,
     pub anchor: String,
     pub anchor_digest: Digest,
+    meter_plan: Option<Digest>,
     cap: u64,
     points: BTreeMap<PointDay, u64>,
     routing: Routing,
@@ -65,8 +66,10 @@ impl Evidence {
     // Ignore corrections outside the stations and gas days admitted here.
     pub(super) fn current(&self, node: &ServiceNode) -> bool {
         let earliest = self.points.values().copied().min().unwrap_or(self.cap);
-        node.anchor_at(&self.anchor)
-            .is_some_and(|a| a.digest() == self.anchor_digest)
+        self.meter_plan == node.meter_plan.as_ref().map(|plan| plan.digest())
+            && node
+                .anchor_at(&self.anchor)
+                .is_some_and(|a| a.digest() == self.anchor_digest)
             && node
                 .ledger()
                 .batches_for(ContextId::CellMeas)
@@ -287,6 +290,11 @@ pub(super) fn derive(
         .anchor_at(text(&root["anchor"])?)
         .ok_or("unknown station cut")?;
     let cap = anchor.contexts.get(&ContextId::CellMeas).ok_or(METER)?.seq;
+    let plan = node.meter_plan.as_ref();
+    if plan.is_none() && matches!(node.sessions().active_world(), WorldId::Sim { .. }) {
+        return Err("missing station meter plan");
+    }
+    let meter_plan = plan.map(|p| p.digest());
     let basis = id(&root["basis"])?;
     id(&root["quality"])?;
     id(&root["service"])?;
@@ -449,6 +457,9 @@ pub(super) fn derive(
         *previous = closing;
         let loss = qty(&row["loss"])?;
         let (unallocated, variance) = balance(observed, loss, sigma)?;
+        if plan.is_some_and(|p| !p.covers_station(&stamp, basis.as_str(), ids)) {
+            return Err("station meter boundary mismatch");
+        }
         let purchased = qty(&row["purchased_gas"])?;
         let retained = sub(fuel, purchased)?;
         if retained.numerator() < 0 {
@@ -585,6 +596,10 @@ pub(super) fn derive(
     let detail = obj([
         ("anchor", root["anchor"].clone()),
         ("anchor_digest", J::string(anchor.digest().to_hex())),
+        (
+            "meter_plan_digest",
+            meter_plan.map_or(J::Null, |d| J::string(d.to_hex())),
+        ),
         ("basis", root["basis"].clone()),
         ("quality", root["quality"].clone()),
         ("composition", root["composition"].clone()),
@@ -608,6 +623,7 @@ pub(super) fn derive(
         linepack,
         anchor: anchor.anchor_id.clone(),
         anchor_digest: anchor.digest(),
+        meter_plan,
     })
 }
 

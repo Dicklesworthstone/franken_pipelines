@@ -273,8 +273,14 @@ or filing write access in a shadow deployment, as for meter entry.
 
 The [independent example](../../tests/e2e/bd_1017.py) constructs the fleet,
 inclusive first and last gas days within one civil month, four point ids per
-station, and one window per station per day. The Cargo probe supplies the
-anchor returned by meter commit. Quantities are canonical rational strings.
+station, and one window per station per day. Install the pinned meter plan
+before replay in a simulation. For each gas day with a plan, all four
+points must match a single planned boundary in their assigned roles and
+on the same basis. The signed station detail binds the plan digest, or
+records null for an operator shadow without a plan. The Cargo probe supplies
+the anchor returned by meter commit. A proposed correction leaves the
+approved books unchanged through reservation and preparation. Only adoption
+makes the new reading effective. Quantities are canonical rational strings.
 The station, tracker, boundary, quality, composition reference, basis and
 service remain fixed across corrections. Each observation has a positive
 standard deviation in Dth. Variance sums assume independent errors. The
