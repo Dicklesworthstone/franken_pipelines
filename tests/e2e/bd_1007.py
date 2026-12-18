@@ -1,5 +1,6 @@
 """BD-1007. Independent synthetic Trench cuts and exact split/merge oracle."""
 from copy import deepcopy
+from fractions import Fraction as F
 import json
 import os
 from pathlib import Path
@@ -43,10 +44,16 @@ def frame(kind, version, body):
             + body + struct.pack("<I", crc ^ 0xffffffff))
 
 
-def measurement(point, n, units, root=None):
+def counts(units, scale):
+    ticks = F(units) * 10**scale
+    check(ticks.denominator == 1, "inexact test measurement")
+    return ticks.numerator
+
+
+def measurement(point, n, units, root=None, scale=2):
     def block(data):
         return struct.pack("<I", len(data)) + data
-    qty = frame(1, 1, (100 * units).to_bytes(16, "little", signed=True) + b"\2\2\2"
+    qty = frame(1, 1, counts(units, scale).to_bytes(16, "little", signed=True) + bytes([scale]*3)
                 + b"\3\0Dth\4\0dry1\0")
     fields = b"".join(block(s.encode()) for s in [f"clm_{point}_{n}", point, "2026-03-07"])
     predecessor = b"\0" if n == 1 else b"\1" + struct.pack("<I", n - 2)
@@ -67,11 +74,16 @@ def anchor(n, serial=None):
     return h(body)
 
 
-def revision(n, predecessor):
+def revision(n, predecessor, fractional=False):
     # Separate meter and invoice control totals. The 10 Dth original becomes
     # 8 Dth after a later correction. Each agreement uses both measurements.
     supply, demand, matrix = (([6, 4], [5, 5], [[4, 2], [1, 3]]) if n == 1
                               else ([5, 3], [4, 4], [[3, 2], [1, 2]]))
+    if fractional:
+        supply, demand, matrix = (
+            ([F("6.25"), F("3.75")], [5, 5], [[F("4.25"), 2], [F("0.75"), 3]]) if n == 1 else
+            ([F("5.25"), F("2.75")], [F("3.999"), F("4.001")],
+             [[F("3.25"), 2], [F("0.749"), F("2.001")]]))
     check([sum(r) for r in matrix] == supply and [sum(c) for c in zip(*matrix)] == demand, "balance")
     scope = dict(DIM, fork="fork1", action="compressor", arm="intervention", asset="C1", boundary="north",
                  day="2026-03-07", start="1772895600", end="1772978400", zone=ZONE.decode(),
@@ -79,14 +91,15 @@ def revision(n, predecessor):
     sources, destinations, links, paths = [], [], [], []
     for i, meter in enumerate("MN"):
         origin = "observed" if not i else ("estimated" if n == 1 else "derived")
+        pin = measurement(meter, n, supply[i], scale=3 if fractional and meter == "N" else 2)
         sources.append(dict(DIM, id=meter, recorded=str(n), revision=str(n), dth=str(supply[i]),
-                            content=measurement(meter, n, supply[i]), cas=h(f"root{meter}{n}"), origin=origin,
+                            content=pin, cas=h(f"root{meter}{n}"), origin=origin,
                             uncertainty="meter" if not i else "interval"))
         for j, dest in enumerate("AB"):
             amount = str(matrix[i][j])
             links.append(dict(basis="dry1", dth=amount, **{"from": meter, "to": dest}))
             partial = n == 2 and dest == "B"
-            paths.append([meter, origin, measurement(meter, n, supply[i]), dest, "firm" + dest, "fuel" + dest, amount,
+            paths.append([meter, origin, pin, dest, "firm" + dest, "fuel" + dest, amount,
                           h(f"paper{dest}{n}"), h(f"out{dest}{n}"),
                           "absent" if partial else h(f"post{dest}{n}"),
                           "absent" if partial else h(f"cert{dest}{n}"),
@@ -107,7 +120,7 @@ def revision(n, predecessor):
     return packet, answer
 
 
-def service_inputs(first, second, a, b):
+def service_inputs(first, second, a, b, fractional=False):
     """Predict four real writer frames independently of the daemon's clock."""
     packets, answers = deepcopy(([first, second], [a, b]))
     for i, (packet, answer) in enumerate(zip(packets, answers)):
@@ -118,12 +131,13 @@ def service_inputs(first, second, a, b):
         packet.update(anchor=None, predecessor=None)
         answer.update(anchor=None, digest=None, previous=None)
         for j, row in enumerate(packet["sources"]):
-            point, units = row["id"], int(row["dth"])
+            point, units = row["id"], F(row["dth"])
+            scale = 3 if fractional and point == "N" else 2
             raw = (f"fpline.meas.evidence/1|claim=clm_{point}_{i+1}|point={point}|day=2026-03-07|v={i}"
-                   f"|qty={100*units}e-2:Dth:dry1").encode()
+                   f"|qty={counts(units, scale)}e-{scale}:Dth:dry1").encode()
             root = tl.blake3_hex(b"fpline.cas.v1.leaf\0" + struct.pack("<II", 0, len(raw))
                                  + bytes.fromhex(tl.blake3_hex(raw)))
-            row.update(recorded=str(3*i+j+1), cas=root, content=measurement(point, i+1, units, root))
+            row.update(recorded=str(3*i+j+1), cas=root, content=measurement(point, i+1, units, root, scale))
             for path in answer["forward"]:
                 if path[0] == point:
                     path[2] = row["content"]
@@ -191,6 +205,53 @@ def signed_case(first, original, case="document", failure=None):
     answer["backward"] = sorted(answer["forward"], key=lambda p: (p[3], p[0]))
     request = dict(packets=[packet], pins=[answer["digest"]], signed=case, body_digest=doc)
     return case, request, {"refused": failure} if failure else [answer], "signed." + case
+
+
+def fractional_cases():
+    first, a = revision(1, None, fractional=True)
+    second, b = revision(2, a["digest"], fractional=True)
+    full = dict(packets=[first, second], pins=[a["digest"], b["digest"]], fractional=True)
+    yield "mixed_scales", full, [a, b], "links.dth"
+    shuffled = deepcopy(full)
+    for packet in shuffled["packets"]:
+        for key in ("sources", "destinations", "links"):
+            packet[key].reverse()
+    yield "mixed_order", shuffled, [a, b], "order"
+    # A's signed 5 Dth originally combine 425 hundredths with 750
+    # thousandths. Reopening and replaying must keep both original paths.
+    case, request, answers, kind = signed_case(first, a, "retained_document")
+    service, expected = service_inputs(request["packets"][0], second, answers[0], b, fractional=True)
+    service.update(signed=case, body_digest=request["body_digest"], fractional=True)
+    yield "mixed_retained", service, expected, kind
+
+    for name, values, failure in [
+        # Both margins agree, but the first meter cannot settle thousandths.
+        ("quantum", ["4251/1000", "1999/1000", "749/1000", "3001/1000"], "quantum"),
+        ("thirds", ["13/3", "23/12", "2/3", "37/12"], "quantum"),
+        ("mixed_split", ["213/50", "2", "37/50", "3"], "split"),
+        ("mixed_join", ["17/4", "2", "751/1000", "2999/1000"], "join"),
+        ("unreduced", ["425/100", "2", "3/4", "3"], "quantity"),
+        ("scaled_overflow", [str(2**127-1), "2", "3/4", "3"], "overflow"),
+        # Both margins AND both meter scales agree, but the incoming
+        # quantities changed under the original approved papers.
+        ("mixed_reassigned", ["213/50", "199/100", "37/50", "301/100"], "workpaper"),
+    ]:
+        edit = deepcopy(first)
+        for link, value in zip(edit["links"], values, strict=True):
+            link["dth"] = value
+        chain = [edit]
+        cuts = [(1, 1, 1)]
+        if name == "mixed_reassigned":
+            edit.update(anchor=anchor(2), predecessor=a["digest"])
+            chain.insert(0, first)
+            cuts.append((2, 2, 1))
+        request = dict(packets=chain, pins=[tl.blake3_hex(encode(p)) for p in chain],
+                       cuts=cuts, fractional=True)
+        yield name, request, {"refused": failure}, "links.dth"
+    edit = deepcopy(first)
+    edit["sources"][0]["dth"] = "313/50"
+    yield "mixed_meter", dict(packets=[edit], pins=[tl.blake3_hex(encode(edit))], fractional=True), \
+        {"refused": "measurement"}, "sources.dth"
 
 
 def cases():
@@ -373,6 +434,7 @@ def cases():
         check(target[field] != value, "ineffective edit")
         target[field] = value
         yield name, changed, {"refused": failure}, f"{kind}.{field}"
+    yield from fractional_cases()
 
 
 def reader():
@@ -390,7 +452,7 @@ def reader():
 def refusal(field):
     if not field:
         return None
-    if field in ("split", "join", "unallocated"):
+    if field in ("split", "join", "unallocated", "quantum"):
         return dict(code="FPLINE-REF-101", title="AllocationIncomplete")
     if field == "world":
         return dict(code="FPLINE-REF-305", title="WorldMismatch")

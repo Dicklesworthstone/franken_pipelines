@@ -21,6 +21,7 @@ use fpline_service::decision_evidence::{
 };
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap};
 use fpline_time::{GasDay, Instant, TimeEvidence, TimeSource};
+use fpline_units::{Rational, rational::format_rational};
 use std::{collections::BTreeMap, fs, io::Read, path::Path, process::Command};
 
 fn day(s: &str) -> GasDay {
@@ -29,14 +30,32 @@ fn day(s: &str) -> GasDay {
         .1
 }
 
+// Meter observations are independent of the decision packet under test.
+// In the fractional case M reports hundredths and N reports thousandths.
+fn observation(input: &V, point: &str, n: usize) -> (i128, u8) {
+    let fractional = input.get("fractional") == Some(&V::Bool(true));
+    match (point, fractional, n) {
+        ("M", false, 1) => (600, 2),
+        ("N", false, 1) => (400, 2),
+        ("M", false, 2) => (500, 2),
+        ("N", false, 2) => (300, 2),
+        ("M", true, 1) => (625, 2),
+        ("N", true, 1) => (3750, 3),
+        ("M", true, 2) => (525, 2),
+        ("N", true, 2) => (2750, 3),
+        _ => panic!("missing independent meter observation"),
+    }
+}
+
 fn measurement(
+    input: &V,
     point: &str,
     n: usize,
-    units: i128,
     label: Label,
     ceiling: Ceiling,
 ) -> (Digest, Measurement) {
     let vintage = (n - 1) as u32;
+    let (mantissa, scale) = observation(input, point, n);
     let v = MeasVintageDelta {
         claim_id: format!("clm_{point}_{n}"),
         point_id: point.into(),
@@ -44,10 +63,10 @@ fn measurement(
         vintage,
         supersedes_vintage: vintage.checked_sub(1),
         quantity: QtyParts {
-            mantissa: units * 100,
-            scale: 2,
-            source_scale: 2,
-            reporting_scale: 2,
+            mantissa,
+            scale,
+            source_scale: scale,
+            reporting_scale: scale,
             kind: "Dth".into(),
             basis: "dry1".into(),
             currency: None,
@@ -146,7 +165,7 @@ fn path(a: &Allocation) -> V {
             a.destination.clone(),
             a.agreement.clone(),
             a.tracker.clone(),
-            a.dth.to_string(),
+            format_rational(a.dth),
             a.workpaper.to_hex(),
             pin(a.outbox),
             pin(a.entry),
@@ -202,7 +221,7 @@ fn trace_digest(revision: &Explanation) -> V {
                     V::string(a.source_cas.to_hex()),
                     V::string(&a.uncertainty),
                     V::string(&a.destination),
-                    V::string(a.dth.to_string()),
+                    V::string(format_rational(a.dth)),
                 ])
             })
             .collect();
@@ -288,7 +307,7 @@ fn retained(input: &V, templates: &[V], pins: &[V]) -> Result<V, &'static str> {
         let mut sources = BTreeMap::new();
         for row in rows {
             let point = row.get("id").unwrap().as_str().unwrap();
-            let dth = row.get("dth").unwrap().as_str().unwrap();
+            let (mantissa, scale) = observation(input, point, i + 1);
             let mut args = BTreeMap::from([
                 ("point_id".into(), J::string(point)),
                 ("gas_day".into(), J::string("2026-03-07")),
@@ -298,8 +317,8 @@ fn retained(input: &V, templates: &[V], pins: &[V]) -> Result<V, &'static str> {
                 ),
                 ("vintage".into(), J::unsigned(i as u64)),
                 ("qty_basis".into(), J::string("dry1")),
-                ("qty_scale".into(), J::unsigned(2)),
-                ("qty_mantissa".into(), J::string(format!("{dth}00"))),
+                ("qty_scale".into(), J::unsigned(u64::from(scale))),
+                ("qty_mantissa".into(), J::string(mantissa.to_string())),
             ]);
             if i > 0 {
                 args.insert("correction_reason".into(), J::string("revised"));
@@ -479,7 +498,12 @@ fn check_signed(input: &V, history: &[Explanation]) -> Result<(), &'static str> 
     }
     let edges = revision.trace_signed_outbox(&raw, reader.as_bytes())?;
     assert_eq!(edges.len(), 2);
-    assert_eq!(edges.iter().map(|r| r.dth).sum::<i128>(), 5);
+    assert_eq!(
+        edges
+            .iter()
+            .try_fold(Rational::ZERO, |sum, r| sum.checked_add(r.dth)),
+        Ok(Rational::from_integer(5))
+    );
     assert_eq!(
         edges.into_iter().map(path).collect::<Vec<_>>(),
         revision.backward("A").map(path).collect::<Vec<_>>()
@@ -551,14 +575,8 @@ fn replay(input: &V) -> Result<V, &'static str> {
                 anchor,
                 revision_digest: Digest::parse_hex(pin.as_str().unwrap()).unwrap(),
                 sources: BTreeMap::from([
-                    measurement("M", n, if n == 1 { 6 } else { 5 }, label, Ceiling::Measured),
-                    measurement(
-                        "N",
-                        n,
-                        if n == 1 { 4 } else { 3 },
-                        Label::public(),
-                        Ceiling::Uncalibrated,
-                    ),
+                    measurement(input, "M", n, label, Ceiling::Measured),
+                    measurement(input, "N", n, Label::public(), Ceiling::Uncalibrated),
                 ]),
             }
         })
@@ -595,6 +613,10 @@ fn round_trip(
         assert_eq!(r.canonical, decoded.canonical);
         assert_eq!(hash(&r.canonical), decoded.revision_digest);
         assert_eq!(r.allocations().len(), 4);
+        for row in r.allocations() {
+            let (_, scale) = observation(input, &row.source, row.source_revision as usize);
+            assert_eq!(row.meter_scale, scale);
+        }
         let traced = trace_digest(r);
         assert_eq!(traced, trace_digest(&decoded));
         let forward = ["M", "N"]
@@ -733,7 +755,23 @@ fn replay_decision_revisions() {
             "document_encoding",
         ]
     );
-    assert_eq!(refused, steps[9..]);
-    assert_eq!(steps.len(), 70);
+    assert_eq!(
+        &steps[70..],
+        [
+            "mixed_scales",
+            "mixed_order",
+            "mixed_retained",
+            "quantum",
+            "thirds",
+            "mixed_split",
+            "mixed_join",
+            "unreduced",
+            "scaled_overflow",
+            "mixed_reassigned",
+            "mixed_meter",
+        ]
+    );
+    assert_eq!(refused, [&steps[9..70], &steps[73..]].concat());
+    assert_eq!(steps.len(), 81);
     assert_eq!(rows.len(), steps.len() + 2);
 }

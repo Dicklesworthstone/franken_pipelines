@@ -2,6 +2,8 @@
 //! Authority stays with the caller. Supply a contiguous, independently pinned
 //! history through the desired cutoff, from the same authorized Trench view.
 //! Each revision replaces a complete allocation. Revisions never sum together.
+//! Dth strings are canonical positive integers or reduced fractions. Each
+//! edge must be an exact multiple of its own meter's settlement quantum.
 //! All views, including reverse lookups, retain the joined disclosure label.
 //! These internal values are not cleared for export.
 use fpline_claim::{Ceiling, Label};
@@ -11,6 +13,10 @@ use fpline_formats::json::{self, Value as V};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_ledger::{Anchor, ContextId, GasAllocationCheck, verify_gas_allocation};
 use fpline_time::{CivilDate, GasDay, Month};
+use fpline_units::{
+    Rational, RoundingMode, UnitError,
+    rational::{format_rational, parse_rational_str},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Checked<T> = Result<T, &'static str>;
@@ -119,7 +125,8 @@ pub enum Origin {
 }
 
 struct Reading<'a> {
-    dth: i128,
+    mantissa: i128,
+    scale: u8,
     origin: Origin,
     content: Digest,
     revision: u32,
@@ -168,7 +175,10 @@ pub struct Allocation {
     pub destination: String,
     pub agreement: String,
     pub tracker: String,
-    pub dth: i128,
+    /// Physical Dth, independent of the source meter's decimal scale.
+    pub dth: Rational,
+    /// One settlement count is 10^-meter_scale Dth at this source.
+    pub meter_scale: u8,
     pub clause: Digest,
     pub price: Digest,
     pub approval: Digest,
@@ -326,13 +336,24 @@ fn optional_digest(row: &V, key: &str) -> Checked<Option<Digest>> {
         _ => digest(row, key).map(Some),
     }
 }
-fn amount(row: &V) -> Checked<i128> {
+fn amount(row: &V) -> Checked<Rational> {
     let s = text(row, "dth")?;
-    let n = s.parse::<i128>().map_err(|_| "quantity")?;
-    if n <= 0 || n.to_string() != s {
+    let n = parse_rational_str(s).map_err(|_| "quantity")?;
+    if !n.is_positive() || format_rational(n) != s {
         return Err("quantity");
     }
     Ok(n)
+}
+
+// Trench compares scaled integers at one point. Converting only the sum
+// would let two sub-quantum allocations cancel before verification.
+fn counts(dth: Rational, scale: u8) -> Checked<i128> {
+    dth.round_scaled(scale, RoundingMode::Exact)
+        .map(|n| n.value)
+        .map_err(|err| match err {
+            UnitError::PrecisionLoss => "quantum",
+            _ => "overflow",
+        })
 }
 fn date(row: &V, key: &str) -> Checked<CivilDate> {
     text(row, key)?.parse().map_err(|_| "date")
@@ -480,7 +501,7 @@ impl History {
                 .or_default()
                 .push(V::Array(vec![
                     V::string(path.source_digest.to_hex()),
-                    V::string(path.dth.to_string()),
+                    V::string(format_rational(path.dth)),
                 ]));
         }
         for row in rows(root, "destinations")? {
@@ -683,7 +704,7 @@ impl Scope<'_> {
         let mut outputs = BTreeMap::new();
         let mut agreements = BTreeSet::new();
         let mut allocated = BTreeMap::<&str, Vec<(String, i128)>>::new();
-        let mut received = BTreeMap::<&str, i128>::new();
+        let mut received = BTreeMap::<&str, Rational>::new();
         let mut papers = BTreeSet::new();
         let sequence = |row: &V, ctx| -> Checked<()> {
             let s = text(row, "recorded")?;
@@ -726,11 +747,7 @@ impl Scope<'_> {
                 || v.quantity.kind != "Dth"
                 || v.quantity.basis != self.basis
                 || v.quantity.currency.is_some()
-                || dth.checked_mul(
-                    10_i128
-                        .checked_pow(u32::from(v.quantity.scale))
-                        .ok_or("overflow")?,
-                ) != Some(v.quantity.mantissa)
+                || Rational::from_decimal(v.quantity.mantissa, v.quantity.scale).ok() != Some(dth)
             {
                 return Err("measurement");
             }
@@ -758,7 +775,8 @@ impl Scope<'_> {
             inputs.insert(
                 text(row, "id")?,
                 Reading {
-                    dth,
+                    mantissa: v.quantity.mantissa,
+                    scale: v.quantity.scale,
                     origin,
                     content,
                     revision,
@@ -793,8 +811,7 @@ impl Scope<'_> {
             if !papers.insert(digest(row, "workpaper")?) {
                 return Err("workpaper");
             }
-            amount(row)?;
-            outputs.insert(id, row);
+            outputs.insert(id, (row, amount(row)?));
         }
         let mut paths = Vec::new();
         for link in rows(root, "links")? {
@@ -808,11 +825,14 @@ impl Scope<'_> {
                 return Err("cycle");
             }
             let reading = inputs.get(from).ok_or("source")?;
-            let dest = *outputs.get(to).ok_or("destination")?;
+            let (dest, _) = *outputs.get(to).ok_or("destination")?;
             let dth = amount(link)?;
-            allocated.entry(from).or_default().push((to.into(), dth));
-            let total = received.entry(to).or_default();
-            *total = total.checked_add(dth).ok_or("overflow")?;
+            let n = counts(dth, reading.scale)?;
+            allocated.entry(from).or_default().push((to.into(), n));
+            // A single agreement can receive gas from meters with distinct
+            // scales. Join in physical units, never by adding raw counts.
+            let total = received.entry(to).or_insert(Rational::ZERO);
+            *total = total.checked_add(dth).map_err(|_| "overflow")?;
             let outbox = optional_digest(dest, "outbox")?;
             let entry = optional_digest(dest, "entry")?;
             let certificate = optional_digest(dest, "certificate")?;
@@ -829,6 +849,7 @@ impl Scope<'_> {
                 agreement: text(dest, "agreement")?.into(),
                 tracker: text(dest, "tracker")?.into(),
                 dth,
+                meter_scale: reading.scale,
                 origin: reading.origin,
                 source_digest: reading.content,
                 source_revision: reading.revision,
@@ -854,12 +875,12 @@ impl Scope<'_> {
                 unit: "Dth".into(),
                 shipper_allocations: allocated.remove(id).ok_or("unallocated")?,
                 oba_imbalance: 0,
-                metered_total: reading.dth,
+                metered_total: reading.mantissa,
             })
             .map_err(|_| "split")?;
         }
-        for (id, dest) in outputs {
-            if received.get(id) != Some(&amount(dest)?) {
+        for (id, (_, expected)) in outputs {
+            if received.get(id) != Some(&expected) {
                 return Err("join");
             }
         }
@@ -870,6 +891,44 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocation_quantities_have_one_positive_spelling() {
+        let read = |s: &str| amount(&V::Object(vec![("dth".into(), V::string(s))]));
+        assert_eq!(read("5"), Ok(Rational::from_integer(5)));
+        assert_eq!(
+            read("17/4"),
+            Rational::from_decimal(425, 2).map_err(|_| "quantity")
+        );
+        for s in [
+            "0", "-1/4", "01", "1/1", "10/4", "1/00", "1/02", "1.25", "1e2",
+        ] {
+            assert!(read(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn meter_quantum_applies_to_each_party_before_summing() {
+        for scale in 0..=38 {
+            for n in [1, 2, 5, 10, 125, 999, i128::MAX] {
+                let physical = Rational::from_decimal(n, scale).unwrap();
+                assert_eq!(counts(physical, scale), Ok(n));
+                if scale != 0 && n % 10 != 0 {
+                    assert_eq!(counts(physical, scale - 1), Err("quantum"));
+                }
+            }
+        }
+        let left = Rational::new(1, 3).unwrap();
+        let right = Rational::new(2, 3).unwrap();
+        assert_eq!(left.checked_add(right), Ok(Rational::ONE));
+        for q in [left, right] {
+            assert_eq!(counts(q, 38), Err("quantum"));
+        }
+        assert_eq!(
+            counts(Rational::from_integer(i128::MAX), 1),
+            Err("overflow")
+        );
+    }
 
     #[test]
     fn a_later_correction_cannot_reclaim_an_older_posting() {
