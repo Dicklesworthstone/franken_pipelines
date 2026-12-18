@@ -12,6 +12,8 @@ use std::time::Duration;
 use fpline_verbs::Refusal;
 use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
 
+mod freight_csv;
+
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -2283,6 +2285,7 @@ fn catalog_read_arguments(
         _ => return Err("unsupported catalog read"),
     };
     let mut domain = route.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let mut exports = BTreeMap::new();
     let mut positions = Vec::new();
     let mut transport = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -2325,7 +2328,11 @@ fn catalog_read_arguments(
         {
             return Err("duplicate disclosure use");
         }
-        if verb == "tariff.ceiling" && matches!(name, "--invoice-batch" | "--invoice-batch-file") {
+        if verb == "tariff.ceiling" && freight_csv::OPTIONS.contains(&name) {
+            if value.is_empty() || exports.insert(name, value).is_some() {
+                return Err("empty or duplicate freight export option");
+            }
+        } else if verb == "tariff.ceiling" && matches!(name, "--invoice-batch" | "--invoice-batch-file") {
             if !seen.insert("--invoice-batch") { return Err("supply one invoice batch"); }
             let raw = if name == "--invoice-batch-file" {
                 let bytes = read_bounded_regular_file(Path::new(value), json::MAX_BYTES)
@@ -2353,6 +2360,13 @@ fn catalog_read_arguments(
         } else {
             domain.push(format!("{name}={value}"));
         }
+    }
+    if !exports.is_empty() {
+        if seen.contains("--invoice-batch") {
+            return Err("cannot mix freight CSVs with a JSON invoice batch");
+        }
+        let raw = freight_csv::load(&exports)?;
+        domain.push(format!("--invoice-batch={raw}"));
     }
     if !positions.is_empty() {
         domain.push("--".into());

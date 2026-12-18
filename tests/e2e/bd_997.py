@@ -32,7 +32,8 @@ def line(invoice, key, quantity, cents, period):
 
 
 def main(tickets, bead):
-    settlement = bead == "BD-1003"
+    csv_mode = bead == "BD-1004"
+    settlement = bead == "BD-1003" or csv_mode
     revenue = bead == "BD-1002" or settlement
     component = bead == "BD-1000" or revenue
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
@@ -54,6 +55,9 @@ def main(tickets, bead):
     if settlement:
         pins["settlement_cases"] = tl.blake3_file("tests/e2e/bd_1003.py")
         pins["settlement_script"] = tl.blake3_file("tests/e2e/bd-1003.sh")
+    if csv_mode:
+        pins["csv_cases"] = tl.blake3_file("tests/e2e/bd_1004.py")
+        pins["csv_script"] = tl.blake3_file("tests/e2e/bd-1004.sh")
     if "FREIGHT_FIXTURE_DIR" in os.environ:
         directory = Path(os.environ["FREIGHT_FIXTURE_DIR"])
         discovery = (directory / "discovery.json").read_bytes()
@@ -78,33 +82,50 @@ def main(tickets, bead):
             failed = True
             raise RuntimeError(stage)
 
-    def call(name, batch=None, *, inline=False, reject=False, check=None):
+    def call(name, batch=None, *, inline=False, reject=False, check=None, exports=None, invalid=False):
         nonlocal stage
         stage = name
         args = ["tariff", "ceiling", "run", "--movement=synthetic-ceiling-movement",
                 "--index-year=2025", "--as-of=" + anchor, "--json"]
         digest = None
+        export_digest = None
         if batch is not None:
             raw = json.dumps(batch, sort_keys=True, separators=(",", ":"))
             digest = tl.blake3_bytes(raw.encode())
-            if inline:
+            if exports is not None:
+                trace = []
+                for i, (flag, content) in enumerate(exports):
+                    path = directory / (name + "-" + str(i) + ".private")
+                    path.write_bytes(content)
+                    args.extend([flag, str(path)])
+                    trace.append([flag, tl.blake3_bytes(content)])
+                export_digest = tl.blake3_bytes(json.dumps(trace, separators=(",", ":")).encode())
+            elif inline:
                 args.append("--invoice-batch=" + raw)
             else:
                 path = directory / (name + ".json")
                 path.write_text(raw, encoding="utf-8")
                 args.extend(["--invoice-batch-file", str(path)])
-        rc, frame, _, ex, ms = cli.invoke(reader, args, VERB, {}, None, anchor_before=head)
+        errors = bytearray()
+        rc, frame, stdout, ex, ms = cli.invoke(reader, args, VERB, {}, None, anchor_before=head, stderr_out=errors)
         after = cli.current_anchor(reader)
         ex["anchor_after"] = after
         for i, token in enumerate(ex["argv"]):
-            if token in ("--credential-file", "--socket", "--invoice-batch-file"):
+            if token in ("--credential-file", "--socket", "--invoice-batch-file") or token.startswith("--freight-"):
                 ex["argv"][i+1] = "<" + token[2:] + ">"
             elif token.startswith("--invoice-batch="):
                 ex["argv"][i] = "--invoice-batch=<digest-bound-input>"
         d, refusal = frame["data"], frame.get("refusal")
-        ok = (frame["verb"] == VERB and head == after and len(frame["flags"]) == 10
+        ok = (frame["verb"] == ("faceplate.diagnostic" if invalid else VERB)
+              and head == after and len(frame["flags"]) == 10
               and all(v is False for v in frame["flags"].values()))
-        if reject:
+        if exports is not None:
+            visible = stdout + errors + json.dumps(ex).encode()
+            ok = ok and b"PRIVATE_MEMO" not in visible and b".private" not in visible
+        if invalid:
+            ok = (ok and rc == 2 and frame["event"] == "result" and not refusal
+                  and d["exit_code"] == 2 and d["diagnostic"] and "invoice_screen" not in d)
+        elif reject:
             ok = (ok and rc == 3 and frame["event"] == "refusal" and refusal
                   and refusal["code"] == "FPLINE-REF-201" and refusal["title"] == "NoClaimInDomain"
                   and refusal["why"] and "invoice_screen" not in d)
@@ -132,7 +153,7 @@ def main(tickets, bead):
             else:
                 ok = ok and "invoice_screen" not in d and d["ceiling"]["single"]["units"] == "14184"
         observed = dict(code=refusal["code"], title=refusal["title"]) if refusal else None
-        emit(ok, ex, ms, observed, digest)
+        emit(ok, ex, ms, observed, export_digest or digest)
         return d
 
     try:
@@ -142,6 +163,8 @@ def main(tickets, bead):
         emit(contract["input_schema"]["properties"]["invoice_batch"]["type"] == "object"
              and contract["output_schema"] == json.loads(Path(PATHS["schema"]).read_bytes())
              and "invoice_batch" in contract["output_schema"]["$defs"]
+             and (not csv_mode or {"freight_csv", "csv_line_columns", "csv_ticket_columns", "csv_ap_columns"}
+                  <= contract["output_schema"]["$defs"].keys())
              and (not settlement or {"settlement", "allocation", "settlement_screen", "settlement_amounts"}
                   <= contract["output_schema"]["$defs"].keys())
              and (not revenue or {"registers", "revenue_screen", "revenue_row"} <= contract["output_schema"]["$defs"].keys())
@@ -158,7 +181,10 @@ def main(tickets, bead):
         period = source["movement"]["effective"]
         base = {k: source[k] for k in ("company_id", "index_year", "movement_id", "calculation_digest")}
         base.update(currency="USD", basis_id=source["ceiling"]["single"]["basis_id"])
-        if settlement:
+        if csv_mode:
+            import bd_1004
+            bd_1004.exercise(call, base, period, line, source)
+        elif settlement:
             import bd_1003
             bd_1003.exercise(call, base, period, line, source)
         elif revenue:
@@ -231,6 +257,8 @@ if __name__ == "__main__":
         bead_id = "BD-1002"
     if sys.argv[1:] == ["--settlement"]:
         bead_id = "BD-1003"
+    if sys.argv[1:] == ["--csv"]:
+        bead_id = "BD-1004"
     try:
         sys.exit(main(use_tickets, bead_id))
     except (AssertionError, KeyError, ValueError, OSError) as error:

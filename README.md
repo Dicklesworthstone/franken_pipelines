@@ -452,6 +452,61 @@ The screen takes the agent's document hashes and line amounts as supplied.
 It neither verifies the invoices nor establishes which amount was payable
 or recoverable. It makes no posting.
 
+### Read original freight exports without rebuilding rows
+
+For one movement, customer, component and closed billing window, the
+installed CLI can load mapped CSV files directly. Use the same authorized
+`tariff.ceiling.run` request, strict rules and retained `--as-of` cut.
+Use these options together in place of a JSON invoice batch.
+
+| Option | File |
+|---|---|
+| `--freight-controls-file` | JSON matching `output_schema.$defs.freight_csv` |
+| `--freight-tickets-csv` | One record per billable shipment ticket |
+| `--freight-lines-csv` | All base charge lines, including splits across invoices |
+| `--freight-payables-csv` | One cumulative allocation per line, required only for version 5 |
+
+Start with the version 4 or 5 controls below. Omit `tickets`, `lines` and
+`settlement.allocations`. Keep independently obtained counts, volumes and
+cent totals. Pin the SHA-256 of each original CSV in
+`registers.ticket_register_sha256`, `registers.invoice_register_sha256` and,
+for version 5, `settlement.statement_sha256`. Hash the exact bytes, including
+any UTF-8 BOM and final newline. Document hashes inside the rows continue to
+identify the underlying shipment and invoice documents.
+
+Add `csv_columns.tickets`, `csv_columns.lines` and, for version 5,
+`csv_columns.allocations`. Map each required field to a distinct, exact
+header. For example, this is a complete `csv_columns.lines` map.
+
+```json
+{
+  "ticket_id": "Shipment",
+  "invoice_id": "Invoice",
+  "line_id": "Item",
+  "document_sha256": "Invoice SHA256",
+  "from_unix_seconds": "Service start UTC seconds",
+  "until_unix_seconds": "Service end UTC seconds",
+  "quantity_bbl": "Billed barrels",
+  "base_transport_usd": "Base charge, USD"
+}
+```
+
+Use `*_usd` for nonnegative decimal dollars such as `1,250,000.01`, or
+`*_cents` for integer cents. Dollar columns allow at most two fractional
+digits and no currency symbol. Use plain decimal barrel quantities and
+integer Unix seconds. IDs retain leading zeroes. Unmapped columns and file
+paths stay local. The CLI checks file pins before normalization. The
+service still treats the records and control totals as caller evidence.
+
+Use UTF-8 CSV with LF or CRLF and quote fields containing commas, quotes or
+line breaks. Each file must be a regular file of at most 1 MiB. Each CSV
+allows up to 256 columns and 256 data records. A header-only invoice export
+requires version 4 and confirmed zero billing. Keep all splits for a ticket
+together and never truncate an export to fit. On exit 2, inspect the
+diagnostic and correct the files or mapping. On a service refusal, stop
+and inspect the evidence. A successful read returns the same
+`invoice_screen` and batch digest as the corresponding normalized JSON.
+
 ### Match billed barrels to shipment tickets
 
 Two invoices can each pass the price check and still bill the same shipment

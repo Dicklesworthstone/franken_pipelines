@@ -93,8 +93,14 @@ fn agent_separates_open_and_paid_freight_after_credits_and_cash_refunds() {
     run_freight("BD-1003");
 }
 
+#[test]
+fn agent_checks_raw_shipment_and_payable_exports_against_pinned_registers() {
+    run_freight("BD-1004");
+}
+
 fn run_freight(bead: &str) {
-    let settlement = bead == "BD-1003";
+    let csv = bead == "BD-1004";
+    let settlement = bead == "BD-1003" || csv;
     let revenue = bead == "BD-1002" || settlement;
     let component = bead == "BD-1000" || revenue;
     let tickets = bead == "BD-998";
@@ -236,6 +242,15 @@ fn run_freight(bead: &str) {
                 .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
         }
     }
+    if csv {
+        for (key, path) in [
+            ("csv_cases", "tests/e2e/bd_1004.py"),
+            ("csv_script", "tests/e2e/bd-1004.sh"),
+        ] {
+            ctx.expected_inputs
+                .insert(key.into(), hash_binary_file(&root.join(path)).unwrap());
+        }
+    }
     // Capture the exact machine contract that the agent will consume.
     let discovery = Command::new(&cli)
         .args(["robot-docs", "--verb", "tariff.ceiling.run", "--json"])
@@ -316,7 +331,46 @@ fn run_freight(bead: &str) {
         result.get("trace_digest").and_then(J::as_str),
         report.trace_digest.as_deref()
     );
-    let expected: &[&str] = if settlement {
+    let expected: &[&str] = if csv {
+        assert_eq!(report.counts, (33, 33, 0, 0));
+        &[
+            "run.start",
+            "discover",
+            "source",
+            "json_reference",
+            "payable_csv",
+            "decimal_csv",
+            "leading_zero",
+            "duplicate_csv",
+            "empty_csv",
+            "maximum_csv",
+            "ticket_tamper",
+            "line_tamper",
+            "ap_tamper",
+            "mixed_mode",
+            "duplicate_option",
+            "missing_payables",
+            "missing_tickets",
+            "missing_lines",
+            "missing_controls",
+            "unexpected_payables",
+            "bad_mapping",
+            "ambiguous_heading",
+            "malformed_row",
+            "bad_usd",
+            "fractional_cent",
+            "missing_column",
+            "invalid_utf8",
+            "too_many",
+            "oversized_file",
+            "stale",
+            "wrong_totals",
+            "ap_imbalance",
+            "zero_mismatch",
+            "unchanged",
+            "run.end",
+        ]
+    } else if settlement {
         assert_eq!(report.counts, (48, 48, 0, 0));
         &[
             "run.start",

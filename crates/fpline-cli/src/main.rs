@@ -221,6 +221,12 @@ fn invoke(
                     });
                 }
                 Ok(None) => {}
+                // The parser returns static diagnostics only. Keep bad exports
+                // distinguishable from missing pins without echoing file data.
+                Err(message) if words.starts_with(&["tariff", "ceiling"])
+                    && words.iter().any(|word| word.starts_with("--freight-")) => {
+                    return Ok(Reply::diagnostic(ExitCode::Usage, message));
+                }
                 Err(_) => return Err(SurfaceError::InvalidArgument),
             }
             let mut argv = vec!["fpline".to_owned()];

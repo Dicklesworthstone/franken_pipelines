@@ -34,6 +34,50 @@
     "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "id": {"type": "string", "pattern": "^[a-zA-Z0-9._:/-]{1,96}$"},
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "freight_csv": {
+      "description": "CLI controls for --freight-controls-file PATH with --freight-tickets-csv PATH and --freight-lines-csv PATH. For /5 also pass --freight-payables-csv PATH. Use instead of --invoice-batch and --invoice-batch-file. Each file is a bounded regular file of at most 1048576 bytes. Pin --as-of to input_anchor. Use independent totals and lowercase SHA-256 of each original export, including BOM and line endings. CSV must be UTF-8 with 1 to 256 unique headers and at most 256 data records. Select every required field by exact header, one column per field. No paths or data arrays in controls. The normal invoice_batch rules and responses apply. Only /4 accepts a header-only lines export with zero controls.",
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "calculation_digest", "company_id", "movement_id", "index_year", "basis_id", "currency", "registers", "rate_reference", "csv_columns"],
+      "properties": {
+        "schema": {"enum": ["fpline.freight-invoices/4", "fpline.freight-invoices/5"]},
+        "calculation_digest": {"$ref": "#/$defs/hash"}, "company_id": {"type": "string"},
+        "movement_id": {"type": "string"}, "index_year": {"type": "integer"},
+        "basis_id": {"type": "string"}, "currency": {"const": "USD"},
+        "rate_reference": {"$ref": "#/$defs/rate_reference"}, "registers": {"$ref": "#/$defs/registers"},
+        "settlement": {"$ref": "#/$defs/ap_controls", "unevaluatedProperties": false},
+        "csv_columns": {
+          "type": "object", "additionalProperties": false, "required": ["tickets", "lines"],
+          "description": "Map each field to its distinct CSV header. Use integer strings for *_cents or map *_usd for nonnegative decimal dollars with optional comma grouping and at most two fractional digits. Never include both for a field. Controls always use cents. Use signed integer Unix seconds and decimal barrel strings. Leading zeroes in identifiers are significant. Unmapped columns stay local.",
+          "properties": {
+            "tickets": {"$ref": "#/$defs/csv_ticket_columns"}, "lines": {"$ref": "#/$defs/csv_line_columns"},
+            "allocations": {"$ref": "#/$defs/csv_ap_columns"}
+          }
+        }
+      },
+      "if": {"properties": {"schema": {"const": "fpline.freight-invoices/5"}}},
+      "then": {"required": ["settlement"], "properties": {"csv_columns": {"required": ["allocations"]},
+        "registers": {"properties": {"line_count": {"minimum": 1}}}}},
+      "else": {"not": {"required": ["settlement"]}, "properties": {"csv_columns": {"not": {"required": ["allocations"]}}}}
+    },
+    "csv_ticket_columns": {
+      "type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "minLength": 1},
+      "required": ["ticket_id", "company_id", "movement_id", "basis_id", "document_sha256", "from_unix_seconds", "until_unix_seconds", "quantity_bbl"]
+    },
+    "csv_line_columns": {
+      "type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "minLength": 1},
+      "required": ["ticket_id", "invoice_id", "line_id", "document_sha256", "from_unix_seconds", "until_unix_seconds", "quantity_bbl"],
+      "oneOf": [{"required": ["base_transport_usd"]}, {"required": ["base_transport_cents"]}]
+    },
+    "csv_ap_columns": {
+      "type": "object", "maxProperties": 8, "additionalProperties": {"type": "string", "minLength": 1},
+      "required": ["allocation_id", "invoice_id", "line_id", "document_sha256"],
+      "allOf": [
+        {"oneOf": [{"required": ["paid_usd"]}, {"required": ["paid_cents"]}]},
+        {"oneOf": [{"required": ["refunded_usd"]}, {"required": ["refunded_cents"]}]},
+        {"oneOf": [{"required": ["credited_usd"]}, {"required": ["credited_cents"]}]},
+        {"oneOf": [{"required": ["open_usd"]}, {"required": ["open_cents"]}]}
+      ]
+    },
     "invoice_batch": {
       "title": "Value for invoice_batch or the contents of --invoice-batch-file",
       "description": "Pin --as-of to input_anchor. Copy calculation_digest, company_id, movement_id, index_year and ceiling.single.basis_id. Require strict rules and one service and customer scope. Use /1 for ceiling only, /2 for ceiling and tickets, /3 for a matched current rate component with optional tickets, /4 for closed registers with that component and all billable tickets, /5 to add a reconciled payable statement. Keep all splits for a ticket together. Use lines=[] only for /4 with confirmed zero billing.",

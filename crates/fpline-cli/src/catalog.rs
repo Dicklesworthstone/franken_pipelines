@@ -310,7 +310,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("as_of", "Retained input anchor for the legal, source and interpretation cuts.", false),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             bool_arg("require_rules", "Defaults to true. False retains an internal diagnostic for a breach, missed decrease or rounding tie."),
-            object_arg("invoice_batch", "Agent read. Use --invoice-batch-file PATH or inline JSON per output_schema.$defs.invoice_batch. Pin --as-of to input_anchor. Keep strict rules. USD base freight /1 ceiling, /2 tickets, /3 matched component, /4 closed registers including zero billing, /5 adds payables. Use settlement_screen.open_priority and paid_priority separately. Keep revenue_screen.rows[].gap_cents and rate_screen.additional_review_cents separate. Route missing_ticket rows for evidence."),
+            object_arg("invoice_batch", "Use --invoice-batch-file or inline JSON per output_schema.$defs.invoice_batch. For CSV use --freight-controls-file per $defs.freight_csv. Pin --as-of to input_anchor, strict rules. USD /1 ceiling, /2 tickets, /3 component, /4 closed registers, /5 payables. Use settlement_screen.open_priority and paid_priority separately. Keep revenue_screen.rows[].gap_cents and rate_screen.additional_review_cents separate. Route missing_ticket rows for evidence."),
             str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (defaults to 0).", false),
             str_arg("movement_id", "Admitted CELL-FIL movement spec subject for fpline-tariff::movement::assess_movement.", false),
             str_arg("rollover_id", "Admitted CELL-FIL rollover inventory spec subject for fpline-tariff::rollover.", false),
@@ -1652,7 +1652,8 @@ mod tests {
         let defs = output.get("$defs").unwrap();
         for name in ["invoice_batch", "invoice_screen", "line", "amounts", "ticket", "ticket_screen", "ticket_row",
             "rate_reference", "rate_screen", "rate_ticket", "registers", "revenue_screen", "revenue_row",
-            "settlement", "allocation", "ap_controls", "ap_balance", "settlement_screen", "settlement_amounts"] {
+            "settlement", "allocation", "ap_controls", "ap_balance", "settlement_screen", "settlement_amounts",
+            "freight_csv", "csv_ticket_columns", "csv_line_columns", "csv_ap_columns"] {
             assert!(defs.get(name).unwrap().get("required").is_some());
         }
         let versions = defs.get("invoice_batch").unwrap().get("properties").unwrap().get("schema").unwrap();

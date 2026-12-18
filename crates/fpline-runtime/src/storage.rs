@@ -625,6 +625,23 @@ impl OsDurableFs {
             })
     }
 
+    /// Return the same bounded regular-file bytes whose SHA-256 was checked.
+    /// Never reopen the path between verification and parsing.
+    pub fn read_sha256_pinned(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        expected: &str,
+    ) -> Result<Vec<u8>, PersistFault> {
+        let bytes = self.read_bytes_bounded(path, max_bytes)?;
+        if Digest::from_bytes(hash::sha256_bytes(&bytes)).to_hex() != expected {
+            return Err(PersistFault::VerificationFailed {
+                detail: "file SHA-256 does not match the supplied digest".into(),
+            });
+        }
+        Ok(bytes)
+    }
+
     /// Read a regular file (rejecting symlinks/FIFOs via `O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)`
     /// and rejecting trailing `/`, `/.`, empty paths, or `..` traversal so dangling symlinks cannot
     /// resolve to `NotFound`), returning `Ok(None)` solely on `symlink_metadata`/`open` `NotFound`.
