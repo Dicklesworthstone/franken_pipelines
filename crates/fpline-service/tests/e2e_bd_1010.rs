@@ -173,6 +173,54 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
     Ok(data.clone())
 }
 
+// Exercise signed, receipt-free approvals. Keep the approved final paper
+// fixed and issue a real test MAC over each contradictory history.
+fn change_empty_cut(out: &mut J, fault: &str) {
+    assert!(list(out.get("documents").unwrap()).is_empty());
+    let [first, last] = rows(out, "vintages").as_mut_slice() else {
+        panic!("expected two approvals");
+    };
+    match fault {
+        "empty_date" => {
+            map(first).insert("effective_date".into(), J::string("2025-05-30"));
+        }
+        "empty_cycle" => {
+            let repeated = last.get("digest").unwrap().clone();
+            map(first).insert("digest".into(), repeated.clone());
+            map(last).insert("replaces".into(), repeated);
+        }
+        "empty_ledger" => {
+            for name in ["ledger", "recorded"] {
+                map(first).insert(name.into(), J::string("0".repeat(64)));
+            }
+        }
+        "empty_identity" => {
+            map(first).insert("workpaper".into(), J::string("pol_not_a_workpaper"));
+        }
+        "empty_anchor" | "empty_conflict" | "empty_regression" => {
+            let bind = |row: &mut J, anchor: &str, pin: &[u8]| {
+                map(row).insert("recorded".into(), J::string(anchor));
+                map(row).insert(
+                    "stations".into(),
+                    obj([
+                        ("anchor", J::string(anchor)),
+                        ("anchor_digest", J::string(hash(pin).to_hex())),
+                        ("detail_digest", J::string(hash(b"station detail").to_hex())),
+                    ]),
+                );
+            };
+            let earlier = match fault {
+                "empty_anchor" => "anc_1",
+                "empty_conflict" => "anc_0000000000000001",
+                _ => "anc_0000000000000002",
+            };
+            bind(first, earlier, b"first");
+            bind(last, "anc_0000000000000001", b"last");
+        }
+        _ => panic!("unknown approval case"),
+    }
+}
+
 fn exercise(input: &J) -> Result<J, &'static str> {
     let key = hash(b"BD-1010 synthetic signer");
     let world = WorldId::parse(word(input.get("package").unwrap(), "world")).unwrap();
@@ -190,6 +238,7 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         assert_ne!(installed["package_digest"], data["package_digest"]);
     }
     let fault = word(input, "fault");
+    let mut recorded = word(input, "recorded");
     let chart = if word(input, "period") == "2027-03" {
         ChartOfAccounts::part201_accruals().unwrap()
     } else {
@@ -201,6 +250,15 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     // Re-pin hostile inputs so these cases exercise the semantic checks,
     // even if an attacker supplies a matching outer checksum.
     match fault {
+        name if name.starts_with("empty_") => {
+            change_empty_cut(&mut out, name);
+            if matches!(name, "empty_anchor" | "empty_conflict" | "empty_regression") {
+                recorded = "anc_0000000000000001";
+            }
+            map(&mut out).remove("manifest_mac");
+            let tag = month::sign_manifest(&encode(&out).unwrap(), &key.to_hex()).unwrap();
+            map(&mut out).insert("manifest_mac".into(), J::string(tag));
+        }
         "missing" => {
             rows(&mut out, "documents").pop();
         }
@@ -341,26 +399,52 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         book: "bk_gas",
         period: word(input, "period"),
         workpaper: Digest::parse_hex(word(input, "approved")).unwrap(),
-        recorded: word(input, "recorded"),
+        recorded,
     };
     let verified = month::verify(&raw, &expected, &chart, key.as_bytes())?;
     let mut slots = vec![];
-    let mut docs = verified.documents.iter();
-    for v in list(out.get("vintages").unwrap()) {
-        while slots.len() < word(v, "end").parse().unwrap() {
-            let d = docs.next().unwrap();
+    let mut approvals = vec![];
+    assert!(verified.approval_for_key("absent").is_none());
+    assert_eq!(verified.approvals.len(), verified.fuel_history.len());
+    for cut in &verified.approvals {
+        assert_eq!(cut.document_range.start, slots.len());
+        assert_eq!(cut.generation, approvals.len());
+        assert!(cut.anchor_digest.is_none() && cut.station_detail_digest.is_none());
+        approvals.push(obj([
+            ("generation", J::string(cut.generation.to_string())),
+            ("approval", J::string(&cut.approval)),
+            ("workpaper", J::string(&cut.workpaper)),
+            ("digest", J::string(cut.workpaper_digest.to_hex())),
+            (
+                "replaces",
+                cut.replaces.map_or(J::Null, |d| J::string(d.to_hex())),
+            ),
+            ("ledger", J::string(cut.ledger.to_hex())),
+            ("recorded", J::string(&cut.recorded)),
+            ("policy", J::string(&cut.policy)),
+            ("effective_date", J::string(cut.effective_date.to_string())),
+            ("start", J::string(cut.document_range.start.to_string())),
+            ("end", J::string(cut.document_range.end.to_string())),
+            (
+                "active_keys",
+                J::Array(cut.active_keys.iter().map(J::string).collect()),
+            ),
+        ]));
+        for d in &verified.documents[cut.document_range.clone()] {
+            assert_eq!(verified.approval_for_key(d.body.key.as_str()), Some(cut));
             slots.push(obj([
                 ("key", J::string(d.body.key.as_str())),
                 ("generation", J::string(d.body.key.generation().to_string())),
-                ("anchor", J::string(word(v, "recorded"))),
+                ("anchor", J::string(&cut.recorded)),
                 ("digest", J::string(&d.body_digest)),
             ]));
         }
     }
-    assert!(docs.next().is_none());
+    assert_eq!(slots.len(), verified.documents.len());
     let fold = verified.fold;
     Ok(obj([
         ("slots", J::Array(slots)),
+        ("approvals", J::Array(approvals)),
         (
             "active",
             J::Array(fold.active_keys.iter().map(J::string).collect()),
@@ -439,10 +523,18 @@ fn signed_month() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..4],
-        ["original", "correction", "capital", "permutation"]
+        &steps[..7],
+        [
+            "original",
+            "correction",
+            "capital",
+            "permutation",
+            "withdrawal",
+            "empty_original",
+            "empty_reapproved"
+        ]
     );
-    assert_eq!(refused, steps[4..]);
+    assert_eq!(refused, steps[7..]);
     assert_eq!(registered, ["public", "stale"]);
     assert_eq!(
         refused,
@@ -469,8 +561,15 @@ fn signed_month() {
             "signed_phantom",
             "signed_withdrawal",
             "signed_orphan",
+            "empty_date",
+            "empty_cycle",
+            "empty_ledger",
+            "empty_identity",
+            "empty_anchor",
+            "empty_conflict",
+            "empty_regression",
         ]
     );
-    assert_eq!(steps.len(), 26);
+    assert_eq!(steps.len(), 36);
     assert_eq!(rows.len(), steps.len() + 2);
 }

@@ -135,6 +135,26 @@ fn read_transport_month() {
         .unwrap();
     let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
+    let selected = checked.approvals.last().unwrap();
+    assert_eq!(selected.workpaper_digest, expected.workpaper);
+    assert_eq!(selected.recorded, recorded);
+    assert_eq!(selected.active_keys, checked.fold.active_keys);
+    assert_eq!(selected.document_range.end, checked.documents.len());
+    for paid in &checked.settlements {
+        let cut = checked
+            .approvals
+            .iter()
+            .find(|cut| cut.workpaper_digest == paid.workpaper_digest)
+            .unwrap();
+        assert_eq!(cut.approval, paid.approval);
+        assert_eq!(cut.workpaper, paid.workpaper);
+        assert_eq!(cut.recorded, paid.recorded);
+        assert!(cut.anchor_digest.is_some());
+        for key in [&paid.firm_key, &paid.usage_key].into_iter().flatten() {
+            assert_eq!(checked.approval_for_key(key), Some(cut));
+            assert!(cut.active_keys.contains(key));
+        }
+    }
     assert_refunds(&step, &checked);
     if step == "parties.export" {
         let [paid] = checked.settlements.as_slice() else {
@@ -225,6 +245,19 @@ fn read_transport_month() {
         if step.starts_with("tracker.zero.") {
             priced(1, 130200, 0, shared);
             assert!(fuel[2..].iter().all(|s| *s == month::FuelState::Withdrawn));
+            // The only receipt each time is for tax. Retain the approval
+            // that priced the gas at zero and any subsequent withdrawals.
+            assert_eq!(checked.approvals.len(), fuel.len());
+            for (i, cut) in checked.approvals.iter().enumerate() {
+                assert_eq!(cut.generation, i);
+                assert_eq!(cut.workpaper, format!("wkp_transport_{i}"));
+                assert_eq!(cut.document_range, i..i + 1);
+                assert_eq!(checked.documents[i].body.key.slot_kind(), "close-adit");
+                assert_eq!(
+                    checked.approval_for_key(checked.documents[i].body.key.as_str()),
+                    Some(cut)
+                );
+            }
         } else {
             priced(1, 130200, 42347550, shared);
             if step == "tracker.reinstated" {

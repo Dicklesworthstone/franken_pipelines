@@ -1,16 +1,29 @@
 """BD-1010. Source-cents oracle for signed service months. No signed bytes in logs."""
-from copy import deepcopy
+import calendar
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+from copy import deepcopy
+from pathlib import Path
 
-from bd142_books import ROOT, FIXTURE, PIN, VECTORS, VECTORS_PIN, capital_package, package, oracle_fold, encode
 import cargo_parent
 import testlog_v1 as tl
+from bd142_books import (
+    FIXTURE,
+    PIN,
+    ROOT,
+    VECTORS,
+    VECTORS_PIN,
+    approve,
+    capital_package,
+    encode,
+    oracle_fold,
+    package,
+    regulatory_package,
+)
 
 
 def reader():
@@ -35,25 +48,53 @@ def cases():
     cap = capital_package(hand)
     shuffled = deepcopy(cap)
     shuffled["months"].reverse()
-    for name, payload, end in [("original", tax, 1), ("correction", tax, 2), ("capital", cap, 2),
-                               ("permutation", shuffled, 2)]:
-        month = next(m for m in payload["months"] if m["period"] == "2024-02")
+    # April's corrected order withdraws a real posting. In May the scheduled
+    # release is already zero. Two approvals of that amount issue no entries.
+    reg = regulatory_package(hand)
+    may = next(m for m in reg["months"] if m["period"] == "2025-05")
+    original = may["vintages"][0]
+    may["vintages"].append(approve(dict(original["workpaper"], generation=1,
+        replaces=original["approved_digest"], locator="wkp_reg_may_reapproved",
+        ledger=tl.blake3_hex(b"May reapproval"))))
+    for name, payload, period, end in [
+        ("original", tax, "2024-02", 1), ("correction", tax, "2024-02", 2),
+        ("capital", cap, "2024-02", 2), ("permutation", shuffled, "2024-02", 2),
+        ("withdrawal", reg, "2025-04", 2), ("empty_original", reg, "2025-05", 1),
+        ("empty_reapproved", reg, "2025-05", 2),
+    ]:
+        month = next(m for m in payload["months"] if m["period"] == period)
         vintages = month["vintages"][:end]
         cut = vintages[-1]
         packet = dict(package=payload, pin=tl.blake3_hex(encode(payload)), period=month["period"],
                       approved=cut["approved_digest"], recorded=cut["workpaper"]["ledger"], fault="clean")
-        if name == "original":
-            earlier = dict(payload, months=[dict(month, vintages=vintages)])
+        if name in ("original", "empty_original"):
+            earlier = deepcopy(payload)
+            next(m for m in earlier["months"] if m["period"] == period)["vintages"] = vintages
             packet["before_correction"] = dict(packet, package=earlier, pin=tl.blake3_hex(encode(earlier)))
-        oracle = oracle_fold(dict(month, vintages=vintages))
+        sources = {v["workpaper"]["locator"]: v for m in payload["months"] for v in m["vintages"]}
+        approvals = []
+        start = 0
+        day = calendar.monthrange(*map(int, period.split("-")))[1]
+        for i, v in enumerate(vintages):
+            oracle = oracle_fold(dict(month, vintages=vintages[:i+1]), sources)
+            paper = v["workpaper"]
+            approvals.append({
+                "generation": str(i), "approval": v["approval"], "workpaper": paper["locator"],
+                "digest": v["approved_digest"], "replaces": paper["replaces"], "ledger": paper["ledger"],
+                "policy": paper["policy"], "recorded": paper["ledger"], "effective_date": f"{period}-{day:02}",
+                "start": str(start), "end": str(len(oracle.receipts)), "active_keys": oracle.active_keys,
+            })
+            start = len(oracle.receipts)
         slots = [dict(key=r["key"], generation=r["key"].rsplit(":g", 1)[1],
                       anchor=r["ledger"], digest=r["body_digest"]) for r in oracle.receipts]
         trial = {r["account"]: dict(debit=r["debit_cents"], credit=r["credit_cents"]) for r in oracle.accounts}
         register = str(sum(map(len, oracle.explanations.values())))
         yield name, packet, dict(slots=slots, trial=trial, register=register,
-                                 active=oracle.active_keys, fold=oracle.digest)
+                                 active=oracle.active_keys, fold=oracle.digest, approvals=approvals)
         if name == "correction":
             corrected = packet
+        if name == "empty_reapproved":
+            empty = packet
     for fault, refusal in [
         ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
         ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),
@@ -77,6 +118,13 @@ def cases():
         if diagnostic:
             expected["diagnostic"] = dict(code="FPLINE-REF-" + diagnostic[0], title=diagnostic[1])
         yield fault, dict(corrected, fault=fault), expected
+    for fault, reason in [
+        ("empty_date", "approval period"), ("empty_cycle", "approval chain"),
+        ("empty_ledger", "invalid approval pin"), ("empty_identity", "invalid approval identity"),
+        ("empty_anchor", "unbound recorded cut"), ("empty_conflict", "conflicting recorded cut"),
+        ("empty_regression", "stale station cut"),
+    ]:
+        yield fault, dict(empty, fault=fault), {"refused": reason}
 
 
 def main():

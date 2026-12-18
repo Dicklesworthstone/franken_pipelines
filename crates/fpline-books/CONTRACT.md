@@ -254,6 +254,27 @@ consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
 chart and separately held signer key. Never put the key in requests or logs.
 The result remains synthetic and `ShadowUncertified`.
 
+For every selected export the CLI checks the returned book, period,
+recorded cut, approved digest and checksum. A station or billing anchor
+must also match the reply envelope. A ledger-only selection carries no
+envelope anchor. These checks correlate the response with the request.
+The local reader verifies the signatures.
+
+`Verified::approvals` retains every workpaper in signed order. Each row
+identifies the approval, policy, ledger, month-end date, predecessor,
+recorded cut and any station report digest. Its `document_range` selects
+only the receipts added by that approval. Its `active_keys` describe the
+whole journal after applying them. Use `verified.approval_for_key(key)`
+to find the issuing workpaper for an exact journal key, including one
+later superseded or withdrawn.
+
+For example, the synthetic April 2025 correction withdraws an earlier
+regulatory release. The reader retains both the original receipt and
+the withdrawal. In May the scheduled amount is already zero. Approving
+it twice adds two workpapers and no receipts. Both months finish with
+no live keys. The reader checks the approval chain and civil month-end
+even when the document range is empty.
+
 In `fpline.signed-month/2`, `manifest_mac` covers the canonical export
 with that field omitted. It uses the outbox signing routine with preparer
 `fplined-books-month-v2`. This binds agreement splits, station evidence,

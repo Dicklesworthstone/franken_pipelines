@@ -2726,7 +2726,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let station_detail = matches!(inv.args.get("station_detail"), Some(JsonValue::Bool(true)));
     let result_anchor = match inv.verb {
-        "books.slot.show" if station_detail => requested("outbox_at"),
+        "books.slot.show" => requested("outbox_at").filter(|id| canonical_anchor_id(id)),
         "anchor.show" | "survey.vintage.get" => requested("anchor"),
         "survey.coverage.show" | "survey.source.show" | "legal.exposure.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
@@ -2757,33 +2757,61 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     if exit == ExitCode::Ok {
         let data = envelope.data();
         match inv.verb {
-            "books.slot.show" if station_detail => {
+            "books.slot.show" if station_detail || inv.args.contains_key("outbox_at")
+                || inv.args.contains_key("approved_digest") => {
                 // Correlate the response with this specific approval. The
                 // operator's independent key is still required for MAC verification.
                 let outbox = data.get("outbox")?;
                 let JsonValue::Array(cuts) = outbox.get("vintages")? else { return None };
                 let cut = cuts.last()?;
-                let station = cut.get("stations")?;
-                let report = data.get("station_detail")?;
+                let recorded = requested("outbox_at")?;
+                let approved = requested("approved_digest")?;
                 let digest = |value: &JsonValue| {
                     Some(fpline_verbs::wire::snapshot_digest(&json::encode(value).ok()?).to_hex())
                 };
                 if data.get("synthetic")? != &JsonValue::Bool(true)
                     || data.get("basis_state")?.as_str()? != "ShadowUncertified"
+                    || outbox.get("schema")?.as_str()? != "fpline.signed-month/2"
                     || outbox.get("basis_state")? != data.get("basis_state")?
                     || outbox.get("book")?.as_str()? != requested("book")?
                     || outbox.get("period")?.as_str()? != requested("period")?
-                    || outbox.get("world")? != data.get("world")?
+                    || outbox.get("world")?.as_str()? != data.get("world")?.as_str()?
                     || data.get("outbox_digest")?.as_str()? != digest(outbox)?
-                    || cut.get("digest")?.as_str()? != requested("approved_digest")?
-                    || cut.get("recorded")?.as_str()? != requested("outbox_at")?
-                    || station.get("anchor")?.as_str()? != requested("outbox_at")?
-                    || report.get("anchor")? != station.get("anchor")?
-                    || report.get("anchor_digest")? != station.get("anchor_digest")?
-                    || station.get("detail_digest")?.as_str()? != digest(report)?
+                    || !oracle_digest(approved) || cut.get("digest")?.as_str()? != approved
+                    || cut.get("recorded")?.as_str()? != recorded
+                    || data.contains_key("station_detail") != station_detail
                 {
                     return None;
                 }
+                let billing = match cut.get("billing")? {
+                    JsonValue::Null => None,
+                    value @ JsonValue::Object(_) => Some(value),
+                    _ => return None,
+                };
+                let station = cut.get("stations");
+                if station.is_some() || billing.is_some() {
+                    if !canonical_anchor_id(recorded) { return None; }
+                    for source in [station, billing].into_iter().flatten() {
+                        if source.get("anchor")?.as_str()? != recorded { return None; }
+                    }
+                } else if envelope.anchor().is_some() || !oracle_digest(recorded)
+                    || cut.get("ledger")?.as_str()? != recorded
+                {
+                    return None;
+                }
+                if station_detail {
+                    let station = station?;
+                    let report = data.get("station_detail")?;
+                    if report.get("anchor")? != station.get("anchor")?
+                        || report.get("anchor_digest")? != station.get("anchor_digest")?
+                        || station.get("detail_digest")?.as_str()? != digest(report)?
+                    {
+                        return None;
+                    }
+                }
+            }
+            "books.slot.show" if data.contains_key("outbox") || data.contains_key("station_detail") => {
+                return None;
             }
             "oracle.verify" => {
                 let version = oracle_version(data.get("oracle_version")?)?;
@@ -3247,7 +3275,8 @@ mod tests {
         let books = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
             "--period", "2026-02", "--station-detail", "--outbox-at", anchor,
             "--approved-digest", &pin]).unwrap().unwrap();
-        let station_wire = |fault: &str| {
+        let ledger = "e".repeat(64);
+        let month_wire = |kind: &str, fault: &str| {
             let digest = |v: &JsonValue| fpline_verbs::wire::snapshot_digest(&json::encode(v).unwrap()).to_hex();
             let world = JsonValue::string("sim.w7kq2ma.3e81c0d9");
             let basis = JsonValue::string("ShadowUncertified");
@@ -3258,17 +3287,28 @@ mod tests {
             let mut station = report.clone();
             station.insert("detail_digest".into(), JsonValue::string(digest(&JsonValue::Object(report.clone()))));
             let approval = if fault == "approval" { "c".repeat(64) } else { pin.clone() };
-            let cut = JsonValue::Object(BTreeMap::from([
-                ("recorded".into(), JsonValue::string(anchor)),
+            let recorded = if kind == "ledger" { ledger.as_str() } else { anchor };
+            let mut cut = BTreeMap::from([
+                ("recorded".into(), JsonValue::string(if fault == "recorded" { "other" } else { recorded })),
                 ("digest".into(), JsonValue::string(approval)),
-                ("stations".into(), JsonValue::Object(station)),
-            ]));
+                ("ledger".into(), JsonValue::string(if fault == "ledger" { pin.clone() } else { ledger.clone() })),
+                ("billing".into(), JsonValue::Null),
+            ]);
+            if kind == "billing" {
+                let at = if fault == "source" { "anc_0000000000000008" } else { anchor };
+                cut.insert("billing".into(), JsonValue::Object(BTreeMap::from([
+                    ("anchor".into(), JsonValue::string(at)),
+                ])));
+            } else if kind != "ledger" {
+                cut.insert("stations".into(), JsonValue::Object(station));
+            }
             let outbox = JsonValue::Object(BTreeMap::from([
+                ("schema".into(), JsonValue::string("fpline.signed-month/2")),
                 ("world".into(), world.clone()),
                 ("basis_state".into(), basis.clone()),
                 ("book".into(), JsonValue::string("bk_gas")),
                 ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
-                ("vintages".into(), JsonValue::Array(vec![cut])),
+                ("vintages".into(), JsonValue::Array(vec![JsonValue::Object(cut)])),
             ]));
             let checksum = if fault == "outbox" { "d".repeat(64) } else { digest(&outbox) };
             let mut fields = BTreeMap::from([
@@ -3281,15 +3321,34 @@ mod tests {
             if fault == "report" {
                 report.insert("quality".into(), JsonValue::string("changed"));
             }
-            if fault != "missing" {
+            if (kind == "detail" && fault != "missing") || fault == "unexpected" {
                 fields.insert("station_detail".into(), JsonValue::Object(report));
             }
-            let at = if fault == "anchor" { "anc_0000000000000008" } else { anchor };
-            wire(&Envelope::result(books.verb, Some(at.into()), Mode::Gym, fields).unwrap(), 0)
+            let at = if fault == "anchor" { Some("anc_0000000000000008".into()) }
+                else if kind == "ledger" { None } else { Some(anchor.into()) };
+            wire(&Envelope::result(books.verb, at, Mode::Gym, fields).unwrap(), 0)
         };
-        assert!(exchange(&books, station_wire("matching")).is_some());
+        assert!(exchange(&books, month_wire("detail", "matching")).is_some());
         for fault in ["approval", "period", "outbox", "report", "missing", "anchor"] {
-            assert!(exchange(&books, station_wire(fault)).is_none(), "{fault}");
+            assert!(exchange(&books, month_wire("detail", fault)).is_none(), "{fault}");
+        }
+        let discovery = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
+            "--period", "2026-02"]).unwrap().unwrap();
+        for kind in ["station", "billing", "ledger"] {
+            let recorded = if kind == "ledger" { ledger.as_str() } else { anchor };
+            let request = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
+                "--period", "2026-02", "--outbox-at", recorded, "--approved-digest", &pin]).unwrap().unwrap();
+            assert!(exchange(&request, month_wire(kind, "matching")).is_some(), "{kind}");
+            assert!(exchange(&discovery, month_wire(kind, "matching")).is_none());
+            for fault in ["approval", "recorded", "period", "outbox", "anchor", "unexpected"] {
+                assert!(exchange(&request, month_wire(kind, fault)).is_none(), "{kind} {fault}");
+            }
+            if kind == "billing" {
+                assert!(exchange(&request, month_wire(kind, "source")).is_none());
+            }
+            if kind == "ledger" {
+                assert!(exchange(&request, month_wire(kind, "ledger")).is_none());
+            }
         }
         let coverage_cmd = ["survey", "coverage", "show", "main", "--year=2025",
             "--company-id", "C001060", "--as-of", "anc_0000000000000007"];

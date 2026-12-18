@@ -6,6 +6,7 @@ use crate::{
 };
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_formats::json::{Value as V, encode_sorted, parse};
+use fpline_time::{CivilDate, Month};
 use fpline_units::{
     Rational, RoundingMode,
     rational::{format_rational, parse_rational_str},
@@ -34,12 +35,50 @@ pub struct Expected<'a> {
 
 pub struct Verified {
     pub documents: Vec<OutboxDocument>,
+    /// Every approval in order, including those with no journal event.
+    /// Indices correspond to `fuel_history`, not the paid-only settlements.
+    pub approvals: Vec<VerifiedApproval>,
     pub fold: ShadowFold,
     /// Paid approvals in historical order, including superseded settlements.
     pub settlements: Vec<VerifiedSettlement>,
     /// One state per approval, in the signed vintage order. Only the last
     /// state describes the selected cut. Never sum successive prices.
     pub fuel_history: Vec<FuelState>,
+}
+
+/// A signed cut and its contribution to the complete journal prefix.
+#[derive(Debug, Eq, PartialEq)]
+pub struct VerifiedApproval {
+    pub generation: usize,
+    pub approval: String,
+    pub workpaper: String,
+    pub workpaper_digest: Digest,
+    pub replaces: Option<Digest>,
+    pub policy: String,
+    pub ledger: Digest,
+    pub effective_date: CivilDate,
+    /// Retained station or billing anchor, otherwise the ledger digest.
+    pub recorded: String,
+    pub anchor_digest: Option<Digest>,
+    pub station_detail_digest: Option<Digest>,
+    /// Only documents added by this approval. This range can be empty.
+    pub document_range: std::ops::Range<usize>,
+    /// Live slots after applying the entire prefix through this approval.
+    pub active_keys: BTreeSet<String>,
+}
+
+impl Verified {
+    /// Find the approval that issued this exact key, even after a correction
+    /// or withdrawal. An unchanged live slot keeps its original approval.
+    pub fn approval_for_key(&self, key: &str) -> Option<&VerifiedApproval> {
+        let i = self
+            .documents
+            .iter()
+            .position(|d| d.body.key.as_str() == key)?;
+        self.approvals
+            .iter()
+            .find(|cut| cut.document_range.contains(&i))
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -152,7 +191,7 @@ fn verify_receipt(
     Ok(())
 }
 
-fn verify_inventory(v: &V, log: &OutboxLog) -> Checked<()> {
+fn verify_inventory(v: &V, log: &OutboxLog) -> Checked<BTreeSet<String>> {
     let active = rows(v, "active_keys")?;
     let distinct = active
         .iter()
@@ -169,7 +208,99 @@ fn verify_inventory(v: &V, log: &OutboxLog) -> Checked<()> {
     {
         return Err("incomplete active inventory");
     }
-    Ok(())
+    Ok(distinct.into_iter().map(str::to_owned).collect())
+}
+
+fn approval_pin(raw: &str) -> Checked<Digest> {
+    Digest::parse_hex(raw)
+        .ok()
+        .filter(|d| d.as_bytes() != &[0; 32])
+        .ok_or("invalid approval pin")
+}
+
+// Match the service's ScopeId spelling without adding a claim dependency
+// to the money bridge. Workpaper and policy names have typed prefixes.
+fn approval_id<'a>(v: &'a V, name: &str, prefix: &str) -> Checked<&'a str> {
+    let id = field(v, name)?;
+    let bytes = id.as_bytes();
+    if id.len() > 256
+        || !id.starts_with(prefix)
+        || !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err("invalid approval identity");
+    }
+    Ok(id)
+}
+
+// No receipt exists to attest the effective date of an empty interval.
+// Check every cut against the same civil month-end used by Books.
+fn approval_date(v: &V, period: &str) -> Checked<CivilDate> {
+    let date = crate::parse_civil_date_strict(field(v, "effective_date")?)
+        .map_err(|_| "approval period")?;
+    let month = Month::new(date.year(), date.month()).map_err(|_| "approval period")?;
+    if month.to_string() != period || date != month.end_inclusive() {
+        return Err("approval period");
+    }
+    Ok(date)
+}
+
+fn approval_evidence(
+    v: &V,
+    recorded: &str,
+    ledger: &str,
+    history: &[VerifiedApproval],
+) -> Checked<(Option<Digest>, Option<Digest>)> {
+    let station = match v.get("stations") {
+        None => None,
+        Some(s) if field(s, "anchor")? == recorded => Some((
+            approval_pin(field(s, "anchor_digest")?)?,
+            approval_pin(field(s, "detail_digest")?)?,
+        )),
+        _ => return Err("unbound station cut"),
+    };
+    let pin = match v.get("billing") {
+        Some(V::Null) => match station {
+            Some((pin, _)) => pin,
+            None if recorded == ledger => return Ok((None, None)),
+            None => return Err("unbound recorded cut"),
+        },
+        Some(b @ V::Object(_)) if field(b, "anchor")? == recorded => {
+            field(b, "system")?;
+            approval_pin(field(b, "meter_plan")?)?;
+            approval_pin(field(b, "input")?)?;
+            let pin = approval_pin(field(b, "anchor_digest")?)?;
+            if station.is_some_and(|(other, _)| other != pin) {
+                return Err("different station and billing cuts");
+            }
+            pin
+        }
+        _ => return Err("unbound recorded cut"),
+    };
+    // A price-only correction can legitimately reuse a retained anchor.
+    // Its identity and digest still denote one immutable snapshot.
+    let counter = |s: &str| {
+        let n = s.strip_prefix("anc_")?.parse::<u64>().ok()?;
+        (s == format!("anc_{n:016}")).then_some(n)
+    };
+    let number = counter(recorded).ok_or("unbound recorded cut")?;
+    for old in history {
+        if let Some(previous) = old.anchor_digest
+            && (old.recorded == recorded) != (previous == pin)
+        {
+            return Err("conflicting recorded cut");
+        }
+        if station.is_some()
+            && old.station_detail_digest.is_some()
+            && counter(&old.recorded).is_some_and(|prior| prior > number)
+        {
+            return Err("stale station cut");
+        }
+    }
+    Ok((Some(pin), station.map(|(_, detail)| detail)))
 }
 
 const TRANSPORT: &str = "inconsistent transport approval";
@@ -619,58 +750,38 @@ pub fn verify(
     let mut offset = 0;
     let mut prior = None;
     let mut locators = BTreeSet::new();
-    let mut approvals = BTreeSet::new();
+    let mut approval_ids = BTreeSet::new();
+    let mut papers = BTreeSet::new();
+    let mut approvals = Vec::with_capacity(vintages.len());
     let mut ledgers = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for (index, v) in vintages.iter().enumerate() {
         let end = number(v, "end")?;
-        let paper = field(v, "digest")?;
-        let locator = field(v, "workpaper")?;
-        let approval = field(v, "approval")?;
+        let paper_hex = field(v, "digest")?;
+        let paper = approval_pin(paper_hex)?;
+        let locator = approval_id(v, "workpaper", "wkp_")?;
+        let approval = approval_id(v, "approval", "")?;
         let ledger = field(v, "ledger")?;
+        let ledger_digest = approval_pin(ledger)?;
         let replaced = match v.get("replaces") {
             Some(V::Null) => None,
-            Some(V::String(s)) => Some(s.as_str()),
+            Some(V::String(s)) => Some(approval_pin(s)?),
             _ => return Err("missing workpaper predecessor"),
         };
         if number(v, "generation")? != index
             || replaced != prior
             || !locators.insert(locator)
-            || !approvals.insert(approval)
-            || !ledgers.insert(ledger)
-            || Digest::parse_hex(ledger).is_err()
-            || Digest::parse_hex(paper).is_err()
+            || !approval_ids.insert(approval)
+            || !ledgers.insert(ledger_digest)
+            || !papers.insert(paper)
         {
             return Err("approval chain");
         }
-        let policy = field(v, "policy")?;
+        let policy = approval_id(v, "policy", "pol_")?;
+        let effective_date = approval_date(v, expected.period)?;
         let recorded = field(v, "recorded")?;
-        let station_anchor = match v.get("stations") {
-            None => None,
-            Some(stations) if field(stations, "anchor")? == recorded => {
-                let pin = field(stations, "anchor_digest")?;
-                Digest::parse_hex(pin).map_err(|_| "invalid station pin")?;
-                Digest::parse_hex(field(stations, "detail_digest")?)
-                    .map_err(|_| "invalid station detail")?;
-                Some(pin)
-            }
-            _ => return Err("unbound station cut"),
-        };
-        match v.get("billing") {
-            Some(V::Null) if recorded == ledger || station_anchor.is_some() => {}
-            Some(b @ V::Object(_)) if field(b, "anchor")? == recorded => {
-                field(b, "system")?;
-                for name in ["meter_plan", "anchor_digest", "input"] {
-                    Digest::parse_hex(field(b, name)?).map_err(|_| "invalid billing pin")?;
-                }
-                if let Some(pin) = station_anchor
-                    && field(b, "anchor_digest")? != pin
-                {
-                    return Err("different station and billing cuts");
-                }
-            }
-            _ => return Err("unbound recorded cut"),
-        }
+        let (anchor_digest, station_detail_digest) =
+            approval_evidence(v, recorded, ledger, &approvals)?;
         let mut refs = [
             locator.to_owned(),
             format!("approval:{approval}"),
@@ -678,6 +789,7 @@ pub fn verify(
             format!("ledger:{ledger}"),
         ];
         refs.sort();
+        let binding = format!("blake3:{paper_hex}");
         for frame in frames.get(offset..end).ok_or("receipt interval")? {
             let raw = field(frame, "document")?.as_bytes();
             if field(frame, "digest")? != hash(raw).to_hex() {
@@ -698,13 +810,27 @@ pub fn verify(
                 &head,
             )?;
             let outcome = log
-                .append_bound(doc, &format!("blake3:{paper}"), &head)
+                .append_bound(doc, &binding, &head)
                 .map_err(|_| "outbox chain")?;
             if outcome.already_prepared() {
                 return Err("duplicate receipt");
             }
         }
-        verify_inventory(v, &log)?;
+        approvals.push(VerifiedApproval {
+            generation: index,
+            approval: approval.into(),
+            workpaper: locator.into(),
+            workpaper_digest: paper,
+            replaces: replaced,
+            policy: policy.into(),
+            ledger: ledger_digest,
+            recorded: recorded.into(),
+            effective_date,
+            anchor_digest,
+            station_detail_digest,
+            document_range: offset..end,
+            active_keys: verify_inventory(v, &log)?,
+        });
         offset = end;
         prior = Some(paper);
     }
@@ -752,6 +878,7 @@ pub fn verify(
     )?;
     Ok(Verified {
         documents: log.documents().to_owned(),
+        approvals,
         fold,
         settlements,
         fuel_history,
@@ -763,6 +890,91 @@ mod tests {
     use super::*;
     use crate::PostingLine;
     use fpline_money::UsdMoney;
+
+    #[test]
+    fn every_approval_closes_on_the_last_civil_day() {
+        // Include the Gregorian century exceptions and months of all lengths.
+        for year in [1900, 2000, 2024, 2025, 2100] {
+            for month in 1..=12 {
+                let last = match month {
+                    2 if matches!(year, 2000 | 2024) => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                let period = format!("{year}-{month:02}");
+                for day in 1..=31 {
+                    let stamp = format!("{period}-{day:02}");
+                    let cut = V::Object(vec![("effective_date".into(), V::string(&stamp))]);
+                    if day == last {
+                        assert_eq!(approval_date(&cut, &period).unwrap().to_string(), stamp);
+                    } else {
+                        assert_eq!(approval_date(&cut, &period), Err("approval period"));
+                    }
+                    assert_eq!(approval_date(&cut, "2001-12"), Err("approval period"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn station_and_payment_share_one_recorded_cut() {
+        let recorded = "anc_0000000000000042";
+        let pin = hash(b"meter snapshot");
+        let detail = hash(b"station report");
+        let fields = |anchor: Digest| {
+            V::Object(vec![
+                ("anchor".into(), V::string(recorded)),
+                ("anchor_digest".into(), V::string(anchor.to_hex())),
+                ("detail_digest".into(), V::string(detail.to_hex())),
+            ])
+        };
+        let cut = |station: Digest| {
+            V::Object(vec![
+                ("stations".into(), fields(station)),
+                (
+                    "billing".into(),
+                    V::Object(vec![
+                        ("anchor".into(), V::string(recorded)),
+                        ("anchor_digest".into(), V::string(pin.to_hex())),
+                        ("system".into(), V::string("sys_A")),
+                        ("meter_plan".into(), V::string(hash(b"plan").to_hex())),
+                        ("input".into(), V::string(hash(b"billing").to_hex())),
+                    ]),
+                ),
+            ])
+        };
+        let ledger = hash(b"ledger").to_hex();
+        assert_eq!(
+            approval_evidence(&cut(pin), recorded, &ledger, &[]),
+            Ok((Some(pin), Some(detail)))
+        );
+        assert_eq!(
+            approval_evidence(&cut(hash(b"other snapshot")), recorded, &ledger, &[]),
+            Err("different station and billing cuts")
+        );
+        // A correction may reprice the same observations. Only the
+        // report digest, not the immutable snapshot, may change.
+        let prior = VerifiedApproval {
+            generation: 0,
+            approval: "approval_first".into(),
+            workpaper: "wkp_first".into(),
+            workpaper_digest: hash(b"original"),
+            replaces: None,
+            policy: "pol_first".into(),
+            ledger: hash(b"earlier ledger"),
+            effective_date: CivilDate::new(2025, 5, 31).unwrap(),
+            recorded: recorded.into(),
+            anchor_digest: Some(pin),
+            station_detail_digest: Some(hash(b"earlier report")),
+            document_range: 0..0,
+            active_keys: BTreeSet::new(),
+        };
+        assert_eq!(
+            approval_evidence(&cut(pin), recorded, &ledger, &[prior]),
+            Ok((Some(pin), Some(detail)))
+        );
+    }
 
     fn price(boundary: &str, tracker: &str, closing: &str, rate: &str, signed: i128) -> V {
         let accounts = match signed {

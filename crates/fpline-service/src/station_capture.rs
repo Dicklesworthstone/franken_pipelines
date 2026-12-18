@@ -2,7 +2,7 @@
 //! consumes existing operator-only Books outputs and never posts a transfer.
 //! See the metered compressor example in fpline-books/CONTRACT.md.
 use fpline_core::{Digest, WorldId, hash::hash};
-use fpline_envelope::json::{Value as J, encode, parse};
+use fpline_envelope::json::{Value as J, encode};
 use fpline_fa_bridge::{ChartOfAccounts, month};
 use fpline_formats::{QtyParts, qty, trench_m1::MAX_ID_LEN};
 use fpline_object::merkle::build_merkle_layout;
@@ -321,24 +321,23 @@ impl StationDay {
     ) -> Checked<Self> {
         let chart = ChartOfAccounts::part201_accruals().map_err(|_| INPUT)?;
         let verified = month::verify(signed, expected, &chart, key)?;
-        let export = parse(signed).map_err(|_| INPUT)?;
-        let J::Array(cuts) = get(&export, "vintages")? else {
-            return Err(INPUT);
-        };
-        let cut = cuts.last().ok_or(INPUT)?;
-        let stations = get(cut, "stations")?;
+        let cut = verified.approvals.last().ok_or(INPUT)?;
         let source = get(paper, "station_windows")?;
         if !matches!(expected.world, WorldId::Sim { .. })
             || expected.book != "bk_gas"
-            || fingerprint(paper)? != expected.workpaper
+            || fingerprint(paper)? != cut.workpaper_digest
             || text(paper, "world")? != expected.world.to_string()
             || text(paper, "book")? != expected.book
             || text(paper, "period")? != expected.period
-            || text(paper, "locator")? != text(cut, "workpaper")?
-            || text(source, "anchor")? != expected.recorded
-            || text(detail, "anchor")? != expected.recorded
-            || pin(detail, "anchor_digest")? != pin(stations, "anchor_digest")?
-            || fingerprint(detail)? != pin(stations, "detail_digest")?
+            || text(paper, "locator")? != cut.workpaper
+            || text(paper, "policy")? != cut.policy
+            || pin(paper, "ledger")? != cut.ledger
+            || get(paper, "generation")? != &J::unsigned(cut.generation as u64)
+            || get(paper, "replaces")? != &cut.replaces.map_or(J::Null, |d| J::string(d.to_hex()))
+            || text(source, "anchor")? != cut.recorded
+            || text(detail, "anchor")? != cut.recorded
+            || Some(pin(detail, "anchor_digest")?) != cut.anchor_digest
+            || Some(fingerprint(detail)?) != cut.station_detail_digest
         {
             return Err("station approval mismatch");
         }
