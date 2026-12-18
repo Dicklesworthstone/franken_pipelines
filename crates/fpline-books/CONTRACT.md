@@ -373,8 +373,52 @@ meter observation requires a fresh approval. Earlier approved signed cuts
 remain available with their station evidence digests. These are bounded
 synthetic observations, with no simulation, actual tariff or posting authority.
 
-The BD-1017 integration test also feeds two independently verified station
-months into the BD-1008 gas-day comparison. At 400 cents per Dth, saving
+### Compare a compressor action with its baseline
+
+With the `m1` feature, use `fpline_service::station_capture` on two
+authorized synthetic gas books. For each run, retain the original approved
+`workpaper` object and `data.operating_accruals.stations` from
+`books slot show`. Export the matching signed month
+and retain its digest independently. A corrected report cannot stand in
+for the original. Keep the local books signing key outside the data.
+
+```rust
+use fpline_service::station_capture::{Alternatives, StationDay};
+use fpline_units::Rational;
+
+let baseline = StationDay::read(&base_bytes, &base_scope, &key, &base_paper, &base_detail)?;
+let action = StationDay::read(&action_bytes, &action_scope, &key, &action_paper, &action_detail)?;
+let change = baseline.compare(&action, Alternatives {
+    effective,
+    end_exclusive,
+    cents_per_dth: Rational::from_integer(400),
+    fixed_owner_share: Rational::from_integer(1),
+    provisional_dth: Rational::from_integer(100),
+})?;
+```
+
+Each scope is a `fpline_fa_bridge::month::Expected`. The byte slices
+contain the canonical `data.outbox` objects. The reader checks the
+approved workpaper and station report against that cut, reconstructs
+the operating entries with their invoice references, and checks both
+sides against the active signed postings.
+
+Each run must cover one station and one gas day with fully purchased
+fuel. The runs must share the physical and commercial scope, price
+document, electricity use and paid minutes. Matching rounded bills
+can hide a difference in consumption. Service, delivery, inventory
+endpoints, quality and other losses must agree. Maintenance can increase
+or stay unchanged. A fleet total, an in-kind allocation, an unmatched
+price or a nonzero residual cannot establish savings in this comparison.
+
+`booked_saving_cents` is the change in purchased fuel expense net of
+incremental maintenance. Add `carry_delta_cents` to recover the exact
+change before assigning the benefit and rounding. The `fixed` and
+`tracker` results each show owner net cents, shipper value and gas
+quantities. The two signed month digests identify the inputs.
+
+The BD-1017 integration test checks the result against the independent
+BD-1008 gas-day examples. At 400 cents per Dth, saving
 10 Dth lowers account 854 by 4,000 cents. Account 864 adds 1,500 cents.
 Under the fixed bill, the owner keeps 2,500 cents. Under full true-up,
 the shipper receives 10 Dth and the owner bears the 1,500-cent cost.

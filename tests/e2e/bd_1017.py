@@ -118,11 +118,13 @@ def package(name, first_day=None):
 
 def oracle(root, observations):
     totals, charges, partial = {}, Counter(), {}
+    routes = {r["station"]: r for r in root["fleet"]}
+    trackers = {r["boundary"]: r["tracker"] for r in root["fleet"]}
     out = []
     for r in sorted(root["windows"], key=lambda v: (v["station"], v["day"])):
         station, day, prices = r["station"], r["day"], r["prices"]
-        boundary = "boundary_" + station
-        tracker = "tracker_" + station
+        boundary = routes[station]["boundary"]
+        tracker = trackers[boundary]
         claims = {k: c["claim"] for k, c in r["meters"].items()}
         physical = {a: F(observations[claims[a]]) for a in AXES}
         physical["loss"] = F(r["loss"])
@@ -152,7 +154,7 @@ def oracle(root, observations):
             gas_cents=gas, power_cents=power, gas_carry=g, power_carry=p, labor_cents=str(labor),
             maintenance_cents=r["maintenance_cents"], retained_value_cents=str(physical["retained"]*F(prices["gas"])),
             **{k: str(v) for k, v in physical.items()}))
-    boundaries = {k: dict(tracker=k.replace("boundary_", "tracker_"),
+    boundaries = {k: dict(tracker=trackers[k],
                           **{a: str(q) for a, q in t.items()}) for k, t in totals.items()}
     trial = {k: str(v) for k, v in charges.items()}
     om = charges["854"] + charges["855"] + charges["864"]
@@ -214,6 +216,8 @@ def capture_cases():
         action["comparison"] = dict(baseline=base, effective=term["effective"],
             end_exclusive=REFERENCE["scope"]["end_exclusive"], owner_share=term["parameter"],
             provisional=reference["tracker"]["parameter"], price=price)
+        if case == "fixed":
+            fixed_terms = action["comparison"]
         control = reference["tracker"]["expected"]
         saved = F(term["expected"]["saved_dth"])
         expected = dict(saved_dth=str(saved), fixed_owner=term["expected"]["owner_net_cents"],
@@ -224,6 +228,38 @@ def capture_cases():
         if case == "residual":
             expected = dict(refused="unbalanced capture", unallocated_dth="1")
         yield "capture_" + case, action, expected
+
+    # Authorize each workpaper independently, including the changed input.
+    # These are mismatched comparisons, not broken approval signatures.
+    for fault in ("boundary", "tracker", "quote", "composition", "price", "retained", "power", "period"):
+        packet, root, writes = package("save")
+        row = root["windows"][0]
+        if fault in ("boundary", "tracker"):
+            root["fleet"][0][fault] += "_other"
+        elif fault == "quote":
+            row["prices"]["quote"] = h("other daily index")
+        elif fault == "composition":
+            row["composition"] = root["composition"] = h("other gas composition")
+        elif fault == "retained":
+            row["purchased_gas"] = "89"
+            row["source"] = h("89 bought and 1 retained")
+        elif fault == "power":
+            # 1 kWh and 4/3 kWh both bill two cents. Their carries differ.
+            row["power_kwh"] = "4/3"
+            row["source"] = h("higher power")
+            price = F(row["prices"]["power"])
+            assert round(price) == round(F(row["power_kwh"]) * price) == 2
+        readings = {r["claim_id"]: r["qty_mantissa"] for r in writes}
+        packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
+        packet["plan"] = meter_plan(packet, ["east"])
+        packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+        packet["comparison"] = deepcopy(fixed_terms)
+        if fault == "price":
+            packet["comparison"]["price"] = "401"
+        if fault == "period":
+            packet["comparison"]["end_exclusive"] = row["day"]
+        reason = "comparison requires purchased fuel" if fault == "retained" else "unmatched station comparison"
+        yield "capture_wrong_" + fault, packet, {"refused": reason}
 
 
 def cases():

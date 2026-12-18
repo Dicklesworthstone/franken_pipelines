@@ -86,6 +86,36 @@ fn checked_sum(a: i128, b: i128) -> Checked<i128> {
 }
 
 impl Schedule {
+    fn read(
+        items: &[J],
+        station_items: Option<&[J]>,
+        period: Month,
+        sources: &mut Sources,
+        prior: Option<&Costs>,
+    ) -> Checked<Self> {
+        if items.len() + station_items.map_or(0, <[J]>::len) > 128 {
+            return Err(BUDGET);
+        }
+        let mut schedule = Self::default();
+        for item in items {
+            if station_items.is_some()
+                && !matches!(
+                    item.get("document")
+                        .and_then(|d| d.get("kind"))
+                        .and_then(J::as_str),
+                    Some("professional_services" | "admin_payroll" | "ad_valorem")
+                )
+            {
+                return Err("duplicate station expense source");
+            }
+            schedule.add(item, false, period, sources, prior)?;
+        }
+        for item in station_items.unwrap_or_default() {
+            schedule.add(item, true, period, sources, prior)?;
+        }
+        Ok(schedule)
+    }
+
     fn add(
         &mut self,
         value: &J,
@@ -318,6 +348,51 @@ impl Summary {
     }
 }
 
+/// Rebuild each operating entry for the selected signed day. A matching
+/// account balance alone cannot establish which invoices produced it.
+pub(crate) fn verify_station_day(
+    verified: &fpline_fa_bridge::month::Verified,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    paper: &J,
+    window: &J,
+    day: CivilDate,
+) -> Checked<()> {
+    let operating = paper.get("operating_accruals").ok_or(MISMATCH)?;
+    let items = array(operating.get("items").ok_or(MISMATCH)?)?;
+    let charges =
+        station::comparison_documents(paper.get("station_windows").ok_or(MISMATCH)?, window)?;
+    let period = Month::new(day.year(), day.month()).map_err(|_| MISMATCH)?;
+    let mut schedule =
+        Schedule::read(items, Some(&charges), period, &mut Sources::default(), None)?;
+    let controls = operating.get("controls").ok_or(MISMATCH)?;
+    let binding = format!("blake3:{}", expected.workpaper);
+    for doc in &verified.documents {
+        let key = &doc.body.key;
+        let slot = key.slot_kind();
+        if (!OPERATIONS.contains(&slot) && slot != TAX)
+            || !verified.fold.active_keys.contains(key.as_str())
+        {
+            continue;
+        }
+        let summary = schedule.slots.remove(slot).ok_or(MISMATCH)?;
+        let (entry, _) = summary.posting(expected.entity, slot)?;
+        if doc
+            .body
+            .workpaper
+            .as_ref()
+            .is_none_or(|w| w.workpaper_digest != binding)
+            || doc.body.entry.as_ref() != Some(&entry)
+            || cents(controls.get(slot).ok_or(MISMATCH)?)?.minor() != summary.total
+        {
+            return Err(MISMATCH);
+        }
+    }
+    if !schedule.slots.is_empty() {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
 impl Sources {
     // The digest on a generated posting also commits to the meter vintage
     // and rounded cents. Check the original references before that derivation
@@ -372,27 +447,15 @@ impl Sources {
         }
         let controls = fields(&doc["controls"], &slots)?;
         let items = array(&doc["items"])?;
-        if items.len() + stations.as_ref().map_or(0, |s| s.documents.len()) > 128 {
-            return Err(BUDGET);
-        }
-        let mut schedule = Schedule::default();
-        for item in items {
-            if stations.is_some()
-                && !matches!(
-                    item.get("document")
-                        .and_then(|d| d.get("kind"))
-                        .and_then(J::as_str),
-                    Some("professional_services" | "admin_payroll" | "ad_valorem")
-                )
-            {
-                return Err("duplicate station expense source");
-            }
-            schedule.add(item, false, p.period, self, prior.as_ref())?;
-        }
+        let mut schedule = Schedule::read(
+            items,
+            stations.as_ref().map(|s| s.documents.as_slice()),
+            p.period,
+            self,
+            prior.as_ref(),
+        )?;
         if let Some(s) = &mut stations {
-            for item in s.documents.drain(..) {
-                schedule.add(&item, true, p.period, self, prior.as_ref())?;
-            }
+            s.documents.clear();
         }
         if let Some(old) = &prior {
             if old.stations.is_some() != stations.is_some()

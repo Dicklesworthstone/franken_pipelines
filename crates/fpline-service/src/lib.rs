@@ -9,6 +9,8 @@ mod books;
 #[cfg(feature = "m1")]
 pub mod decision_evidence;
 #[cfg(feature = "m1")]
+pub mod station_capture;
+#[cfg(feature = "m1")]
 mod meters;
 mod check_twins;
 #[cfg(feature = "m0")]

@@ -240,6 +240,36 @@ struct Charges {
     ids: BTreeSet<fpline_claim::ScopeId>,
 }
 impl Charges {
+    fn window(
+        &mut self,
+        source: Digest,
+        station: &str,
+        date: &str,
+        [gas, power, maintenance, labor]: [i128; 4],
+        pay: (i128, u16),
+    ) -> Checked<()> {
+        self.post(source, station, date, "station_gas", "854", gas, None)?;
+        self.post(source, station, date, "station_power", "855", power, None)?;
+        self.post(
+            source,
+            station,
+            date,
+            "compressor_maintenance",
+            "864",
+            maintenance,
+            None,
+        )?;
+        self.post(
+            source,
+            station,
+            date,
+            "compressor_payroll",
+            "853",
+            labor,
+            Some(pay),
+        )
+    }
+
     fn post(
         &mut self,
         source: Digest,
@@ -292,6 +322,38 @@ impl Charges {
         ]));
         Ok(())
     }
+}
+
+// The offline reader has checked the separately retained station detail
+// against the signed cut. Rebuild the very same dated documents, including
+// the per-account source digests used in the two posting legs.
+pub(super) fn comparison_documents(series: &J, window: &J) -> Checked<Vec<J>> {
+    let [row] = array(series.get("windows").ok_or(COVERAGE)?)? else {
+        return Err(COVERAGE);
+    };
+    let mut charges = Charges {
+        due: text(series.get("due").ok_or(SOURCE)?)?.into(),
+        ids: BTreeSet::new(),
+        documents: vec![],
+    };
+    let amount = |name| cents(window.get(name).ok_or(SOURCE)?).map(|m| m.minor());
+    let price = row.get("prices").ok_or(PRICE)?;
+    charges.window(
+        digest(window.get("source").ok_or(SOURCE)?)?,
+        text(window.get("station").ok_or(SOURCE)?)?,
+        text(window.get("day").ok_or(SOURCE)?)?,
+        [
+            amount("gas_cents")?,
+            amount("power_cents")?,
+            amount("maintenance_cents")?,
+            amount("labor_cents")?,
+        ],
+        (
+            cents(price.get("hourly_cents").ok_or(PRICE)?)?.minor(),
+            number(row.get("labor_minutes").ok_or(SOURCE)?)?,
+        ),
+    )?;
+    Ok(charges.documents)
 }
 
 pub(super) fn derive(
@@ -593,33 +655,12 @@ pub(super) fn derive(
             ("boundary", J::string(boundary)),
             ("tracker", J::string(tracker)),
         ]))?;
-        charges.post(source, &name, &stamp, "station_gas", "854", gas_bill, None)?;
-        charges.post(
+        charges.window(
             source,
             &name,
             &stamp,
-            "station_power",
-            "855",
-            power_bill,
-            None,
-        )?;
-        charges.post(
-            source,
-            &name,
-            &stamp,
-            "compressor_maintenance",
-            "864",
-            maintenance,
-            None,
-        )?;
-        charges.post(
-            source,
-            &name,
-            &stamp,
-            "compressor_payroll",
-            "853",
-            labor,
-            Some((hourly.minor(), minutes)),
+            [gas_bill, power_bill, maintenance, labor],
+            (hourly.minor(), minutes),
         )?;
         let mut report = Map::from([
             ("station".into(), J::string(&name)),

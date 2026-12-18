@@ -11,6 +11,7 @@ use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
 use fpline_ledger::ContextId;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
+    station_capture::{Alternatives, StationDay},
 };
 use fpline_tariff::capture::compressor::{Clause, GasDay, Terms, compare};
 use fpline_units::{
@@ -43,6 +44,54 @@ fn rows(v: &J) -> &[J] {
 fn map(v: &mut J) -> &mut Map {
     let J::Object(m) = v else { panic!() };
     m
+}
+
+// A valid month signature and unchanged account totals cannot establish
+// that an otherwise plausible station report supplied the posting leaves.
+fn reject_rebound_meter(
+    mut export: J,
+    mut detail: J,
+    paper: &J,
+    expected: &mut fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+) {
+    let pin = |value: &J| J::string(hash(&encode(value).unwrap()).to_hex());
+    let input = &rows(field(field(paper, "station_windows"), "windows"))[0];
+    let mut window = rows(field(&detail, "windows"))[0].clone();
+    let meters = map(&mut window).get_mut("meters").unwrap();
+    let fuel = map(meters).get_mut("fuel").unwrap();
+    let old = map(fuel).insert(
+        "frame".into(),
+        J::string(hash(b"other fuel frame").to_hex()),
+    );
+    assert_ne!(old.as_ref(), fuel.get("frame"));
+    let source = obj([
+        ("row", input.clone()),
+        ("meters", field(&window, "meters").clone()),
+        ("service", field(&detail, "service").clone()),
+        ("basis", field(&detail, "basis").clone()),
+        ("boundary", field(&window, "boundary").clone()),
+        ("tracker", field(&window, "tracker").clone()),
+    ]);
+    map(&mut window).insert("source".into(), pin(&source));
+    map(&mut detail).insert("windows".into(), J::Array(vec![window]));
+    let Some(J::Array(cuts)) = map(&mut export).get_mut("vintages") else {
+        panic!()
+    };
+    let selected = map(cuts.last_mut().unwrap()).get_mut("stations").unwrap();
+    map(selected).insert("detail_digest".into(), pin(&detail));
+    assert!(map(&mut export).remove("manifest_mac").is_some());
+    let tag = fpline_fa_bridge::month::sign_manifest(&encode(&export).unwrap(), &signer.to_hex())
+        .unwrap();
+    map(&mut export).insert("manifest_mac".into(), J::string(tag));
+    let raw = encode(&export).unwrap();
+    expected.digest = hash(&raw);
+    let chart = fpline_fa_bridge::ChartOfAccounts::part201_accruals().unwrap();
+    assert!(fpline_fa_bridge::month::verify(&raw, expected, &chart, signer.as_bytes()).is_ok());
+    assert_eq!(
+        StationDay::read(&raw, expected, signer.as_bytes(), paper, &detail).unwrap_err(),
+        "station invoices do not match signed postings"
+    );
 }
 fn current_books(node: &mut ServiceNode, req: &ServiceRequest) -> [J; 3] {
     let reply = node.dispatch(req.clone());
@@ -215,7 +264,7 @@ fn approve(node: &mut ServiceNode, req: &ServiceRequest, rev: &J, prior: J) -> J
     ])
 }
 
-fn run_case(input: &J) -> Result<J, &'static str> {
+fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'static str> {
     let world = WorldId::parse(word(input, "world")).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "station-{}-{}",
@@ -390,20 +439,23 @@ fn run_case(input: &J) -> Result<J, &'static str> {
             _ => panic!("{}", reply.human),
         };
         let refusal = reply.envelope.refusal().expect("missing service refusal");
-        return Ok(obj([
-            ("observed", obj([("refused", J::string(reason))])),
-            ("withheld_cas", withheld),
-            (
-                "refusal",
-                obj([
-                    (
-                        "code",
-                        J::string(format!("FPLINE-REF-{:03}", refusal.code())),
-                    ),
-                    ("title", J::string(refusal.title())),
-                ]),
-            ),
-        ]));
+        return Ok((
+            obj([
+                ("observed", obj([("refused", J::string(reason))])),
+                ("withheld_cas", withheld),
+                (
+                    "refusal",
+                    obj([
+                        (
+                            "code",
+                            J::string(format!("FPLINE-REF-{:03}", refusal.code())),
+                        ),
+                        ("title", J::string(refusal.title())),
+                    ]),
+                ),
+            ]),
+            None,
+        ));
     }
     assert_eq!(view["basis_state"], J::string("ShadowUncertified"));
     let costs = &view["operating_accruals"];
@@ -416,6 +468,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     let mut prefix = vec![];
     let mut amounts = Map::new();
     let mut signed_month = None;
+    let mut day = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
         let J::Object(selection) = cut else { panic!() };
@@ -440,21 +493,61 @@ fn run_case(input: &J) -> Result<J, &'static str> {
                 hash(&encode(&station).unwrap()).to_hex()
             );
         }
-        let verified = fpline_fa_bridge::month::verify(
-            &encode(out).unwrap(),
-            &fpline_fa_bridge::month::Expected {
-                digest: Digest::parse_hex(result["outbox_digest"].as_str().unwrap()).unwrap(),
-                world: &world,
-                book: "bk_gas",
-                entity: "GasCo",
-                period: word(input, "period"),
-                recorded,
-                workpaper: Digest::parse_hex(word(approved, "approved_digest")).unwrap(),
-            },
-            &chart,
-            signer.as_bytes(),
-        )
-        .unwrap();
+        let raw = encode(out).unwrap();
+        let mut expected = fpline_fa_bridge::month::Expected {
+            digest: Digest::parse_hex(result["outbox_digest"].as_str().unwrap()).unwrap(),
+            world: &world,
+            book: "bk_gas",
+            entity: "GasCo",
+            period: word(input, "period"),
+            recorded,
+            workpaper: Digest::parse_hex(word(approved, "approved_digest")).unwrap(),
+        };
+        let verified =
+            fpline_fa_bridge::month::verify(&raw, &expected, &chart, signer.as_bytes()).unwrap();
+        let last = index + 1 == cuts.len();
+        let paper = field(approved, "workpaper");
+        let read = |source: &J, detail: &J| {
+            StationDay::read(&raw, &expected, signer.as_bytes(), source, detail)
+        };
+        if last && (compare_day || matches!(word(input, "name"), "revision" | "fresh_quote")) {
+            day = Some(read(paper, &station)?);
+            assert!(
+                StationDay::read(
+                    &raw,
+                    &expected,
+                    hash(b"wrong signer").as_bytes(),
+                    paper,
+                    &station
+                )
+                .is_err()
+            );
+            let mut altered = station.clone();
+            map(&mut altered).insert("service".into(), J::string("different_service"));
+            assert_eq!(
+                read(paper, &altered).unwrap_err(),
+                "station approval mismatch"
+            );
+            let mut altered = paper.clone();
+            map(&mut altered).insert("policy".into(), J::string("different_policy"));
+            assert_eq!(
+                read(&altered, &station).unwrap_err(),
+                "station approval mismatch"
+            );
+            if word(input, "name") == "revision" {
+                reject_rebound_meter(out.clone(), station.clone(), paper, &mut expected, signer);
+            }
+        } else if !last && word(input, "name") == "revision" {
+            assert_eq!(
+                read(paper, &station).unwrap_err(),
+                "station approval mismatch"
+            );
+        } else if word(input, "name") == "spring" {
+            assert_eq!(
+                read(paper, &station).unwrap_err(),
+                "expected one station gas day"
+            );
+        }
         assert_eq!(verified.fold.active_keys.len(), 4);
         signed_month = Some(result["outbox_digest"].clone());
         for account in ["853", "854", "855", "864", "232", "242"] {
@@ -542,7 +635,7 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         ("withheld_cas", withheld),
     ]);
     map(&mut result).extend(carry_pins);
-    Ok(result)
+    Ok((result, day))
 }
 
 fn quantity(row: &J, key: &str) -> Q {
@@ -595,9 +688,29 @@ fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q) {
 // that same benefit between the owner and the shipper, without posting it again.
 fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let baseline = field(terms, "baseline");
-    let base = run_case(baseline)?;
-    let action = run_case(input)?;
+    let (base, first) = run_case(baseline, true)?;
+    let (action, second) = run_case(input, true)?;
     let price = quantity(terms, "price");
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let contract = Alternatives {
+        effective: word(terms, "effective").parse().unwrap(),
+        end_exclusive: word(terms, "end_exclusive").parse().unwrap(),
+        cents_per_dth: price,
+        fixed_owner_share: quantity(terms, "owner_share"),
+        provisional_dth: quantity(terms, "provisional"),
+    };
+    let comparison = first.compare(&second, contract);
+    let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
+    if let Err(reason) = comparison.as_ref()
+        && *reason != "unbalanced capture"
+    {
+        return Ok(obj([
+            ("observed", obj([("refused", J::string(*reason))])),
+            ("pins", J::Array(pins)),
+        ]));
+    }
+    // Keep the independent recomputation from the service trial and
+    // readings. No expected amounts come from the production comparison.
     let (before, before_carry) = capture_arm(baseline, &base, price);
     let (after, after_carry) = capture_arm(input, &action, price);
     let delta = |account: &str| {
@@ -627,10 +740,10 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     };
     let owner = compare(before, after, fixed);
     let shared = compare(before, after, tracker);
-    let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
     let residual = after.residual().unwrap();
     assert_eq!(before.residual().unwrap(), Q::ZERO);
     if residual != Q::ZERO {
+        assert_eq!(comparison.unwrap_err(), "unbalanced capture");
         let invalid = Err(fpline_tariff::capture::Error::Incompatible);
         assert_eq!(owner, invalid);
         assert_eq!(shared, invalid);
@@ -640,7 +753,18 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         ]);
         return Ok(obj([("observed", observed), ("pins", J::Array(pins))]));
     }
-    let (owner, shared) = (owner.unwrap(), shared.unwrap());
+    let comparison = comparison?;
+    assert_eq!(
+        comparison.baseline_digest.to_hex(),
+        word(&pins[0], "signed_month")
+    );
+    assert_eq!(
+        comparison.action_digest.to_hex(),
+        word(&pins[1], "signed_month")
+    );
+    assert_eq!(comparison.fixed, owner.unwrap());
+    assert_eq!(comparison.tracker, shared.unwrap());
+    let (owner, shared) = (comparison.fixed, comparison.tracker);
     assert_eq!(owner.saved_dth, shared.saved_dth);
     assert_eq!(shared.tracker_due_dth, shared.saved_dth);
     assert_eq!(
@@ -655,6 +779,23 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let booked = -delta("854") - cost;
     assert_eq!((delta("232"), delta("242")), (booked, 0));
     let carry = before_carry.checked_sub(after_carry).unwrap();
+    assert_eq!(comparison.booked_saving_cents, booked);
+    assert_eq!(comparison.carry_delta_cents, carry);
+    assert_eq!(comparison.incremental_cost_cents, cost);
+    if price == Q::from_integer(400) && owner.saved_dth == Q::from_integer(10) {
+        let split = first
+            .compare(
+                &second,
+                Alternatives {
+                    fixed_owner_share: Q::new(3, 8).unwrap(),
+                    ..contract
+                },
+            )
+            .unwrap();
+        assert_eq!(split.fixed.owner_net_cents, 0);
+        assert_eq!(split.fixed.shipper_value_cents, 2500);
+        assert_eq!(split.tracker, shared);
+    }
     let exact = Q::from_integer(booked).checked_add(carry).unwrap();
     assert_eq!(
         exact,
@@ -713,7 +854,7 @@ fn station_reader() {
     let input = parse(&raw).unwrap();
     let response = match input.get("comparison") {
         Some(terms) => capture(&input, terms),
-        None => run_case(&input),
+        None => run_case(&input, false).map(|(result, _)| result),
     }
     .unwrap_or_else(|e| obj([("observed", obj([("refused", J::string(e))]))]));
     println!(
@@ -796,7 +937,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(
-        &steps[57..],
+        &steps[57..66],
         [
             "capture_fixed",
             "capture_price_low",
@@ -809,6 +950,18 @@ fn replay_station_windows() {
             "capture_residual"
         ]
     );
+    let unmatched = [
+        "capture_wrong_boundary",
+        "capture_wrong_tracker",
+        "capture_wrong_quote",
+        "capture_wrong_composition",
+        "capture_wrong_price",
+        "capture_wrong_retained",
+        "capture_wrong_power",
+        "capture_wrong_period",
+    ];
+    assert_eq!(&steps[66..], unmatched);
+    assert_eq!(&denied[38..], unmatched);
     assert_eq!(&denied[..37], &steps[20..57]);
     assert_eq!(
         service_refusals,
@@ -829,7 +982,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(
-        denied,
+        &denied[..38],
         [
             "missing",
             "price",
@@ -871,6 +1024,6 @@ fn replay_station_windows() {
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 66);
+    assert_eq!(steps.len(), 74);
     assert_eq!(entries.len(), steps.len() + 2);
 }
