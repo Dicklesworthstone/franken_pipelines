@@ -101,6 +101,18 @@ fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn runner_field(key: &str) -> String {
+    let value = std::env::var(key).unwrap_or_default();
+    let field = match value.trim() {
+        "" => "unknown",
+        v => v,
+    };
+    if std::env::var("FPLINE_REQUIRE_RUNNER_IDENTITY").as_deref() == Ok("1") {
+        assert_ne!(field, "unknown", "runner identity required, missing {key}");
+    }
+    field.to_owned()
+}
+
 fn discover_xtask_bin() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("FPLINE_XTASK_BIN").or_else(|_| std::env::var("XTASK_BIN"))
         && !p.is_empty()
@@ -160,16 +172,40 @@ fn bd042_probe_harness_e2e() {
     let flib = FixtureFaultLib::new();
     let ctx = make_ctx(&flib);
     let runner = RunnerManifest {
-        operator: "owner".into(),
-        model_family: "gemini".into(),
-        odr: "odr_open_001_b_20261202_01".into(),
+        operator: runner_field("FPLINE_RUNNER_OPERATOR"),
+        model_family: runner_field("FPLINE_RUNNER_MODEL_FAMILY"),
+        odr: runner_field("FPLINE_RUNNER_ODR"),
     };
+    let os = match std::env::consts::OS { "macos" => "darwin", other => other };
+    let lane = format!("{}-{os}", std::env::consts::ARCH);
+    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| lane.clone());
+    let harness = b3(concat!(
+        include_str!("../src/testlog/mod.rs"),
+        include_str!("../src/testlog/validator.rs"),
+        include_str!("../src/testlog/schema.rs"),
+        include_str!("../schema/testlog-1.json"),
+        include_str!("e2e_bd_042.rs"),
+    ).as_bytes());
+    // An RCH worker can have a source snapshot without the caller's .git.
+    let revision = option_env!("RCH_BUILD_SOURCE").filter(|s| !s.is_empty()).map(str::to_owned)
+        .or_else(|| {
+            let head = Command::new("git").current_dir(&root).args(["rev-parse", "HEAD"]).output().ok()?;
+            let id = std::str::from_utf8(&head.stdout).ok()?.trim();
+            (head.status.success() && matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| id.to_owned())
+        });
     let mut base_inputs = BTreeMap::from([
-        ("commit".into(), b3(b"bd042.e2e.commit")),
         ("fixtures".into(), b3(include_bytes!("../../../data/fixtures/testlog/capture_records.json"))),
+        ("gates".into(), b3(include_bytes!("../../../registries/gates.toml"))),
         ("registry".into(), b3(include_bytes!("../../../registries/refusals.toml"))),
         ("stack_lock".into(), b3(include_bytes!("../../../franken-stack.lock"))),
+        ("tolerances".into(), b3(include_bytes!("../../../registries/tolerances.toml"))),
     ]);
+    let commit = revision.map_or_else(
+        || hash_binary_file(&std::env::current_exe().unwrap()).expect("pin probe snapshot"),
+        |id| b3(id.as_bytes()),
+    );
+    base_inputs.insert("commit".into(), commit);
 
     if mode == "sample" {
         let xtask_opt = std::env::var("FPLINE_BD042_XTASK_BIN").ok().filter(|s| !s.is_empty());
@@ -180,12 +216,12 @@ fn bd042_probe_harness_e2e() {
             .unwrap()
             .encode_line()
             .unwrap();
-        let env_payload = work.join("refusal_221.ndjson");
-        std::fs::write(&env_payload, &env_line).expect("write refusal envelope");
         let fixture_bin = work.join("testlog-fixture-bin.sh");
-        let payload_q = sh_single_quote(&env_payload.to_string_lossy());
+        // Bind the exact envelope bytes into the helper digest, independent
+        // of the random scratch directory and any mutable sidecar file.
+        let payload_q = sh_single_quote(std::str::from_utf8(&env_line).unwrap());
         let script_body = format!(
-            "#!/bin/sh\nif [ \"${{FPLINE_FIXTURE_MODE:-}}\" = \"refusal_221\" ]; then\n  cat {payload_q}\n  exit 3\nfi\nexit 2\n"
+            "#!/bin/sh\nif [ \"${{FPLINE_FIXTURE_MODE:-}}\" = \"refusal_221\" ]; then\n  printf '%s' {payload_q}\n  exit 3\nfi\nexit 2\n"
         );
         std::fs::write(&fixture_bin, script_body.as_bytes()).expect("write fixture helper");
         #[cfg(unix)]
@@ -195,20 +231,39 @@ fn bd042_probe_harness_e2e() {
                 .expect("chmod fixture helper");
         }
         let fix_dig = hash_binary_file(&fixture_bin).expect("hash fixture helper");
+        let mut sample_ctx = make_ctx(&flib);
+        sample_ctx.expected_bin_digests.insert("testlog-fixture-bin".into(), fix_dig.clone());
         base_inputs.insert("bin:testlog-fixture-bin".into(), fix_dig);
         if let Some(ref xp) = xtask_opt {
             let xd = hash_binary_file(Path::new(xp)).expect("hash xtask");
+            sample_ctx.expected_bin_digests.insert("xtask".into(), xd.clone());
+            sample_ctx.require_exec_steps.extend(["exec.xtask_check_layers", "exec.xtask_check_scope"].map(String::from));
             base_inputs.insert("bin:xtask".into(), xd);
         }
+        let recipe = FaultRecipe::no_fault();
+        let lab_id = CaseIdentity::new(
+            42,
+            REF_PROTOCOL_ID,
+            LabSuiteKind::Commit,
+            "lab-only",
+            "bd042.sample",
+            recipe.id.clone(),
+            hash(b"bd042-sample-input"),
+            hash(b"genesis"),
+            hash(include_bytes!("../../fpline-lab/src/runner.rs")),
+            hash(include_bytes!("../../../franken-stack.lock")),
+            ChaosProfile::Off,
+        );
+        base_inputs.insert("lab_profile".into(), format!("blake3:{}", lab_id.identity_digest().to_hex()));
         let mut log = TestLog::start(
             &ts,
             &run_id,
             "BD-042",
             base_inputs.clone(),
-            "local-worker",
-            "x86_64-linux",
+            &host,
+            &lane,
             "m0",
-            &b3(include_bytes!("../schema/testlog-1.json")),
+            &harness,
             &runner,
             Some(0),
         )
@@ -248,20 +303,6 @@ fn bd042_probe_harness_e2e() {
         }
 
         // Seeded BD-029 lab test.
-        let recipe = FaultRecipe::no_fault();
-        let lab_id = CaseIdentity::new(
-            42,
-            REF_PROTOCOL_ID,
-            LabSuiteKind::Commit,
-            "lab-only",
-            "bd042.sample",
-            recipe.id.clone(),
-            hash(b"bd042-sample-input"),
-            hash(b"genesis"),
-            hash(b"bd042-code"),
-            hash(include_bytes!("../../../franken-stack.lock")),
-            ChaosProfile::Off,
-        );
         let ev = run_reference_protocol(lab_id, recipe, &RunOptions::default());
         let ev_ok = ev.verdict == fpline_lab::CaseVerdict::Pass;
         log.push_step(StepInput {
@@ -386,10 +427,10 @@ fn bd042_probe_harness_e2e() {
             "BD-042.20261208T120000Z.deadbeef",
             "BD-042",
             base_inputs.clone(),
-            "local-worker",
-            "x86_64-linux",
+            &host,
+            &lane,
             "m0",
-            &b3(include_bytes!("../schema/testlog-1.json")),
+            &harness,
             &runner,
             None,
         )
@@ -491,9 +532,9 @@ fn bd042_probe_harness_e2e() {
         .expect("push validate.self");
 
         let (bytes, rcpt) = log
-            .finish(&ts, Some("5"), None, "tests/e2e/harness_sample", &mut cas, &ctx)
+            .finish(&ts, Some("5"), None, "tests/e2e/harness_sample", &mut cas, &sample_ctx)
             .expect("finish sample log");
-        let restored_log = rcpt.restore_verified(&cas, &ctx).expect("restore log and validator report from CAS");
+        let restored_log = rcpt.restore_verified(&cas, &sample_ctx).expect("restore log and validator report from CAS");
         let recomputed_td = format!("blake3:{}", trace_digest_bytes(&restored_log).unwrap().to_hex());
         let cas_restored_exact = restored_log == bytes && recomputed_td == rcpt.trace_digest
             && b3(&restored_log) == rcpt.raw_log_digest;
@@ -553,10 +594,10 @@ fn bd042_probe_harness_e2e() {
             &run_id,
             "BD-042",
             base_inputs,
-            "local-worker",
-            "x86_64-linux",
+            &host,
+            &lane,
             "m0",
-            &b3(include_bytes!("../schema/testlog-1.json")),
+            &harness,
             &runner,
             None,
         )

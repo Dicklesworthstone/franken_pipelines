@@ -13,6 +13,7 @@
 //! `fpline-coupon`). Cross-validated by both Rust `validate_log_bytes` and `testlog_v1.py`.
 
 use fpline_core::hash::hash;
+use fpline_coupon::mutation::{ControlId, FaultLibrary, MutationKind};
 use fpline_coupon::testlog::{
     RunnerManifest, Seed, StepInput, TestLog, TypedValue, ValidationContext, hash_binary_file,
     validate_log_bytes,
@@ -26,6 +27,30 @@ use fpline_object::CasStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// One deterministic trial covers the full set of planted dependency edges.
+struct ProductionLinkTrial {
+    digest: fpline_core::Digest,
+    controls: [ControlId; 1],
+}
+
+impl FaultLibrary for ProductionLinkTrial {
+    fn library_digest(&self) -> fpline_core::Digest {
+        self.digest
+    }
+    fn has_class(&self, class_id: &str) -> bool {
+        class_id == "production_link"
+    }
+    fn controls(&self, class_id: &str) -> &[ControlId] {
+        if self.has_class(class_id) { &self.controls } else { &[] }
+    }
+    fn trials(&self, class_id: &str) -> u32 {
+        u32::from(self.has_class(class_id))
+    }
+    fn kind(&self, class_id: &str) -> Option<MutationKind> {
+        self.has_class(class_id).then_some(MutationKind::Deterministic)
+    }
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -224,7 +249,11 @@ fn bd041_probe_coupon_ka_runner() {
             declarations.push((original.clone(), edge));
         }
     }
-    let library = b3(planted.as_bytes());
+    let trial = ProductionLinkTrial {
+        digest: hash(planted.as_bytes()),
+        controls: [ControlId::new("GATE-COUP-01")],
+    };
+    let library = format!("blake3:{}", trial.library_digest().to_hex());
     let started = std::time::Instant::now();
     let mut previous = started;
     let mut elapsed_ms = || {
@@ -576,6 +605,8 @@ fn bd041_probe_coupon_ka_runner() {
 
     let mut ctx = ValidationContext {
         expected_inputs: BTreeMap::from([("oracles".into(), index_pin)]),
+        fault_library: Some(&trial),
+        require_fault_steps: BTreeSet::from(["closure.leak_planted".into()]),
         oracle_store: Some(&oracle_dir),
         tolerances: Some(&tol),
         known_fixture_bins: BTreeSet::from(["coupon_ka_runner".into()]),

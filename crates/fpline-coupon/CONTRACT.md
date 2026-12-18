@@ -105,6 +105,18 @@ same receipt from `TestLog::finish`. Supply independently known manifest
 digests in `ValidationContext::expected_inputs`. The validator checks every
 supplied role against `run.start.inputs`.
 
+Set `expected_bin_digests` from the candidate binaries, keyed by binary
+name. V-12 checks every `bin:<name>` pin at run start, including daemons
+without an execution record. Set `require_exec_steps` and
+`require_fault_steps` from the planned run. Each name must occur inside
+the log and every occurrence must carry its corresponding record. A
+crash prefix checks the binary pins even when it ends before later steps.
+
+Every fault must match `run.start.inputs.mutation_library`. For writing,
+appending, validating a citation or restoring it, supply the corresponding
+`FaultLibrary` in `fault_library` so V-10 can verify the class, trial and
+control. Shape checks alone cannot establish membership.
+
 For BD-041 captures set `oracle_store` to the existing store directory,
 release its writer first and pin the index bytes as `inputs.oracles` in
 the run manifest. Each assertion carries the capture record digest as

@@ -391,7 +391,7 @@ def validate_crash_pack(log_path, end: dict[str, Any], *, cas_crash_pack: bool =
             raise AssertionError(f"run.end with verdict={end['verdict']} must have crash_pack=null")
     elif digest is None:
         if CRASH_PACK_UNAVAILABLE not in (end["reason"] or ""):
-            raise AssertionError("run.end with crash_pack=null must explain the missing crash pack")
+            raise AssertionError("V-21 run.end with crash_pack=null must explain the missing crash pack")
     else:
         if not isinstance(digest, str) or not BLAKE3_RE.fullmatch(digest):
             raise AssertionError("run.end crash_pack must be a blake3 digest")
@@ -781,8 +781,10 @@ def _validate_seed(seed: Any, idx: int) -> None:
         if set(seed.keys()) != {"kind", "value"} or val is not None:
             raise AssertionError(f"seq {idx}: seed kind=none requires value=null")
     elif kind == "commitment":
-        if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
-            raise AssertionError(f"seq {idx}: seed kind=commitment requires non-empty commitment string")
+        if set(seed) != {"kind", "value"} or not isinstance(val, str) or not (
+            DIGEST_RE.fullmatch(val) or re.fullmatch(r"[0-9a-f]{64}", val)
+        ):
+            raise AssertionError(f"seq {idx}: V-16 commitment must be a published digest")
     elif kind in ("generator", "lab"):
         allowed = {"kind", "value", "range"} if kind == "generator" else {"kind", "value"}
         if not set(seed).issubset(allowed):
@@ -889,7 +891,7 @@ def _validate_record_values(record: dict[str, Any], idx: int) -> None:
     if type(seq) is not int or not 0 <= seq < U64_LIMIT:
         raise AssertionError(f"seq {idx}: seq must be an unsigned 64-bit integer, got {seq!r}")
     if seq != idx:
-        raise AssertionError(f"seq {idx}: non-contiguous seq {seq!r}")
+        raise AssertionError(f"seq {idx}: V-04 non-contiguous seq {seq!r}")
     _validate_seed(record["seed"], idx)
     elapsed_ms = record["elapsed_ms"]
     if not _is_finite_number(elapsed_ms) or elapsed_ms < 0:
@@ -944,7 +946,7 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
     if not isinstance(bdig, str) or not BLAKE3_RE.fullmatch(bdig):
         raise AssertionError(f"seq {idx}: exec.bin_digest must be blake3 digest")
     if bdig != expected_bin_digests[bname]:
-        raise AssertionError(f"seq {idx}: exec.bin_digest mismatch against run.start inputs")
+        raise AssertionError(f"seq {idx}: V-12 exec.bin_digest mismatch against run.start inputs")
     outcome = exec_rec["outcome"]
     if not isinstance(outcome, str) or outcome not in VALID_EXEC_OUTCOMES:
         raise AssertionError(f"seq {idx}: invalid exec.outcome {outcome!r}")
@@ -966,7 +968,7 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
         if not isinstance(ek, str) or not isinstance(ev, str):
             raise AssertionError(f"seq {idx}: exec.env entries must be strings")
         if _is_secret_env_key(ek):
-            raise AssertionError(f"seq {idx}: secret-named exec.env key {ek!r} forbidden (INV-SUB-33)")
+            raise AssertionError(f"seq {idx}: V-14 secret-named exec.env key {ek!r} forbidden (INV-SUB-33)")
         if ek not in ("TZ", "LANG") and not ek.startswith("FPLINE_"):
             raise AssertionError(f"seq {idx}: disallowed exec.env key {ek!r}")
     certs = exec_rec["certs"]
@@ -989,6 +991,8 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
             raise AssertionError(f"seq {idx}: envelope outcome requires blake3 envelope_digest (V-13)")
         if env_ev not in ("result", "refusal"):
             raise AssertionError(f"seq {idx}: envelope outcome requires envelope_event result|refusal (V-13)")
+        if (env_ev == "result" and exit_code != 0) or (env_ev == "refusal" and not 2 <= exit_code <= 9):
+            raise AssertionError(f"seq {idx}: V-13 {env_ev} envelope disagrees with exit {exit_code}")
     elif env_dig is not None or env_ev is not None:
         raise AssertionError(f"seq {idx}: non-envelope outcome {outcome!r} forbids envelope_digest/envelope_event (V-13)")
 
@@ -1034,6 +1038,63 @@ def validate_fault_against_library(
         )
 
 
+class TestlogRegistries:
+    """Verifier inputs for scripts with access to the project's TOML registries."""
+
+    def __init__(self, directory: Path, *, extra_tolerance_ids: frozenset[str] = frozenset()):
+        import tomllib
+
+        def read(name):
+            with (directory / name).open("rb") as source:
+                return tomllib.load(source)
+
+        gates = read("gates.toml")
+        self.gates = {name: g["id"] for g in gates["gate"] for name in (g["id"], *g["aliases"])}
+        self.stages: dict[str, list[str]] = {}
+        for row in gates["stage"]:
+            self.stages.setdefault(row["gate_id"], []).append(row["stage"])
+        self.tolerances = {r["id"] for r in read("tolerances.toml")["tolerances"]} | extra_tolerance_ids
+        self.refusals = {r["id"]: r for r in read("refusals.toml")["refusal"]}
+
+    @staticmethod
+    def _matches(pattern: str, stage: str) -> bool:
+        if not stage or re.search(r"[<>\x00-\x20\x7f]", stage):
+            return False
+        parts, actual = pattern.split("/"), stage.split("/")
+        return len(parts) == len(actual) and all(
+            (bool(value) and value != "." and ".." not in value)
+            if re.fullmatch(r"<[^<>]+>", part) else part == value
+            for part, value in zip(parts, actual)
+        )
+
+    def check(self, obj: dict[str, Any], idx: int) -> None:
+        if obj["gate"] is not None:
+            gate = obj["gate"]
+            if not isinstance(gate, str) or gate not in self.gates:
+                raise AssertionError(f"seq {idx}: V-07 unknown gate")
+            canon, stage = self.gates[gate], obj["stage"]
+            declared = self.stages.get(canon, [])
+            if stage is None and len(declared) > 1:
+                raise AssertionError(f"seq {idx}: V-07 missing stage for {canon}")
+            if stage is not None and not (isinstance(stage, str) and any(
+                self._matches(pattern, stage) or self._matches(pattern.removeprefix(canon + "/"), stage)
+                for pattern in declared
+            )):
+                raise AssertionError(f"seq {idx}: V-07 invalid stage for {canon}")
+        if obj["cmp"] == "tol" and obj["tolerance_id"] not in self.tolerances:
+            raise AssertionError(f"seq {idx}: V-08 FPLINE-REF-187 unknown tolerance")
+        refusal = obj["refusal"]
+        if refusal is not None:
+            row = self.refusals.get(refusal["code"])
+            if row is None or row["name"] != refusal["title"]:
+                raise AssertionError(f"seq {idx}: V-09 unknown, retired or mismatched refusal")
+            execution = obj["exec"]
+            if execution and execution["envelope_event"] == "refusal":
+                expected_exit = 8 if row["exit"] == "0/8" else row["exit"]
+                if execution["exit"] != expected_exit:
+                    raise AssertionError(f"seq {idx}: V-13 refusal exit disagrees with registry")
+
+
 def validate_log_bytes(
     disk_bytes: bytes,
     *,
@@ -1042,6 +1103,10 @@ def validate_log_bytes(
     log_path=None,
     fault_library: dict[str, Any] | None = None,
     cas_crash_pack: bool = False,
+    require_exec_steps: frozenset[str] = frozenset(),
+    require_fault_steps: frozenset[str] = frozenset(),
+    registries: TestlogRegistries | None = None,
+    canaries: frozenset[str] = frozenset(),
 ) -> tuple[str, str]:
     """Validate raw FMT-TESTLOG-1 bytes and return `(log_digest, trace_digest)`."""
     if disk_bytes.startswith(b"\xef\xbb\xbf"):
@@ -1049,10 +1114,11 @@ def validate_log_bytes(
     text = disk_bytes.decode("utf-8")
     if SECRET_RE.search(text):
         raise AssertionError("Secret pattern detected in test log (INV-SUB-33)")
+    markers = [canonical_json(token)[1:-1] for token in canaries if token]
 
     raw_lines = ndjson_lines(disk_bytes)
     if len(raw_lines) < 3:
-        raise AssertionError("FMT-TESTLOG-1 log must have run.start, >=1 step, and run.end")
+        raise AssertionError("V-05 FMT-TESTLOG-1 log must have run.start, >=1 step, and run.end")
 
     seen_run_id: str | None = None
     trace_lines: list[str] = []
@@ -1061,6 +1127,8 @@ def validate_log_bytes(
     interior_fail = 0
     interior_not_run = 0
     last_idx = len(raw_lines) - 1
+    missing_exec = set(require_exec_steps)
+    missing_fault = set(require_fault_steps)
 
     for idx, raw_line in enumerate(raw_lines):
         obj = json.loads(raw_line)
@@ -1068,7 +1136,7 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: log record must be a JSON object")
         parsed_records.append(obj)
         if list(obj.keys()) != CANONICAL_KEYS:
-            raise AssertionError(f"seq {idx}: canonical 24-key order/set mismatch: {list(obj.keys())}")
+            raise AssertionError(f"seq {idx}: V-01 canonical 24-key order/set mismatch: {list(obj.keys())}")
         _validate_record_values(obj, idx)
         try:
             canonical = canonical_json(obj)
@@ -1076,10 +1144,12 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: JSON numbers must be finite") from exc
         if raw_line != canonical:
             raise AssertionError(f"seq {idx}: line is not canonical JSON (V-20)")
+        if any(marker in raw_line for marker in markers):
+            raise AssertionError(f"seq {idx}: V-15 non-public canary in test log")
         if obj["schema"] != "fpline.testlog/1":
-            raise AssertionError(f"seq {idx}: bad schema {obj['schema']!r}")
+            raise AssertionError(f"seq {idx}: V-03 bad schema {obj['schema']!r}")
         if not isinstance(obj["ts"], str) or not TS_RE.match(obj["ts"]):
-            raise AssertionError(f"seq {idx}: bad ts {obj['ts']!r}")
+            raise AssertionError(f"seq {idx}: V-02 bad ts {obj['ts']!r}")
         try:
             datetime.datetime.strptime(obj["ts"][:19], "%Y-%m-%dT%H:%M:%S")
         except ValueError as exc:
@@ -1089,7 +1159,7 @@ def validate_log_bytes(
         if seen_run_id is None:
             seen_run_id = obj["run_id"]
         elif obj["run_id"] != seen_run_id:
-            raise AssertionError(f"seq {idx}: run_id changed mid-log")
+            raise AssertionError(f"seq {idx}: V-06 run_id changed mid-log")
         if obj["bead"] != expected_bead or not BEAD_RE.match(obj["bead"]):
             raise AssertionError(f"seq {idx}: bad bead {obj['bead']!r}")
         if obj["gate"] is None and obj["stage"] is not None:
@@ -1111,7 +1181,7 @@ def validate_log_bytes(
                     raise AssertionError(f"seq 0: missing or mismatched run.start pin for {name!r}")
         exp_in_dig = blake3_bytes(canonical_json(inputs).encode("utf-8"))
         if obj["inputs_digest"] != exp_in_dig:
-            raise AssertionError(f"seq {idx}: inputs_digest mismatch")
+            raise AssertionError(f"seq {idx}: V-18 inputs_digest mismatch")
 
         if obj["expected"] is not None:
             if obj["cmp"] == "none":
@@ -1142,6 +1212,12 @@ def validate_log_bytes(
         if 0 < idx < last_idx:
             if obj["step"] in ("run.start", "run.end"):
                 raise AssertionError(f"seq {idx}: unexpected bracket step {obj['step']!r} in interior")
+            missing_exec.discard(obj["step"])
+            missing_fault.discard(obj["step"])
+            if obj["step"] in require_fault_steps and obj["fault"] is None:
+                raise AssertionError(f"seq {idx}: V-10 step {obj['step']!r} requires a fault record")
+            if obj["step"] in require_exec_steps and obj["exec"] is None:
+                raise AssertionError(f"seq {idx}: V-11 step {obj['step']!r} requires an exec record")
             if obj["verdict"] == "PASS":
                 interior_pass += 1
             elif obj["verdict"] == "FAIL":
@@ -1163,16 +1239,24 @@ def validate_log_bytes(
                 raise AssertionError(f"seq {idx}: PASS verdict cannot carry fault.control='missed'")
             if dec == "missed" and (flt_ctrl != "missed" or obj["verdict"] != "FAIL"):
                 raise AssertionError(f"seq {idx}: decision='missed' requires fault.control='missed' and verdict='FAIL'")
-            if obj["step"].startswith("mutation.") and "mutation_library" not in parsed_records[0]["inputs"]:
-                raise AssertionError(f"seq {idx}: mutation step requires run.start.inputs.mutation_library")
-        if fault_library is not None and obj["fault"] is not None:
-            rs_lib = parsed_records[0]["inputs"].get("mutation_library") if parsed_records else None
-            if rs_lib is None:
-                raise AssertionError(f"seq {idx}: V-10 requires run.start.inputs.mutation_library")
-            validate_fault_against_library(obj["fault"], fault_library, rs_lib, idx)
+            rs_lib = parsed_records[0]["inputs"].get("mutation_library")
+            if rs_lib != obj["fault"]["library"] or not BLAKE3_RE.fullmatch(rs_lib):
+                raise AssertionError(f"seq {idx}: V-10 fault.library must match run.start.inputs.mutation_library")
+            if fault_library is not None:
+                validate_fault_against_library(obj["fault"], fault_library, rs_lib, idx)
         if obj["step"].startswith("exec.") and obj["exec"] is None:
-            raise AssertionError(f"seq {idx}: exec.* step {obj['step']!r} requires non-null exec record")
+            raise AssertionError(f"seq {idx}: V-11 exec.* step {obj['step']!r} requires non-null exec record")
         validate_exec(obj["exec"], expected_bin_digests, idx)
+        execution = obj["exec"]
+        if execution is not None:
+            if execution["outcome"] == "envelope" and (
+                (execution["envelope_event"] == "refusal") != (obj["refusal"] is not None)
+            ):
+                raise AssertionError(f"seq {idx}: V-13 envelope event disagrees with refusal record")
+            if execution["outcome"] == "indeterminate_write" and dec == "none":
+                raise AssertionError(f"seq {idx}: V-13 indeterminate write requires a decision")
+        if registries is not None:
+            registries.check(obj, idx)
 
         if obj["vt_ns"] is not None and not _is_u64_decimal(obj["vt_ns"]):
             raise AssertionError(f"seq {idx}: vt_ns must be null or u64 decimal string (V-17)")
@@ -1198,6 +1282,10 @@ def validate_log_bytes(
             raise AssertionError(f"run.start.inputs missing required key {req_in!r}")
     if last["step"] != "run.end":
         raise AssertionError("last record must be run.end (V-05)")
+    if missing_fault:
+        raise AssertionError(f"seq {last_idx}: V-10 missing required fault steps {sorted(missing_fault)}")
+    if missing_exec:
+        raise AssertionError(f"seq {last_idx}: V-11 missing required binary steps {sorted(missing_exec)}")
     if not isinstance(last["observed"], dict) or last["observed"].get("t") != "counts":
         raise AssertionError("run.end.observed must be typed counts")
 
@@ -1214,7 +1302,7 @@ def validate_log_bytes(
 
     expected_steps = len(raw_lines) - 2
     if cnt_n != expected_steps:
-        raise AssertionError(f"run.end counts.n ({cnt_n}) mismatch against step count ({expected_steps})")
+        raise AssertionError(f"V-22 run.end counts.n ({cnt_n}) mismatch against step count ({expected_steps})")
     if cnt_pass != interior_pass:
         raise AssertionError(
             f"run.end counts.pass ({cnt_pass}) mismatch against interior PASS steps ({interior_pass})"
@@ -1543,7 +1631,49 @@ def run_self_test() -> dict[str, int]:
         "evidence_cases_passed": evidence_self_test(),
         "wire_value_cases_passed": wire_value_self_test(),
         "shared_map_cases_passed": shared_map_self_test(),
+        "golden_cases_passed": golden_self_test(),
     }
+
+
+def golden_self_test() -> int:
+    """Check the Python reader against the same 36 streams as the Rust probe."""
+    root = Path(__file__).resolve().parents[2]
+    corpus = root / "data/fixtures/testlog"
+    registries = TestlogRegistries(root / "registries", extra_tolerance_ids=frozenset({"TOL-TEST-01"}))
+    captures = json.loads((corpus / "capture_records.json").read_bytes())
+    pins = {r["path"]: r["outputs_digest"] for r in captures["records"]}
+    library = json.loads((corpus / "fault_library.json").read_bytes())
+    expected: dict[str, str | None] = {
+        f"valid/{name}": None for name in ("batch", "exec", "fault", "gym_commitment", "lab", "minimal")
+    }
+    for bead in ("010", "021", "030", "031", "039", "040"):
+        expected[f"early/BD-{bead}"] = None
+    for number in range(1, 23):
+        expected[f"invalid/V-{number:02}"] = f"V-{number:02}"
+    expected["protocol/invalid"] = json.loads((corpus / "protocol/replay_inputs.json").read_bytes())["expected_invalid_rule"]
+    expected["protocol/valid"] = None
+    for name, rule in expected.items():
+        path = corpus / f"{name}.ndjson"
+        raw = path.read_bytes()
+        if blake3_bytes(raw) != pins.get(path.relative_to(root).as_posix()):
+            raise AssertionError(f"{name}: fixture digest differs from capture record")
+        start = json.loads(ndjson_lines(raw)[0])
+        bead = path.stem if path.parent.name == "early" else "BD-042"
+        # These are fixture manifest pins. Live callers hash their executables.
+        bins = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+        try:
+            validate_log_bytes(
+                raw, expected_bead=bead, expected_bin_digests=bins, log_path=path,
+                registries=registries, canaries=frozenset({"CANARY_RESTRICTED_BD042_TOKEN"}),
+                fault_library=library,
+            )
+        except AssertionError as exc:
+            if rule is None or rule not in str(exc):
+                raise AssertionError(f"{name}: expected {rule or 'acceptance'}, got {exc}") from exc
+        else:
+            if rule is not None:
+                raise AssertionError(f"{name}: accepted invalid log, expected {rule}")
+    return len(expected)
 
 
 def shared_map_self_test() -> int:
@@ -1701,13 +1831,56 @@ def evidence_self_test() -> int:
     }
     rows[1]["exec"] = exec_rec
 
-    def validate():
+    def validate(**requirements):
         return validate_log_bytes(
             ("\n".join(canonical_json(row) for row in rows) + "\n").encode(),
             expected_bead="BD-001", expected_bin_digests={"xtask": pin},
+            **requirements,
         )
 
-    validate()
+    required = frozenset({"step.one"})
+    validate(require_exec_steps=required)
+    reject(lambda: validate(require_exec_steps=frozenset({"step.other"})), "V-11 missing required")
+    reject(lambda: validate(require_fault_steps=frozenset({"step.other"})), "V-10 missing required")
+    reject(lambda: validate(require_fault_steps=required), "V-10 step")
+    rows[1]["exec"] = None
+    reject(lambda: validate(require_exec_steps=required), "V-11 step")
+    lib = blake3_bytes(b"trial-library")
+    rows[1]["fault"] = {"class": "trial", "library": lib, "trial": 0, "control": "catch"}
+    rows[1]["decision"] = "caught"
+    reject(validate, "V-10 fault.library")
+    for manifest_pin in (pin, lib):
+        rows[0]["inputs"]["mutation_library"] = manifest_pin
+        rows[0]["inputs"] = dict(sorted(rows[0]["inputs"].items()))
+        rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
+        if manifest_pin != lib:
+            reject(validate, "V-10 fault.library")
+    registration = {"library_digest": lib, "classes": {"trial": {"trials": 1, "controls": ["catch"]}}}
+    validate(require_fault_steps=required, fault_library=registration)
+    rows[1]["fault"]["trial"] = 1
+    reject(lambda: validate(fault_library=registration), "V-10 fault.trial")
+    cases += 8
+    rows[1]["fault"] = None
+    registries = TestlogRegistries(Path(__file__).resolve().parents[2] / "registries")
+    rows[1].update(gate="GATE-CORE-02", stage="M0/golden", decision="refused")
+    rows[1]["exec"] = dict(exec_rec, exit=7, outcome="envelope", envelope_event="refusal",
+                           envelope_digest=blake3_bytes(b"refusal"))
+    reject(validate, "V-13 envelope event")
+    rows[1]["refusal"] = {"code": "FPLINE-REF-305", "title": "WorldMismatch"}
+    validate(registries=registries)
+    rows[1]["exec"]["exit"] = 3
+    reject(lambda: validate(registries=registries), "V-13 refusal exit")
+    rows[1]["exec"]["exit"] = 7
+    rows[1]["stage"] = None
+    reject(lambda: validate(registries=registries), "V-07 missing stage")
+    rows[1]["stage"] = "M0/wrong"
+    reject(lambda: validate(registries=registries), "V-07 invalid stage")
+    rows[1].update(gate=None, stage=None, refusal=None, decision="none")
+    rows[1]["exec"] = dict(exec_rec, outcome="indeterminate_write")
+    reject(validate, "V-13 indeterminate write")
+    cases += 6
+    rows[1]["decision"] = "accepted"
+    rows[1]["exec"] = exec_rec
     exec_rec["bin"] = "unlisted"
     reject(validate, "no known run.start pin")
     exec_rec["bin"] = "xtask"

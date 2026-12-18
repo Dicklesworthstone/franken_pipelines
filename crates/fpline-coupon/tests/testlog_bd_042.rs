@@ -4,9 +4,7 @@
 //! Comprehensive unit, property, golden, negative, crash-pack, CLI-dispatch, JSON Schema,
 //! and `evaluate_gates` first-citation test suite for `BD-042` (`fpline.testlog/1`, `§57.2`).
 //!
-//! Note: The canonical `decode(encode(r))` property loop runs 2,000 generated records in
-//! debug test runs to keep `rch -j 1` wall time bounded (reported explicitly versus the
-//! `10^5` release-scale remark in `BD-042`).
+//! Batch the 100,000 canonical record round trips to bound peak memory.
 
 use fpline_claim::{Label, Restriction};
 use fpline_core::Digest;
@@ -555,6 +553,92 @@ fn exec_classify_all_five_section_44_2_outcomes_on_real_subprocesses() {
 }
 
 #[test]
+fn balanced_counts_cannot_hide_missing_evidence_at_append_restore_or_cli_validation() {
+    let flib = GoldenFaultLib::new();
+    let mut ctx = make_ctx(&flib);
+    let mut cas = CasStore::open(fresh_scratch("required-steps")).unwrap();
+    let raw = include_bytes!("../../../data/fixtures/testlog/valid/exec.ndjson");
+    ctx.require_exec_steps.insert("exec.indeterminate_write".into());
+    let full = append_validated_log(raw, &mut cas, &ctx).unwrap();
+    assert_eq!(full.restore_verified(&cas, &ctx).unwrap().as_slice(), raw);
+
+    // Drop the last execution, then repair sequence and counts. Without the
+    // verifier's requirements this is still a valid five-step PASS citation.
+    let mut lines = split_lines(raw);
+    let mut end = parse_source_json(lines.pop().unwrap().as_bytes()).unwrap();
+    assert!(lines.pop().unwrap().contains("exec.indeterminate_write"));
+    replace_obj_key(&mut end, "seq", Value::unsigned(6));
+    let counts = obj_get_mut(&mut end, "observed").unwrap();
+    for key in ["n", "pass"] {
+        replace_obj_key(counts, key, Value::string("5"));
+    }
+    lines.push(encode_value_line(&end));
+    let shortened = format!("{}\n", lines.join("\n")).into_bytes();
+    let short = append_validated_log(&shortened, &mut cas, &make_ctx(&flib)).unwrap();
+    let check_error = |err: TestlogError, seq, rule, key: &str| {
+        let TestlogError::ValidationFailed(report) = err else { panic!("expected validation failure") };
+        assert_eq!(report.exit_code(), 8);
+        assert!(report.trace_digest.is_none());
+        assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+        let fail = &report.failures[0];
+        assert_eq!((fail.seq, fail.rule, fail.key.as_str()), (seq, rule, key));
+    };
+    check_error(append_validated_log(&shortened, &mut cas, &ctx).unwrap_err(), 6, RuleId::V11, "exec");
+    check_error(short.restore_verified(&cas, &ctx).unwrap_err(), 6, RuleId::V11, "exec");
+    let (rc, report) = cli_dispatch(
+        &["validate".into(), short.log_digest.clone()], Some(&cas), &BTreeMap::new(), &ctx,
+    );
+    assert_eq!(rc, 8);
+    assert!(report.contains("V-11") && report.contains("exec.indeterminate_write"), "{report}");
+
+    let mut missing = make_ctx(&flib);
+    missing.require_fault_steps.insert("trial.injected".into());
+    check_error(full.restore_verified(&cas, &missing).unwrap_err(), 7, RuleId::V10, "fault");
+    for name in ["fplined", "testlog-fixture-bin"] {
+        let mut wrong = make_ctx(&flib);
+        wrong.expected_bin_digests.insert(name.into(), b3(b"other build"));
+        check_error(full.restore_verified(&cas, &wrong).unwrap_err(), 0, RuleId::V12, &format!("inputs.bin:{name}"));
+    }
+}
+
+#[test]
+fn fault_membership_is_required_for_writing_and_citation_even_without_a_step_prefix() {
+    let flib = GoldenFaultLib::new();
+    let make_trial = || {
+        let mut log = TestLog::start(
+            TS0, RUN_ID, "BD-042", default_inputs(), "h", "x86_64-linux", "m0",
+            &b3(b"h"), &default_runner(), None,
+        ).unwrap();
+        log.push_step(StepInput {
+            ts: TS1.into(), gate: None, stage: None, step: "trial.check".into(), seed: Seed::None,
+            inputs: BTreeMap::new(), expected: Some((TypedValue::Bool(true), "spec:BD-042".into())),
+            observed: Some(TypedValue::Bool(true)), cmp: "eq".into(), tolerance_id: None,
+            verdict: "PASS".into(), decision: "caught".into(), reason: None, refusal: None,
+            fault: Some(("torn_segment".into(), format!("blake3:{FAULT_LIB_HEX}"), 0, "CTRL-TORN-01".into())),
+            exec: None, vt_ns: None, elapsed_ms: "1".into(),
+        }).unwrap();
+        log
+    };
+    let mut cas = CasStore::open(fresh_scratch("fault-membership")).unwrap();
+    let mut ctx = make_ctx(&flib);
+    ctx.require_fault_steps.insert("trial.check".into());
+    let mut unregistered = ValidationContext::default();
+    let check_error = |err| {
+        let TestlogError::ValidationFailed(report) = err else { panic!("expected V-10") };
+        assert_eq!(report.exit_code(), 8);
+        assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+        let fail = &report.failures[0];
+        assert_eq!((fail.seq, fail.rule, fail.key.as_str()), (1, RuleId::V10, "fault.library"));
+    };
+    check_error(make_trial().finish(TS2, Some("1"), None, "replay", &mut cas, &unregistered).unwrap_err());
+    let (bytes, receipt) = make_trial().finish(TS2, Some("1"), None, "replay", &mut cas, &ctx).unwrap();
+    assert!(validate_log_bytes(&bytes, &mut unregistered).valid);
+    check_error(append_validated_log(&bytes, &mut cas, &unregistered).unwrap_err());
+    check_error(receipt.restore_verified(&cas, &unregistered).unwrap_err());
+    assert_eq!(receipt.restore_verified(&cas, &ctx).unwrap(), bytes);
+}
+
+#[test]
 fn stand_in_binary_v12_and_fault_missed_v10_and_multistage_gate_v07() {
     let flib = GoldenFaultLib::new();
     let mut ctx = make_ctx(&flib);
@@ -735,11 +819,12 @@ fn property_trace_identity_1000_seeds_and_first_divergence() {
 }
 
 #[test]
-fn property_canonical_roundtrip_2000_records_and_whitespace_v20() {
+fn property_canonical_roundtrip_100000_records_and_whitespace_v20() {
     let mut rng = 0x1234_5678_9abc_def0u64;
     let empty = BTreeMap::new();
     let mut recs = Vec::with_capacity(2_000);
-    for seq in 0u64..2_000 {
+    let mut checked = 0;
+    for seq in 0u64..100_000 {
         let v = splitmix64(&mut rng);
         let tv = TypedValue::from_i128(i128::from(v) - i128::from(u64::MAX / 2));
         let r = build_record(
@@ -749,11 +834,16 @@ fn property_canonical_roundtrip_2000_records_and_whitespace_v20() {
             "PASS", "measured", None, None, None, None, None, "0.001", None,
         ).unwrap();
         recs.push(r);
+        if recs.len() == 2_000 {
+            let bytes = encode(&recs).unwrap();
+            let decoded = decode(&bytes).unwrap();
+            assert_eq!(decoded, recs);
+            assert_eq!(encode(&decoded).unwrap(), bytes);
+            checked += decoded.len();
+            recs.clear();
+        }
     }
-    let bytes = encode(&recs).unwrap();
-    let decoded = decode(&bytes).unwrap();
-    assert_eq!(decoded.len(), 2_000);
-    assert_eq!(encode(&decoded).unwrap(), bytes);
+    assert_eq!(checked, 100_000);
 
     // Extra whitespace -> V-20.
     let flib = GoldenFaultLib::new();
@@ -1058,6 +1148,15 @@ fn cas_receipts_and_replay_reject_swapped_runs_and_changed_pack_members() {
     let replay = replay_crash_pack(&pack, &bins).unwrap();
     assert!(replay.matched && replay.canonical_only);
     assert_eq!(replay.step, "check.first");
+
+    let replay_args = ["replay".into(), receipt.crash_pack.clone().unwrap()];
+    let mut replay_ctx = make_ctx(&flib);
+    replay_ctx.require_exec_steps.insert("exec.after_failure".into());
+    assert_eq!(cli_dispatch(&replay_args, Some(&cas), &bins, &replay_ctx).0, 0);
+    replay_ctx.expected_bin_digests.insert("fplined".into(), b3(b"required daemon"));
+    let (rc, result) = cli_dispatch(&replay_args, Some(&cas), &bins, &replay_ctx);
+    assert_eq!(rc, 8);
+    assert!(result.contains("binary manifest differs"), "{result}");
 
     // Both runs are genuine CAS objects with identical trace digests. Neither
     // the log, report nor the pack can be substituted in the other's receipt.

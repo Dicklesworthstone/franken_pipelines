@@ -9,6 +9,7 @@
 
 pub mod schema;
 pub mod validator;
+use validator::ValidationMode;
 
 pub use schema::{SCHEMA_ID, testlog_json_schema};
 pub use validator::{
@@ -909,6 +910,13 @@ impl CrashPack {
             if ctx.expected_inputs.iter().any(|(role, pin)| self.manifest.get(role) != Some(pin)) {
                 return Err(invalid("manifest differs from verifier pins"));
             }
+            // A crash prefix ends at the first failure. Later required steps
+            // may be absent, but all candidate binaries must already be pinned.
+            if ctx.expected_bin_digests.iter().any(|(name, pin)|
+                self.manifest.get(&format!("bin:{name}")) != Some(pin))
+            {
+                return Err(invalid("binary manifest differs from verifier pins"));
+            }
             let value = parse_crash_pack_json(&self.to_canonical_bytes())
                 .map_err(|_| invalid("invalid replay document"))?;
             let mut failures = Vec::new();
@@ -1311,7 +1319,7 @@ pub struct LogReceipt {
 pub fn append_validated_log(
     bytes: &[u8], cas: &mut CasStore, ctx: &ValidationContext<'_>,
 ) -> Result<LogReceipt, TestlogError> {
-    let report = validator::validate_stream(bytes, &ctx.clone_with_cas(Some(cas)), true);
+    let report = validator::validate_stream(bytes, &ctx.clone_with_cas(Some(cas)), ValidationMode::Citation);
     store_validated_log(bytes, cas, report)
 }
 
@@ -1374,7 +1382,7 @@ impl LogReceipt {
             read_cas_bounded(cas, root)
         };
         let bytes = read(&self.log_digest)?;
-        let report = validator::validate_stream(&bytes, &ctx.clone_with_cas(Some(cas)), true);
+        let report = validator::validate_stream(&bytes, &ctx.clone_with_cas(Some(cas)), ValidationMode::Citation);
         if !report.valid {
             return Err(TestlogError::ValidationFailed(Box::new(report)));
         }
@@ -1695,7 +1703,7 @@ impl TestLog {
         // never persists unredacted bytes into content-addressed storage.
         let mut pre_ctx = ctx.clone_with_cas(None);
         pre_ctx.cas = None;
-        let pre_report = validate_log_bytes(&bytes, &mut pre_ctx);
+        let pre_report = validator::validate_stream(&bytes, &pre_ctx, ValidationMode::Writer);
         if !pre_report.valid {
             return Err(TestlogError::ValidationFailed(Box::new(pre_report)));
         }
@@ -1722,8 +1730,8 @@ impl TestLog {
                 )));
             }
         }
-        let mut check_ctx = ctx.clone_with_cas(Some(cas));
-        let report = validate_log_bytes(&bytes, &mut check_ctx);
+        let check_ctx = ctx.clone_with_cas(Some(cas));
+        let report = validator::validate_stream(&bytes, &check_ctx, ValidationMode::Writer);
         let receipt = store_validated_log(&bytes, cas, report)?;
         Ok((bytes, receipt))
     }
@@ -1834,7 +1842,7 @@ pub fn cli_dispatch(
         "validate" if args.len() == 2 => match load_log_arg(&args[1], cas) {
             Ok(bytes) => {
                 let vctx = ctx.clone_with_cas(cas);
-                let rep = validator::validate_stream(&bytes, &vctx, true);
+                let rep = validator::validate_stream(&bytes, &vctx, ValidationMode::Citation);
                 let rc = rep.exit_code();
                 (rc, rep.to_ndjson_line())
             }

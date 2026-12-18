@@ -112,6 +112,8 @@ rust_shapes = summary["structural"]
 files = sorted(corpus.glob("*/*.ndjson"))
 if len(files) < 36 or set(rust_shapes) != {p.relative_to(corpus).as_posix() for p in files}:
     raise SystemExit("harness_sample: incomplete structural fixture coverage")
+if tl.golden_self_test() != len(files):
+    raise SystemExit("harness_sample: incomplete Python validator fixture coverage")
 structural_errors = {"V-01", "V-02", "V-03", "V-16", "V-17", "V-19"}
 for path in files:
     name = path.relative_to(corpus).as_posix()
@@ -137,6 +139,21 @@ if not summary["cas_restored_exact"] or summary["mutated_rejected"] != 22 or sum
     ]
     raise SystemExit(f"harness_sample: unexpected summary {summary} failing_steps={bad}")
 start = json.loads(lines[0])
+manifest = start["observed"]["v"]
+if manifest["runner"] != tl.runner_identity() or manifest["determinism_lane"]["v"] != tl.detect_lane():
+    raise SystemExit("harness_sample: runner identity or determinism lane differs from the worker")
+coupon = root / "crates/fpline-coupon"
+sources = ("src/testlog/mod.rs", "src/testlog/validator.rs", "src/testlog/schema.rs",
+           "schema/testlog-1.json", "tests/e2e_bd_042.rs")
+if manifest["harness"]["v"] != tl.blake3_bytes(b"".join((coupon / p).read_bytes() for p in sources)):
+    raise SystemExit("harness_sample: probe was built from different testlog sources")
+for role, path in (("fixtures", "data/fixtures/testlog/capture_records.json"), ("stack_lock", "franken-stack.lock"),
+                   ("registry", "registries/refusals.toml"), ("gates", "registries/gates.toml"),
+                   ("tolerances", "registries/tolerances.toml")):
+    if start["inputs"].get(role) != tl.blake3_file(str(root / path)):
+        raise SystemExit(f"harness_sample: stale run.start input {role}")
+if not tl.BLAKE3_RE.fullmatch(start["inputs"].get("lab_profile", "")):
+    raise SystemExit("harness_sample: missing lab case digest")
 bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
 if xtask_opt:
     if summary.get("xtask_ran") is not True:
@@ -144,15 +161,19 @@ if xtask_opt:
     want_xtask = tl.blake3_file(xtask_opt)
     if bin_digs.get("xtask") != want_xtask:
         raise SystemExit(f"harness_sample: bin:xtask digest mismatch {bin_digs.get('xtask')!r} != {want_xtask!r}")
-log_dig, trace_dig = tl.validate_log_bytes(disk_bytes, expected_bead="BD-042", expected_bin_digests=bin_digs, log_path=log_path)
+required_exec = frozenset({"exec.xtask_check_layers", "exec.xtask_check_scope"}) if xtask_opt else frozenset()
+log_dig, trace_dig = tl.validate_log_bytes(
+    disk_bytes, expected_bead="BD-042", expected_bin_digests=bin_digs, log_path=log_path,
+    require_exec_steps=required_exec, registries=tl.TestlogRegistries(root / "registries"),
+    canaries=frozenset({"CANARY_RESTRICTED_BD042_TOKEN"}),
+)
 if log_dig != summary["raw_log_digest"]:
     raise SystemExit(f"harness_sample: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
 if not (isinstance(summary["log_digest"], str) and summary["log_digest"].startswith("blake3:") and len(summary["log_digest"]) == 71):
     raise SystemExit(f"harness_sample: invalid CAS log_digest {summary['log_digest']!r}")
 steps = {json.loads(ln)["step"] for ln in lines}
 req_steps = ["run.start", "lab.seeded_run", "cas.write", "cas.read", "validate.self", "replay.crash_pack", "run.end"]
-if xtask_opt:
-    req_steps.extend(["exec.xtask_check_layers", "exec.xtask_check_scope"])
+req_steps.extend(sorted(required_exec))
 for req in req_steps:
     if req not in steps:
         raise SystemExit(f"harness_sample: missing step {req}")

@@ -139,13 +139,14 @@ pub struct ValidationContext<'a> {
     pub sealed_seed_markers: BTreeSet<String>,
     pub ungated_not_run_reasons: BTreeSet<String>,
     pub known_fixture_bins: BTreeSet<String>,
+    /// Verifier pins for run.start, including daemons without their own exec row.
     pub expected_bin_digests: BTreeMap<String, String>,
     pub cas: Option<&'a CasStore>,
     /// Trusted run.start pins supplied by the verifier, independent of the log.
     pub expected_inputs: BTreeMap<String, String>,
     /// Existing BD-041 store for read-only verification of oracle sources.
     pub oracle_store: Option<&'a std::path::Path>,
-    /// Optional explicit step-level flag names forcing `V-10` or `V-11` when needed.
+    /// Required interior step names. Each occurrence must carry its evidence.
     pub require_exec_steps: BTreeSet<String>,
     pub require_fault_steps: BTreeSet<String>,
 }
@@ -1010,10 +1011,20 @@ fn check_nfc_recursive(val: &Value) -> bool {
 /// CAS or use legacy unversioned oracle labels. For citation, use
 /// [super::append_validated_log] to require the referenced evidence.
 pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) -> ValidationReport {
-    validate_stream(disk_bytes, ctx, false)
+    validate_stream(disk_bytes, ctx, ValidationMode::Shape)
 }
 
-pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, require_evidence: bool) -> ValidationReport {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValidationMode {
+    Shape,
+    // The writer checks fault membership before persisting even a crash pack.
+    // Legacy oracle labels are still allowed until citation.
+    Writer,
+    Citation,
+}
+
+pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, mode: ValidationMode) -> ValidationReport {
+    let require_evidence = mode == ValidationMode::Citation;
     let mut oracle_checks = OracleChecks::default();
     let log_digest = format!("blake3:{}", hash(disk_bytes).to_hex());
     let cas_root = format!(
@@ -1059,6 +1070,9 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
     let mut saw_start = false;
     let mut saw_end = false;
     let mut skipped_interior_step = false;
+    let mut names_complete = true;
+    let mut missing_exec: BTreeSet<_> = ctx.require_exec_steps.iter().map(String::as_str).collect();
+    let mut missing_fault: BTreeSet<_> = ctx.require_fault_steps.iter().map(String::as_str).collect();
     let mut is_sealed_world = false;
     let (mut step_pass, mut step_fail, mut step_nr) = (0u64, 0u64, 0u64);
     let mut last_idx_end_rec: Option<(u64, Value)> = None;
@@ -1193,6 +1207,13 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
 
         // V-05: bracketing.
         let step_name = parsed.get("step").and_then(Value::as_str).unwrap_or("");
+        if is_interior {
+            // Track only names from the trusted manifest. A missing or malformed
+            // step key already has a diagnostic and cannot prove an omission.
+            names_complete &= is_valid_step(step_name);
+            missing_exec.remove(step_name);
+            missing_fault.remove(step_name);
+        }
         if !missing_keys.contains("step") {
             if !is_valid_step(step_name) {
                 push_fail(&mut failures, rec_seq, RuleId::V02, "step", format!("invalid step name `{step_name}`"), None);
@@ -1347,6 +1368,13 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
                         start_inputs = rec_inputs.clone();
                         start_inputs_ok = inputs_ok;
                         if inputs_ok {
+                            for (name, pin) in &ctx.expected_bin_digests {
+                                let role = format!("bin:{name}");
+                                if start_inputs.get(&role) != Some(pin) {
+                                    push_fail(&mut failures, rec_seq, RuleId::V12, &format!("inputs.{role}"),
+                                        "run.start binary missing or differs from the verifier pin", None);
+                                }
+                            }
                             for (role, pin) in &ctx.expected_inputs {
                                 if start_inputs.get(role) != Some(pin) {
                                     push_fail(&mut failures, rec_seq, RuleId::V18, &format!("inputs.{role}"),
@@ -1568,6 +1596,9 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
                                     }
                                     _ => push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library", "fault.library must be blake3:<64hex>", None),
                                 }
+                            } else if mode != ValidationMode::Shape {
+                                push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library",
+                                    "fault evidence requires the registered library", None);
                             } else if cl.is_empty() || ctrl.is_empty() || !is_digest_str(lib, true) {
                                 push_fail(&mut failures, rec_seq, RuleId::V10, "fault", "invalid fault record fields", None);
                             }
@@ -1596,9 +1627,8 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
                     let allowed_bin = BUILTIN_EXEC_BINS.contains(&bin) || ctx.known_fixture_bins.contains(bin);
                     let role = format!("bin:{bin}");
                     let pinned = start_inputs.get(&role).map(String::as_str);
-                    let ext_ok = ctx.expected_bin_digests.get(bin).is_none_or(|e| e == bdig);
                     let pin_ok = !(saw_start && start_inputs_ok) || pinned == Some(bdig);
-                    if !allowed_bin || !pin_ok || !ext_ok || !is_digest_str(bdig, false) {
+                    if !allowed_bin || !pin_ok || !is_digest_str(bdig, false) {
                         push_fail(&mut failures, rec_seq, RuleId::V12, "exec.bin_digest", format!("exec.bin `{bin}` digest `{bdig}` failed binding against run.start.inputs[\"{role}\"]={pinned:?}"), None);
                     }
                     if let Some(Value::Object(em)) = ex.get("env") {
@@ -1756,6 +1786,18 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, re
     // was skipped for a structural/schema error such as V-03 or malformed verdict).
     let step_total = step_pass + step_fail + step_nr;
     if saw_start && saw_end && !skipped_interior_step && let Some((end_seq, end_val)) = last_idx_end_rec {
+        // Counts can be recomputed after dropping a whole step. Only the
+        // verifier's frozen set can establish that an execution was omitted.
+        if names_complete && step_total > 0 {
+            for name in missing_fault {
+                push_fail(&mut failures, end_seq, RuleId::V10, "fault",
+                    format!("missing required fault step `{name}`"), None);
+            }
+            for name in missing_exec {
+                push_fail(&mut failures, end_seq, RuleId::V11, "exec",
+                    format!("missing required binary step `{name}`"), None);
+            }
+        }
         let exp_verdict = if step_fail > 0 { "FAIL" } else if step_nr > 0 { "NOT-RUN" } else { "PASS" };
         let got_verdict = end_val.get("verdict").and_then(Value::as_str).unwrap_or("");
         if got_verdict != exp_verdict {
