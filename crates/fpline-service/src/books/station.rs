@@ -21,6 +21,7 @@ const COVERAGE: &str = "incomplete or duplicate station interval";
 const AMBIGUOUS_CARRY: &str = "ambiguous station opening inventory";
 const PRICE: &str = "missing or invalid station price";
 const BASIS_MISMATCH: &str = "incompatible station basis or quality";
+const ROUNDING: &str = "HalfEven: station/month/account cumulative, wages per time record";
 type PointDay = (String, String);
 type Ticket = (MeasVintageDelta, Digest);
 type Routing = BTreeMap<String, (String, String, [String; 4])>;
@@ -232,6 +233,92 @@ impl Boundary {
         }
         Ok(J::Object(result))
     }
+}
+
+fn physical_totals(
+    [receipts, delivered, fuel, change]: [Q; 4],
+    loss: Q,
+    (unallocated, variance): (Q, Q),
+    purchased: Q,
+) -> Checked<[Q; 9]> {
+    let retained = sub(fuel, purchased)?;
+    if retained.numerator() < 0 {
+        return Err("purchased fuel exceeds metered fuel");
+    }
+    Ok([
+        receipts,
+        delivered,
+        fuel,
+        change,
+        loss,
+        unallocated,
+        retained,
+        purchased,
+        variance,
+    ])
+}
+
+fn gas_day_seconds(day: CivilDate, runtime: u16, fuel: Q, kwh: Q) -> Checked<i64> {
+    let (_, gas_day) = resolve_chicago_gas_day(day).map_err(|_| COVERAGE)?;
+    let seconds = gas_day.duration_seconds();
+    if i64::from(runtime) * 60 > seconds
+        || (runtime == 0 && (fuel.is_positive() || kwh.is_positive()))
+    {
+        return Err("invalid gas-day runtime");
+    }
+    Ok(seconds)
+}
+
+// A single-day comparison has no other windows to absorb a discrepancy.
+// Rebuild the physical report from the cited readings and approved inputs.
+pub(crate) fn verify_single_boundary(
+    row: &J,
+    detail: &J,
+    window: &J,
+    day: CivilDate,
+    observed: [Q; 4],
+    sigma: [Q; 4],
+) -> Checked<()> {
+    let field = |name| row.get(name).ok_or(SOURCE);
+    let loss = qty(field("loss")?)?;
+    let purchased = qty(field("purchased_gas")?)?;
+    let totals = physical_totals(observed, loss, balance(observed, loss, sigma)?, purchased)?;
+    let name = text(window.get("boundary").ok_or(SOURCE)?)?;
+    let boundary = Boundary {
+        tracker: text(window.get("tracker").ok_or(SOURCE)?)?.into(),
+        totals,
+    };
+    let expected = J::Object(Map::from([(name.into(), boundary.finish()?)]));
+    let runtime = number(field("runtime_minutes")?)?;
+    let [_, _, fuel, change] = observed;
+    let seconds = gas_day_seconds(day, runtime, fuel, qty(field("power_kwh")?)?)?;
+    let opening = qty(field("opening")?)?;
+    if sub(qty(field("closing")?)?, opening)? != change {
+        return Err("station linepack discontinuity");
+    }
+    if let Some(carry) = detail.get("opening_inventory") {
+        let station = text(field("station")?)?;
+        let prior = &fields(carry, &[station])?[station];
+        let yesterday = day.checked_add_days(-1).map_err(|_| COVERAGE)?;
+        if prior.get("closing") != Some(&rational(opening))
+            || prior.get("day") != Some(&J::string(yesterday.to_string()))
+        {
+            return Err("station linepack discontinuity");
+        }
+    }
+    if detail.get("boundaries") != Some(&expected)
+        || detail.get("rounding").and_then(J::as_str) != Some(ROUNDING)
+        || COLUMNS
+            .into_iter()
+            .zip(totals)
+            .any(|(key, q)| window.get(key) != Some(&rational(q)))
+        || window.get("retained_value_cents") != Some(&rational(Q::ZERO))
+        || window.get("seconds") != Some(&J::unsigned(seconds as u64))
+        || window.get("runtime_minutes") != Some(&J::unsigned(u64::from(runtime)))
+    {
+        return Err("station boundary mismatch");
+    }
+    Ok(())
 }
 
 struct Charges {
@@ -576,7 +663,7 @@ pub(super) fn derive(
             );
             readings.insert(key, v);
         }
-        let [receipts, delivered, fuel, change] = observed;
+        let [_, _, fuel, change] = observed;
         let opening = qty(&row["opening"])?;
         let closing = qty(&row["closing"])?;
         let (_, previous) = linepack.entry(name.clone()).or_insert((opening, opening));
@@ -585,39 +672,20 @@ pub(super) fn derive(
         }
         *previous = closing;
         let loss = qty(&row["loss"])?;
-        let (unallocated, variance) = balance(observed, loss, sigma)?;
+        let measured = balance(observed, loss, sigma)?;
         if plan.is_some_and(|p| !p.covers_station(&stamp, basis.as_str(), ids)) {
             return Err("station meter boundary mismatch");
         }
         let purchased = qty(&row["purchased_gas"])?;
-        let retained = sub(fuel, purchased)?;
-        if retained.numerator() < 0 {
-            return Err("purchased fuel exceeds metered fuel");
-        }
-        let totals = [
-            receipts,
-            delivered,
-            fuel,
-            change,
-            loss,
-            unallocated,
-            retained,
-            purchased,
-            variance,
-        ];
+        let totals = physical_totals(observed, loss, measured, purchased)?;
+        let [.., retained, _, _] = totals;
         let b = boundaries.get_mut(boundary).ok_or(COVERAGE)?;
         for (total, x) in b.totals.iter_mut().zip(totals) {
             *total = add(*total, x)?;
         }
-        let (_, gas_day) = resolve_chicago_gas_day(day).map_err(|_| COVERAGE)?;
-        let seconds = gas_day.duration_seconds();
         let runtime = number(&row["runtime_minutes"])?;
         let kwh = qty(&row["power_kwh"])?;
-        if i64::from(runtime) * 60 > seconds
-            || (runtime == 0 && (fuel.is_positive() || kwh.is_positive()))
-        {
-            return Err("invalid gas-day runtime");
-        }
+        let seconds = gas_day_seconds(day, runtime, fuel, kwh)?;
         let price = fields(
             &row["prices"],
             &["day", "quote", "gas", "power", "hourly_cents"],
@@ -753,10 +821,7 @@ pub(super) fn derive(
         ("quality", root["quality"].clone()),
         ("composition", root["composition"].clone()),
         ("service", root["service"].clone()),
-        (
-            "rounding",
-            J::string("HalfEven: station/month/account cumulative, wages per time record"),
-        ),
+        ("rounding", J::string(ROUNDING)),
         ("windows", J::Array(results)),
         ("boundaries", J::Object(totals)),
     ]);

@@ -424,6 +424,18 @@ approved workpaper and station report against that cut, reconstructs
 the operating entries with their invoice references, and checks both
 sides against the active signed postings.
 
+For each of the four readings, the reader reconstructs the CELL-MEAS
+evidence and checks its FMT-CAS-1 root. The report contains reduced
+rationals, so the reader tries each exact FMT-QTY-1 scale up to 38.
+It never rounds a reading to fit. It also checks the gas-day duration,
+runtime, rounding rule, residual, meter variance and boundary totals.
+When the report cites a prior close, its date must be the preceding
+gas day and its inventory must match the approved opening. This lets
+an offline reader detect changed quantities
+even when receipts and deliveries move together and the posting amounts
+stay unchanged. The service still verifies the stored objects and their
+writer provenance when it serves the cut.
+
 Each run must cover one station and one gas day with fully purchased
 fuel. The runs must share the physical and commercial scope, price
 document, electricity use and paid minutes. Matching rounded bills

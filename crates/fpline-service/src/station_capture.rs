@@ -4,6 +4,9 @@
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::json::{Value as J, encode, parse};
 use fpline_fa_bridge::{ChartOfAccounts, month};
+use fpline_formats::{QtyParts, qty, trench_m1::MAX_ID_LEN};
+use fpline_object::merkle::build_merkle_layout;
+use fpline_prover::meters::AXES;
 use fpline_tariff::capture::compressor::{Clause, Effects, GasDay, Terms, compare};
 use fpline_time::CivilDate;
 use fpline_units::{
@@ -16,6 +19,7 @@ const INPUT: &str = "invalid station comparison input";
 const SCOPE: &str = "unmatched station comparison";
 const MONEY: &str = "station invoices do not match signed postings";
 const RANGE: &str = "station comparison overflow";
+const METER: &str = "station measurement mismatch";
 
 /// Contract alternatives supplied by the authorized caller. The approved
 /// price must match both dated station quotes. Cost comes from the register.
@@ -137,21 +141,71 @@ fn check_bill(quantity: Q, rate: Q, booked: i128, carry: Q) -> Checked<()> {
     Ok(())
 }
 
+// Reports preserve the rational reading, while the CELL-MEAS evidence
+// includes the original decimal precision. Try only exact representations
+// allowed by FMT-QTY-1. Even zero may have significant trailing zeroes.
+fn verify_reading(meter: &J, day: &str, basis: &str, reading: Q) -> Checked<()> {
+    let claim = text(meter, "claim")?;
+    let point = text(meter, "point")?;
+    let J::Number(raw) = get(meter, "vintage")? else {
+        return Err(INPUT);
+    };
+    let vintage = raw.parse::<u32>().map_err(|_| INPUT)?;
+    if vintage.to_string() != *raw
+        || claim.len() > MAX_ID_LEN
+        || point.len() > MAX_ID_LEN
+        || basis.len() > qty::MAX_BASIS_LEN
+    {
+        return Err(INPUT);
+    }
+    let cas = pin(meter, "cas")?;
+    for scale in 0..=qty::MAX_SCALE {
+        let Ok(scaled) = reading.round_scaled(scale, RoundingMode::Exact) else {
+            continue;
+        };
+        let value = QtyParts {
+            mantissa: scaled.value,
+            scale,
+            kind: "Dth".into(),
+            basis: basis.into(),
+            source_scale: scale,
+            reporting_scale: scale,
+            currency: None,
+        };
+        value.validate().map_err(|_| INPUT)?;
+        let evidence = crate::meas_ep::meter_evidence(claim, point, day, vintage, &value);
+        if build_merkle_layout(&evidence).root == cas {
+            return Ok(());
+        }
+    }
+    Err(METER)
+}
+
 // The service signs a fingerprint over the approved dated row and the
 // actual CELL-MEAS references together. Check the roles as well as the hash.
-fn meter_points(route: &J, row: &J, detail: &J, window: &J) -> Checked<Digest> {
+fn meter_points(route: &J, row: &J, detail: &J, window: &J, day: CivilDate) -> Checked<Digest> {
     let points = get(route, "points")?;
     let meters = get(window, "meters")?;
     let requested = get(row, "meters")?;
-    for axis in fpline_prover::meters::AXES {
+    let mut readings = [Q::ZERO; 4];
+    let mut sigma = [Q::ZERO; 4];
+    for (i, axis) in AXES.into_iter().enumerate() {
         let observed = get(meters, axis)?;
+        let spec = get(requested, axis)?;
         if text(points, axis)? != text(observed, "point")?
-            || text(get(requested, axis)?, "claim")? != text(observed, "claim")?
+            || text(spec, "claim")? != text(observed, "claim")?
         {
-            return Err("station measurement mismatch");
+            return Err(METER);
         }
         pin(observed, "frame")?;
-        pin(observed, "cas")?;
+        readings[i] = quantity(window, axis)?;
+        sigma[i] = quantity(spec, "sigma")?;
+        verify_reading(
+            observed,
+            text(window, "day")?,
+            text(detail, "basis")?,
+            readings[i],
+        )?;
     }
     let source = J::Object(
         [
@@ -167,8 +221,9 @@ fn meter_points(route: &J, row: &J, detail: &J, window: &J) -> Checked<Digest> {
         .collect(),
     );
     if fingerprint(&source)? != pin(window, "source")? {
-        return Err("station measurement mismatch");
+        return Err(METER);
     }
+    crate::books::verify_single_boundary(row, detail, window, day, readings, sigma)?;
     fingerprint(points)
 }
 
@@ -296,8 +351,8 @@ impl StationDay {
         if wages.minor() != labor || maintenance != cents(row, "maintenance_cents")? {
             return Err(MONEY);
         }
-        let points = meter_points(route, row, detail, window)?;
         let day: CivilDate = day.parse().map_err(|_| INPUT)?;
+        let points = meter_points(route, row, detail, window, day)?;
         crate::books::accruals::verify_station_day(&verified, expected, paper, window, day)
             .map_err(|_| MONEY)?;
         let arm = Self {
@@ -330,11 +385,7 @@ impl StationDay {
             carry,
             maintenance,
         };
-        if arm.closing.checked_sub(arm.opening).map_err(|_| RANGE)?
-            != quantity(window, "inventory_change")?
-            || arm.loss != quantity(row, "loss")?
-            || arm.gas_day().residual().map_err(|_| INPUT)? != quantity(window, "unallocated")?
-        {
+        if arm.gas_day().residual().map_err(|_| INPUT)? != quantity(window, "unallocated")? {
             return Err(INPUT);
         }
         Ok(arm)
@@ -425,6 +476,70 @@ impl StationDay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: &str = "2026-02-01";
+    const BASIS: &str = "dry_60F_14.73psia";
+    const CLAIM: &str = "clm_east202602010";
+    const POINT: &str = "pt_syn_PT-100";
+
+    fn reference(root: &str, vintage: u32) -> J {
+        J::Object(
+            [
+                ("claim".into(), J::string(CLAIM)),
+                ("point".into(), J::string(POINT)),
+                ("vintage".into(), J::unsigned(u64::from(vintage))),
+                ("cas".into(), J::string(root)),
+            ]
+            .into(),
+        )
+    }
+
+    #[test]
+    fn exact_meter_bytes_bind_reading_and_context() {
+        // Independent single-leaf FMT-CAS-1 calculation for 1090.00 Dth.
+        let root = "f5a74bda63c1c964a8c5b05ba7248532d13ce079d7b5a16baa1a188b3080c5c1";
+        let meter = reference(root, 0);
+        let q = Q::from_integer(1090);
+        assert_eq!(verify_reading(&meter, DAY, BASIS, q), Ok(()));
+        assert_eq!(verify_reading(&meter, DAY, "wet", q), Err(METER));
+        assert_eq!(verify_reading(&meter, "2026-02-02", BASIS, q), Err(METER));
+        assert_eq!(
+            verify_reading(&reference(root, 1), DAY, BASIS, q),
+            Err(METER)
+        );
+        for wrong in [
+            Q::from_integer(1089),
+            Q::new(1090001, 1000).unwrap(),
+            Q::new(1, 3).unwrap(),
+        ] {
+            assert_eq!(verify_reading(&meter, DAY, BASIS, wrong), Err(METER));
+        }
+    }
+
+    #[test]
+    fn writer_precision_survives_rational_reduction() {
+        for scale in 0..=qty::MAX_SCALE {
+            for mantissa in [0, -250, 1, i128::MIN, i128::MAX] {
+                let parts = QtyParts {
+                    mantissa,
+                    scale,
+                    kind: "Dth".into(),
+                    basis: BASIS.into(),
+                    source_scale: scale,
+                    reporting_scale: scale,
+                    currency: None,
+                };
+                let bytes = crate::meas_ep::meter_evidence(CLAIM, POINT, DAY, 2, &parts);
+                let meter = reference(&build_merkle_layout(&bytes).root.to_hex(), 2);
+                let reading = Q::from_decimal(mantissa, scale).unwrap();
+                assert_eq!(
+                    verify_reading(&meter, DAY, BASIS, reading),
+                    Ok(()),
+                    "mantissa {mantissa}, scale {scale}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn matching_invoice_plus_carry_cannot_reverse_half_even() {

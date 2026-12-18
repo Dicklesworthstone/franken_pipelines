@@ -49,10 +49,10 @@ fn map(v: &mut J) -> &mut Map {
 // A valid month signature and unchanged account totals cannot establish
 // that an otherwise plausible station report supplied the posting leaves.
 fn reject_rebound_meter(
-    mut export: J,
+    export: J,
     mut detail: J,
     paper: &J,
-    expected: &mut fpline_fa_bridge::month::Expected<'_>,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
     signer: Digest,
 ) {
     let pin = |value: &J| J::string(hash(&encode(value).unwrap()).to_hex());
@@ -75,23 +75,101 @@ fn reject_rebound_meter(
     ]);
     map(&mut window).insert("source".into(), pin(&source));
     map(&mut detail).insert("windows".into(), J::Array(vec![window]));
+    reject_reissued_report(
+        export,
+        detail,
+        paper,
+        expected,
+        signer,
+        "station invoices do not match signed postings",
+    );
+}
+
+fn reject_reissued_report(
+    mut export: J,
+    detail: J,
+    paper: &J,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+    reason: &str,
+) {
     let Some(J::Array(cuts)) = map(&mut export).get_mut("vintages") else {
         panic!()
     };
     let selected = map(cuts.last_mut().unwrap()).get_mut("stations").unwrap();
-    map(selected).insert("detail_digest".into(), pin(&detail));
+    map(selected).insert(
+        "detail_digest".into(),
+        J::string(hash(&encode(&detail).unwrap()).to_hex()),
+    );
     assert!(map(&mut export).remove("manifest_mac").is_some());
     let tag = fpline_fa_bridge::month::sign_manifest(&encode(&export).unwrap(), &signer.to_hex())
         .unwrap();
     map(&mut export).insert("manifest_mac".into(), J::string(tag));
     let raw = encode(&export).unwrap();
-    expected.digest = hash(&raw);
+    let expected = fpline_fa_bridge::month::Expected {
+        digest: hash(&raw),
+        ..*expected
+    };
     let chart = fpline_fa_bridge::ChartOfAccounts::part201_accruals().unwrap();
-    assert!(fpline_fa_bridge::month::verify(&raw, expected, &chart, signer.as_bytes()).is_ok());
+    assert!(fpline_fa_bridge::month::verify(&raw, &expected, &chart, signer.as_bytes()).is_ok());
     assert_eq!(
-        StationDay::read(&raw, expected, signer.as_bytes(), paper, &detail).unwrap_err(),
-        "station invoices do not match signed postings"
+        StationDay::read(&raw, &expected, signer.as_bytes(), paper, &detail).unwrap_err(),
+        reason
     );
+}
+
+fn reject_changed_readings(
+    export: &J,
+    detail: &J,
+    paper: &J,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+) {
+    let original = &rows(field(detail, "windows"))[0];
+    assert_eq!(word(original, "receipts"), "1089");
+    assert_eq!(word(original, "deliveries"), "999");
+    assert_eq!(word(original, "unallocated"), "0");
+    let reject = |window: &[(&str, J)], totals: &[(&str, J)], reason| {
+        let mut altered = detail.clone();
+        let Some(J::Array(windows)) = map(&mut altered).get_mut("windows") else {
+            panic!()
+        };
+        for (key, value) in window {
+            assert_ne!(
+                map(&mut windows[0])
+                    .insert((*key).into(), value.clone())
+                    .as_ref(),
+                Some(value)
+            );
+        }
+        let boundaries = map(&mut altered).get_mut("boundaries").unwrap();
+        let boundary = map(boundaries).get_mut(word(original, "boundary")).unwrap();
+        for (key, value) in totals {
+            assert_ne!(
+                map(boundary).insert((*key).into(), value.clone()).as_ref(),
+                Some(value)
+            );
+        }
+        reject_reissued_report(export.clone(), altered, paper, expected, signer, reason);
+    };
+    // Raising both readings by 1 Dth preserves the trial, the physical
+    // balance and every posting reference. It would hide reduced service.
+    let higher = [
+        ("receipts", J::string("1090")),
+        ("deliveries", J::string("1000")),
+    ];
+    reject(&higher, &higher, "station measurement mismatch");
+    let mismatch = "station boundary mismatch";
+    reject(&[], &higher, mismatch);
+    let variance = [("balance_variance", J::string("2"))];
+    reject(&variance, &variance, mismatch);
+    reject(&[], &[("tracker", J::string("tracker_west"))], mismatch);
+    reject(&[("runtime_minutes", J::unsigned(1199))], &[], mismatch);
+    reject(&[("seconds", J::unsigned(82800))], &[], mismatch);
+    reject(&[("retained_value_cents", J::string("1"))], &[], mismatch);
+    let mut altered = detail.clone();
+    map(&mut altered).insert("rounding".into(), J::string("HalfUp"));
+    reject_reissued_report(export.clone(), altered, paper, expected, signer, mismatch);
 }
 fn current_books(node: &mut ServiceNode, req: &ServiceRequest) -> [J; 3] {
     let reply = node.dispatch(req.clone());
@@ -611,7 +689,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             );
         }
         let raw = encode(out).unwrap();
-        let mut expected = fpline_fa_bridge::month::Expected {
+        let expected = fpline_fa_bridge::month::Expected {
             digest: Digest::parse_hex(result["outbox_digest"].as_str().unwrap()).unwrap(),
             world: &world,
             book: "bk_gas",
@@ -658,7 +736,10 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
                 "station approval mismatch"
             );
             if word(input, "name") == "revision" {
-                reject_rebound_meter(out.clone(), station.clone(), paper, &mut expected, signer);
+                reject_rebound_meter(out.clone(), station.clone(), paper, &expected, signer);
+            }
+            if word(input, "name") == "reduced_service" {
+                reject_changed_readings(out, &station, paper, &expected, signer);
             }
         } else if !last {
             StationDay::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
@@ -671,6 +752,20 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
                 let opening = field(inventory, word(original, "station"));
                 assert_eq!(word(opening, "closing"), "50");
                 assert_eq!(word(opening, "claim"), "clm_east202601313");
+                for (key, wrong) in [("closing", "51"), ("day", "2026-01-30")] {
+                    let mut altered = report.clone();
+                    let prior = map(&mut altered).get_mut("opening_inventory").unwrap();
+                    let stock = map(prior).get_mut(word(original, "station")).unwrap();
+                    map(stock).insert(key.into(), J::string(wrong));
+                    reject_reissued_report(
+                        out.clone(),
+                        altered,
+                        paper,
+                        &expected,
+                        signer,
+                        "station linepack discontinuity",
+                    );
+                }
             }
             check_selectors(&mut node, &get, cuts.last().unwrap());
             // Transplant the current report into the historical reply.
@@ -1124,8 +1219,10 @@ fn replay_station_windows() {
         "capture_wrong_retained",
         "capture_wrong_power",
         "capture_wrong_period",
+        "capture_wrong_delivery",
     ];
-    assert_eq!(&steps[66..], unmatched);
+    assert_eq!(&steps[66..75], unmatched);
+    assert_eq!(steps[75], "capture_precise");
     assert_eq!(&denied[38..], unmatched);
     assert_eq!(&denied[..37], &steps[20..57]);
     assert_eq!(
@@ -1189,6 +1286,6 @@ fn replay_station_windows() {
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 74);
+    assert_eq!(steps.len(), 76);
     assert_eq!(entries.len(), steps.len() + 2);
 }

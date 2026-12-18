@@ -6,6 +6,7 @@ from fractions import Fraction as F
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,25 @@ TAX = json.loads(FIXTURE.read_bytes())["gas"]
 
 def h(s):
     return tl.blake3_hex(s.encode())
+
+
+def meter_root(ticket):
+    """Independently calculate the FMT-CAS-1 leaf for a CELL-MEAS write."""
+    raw = (f"fpline.meas.evidence/1|claim={ticket['claim_id']}|point={ticket['point_id']}"
+           f"|day={ticket['gas_day']}|v={ticket['vintage']}|qty={ticket['qty_mantissa']}"
+           f"e-{ticket['qty_scale']}:{ticket['qty_unit']}:{ticket['qty_basis']}").encode()
+    return tl.blake3_hex(b"fpline.cas.v1.leaf\0" + struct.pack("<II", 0, len(raw))
+                         + bytes.fromhex(tl.blake3_hex(raw)))
+
+
+def meter_roots(packet):
+    """Follow the final approved claims, including unchanged earlier tickets."""
+    arms = [packet["comparison"]["baseline"], packet] if "comparison" in packet else [packet]
+    for arm in arms:
+        writes = {r["claim_id"]: r for rev in arm["revisions"] for r in rev["batch"]}
+        windows = arm["revisions"][-1]["paper"]["station_windows"]["windows"]
+        for row in sorted(windows, key=lambda r: (r["station"], r["day"])):
+            yield {axis: meter_root(writes[row["meters"][axis]["claim"]]) for axis in AXES}
 
 
 def points_for(station):
@@ -227,11 +247,14 @@ def capture_cases():
                         shipper_value=str(round(F(price)*saved)))
         if case == "residual":
             expected = dict(refused="unbalanced capture", unallocated_dth="1")
+        if case == "fixed":
+            fixed_expected = expected
         yield "capture_" + case, action, expected
 
     # Authorize each workpaper independently, including the changed input.
     # These are mismatched comparisons, not broken approval signatures.
-    for fault in ("boundary", "tracker", "quote", "composition", "price", "retained", "power", "period"):
+    for fault in ("boundary", "tracker", "quote", "composition", "price", "retained", "power", "period",
+                  "delivery", "precision"):
         packet, root, writes = package("save")
         row = root["windows"][0]
         if fault in ("boundary", "tracker"):
@@ -249,11 +272,22 @@ def capture_cases():
             row["source"] = h("higher power")
             price = F(row["prices"]["power"])
             assert round(price) == round(F(row["power_kwh"]) * price) == 2
-        readings = {r["claim_id"]: r["qty_mantissa"] for r in writes}
+        elif fault == "delivery":
+            packet["name"] = "reduced_service"
+            # Balanced and identically priced, with one less Dth delivered.
+            for ticket in writes[:2]:
+                ticket["qty_mantissa"] = str(int(ticket["qty_mantissa"]) - 1)
+        elif fault == "precision":
+            for ticket, scale in zip(writes, (2, 3, 1, 4)):
+                ticket.update(qty_scale=scale, qty_mantissa=str(int(ticket["qty_mantissa"]) * 10**scale))
+        readings = {r["claim_id"]: F(r["qty_mantissa"]) / 10**r["qty_scale"] for r in writes}
         packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
         packet["plan"] = meter_plan(packet, ["east"])
         packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
         packet["comparison"] = deepcopy(fixed_terms)
+        if fault == "precision":
+            yield "capture_precise", packet, deepcopy(fixed_expected)
+            continue
         if fault == "price":
             packet["comparison"]["price"] = "401"
         if fault == "period":
@@ -546,12 +580,19 @@ def main():
         for i, cut in enumerate(result.get("cut_pins", [])):
             inputs[f"cut_month_{i}"] = "blake3:" + cut["signed_month"]
             inputs[f"cut_report_{i}"] = "blake3:" + cut["station_detail"]
+        observed_roots = []
         for i, entry in enumerate(result.get("pins", [])):
             inputs[f"window_{i}"] = "blake3:" + entry["source"]
             inputs[f"signed_month_{i}"] = "blake3:" + entry["signed_month"]
             inputs[f"station_detail_{i}"] = "blake3:" + entry["station_detail"]
             for axis in AXES:
                 inputs[f"{axis}_{i}"] = "blake3:" + entry["meters"][axis]["frame"]
+                inputs[f"{axis}_cas_{i}"] = "blake3:" + entry["meters"][axis]["cas"]
+            observed_roots.append({axis: entry["meters"][axis]["cas"] for axis in AXES})
+        if observed_roots or "refused" not in expected:
+            wanted = list(meter_roots(packet))
+            if observed_roots != wanted:
+                actual = dict(result=actual, meter_roots=observed_roots, expected_meter_roots=wanted)
         ok = actual == expected and denied == expected_refusal and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),
