@@ -260,6 +260,10 @@ fn measurement_identity(
 }
 
 impl ServiceNode {
+    pub(crate) fn has_verified_meter_source(&self, ticket: &MeasVintageDelta) -> bool {
+        self.verify_meter_source(ticket).is_ok()
+    }
+
     fn verify_meter_source(&self, v: &MeasVintageDelta) -> Result<(), ReadError> {
         let (manifest, raw) = self
             .cas

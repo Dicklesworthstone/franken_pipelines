@@ -69,7 +69,8 @@ impl IdempotencyTable {
         }
     }
 
-    #[cfg(feature = "m0")]
+    // The shared packet preflight reads this reference in every feature set.
+    // It still checks visibility before reporting replay status.
     pub(crate) fn status_ref(&self, scoped_key: &str) -> Option<&str> {
         self.records.get(scoped_key).map(|record| record.status_ref.as_str())
     }
@@ -163,4 +164,23 @@ impl IdempotencyTable {
         self.dirty.store(true, Ordering::Relaxed);
         self.persist()
     }
+}
+
+#[test]
+fn packet_lookup_requires_the_exact_scoped_key_in_all_feature_sets() {
+    let mut table = IdempotencyTable {
+        dir: PathBuf::new(),
+        records: BTreeMap::new(),
+        dirty: AtomicBool::new(false),
+    };
+    table.insert_recovered(StoredIdempotencyRecord {
+        key: "scope-a/pkt".into(),
+        origin_principal: "op-a".into(),
+        request_digest: hash(b"packet").to_hex(),
+        status_ref: "packet-a".into(),
+        outcome_json: "{}".into(),
+    });
+    assert_eq!(table.status_ref("scope-a/pkt"), Some("packet-a"));
+    assert_eq!(table.status_ref("scope-b/pkt"), None);
+    assert_eq!(table.status_ref("pkt"), None);
 }
