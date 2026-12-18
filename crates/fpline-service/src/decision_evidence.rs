@@ -12,6 +12,7 @@ use fpline_fa_bridge::{OutboxDocument, month::SigningKey};
 use fpline_formats::json::{self, Value as V};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_ledger::{Anchor, ContextId, GasAllocationCheck, verify_gas_allocation};
+use fpline_object::merkle::build_merkle_layout;
 use fpline_time::{CivilDate, GasDay, Month};
 use fpline_units::{
     Rational, RoundingMode, UnitError,
@@ -29,11 +30,29 @@ pub struct Admission<'a> {
 }
 
 /// Original, version-preserving CELL-MEAS payload and reviewed claim limits.
+/// M1 requires the meter writer's evidence root. Offline replay checks its
+/// contents. Only retained replay can also check storage and provenance.
 pub struct Measurement {
     pub frame: Vec<u8>,
     pub recorded: u64,
     pub label: Label,
     pub ceiling: Ceiling,
+}
+
+// Matching digests in an approved frame and a packet do not prove that the
+// referenced object describes this claim, vintage and exact decimal reading.
+fn check_meter_root(v: &MeasVintageDelta) -> Checked<()> {
+    let bytes = crate::meas_ep::meter_evidence(
+        &v.claim_id,
+        &v.point_id,
+        &v.gas_day,
+        v.vintage,
+        &v.quantity,
+    );
+    if build_merkle_layout(&bytes).root != v.source_cas_digest {
+        return Err("cas");
+    }
+    Ok(())
 }
 
 impl crate::ServiceNode {
@@ -786,6 +805,7 @@ impl Scope<'_> {
             if digest(row, "cas")? != v.source_cas_digest {
                 return Err("cas");
             }
+            check_meter_root(&v)?;
             // The same observation may survive several posting cuts. A
             // correction needs its own claim, even on a different meter.
             if claims
@@ -921,6 +941,45 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_frame_versions_bind_the_same_exact_meter_bytes() {
+        // Independently computed FMT-CAS-1 leaf for M reporting 6.00 Dth.
+        let v = MeasVintageDelta {
+            claim_id: "clm_M_1".into(),
+            point_id: "M".into(),
+            gas_day: "2026-03-07".into(),
+            vintage: 0,
+            supersedes_vintage: None,
+            quantity: fpline_formats::QtyParts {
+                mantissa: 600,
+                scale: 2,
+                kind: "Dth".into(),
+                basis: "dry1".into(),
+                source_scale: 2,
+                reporting_scale: 2,
+                currency: None,
+            },
+            heating_value: None,
+            source_cas_digest: Digest::parse_hex(
+                "deeabdc4834fbcf68da6f28e909ef9ad69c0a91ad59ec31695fae4d4b6b62219",
+            )
+            .unwrap(),
+            correction_reason: None,
+        };
+        assert_ne!(
+            hash(&v.encode_version(1).unwrap()),
+            hash(&v.encode_version(2).unwrap())
+        );
+        for version in [1, 2] {
+            let bytes = v.encode_version(version).unwrap();
+            let (mut decoded, wire) = MeasVintageDelta::decode_frame(&bytes).unwrap();
+            assert_eq!(wire, version);
+            assert_eq!(check_meter_root(&decoded), Ok(()));
+            decoded.quantity.mantissa += 1;
+            assert_eq!(check_meter_root(&decoded), Err("cas"));
+        }
+    }
 
     #[test]
     fn allocation_quantities_have_one_positive_spelling() {

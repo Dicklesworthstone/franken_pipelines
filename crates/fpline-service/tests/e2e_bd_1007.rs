@@ -16,6 +16,7 @@ use fpline_formats::{
 };
 use fpline_ledger::{Anchor, ContextHead, ContextId};
 use fpline_money::UsdMoney;
+use fpline_object::merkle::build_merkle_layout;
 use fpline_service::decision_evidence::{
     Admission, Allocation, EvidenceRef, Explanation, Measurement, Origin, Scope, Stage,
 };
@@ -47,6 +48,13 @@ fn observation(input: &V, point: &str, n: usize) -> (i128, u8) {
     }
 }
 
+fn meter_root(point: &str, claim: &str, vintage: u32, mantissa: i128, scale: u8) -> Digest {
+    let raw = format!(
+        "fpline.meas.evidence/1|claim={claim}|point={point}|day=2026-03-07|v={vintage}|qty={mantissa}e-{scale}:Dth:dry1"
+    );
+    build_merkle_layout(raw.as_bytes()).root
+}
+
 fn measurement(
     input: &V,
     point: &str,
@@ -56,12 +64,26 @@ fn measurement(
 ) -> (Digest, Measurement) {
     let vintage = (n - 1) as u32;
     let (mantissa, scale) = observation(input, point, n);
+    let claim_id = if point == "N" && input.get("reuse_claim") == Some(&V::Number(n.to_string())) {
+        "clm_M_1".into()
+    } else {
+        format!("clm_{point}_{n}")
+    };
+    // Construct an independent admission. Never copy a purported evidence
+    // root, frame digest or measurement from the allocation under test.
+    let fault = input.get("wrong_evidence").and_then(V::as_str);
+    let source_cas_digest = match (point, n, fault) {
+        ("N", 2, Some("peer")) => meter_root("M", "clm_M_2", 1, 500, 2),
+        ("N", 2, Some("prior")) => meter_root("N", "clm_N_1", 0, 400, 2),
+        ("N", 2, Some("claim")) => meter_root(point, "clm_other", vintage, mantissa, scale),
+        ("N", 2, Some("precision")) => {
+            meter_root(point, &claim_id, vintage, mantissa * 10, scale + 1)
+        }
+        ("N", 2, Some("quantity")) => meter_root(point, &claim_id, vintage, mantissa + 1, scale),
+        _ => meter_root(point, &claim_id, vintage, mantissa, scale),
+    };
     let v = MeasVintageDelta {
-        claim_id: if point == "N" && input.get("reuse_claim") == Some(&V::Number(n.to_string())) {
-            "clm_M_1".into()
-        } else {
-            format!("clm_{point}_{n}")
-        },
+        claim_id,
         point_id: point.into(),
         gas_day: "2026-03-07".into(),
         vintage,
@@ -76,7 +98,7 @@ fn measurement(
             currency: None,
         },
         heating_value: None,
-        source_cas_digest: hash(format!("root{point}{n}").as_bytes()),
+        source_cas_digest,
         correction_reason: (vintage > 0).then(|| "revised".into()),
     };
     let frame = v.encode().unwrap();
@@ -784,7 +806,7 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        &steps[81..],
+        &steps[81..93],
         [
             "shared_posting",
             "shared_approval",
@@ -801,9 +823,19 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        refused,
-        [&steps[9..70], &steps[73..81], &steps[82..92]].concat()
+        &steps[93..],
+        [
+            "evidence_peer",
+            "evidence_prior",
+            "evidence_claim",
+            "evidence_precision",
+            "evidence_quantity",
+        ]
     );
-    assert_eq!(steps.len(), 93);
+    assert_eq!(
+        refused,
+        [&steps[9..70], &steps[73..81], &steps[82..92], &steps[93..]].concat()
+    );
+    assert_eq!(steps.len(), 98);
     assert_eq!(rows.len(), steps.len() + 2);
 }

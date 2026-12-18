@@ -51,6 +51,15 @@ def counts(units, scale):
     return ticks.numerator
 
 
+def meter_root(point, n, units, scale=2, claim=None):
+    """Independent single-leaf FMT-CAS-1 commitment to the writer's bytes."""
+    ident = claim or f"clm_{point}_{n}"
+    raw = (f"fpline.meas.evidence/1|claim={ident}|point={point}|day=2026-03-07|v={n-1}"
+           f"|qty={counts(units, scale)}e-{scale}:Dth:dry1").encode()
+    return tl.blake3_hex(b"fpline.cas.v1.leaf\0" + struct.pack("<II", 0, len(raw))
+                         + bytes.fromhex(tl.blake3_hex(raw)))
+
+
 def measurement(point, n, units, root=None, scale=2, claim=None):
     def block(data):
         return struct.pack("<I", len(data)) + data
@@ -60,7 +69,7 @@ def measurement(point, n, units, root=None, scale=2, claim=None):
     predecessor = b"\0" if n == 1 else b"\1" + struct.pack("<I", n - 2)
     reason = b"\0" if n == 1 else b"\1" + block(b"revised")
     body = (fields + struct.pack("<I", n - 1) + predecessor + block(qty) + b"\0"
-            + bytes.fromhex(root or h(f"root{point}{n}")) + reason)
+            + bytes.fromhex(root or meter_root(point, n, units, scale, claim)) + reason)
     return tl.blake3_hex(frame(0xA201, 2, body))
 
 
@@ -92,9 +101,11 @@ def revision(n, predecessor, fractional=False):
     sources, destinations, links, paths = [], [], [], []
     for i, meter in enumerate("MN"):
         origin = "observed" if not i else ("estimated" if n == 1 else "derived")
-        pin = measurement(meter, n, supply[i], scale=3 if fractional and meter == "N" else 2)
+        scale = 3 if fractional and meter == "N" else 2
+        root = meter_root(meter, n, supply[i], scale)
+        pin = measurement(meter, n, supply[i], root, scale)
         sources.append(dict(DIM, id=meter, recorded=str(n), revision=str(n), dth=str(supply[i]),
-                            content=pin, cas=h(f"root{meter}{n}"), origin=origin,
+                            content=pin, cas=root, origin=origin,
                             uncertainty="meter" if not i else "interval"))
         for j, dest in enumerate("AB"):
             amount = str(matrix[i][j])
@@ -134,15 +145,9 @@ def service_inputs(first, second, a, b, fractional=False):
         for j, row in enumerate(packet["sources"]):
             point, units = row["id"], F(row["dth"])
             scale = 3 if fractional and point == "N" else 2
-            raw = (f"fpline.meas.evidence/1|claim=clm_{point}_{i+1}|point={point}|day=2026-03-07|v={i}"
-                   f"|qty={counts(units, scale)}e-{scale}:Dth:dry1").encode()
-            root = tl.blake3_hex(b"fpline.cas.v1.leaf\0" + struct.pack("<II", 0, len(raw))
-                                 + bytes.fromhex(tl.blake3_hex(raw)))
-            row.update(recorded=str(3*i+j+1), cas=root, content=measurement(point, i+1, units, root, scale))
-            for path in answer["forward"]:
-                if path[0] == point:
-                    path[2] = row["content"]
-        answer["backward"] = sorted(answer["forward"], key=lambda p: (p[3], p[0]))
+            check(row["cas"] == meter_root(point, i+1, units, scale), "retained meter root")
+            check(row["content"] == measurement(point, i+1, units, scale=scale), "retained frame")
+            row["recorded"] = str(3*i+j+1)
     return dict(retained=True, packets=packets, pins=[tl.blake3_hex(encode(p)) for p in packets]), answers
 
 
@@ -267,6 +272,7 @@ def shared_edits(first, second, a):
     for n, name in [(1, "claim_peer"), (2, "claim_prior")]:
         chain = deepcopy([first, second][:n])
         row = chain[-1]["sources"][1]
+        row["cas"] = meter_root("N", n, row["dth"], claim="clm_M_1")
         row["content"] = measurement("N", n, row["dth"], claim="clm_M_1")
         request = dict(packets=chain, pins=[tl.blake3_hex(encode(p)) for p in chain], reuse_claim=n)
         yield name, request, {"refused": "claim"}, "sources.claim"
@@ -472,7 +478,7 @@ def cases():
         ("denied", "sources", 1, "content", h("unknown"), "unapproved"),
         ("alias", "sources", 1, "content", measurement("M", 2, 5), "repeated_source"),
         ("cas", "sources", 1, "cas", measurement("N", 2, 3), "cas"),
-        ("swap_root", "sources", 1, "cas", h("rootM2"), "cas"),
+        ("swap_root", "sources", 1, "cas", meter_root("M", 2, 5), "cas"),
         ("quantity", "sources", 1, "dth", "7", "measurement"),
         ("promotion", "sources", 1, "origin", "observed", "origin"),
         ("expired", "destinations", 0, "until", "2026-03-07", "effective"),
@@ -501,6 +507,21 @@ def cases():
         yield name, changed, {"refused": failure}, f"{kind}.{field}"
     yield from fractional_cases()
     yield from shared_cases()
+
+    # The row, source frame and independently pinned revision agree on the
+    # root. The object itself describes a different observation.
+    for fault, root in [
+        ("peer", meter_root("M", 2, 5)),
+        ("prior", meter_root("N", 1, 4)),
+        ("claim", meter_root("N", 2, 3, claim="clm_other")),
+        ("precision", meter_root("N", 2, 3, scale=3)),
+        ("quantity", meter_root("N", 2, F(301, 100))),
+    ]:
+        edited = deepcopy(second)
+        edited["sources"][1].update(cas=root, content=measurement("N", 2, 3, root))
+        chain = [first, edited]
+        request = {"packets": chain, "pins": [tl.blake3_hex(encode(p)) for p in chain], "wrong_evidence": fault}
+        yield "evidence_" + fault, request, {"refused": "cas"}, "sources.cas"
 
 
 def reader():
