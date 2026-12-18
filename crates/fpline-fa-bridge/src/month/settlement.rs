@@ -197,27 +197,76 @@ fn collect(
     Ok(())
 }
 
+pub(super) struct Billing<'a> {
+    pub(super) source: &'a V,
+    pub(super) system: &'a str,
+    pub(super) meter_plan: Digest,
+    input: Digest,
+}
+
+impl<'a> Billing<'a> {
+    pub(super) fn coverage(&self) -> Checked<BTreeMap<&'a str, &'a str>> {
+        let mut by_agreement = BTreeMap::new();
+        for row in list(self.source, "agreements")? {
+            if by_agreement
+                .insert(field(row, "agreement")?, field(row, "boundary")?)
+                .is_some()
+            {
+                return Err(TRANSPORT);
+            }
+        }
+        Ok(by_agreement)
+    }
+}
+
+// An approved price can precede any collection or even a prepared bill.
+// Both paths must be checked against the same physical input digest.
+pub(super) fn billing<'a>(vintage: &'a V, world: &str, period: &str) -> Checked<Billing<'a>> {
+    let pin = vintage.get("billing").ok_or(TRANSPORT)?;
+    let source = match (
+        vintage.get("settlement_inputs"),
+        vintage.get("tracker_billing"),
+    ) {
+        (Some(inputs), None) => inputs.get("billing").ok_or(TRANSPORT)?,
+        (None, Some(source)) => source,
+        _ => return Err(TRANSPORT),
+    };
+    let input = hash(&encode_sorted(source).map_err(|_| TRANSPORT)?);
+    let system = field(pin, "system")?;
+    let meter_plan = digest(pin, "meter_plan")?;
+    if input != digest(pin, "input")?
+        || field(source, "world")? != world
+        || field(source, "production_month")?.strip_prefix("PM") != Some(period)
+        || field(source, "system")? != system
+        || digest(source, "meter_plan_digest")? != meter_plan
+        || !matches!(source.get("eligible"), Some(V::Bool(_)))
+    {
+        return Err(TRANSPORT);
+    }
+    Ok(Billing {
+        source,
+        system,
+        meter_plan,
+        input,
+    })
+}
+
 pub(super) fn verify(
     vintage: &V,
-    world: &str,
-    period: &str,
+    billing: &Billing<'_>,
     [mut firm, mut usage]: [BTreeMap<&str, i128>; 2],
     mut keys: BTreeMap<&str, String>,
     receipts: &mut Receipts,
     prior: Option<&VerifiedSettlement>,
 ) -> Checked<VerifiedSettlement> {
-    let pin = vintage.get("billing").ok_or(TRANSPORT)?;
     let inputs = vintage.get("settlement_inputs").ok_or(TRANSPORT)?;
-    let source = inputs.get("billing").ok_or(TRANSPORT)?;
-    let billing_input = hash(&encode_sorted(source).map_err(|_| TRANSPORT)?);
-    let system = field(pin, "system")?;
-    let meter_plan = digest(pin, "meter_plan")?;
-    if billing_input != digest(pin, "input")?
-        || field(source, "world")? != world
-        || field(source, "production_month")?.strip_prefix("PM") != Some(period)
-        || field(source, "system")? != system
-        || digest(source, "meter_plan_digest")? != meter_plan
-        || source.get("eligible") != Some(&V::Bool(true))
+    let Billing {
+        source,
+        system,
+        meter_plan,
+        input,
+    } = *billing;
+    if source.get("eligible") != Some(&V::Bool(true))
         || prior.is_some_and(|p| {
             p.system != system
                 || p.meter_plan != meter_plan
@@ -266,7 +315,7 @@ pub(super) fn verify(
         recorded: field(vintage, "recorded")?.into(),
         workpaper: field(vintage, "workpaper")?.into(),
         workpaper_digest: digest(vintage, "digest")?,
-        billing_input,
+        billing_input: input,
         system: system.into(),
         meter_plan,
         firm_key: keys.remove("rev-firm"),

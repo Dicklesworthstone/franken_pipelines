@@ -201,6 +201,9 @@ impl Archive {
             if let Some(prices) = binding.tracker_inputs() {
                 row.insert("tracker_inputs".into(), prices);
             }
+            if let Some(input) = &binding.tracker_billing {
+                row.insert("tracker_billing".into(), input.clone());
+            }
             if let Some(inputs) = binding.settlement_inputs()? {
                 row.insert("settlement_inputs".into(), inputs);
             }

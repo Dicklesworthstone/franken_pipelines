@@ -35,6 +35,32 @@ pub struct Verified {
     pub fold: ShadowFold,
     /// Paid approvals in historical order, including superseded settlements.
     pub settlements: Vec<VerifiedSettlement>,
+    /// One state per approval, in the signed vintage order. Only the last
+    /// state describes the selected cut. Never sum successive prices.
+    pub fuel_history: Vec<FuelState>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum FuelState {
+    NoTransport,
+    Unapproved,
+    Withdrawn,
+    /// Keyed by physical boundary. Shared agreements count once.
+    Priced(BTreeMap<String, VerifiedFuel>),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct VerifiedFuel {
+    pub tracker: String,
+    pub clause: String,
+    pub true_up_root: Digest,
+    pub document_digest: Digest,
+    pub agreements: BTreeSet<String>,
+    pub opening_dth: Rational,
+    pub closing_dth: Rational,
+    pub cents_per_dth: Rational,
+    /// A credit owed to shippers is positive. A shortfall is negative.
+    pub signed_cents: i128,
 }
 
 type Checked<T> = Result<T, &'static str>;
@@ -217,12 +243,13 @@ fn verify_trackers<'a>(
     period: &str,
     mut entries: BTreeMap<&str, &PostEntry>,
     history: &mut BTreeMap<Digest, TrueUp<'a>>,
-) -> Checked<()> {
+) -> Checked<BTreeMap<String, VerifiedFuel>> {
     let V::Array(prices) = inputs else {
         return Err(TRANSPORT);
     };
     let mut totals = amounts(summary)?;
     let mut trackers = BTreeSet::new();
+    let mut positions = BTreeMap::new();
     for price in prices {
         let boundary = field(price, "boundary")?;
         let doc = price.get("document").ok_or(TRANSPORT)?;
@@ -265,6 +292,20 @@ fn verify_trackers<'a>(
         {
             return Err(TRANSPORT);
         }
+        positions.insert(
+            boundary.into(),
+            VerifiedFuel {
+                tracker: source.tracker.into(),
+                clause: source.clause.into(),
+                true_up_root: root,
+                document_digest: pin,
+                agreements: BTreeSet::new(),
+                opening_dth: source.opening,
+                closing_dth: source.closing,
+                cents_per_dth: rate,
+                signed_cents: net,
+            },
+        );
         let accounts = rows(doc, "accounts")?;
         let entry = entries.remove(boundary);
         if net == 0 {
@@ -303,7 +344,57 @@ fn verify_trackers<'a>(
     if !totals.is_empty() || !entries.is_empty() {
         return Err(TRANSPORT);
     }
-    Ok(())
+    Ok(positions)
+}
+
+// The index document authenticates a price, not the Dth to multiply by
+// that price. Read the quantity from every agreement at the pinned cut.
+fn reconcile_fuel(source: &V, mut positions: BTreeMap<String, VerifiedFuel>) -> Checked<FuelState> {
+    let Some(V::Object(boundaries)) = source.get("boundaries") else {
+        return Err(TRANSPORT);
+    };
+    if boundaries.len() != positions.len() || positions.is_empty() {
+        return Err(TRANSPORT);
+    }
+    for (boundary, close) in boundaries {
+        let tickets = field(close, "current_tickets")?;
+        if !positions.contains_key(boundary)
+            || close.get("ordered_closes") != Some(&V::Bool(true))
+            || close.get("balanced_current_close") != Some(&V::Bool(true))
+            || exact(close, "residual_dth")? != Rational::ZERO
+            || Digest::parse_hex(tickets).is_err()
+            || tickets != field(close, "closed_tickets")?
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    let Some(V::Array(rows)) = source.get("agreements") else {
+        return Err(TRANSPORT);
+    };
+    let mut agreements = BTreeSet::new();
+    for row in rows {
+        let id = field(row, "agreement")?;
+        let position = positions
+            .get_mut(field(row, "boundary")?)
+            .ok_or(TRANSPORT)?;
+        let event = row.get("true_up").ok_or(TRANSPORT)?;
+        if !agreements.insert(id)
+            || !matches!(row.get("adoptions"), Some(V::Array(a)) if a.is_empty())
+            || field(event, "basis")? != "original_close"
+            || event.get("filed") != Some(&V::Bool(false))
+            || field(event, "tracker")? != position.tracker
+            || field(event, "clause")? != position.clause
+            || field(event, "cas_root")? != position.true_up_root.to_hex()
+            || exact(event, "closing_dth")? != position.closing_dth
+        {
+            return Err(TRANSPORT);
+        }
+        position.agreements.insert(id.into());
+    }
+    if positions.values().any(|p| p.agreements.is_empty()) {
+        return Err(TRANSPORT);
+    }
+    Ok(FuelState::Priced(positions))
 }
 
 // The journal already passed MAC, predecessor, per-approval inventory
@@ -314,10 +405,12 @@ fn verify_transport(
     documents: &[OutboxDocument],
     period: &str,
     world: &str,
-) -> Checked<Vec<VerifiedSettlement>> {
+) -> Checked<(Vec<VerifiedSettlement>, Vec<FuelState>)> {
     let mut previous: Option<&V> = None;
     let mut true_ups = BTreeMap::new();
     let mut settlements = Vec::new();
+    let mut fuel_history = Vec::with_capacity(vintages.len());
+    let mut billing_scope = None;
     let mut receipts = BTreeMap::new();
     for vintage in vintages {
         let active = rows(vintage, "active_keys")?;
@@ -358,15 +451,19 @@ fn verify_transport(
         let billed = matches!(vintage.get("billing"), Some(V::Object(_)));
         let status = vintage.get("transport").ok_or(TRANSPORT)?;
         let inputs = vintage.get("tracker_inputs");
+        let paid = vintage.get("settlement_inputs").is_some();
         if inputs.is_some() != matches!(status.get("close-tracker"), Some(V::Object(_)))
             || (inputs.is_none() && !fuel.is_empty())
-            || vintage.get("settlement_inputs").is_some()
-                != matches!(status.get("rev-firm"), Some(V::Object(_)))
+            || paid != matches!(status.get("rev-firm"), Some(V::Object(_)))
+            || vintage.get("tracker_billing").is_some() != (inputs.is_some() && !paid)
         {
             return Err(TRANSPORT);
         }
         match status {
-            V::Null if previous.is_none() && !billed && posted.is_empty() => continue,
+            V::Null if previous.is_none() && !billed && posted.is_empty() => {
+                fuel_history.push(FuelState::NoTransport);
+                continue;
+            }
             V::Object(fields) if fields.len() == SLOTS.len() => {}
             _ => return Err(TRANSPORT),
         }
@@ -386,6 +483,19 @@ fn verify_transport(
             );
         if billed != (matches!(firm, V::Object(_)) || matches!(tracker, V::Object(_)) || retiring) {
             return Err(TRANSPORT);
+        }
+        let billing = (paid || inputs.is_some())
+            .then(|| settlement::billing(vintage, world, period))
+            .transpose()
+            .map_err(|_| TRANSPORT)?;
+        // One workpaper chain uses one plan. A later approval cannot
+        // drop just one share while retaining its boundary's full price.
+        if let Some(b) = &billing {
+            let scope = (b.system, b.meter_plan, b.coverage().map_err(|_| TRANSPORT)?);
+            if billing_scope.as_ref().is_some_and(|old| old != &scope) {
+                return Err(TRANSPORT);
+            }
+            billing_scope = Some(scope);
         }
         if firm.as_str() == Some("unapproved") {
             if !was_unapproved("rev-firm")
@@ -411,8 +521,7 @@ fn verify_transport(
             settlements.push(
                 settlement::verify(
                     vintage,
-                    world,
-                    period,
+                    billing.as_ref().ok_or(TRANSPORT)?,
                     [firm_split, usage_split],
                     revenue_keys,
                     &mut receipts,
@@ -427,26 +536,30 @@ fn verify_transport(
                 _ => return Err(TRANSPORT),
             }
         }
-        match tracker.as_str() {
-            Some("unapproved") if was_unapproved("close-tracker") => {}
-            Some("withdrawn") if !was_unapproved("close-tracker") => {}
-            None => verify_trackers(
-                inputs.ok_or(TRANSPORT)?,
-                tracker,
-                field(vintage.get("billing").ok_or(TRANSPORT)?, "system")?,
-                period,
-                fuel,
-                &mut true_ups,
-            )
-            .map_err(|_| TRANSPORT)?,
+        fuel_history.push(match tracker.as_str() {
+            Some("unapproved") if was_unapproved("close-tracker") => FuelState::Unapproved,
+            Some("withdrawn") if !was_unapproved("close-tracker") => FuelState::Withdrawn,
+            None => {
+                let billing = billing.ok_or(TRANSPORT)?;
+                let positions = verify_trackers(
+                    inputs.ok_or(TRANSPORT)?,
+                    tracker,
+                    billing.system,
+                    period,
+                    fuel,
+                    &mut true_ups,
+                )
+                .map_err(|_| TRANSPORT)?;
+                reconcile_fuel(billing.source, positions).map_err(|_| TRANSPORT)?
+            }
             _ => return Err(TRANSPORT),
-        }
+        });
         if !posted.is_empty() {
             return Err(TRANSPORT);
         }
         previous = Some(status);
     }
-    Ok(settlements)
+    Ok((settlements, fuel_history))
 }
 
 /// A single failure discards the entire candidate. Nothing is dispatched.
@@ -613,7 +726,7 @@ pub fn verify(
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
-    let settlements = verify_transport(
+    let (settlements, fuel_history) = verify_transport(
         rows(&authenticated, "vintages")?,
         log.documents(),
         expected.period,
@@ -623,6 +736,7 @@ pub fn verify(
         documents: log.documents().to_owned(),
         fold,
         settlements,
+        fuel_history,
     })
 }
 
@@ -713,6 +827,59 @@ mod tests {
         assert_eq!(settlement::check_posting(&entry, 761), Err(TRANSPORT));
     }
 
+    fn fuel_share(id: &str, boundary: &str, tracker: &str, closing: &str) -> V {
+        V::Object(vec![
+            ("agreement".into(), V::string(id)),
+            ("boundary".into(), V::string(boundary)),
+            ("adoptions".into(), V::Array(vec![])),
+            (
+                "true_up".into(),
+                V::Object(vec![
+                    ("basis".into(), V::string("original_close")),
+                    ("filed".into(), V::Bool(false)),
+                    (
+                        "cas_root".into(),
+                        V::string(hash(tracker.as_bytes()).to_hex()),
+                    ),
+                    ("clause".into(), V::string("true_up")),
+                    ("tracker".into(), V::string(tracker)),
+                    ("closing_dth".into(), V::string(closing)),
+                ]),
+            ),
+        ])
+    }
+
+    fn fuel_input(boundaries: &[&str], agreements: Vec<V>) -> V {
+        let close = |id: &&str| {
+            let tickets = hash(id.as_bytes()).to_hex();
+            (
+                id.to_string(),
+                V::Object(vec![
+                    ("ordered_closes".into(), V::Bool(true)),
+                    ("balanced_current_close".into(), V::Bool(true)),
+                    ("residual_dth".into(), V::string("0")),
+                    ("current_tickets".into(), V::string(&tickets)),
+                    ("closed_tickets".into(), V::string(tickets)),
+                ]),
+            )
+        };
+        V::Object(vec![
+            ("world".into(), V::string("sim")),
+            ("production_month".into(), V::string("PM2027-03")),
+            (
+                "meter_plan_digest".into(),
+                V::string(hash(b"plan").to_hex()),
+            ),
+            ("system".into(), V::string("SYS-A")),
+            ("eligible".into(), V::Bool(false)),
+            ("agreements".into(), V::Array(agreements)),
+            (
+                "boundaries".into(),
+                V::Object(boundaries.iter().map(close).collect()),
+            ),
+        ])
+    }
+
     #[test]
     fn swapping_opposite_tracker_obligations_preserves_gross_but_fails_replay() {
         for (quantity, rate, gross) in [
@@ -743,7 +910,54 @@ mod tests {
                 vec![short.clone(), excess.clone()],
                 vec![excess.clone(), short.clone()],
             ] {
-                assert_eq!(check(inputs.clone(), &asset, &liability), Ok(()));
+                let priced = check(inputs.clone(), &asset, &liability).unwrap();
+                assert_eq!(priced["east"].signed_cents, -gross);
+                assert_eq!(priced["west"].signed_cents, gross);
+                let east = fuel_share("sa_A", "east", "a", &format!("-{quantity}"));
+                let west = fuel_share("sa_B", "west", "b", quantity);
+                let split = fuel_share("sa_C", "west", "b", quantity);
+                let reconcile = |rows| {
+                    reconcile_fuel(
+                        &fuel_input(&["east", "west"], rows),
+                        check(inputs.clone(), &asset, &liability).unwrap(),
+                    )
+                };
+                let FuelState::Priced(result) =
+                    reconcile(vec![west.clone(), east.clone(), split.clone()]).unwrap()
+                else {
+                    panic!("verified fuel schedule")
+                };
+                assert_eq!(result.len(), 2);
+                assert_eq!(
+                    result["west"].agreements,
+                    BTreeSet::from(["sa_B".into(), "sa_C".into()])
+                );
+                for bad in [
+                    vec![east.clone()],
+                    vec![east.clone(), west.clone(), west.clone()],
+                    vec![
+                        east.clone(),
+                        west.clone(),
+                        fuel_share("sa_A", "west", "b", quantity),
+                    ],
+                    vec![
+                        east.clone(),
+                        west.clone(),
+                        fuel_share("sa_C", "west", "b", "0"),
+                    ],
+                    vec![
+                        east.clone(),
+                        west.clone(),
+                        fuel_share("sa_C", "west", "a", quantity),
+                    ],
+                    vec![
+                        east.clone(),
+                        west.clone(),
+                        fuel_share("sa_C", "north", "b", quantity),
+                    ],
+                ] {
+                    assert_eq!(reconcile(bad), Err(TRANSPORT));
+                }
                 assert_eq!(check(inputs, &liability, &asset), Err(TRANSPORT));
             }
             let repeated = price("west", "a", quantity, rate, gross);
@@ -773,7 +987,9 @@ mod tests {
         };
         for q in ["-1/2", "0", "1/2"] {
             let zero = inputs(q, "1");
-            assert_eq!(check(&zero, "SYS-A", "2027-03"), Ok(()));
+            let priced = check(&zero, "SYS-A", "2027-03").unwrap();
+            assert_eq!(priced["east"].signed_cents, 0);
+            assert_eq!(priced["east"].closing_dth, parse_rational_str(q).unwrap());
             for (system, period) in [("SYS-B", "2027-03"), ("SYS-A", "2027-04")] {
                 assert!(check(&zero, system, period).is_err());
             }
@@ -821,19 +1037,76 @@ mod tests {
                     "2027-03",
                     BTreeMap::new(),
                     &mut roots
-                ),
+                )
+                .map(|_| ()),
                 if i == 2 { Err(TRANSPORT) } else { Ok(()) }
             );
         }
     }
 
     #[test]
+    fn repricing_cannot_replace_the_billed_quantity_or_reopen_the_meter_close() {
+        let summary = parse(br#"{"east":"0"}"#).unwrap();
+        let original = fuel_input(&["east"], vec![fuel_share("sa_A", "east", "a", "1/2")]);
+        let reconcile = |source: &V, dth: &str, rate: &str| {
+            let prices = V::Array(vec![price("east", "a", dth, rate, 0)]);
+            let priced = verify_trackers(
+                &prices,
+                &summary,
+                "SYS-A",
+                "2027-03",
+                BTreeMap::new(),
+                &mut BTreeMap::new(),
+            )
+            .unwrap();
+            reconcile_fuel(source, priced)
+        };
+        // Every product is exactly half a cent and has no journal key.
+        assert!(reconcile(&original, "1/2", "1").is_ok());
+        for n in 1..=32 {
+            assert_eq!(
+                reconcile(&original, &n.to_string(), &format!("1/{}", 2 * n)),
+                Err(TRANSPORT)
+            );
+        }
+        for (field, replacement) in [
+            ("ordered_closes", V::Bool(false)),
+            ("balanced_current_close", V::Bool(false)),
+            ("residual_dth", V::string("-1/10")),
+            ("current_tickets", V::string(hash(b"revised").to_hex())),
+        ] {
+            let mut stale = original.clone();
+            let V::Object(fields) = &mut stale else {
+                panic!()
+            };
+            let (_, V::Object(boundaries)) =
+                fields.iter_mut().find(|(k, _)| k == "boundaries").unwrap()
+            else {
+                panic!()
+            };
+            let V::Object(close) = &mut boundaries[0].1 else {
+                panic!()
+            };
+            close.iter_mut().find(|(k, _)| k == field).unwrap().1 = replacement;
+            assert_eq!(reconcile(&stale, "1/2", "1"), Err(TRANSPORT));
+        }
+    }
+
+    #[test]
     fn zero_tracker_keeps_approval_history_without_a_posting() {
         let cut = |billed: bool, label: &str| {
+            let source = fuel_input(
+                &["sys_clock"],
+                vec![fuel_share("sa_A", "sys_clock", "a", "130200")],
+            );
             let billing = if billed {
-                r#"{"system":"SYS-A"}"#
+                format!(
+                    r#"{{"system":"SYS-A","meter_plan":"{}","input":"{}"}}"#,
+                    hash(b"plan").to_hex(),
+                    hash(&encode_sorted(&source).unwrap()).to_hex()
+                )
             } else {
-                "null"
+                "null".to_owned()
             };
             let mut value = parse(
                 format!(
@@ -852,6 +1125,7 @@ mod tests {
                     "tracker_inputs".into(),
                     V::Array(vec![price("sys_clock", "a", "130200", "1/1000000", 0)]),
                 ));
+                fields.push(("tracker_billing".into(), source));
             }
             value
         };
@@ -867,10 +1141,21 @@ mod tests {
             zero.clone(),
         ];
         for end in 1..=history.len() {
-            assert_eq!(
-                verify_transport(&history[..end], &[], "2027-03", "sim"),
-                Ok(vec![])
-            );
+            let (settlements, states) =
+                verify_transport(&history[..end], &[], "2027-03", "sim").unwrap();
+            assert!(settlements.is_empty());
+            assert_eq!(states.len(), end);
+            match (end, states.last().unwrap()) {
+                (1, FuelState::Unapproved) | (3 | 4, FuelState::Withdrawn) => {}
+                (2 | 5, FuelState::Priced(rows)) => {
+                    assert_eq!(rows["sys_clock"].signed_cents, 0);
+                    assert_eq!(
+                        rows["sys_clock"].closing_dth,
+                        Rational::from_integer(130200)
+                    );
+                }
+                _ => panic!("wrong approval history at cut {end}"),
+            }
         }
         for bad in [
             [preview.clone(), withdraw.clone()],

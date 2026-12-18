@@ -292,9 +292,18 @@ Every priced vintage includes `tracker_inputs` in the signed manifest.
 These are the same boundary records as `tracker_valuation.prices` in the
 approved transport view. Each retains opening and closing Dth, the approved
 price document and its digest, rounding rule and gross cents. Unapproved
-and withdrawn vintages omit the field. For an older version 2 export with
-priced trackers but no inputs, re-export the cut and retain its new digest.
-The individual signed journal documents stay unchanged.
+and withdrawn vintages omit the field. A price approved before payment
+includes the original billing input in `tracker_billing`. With payment,
+the same evidence appears only in `settlement_inputs.billing`. For an
+older version 2 export missing either required input, re-export the cut
+and retain its new digest. The billing digest and individual signed journal
+documents stay unchanged.
+
+The reader checks the billing digest even before collection. Every priced
+boundary needs an ordered, balanced close with unchanged tickets and no
+adoptions. All agreements sharing the boundary must name the same original
+true-up, clause, tracker and signed closing Dth. The system, meter plan
+and agreement assignments must agree across priced and paid approvals.
 
 The reader checks the document digest, system, period, tracker and true-up
 root. Repricing the same true-up must preserve its boundary, clause and
@@ -306,6 +315,13 @@ active posting. Each approval is checked against its own active keys,
 including approvals later superseded. The service verifies the retained
 true-ups at the selected cut. The offline reader verifies consistency of
 the signed inputs and postings without accessing the meter store.
+
+`Verified::fuel_history` has one state per approval in order. The last
+state describes the selected cut. A `Priced` state gives the agreements,
+quantities, price, evidence digests and signed cents once per boundary.
+Positive cents are owed to shippers and negative cents represent a shortfall.
+A rounded zero stays priced. `Withdrawn`, `Unapproved` and `NoTransport`
+are distinct. Do not add prices across successive approvals.
 
 ## Metered compressor costs
 

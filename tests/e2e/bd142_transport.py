@@ -444,17 +444,23 @@ def plant_history_ok(data, rows, withdrawn=False):
         accounts=sorted(accounts, key=lambda a: a["account"]))]
 
 
+def billing_input(preview):
+    fields = ("world", "system", "production_month", "meter_plan_digest", "agreements", "boundaries", "eligible")
+    return {k: preview["transport"][k] for k in fields}
+
+
 def settlement_matches(cut, preview, tender):
     """Match the retained billing cut and each receipt to independent CLI inputs."""
-    fields = ("world", "system", "production_month", "meter_plan_digest", "agreements", "boundaries", "eligible")
-    source = {k: preview["transport"][k] for k in fields}
+    source = billing_input(preview)
     return (tl.blake3_hex(encode(source)) == tender["input_digest"] == cut["billing"]["input"]
             and cut["settlement_inputs"] == {"billing": source, "collections": tender["collections"]})
 
 
-def priced_cut(data, papers, true_up, amounts):
+def priced_cut(data, papers, true_up, amounts, preview):
     """Compare signed prices with the approved papers and retained true-up."""
     cuts = data["outbox"]["vintages"]
+    original = billing_input(preview)
+    pin = tl.blake3_hex(encode(original))
     if len(cuts) != len(papers) or len(cuts) != len(amounts):
         return False
     for cut, signed, cents in zip(cuts, papers, amounts, strict=True):
@@ -463,10 +469,20 @@ def priced_cut(data, papers, true_up, amounts):
         if ("settlement_inputs" in cut) != (signed["workpaper"]["transport"]["settlement"] is not None):
             return False
         if cents is None:
-            if "tracker_inputs" in cut:
+            if "tracker_inputs" in cut or "tracker_billing" in cut:
                 return False
             continue
-        source = signed["workpaper"]["transport"]["tracker_valuation"]["prices"][0]
+        price = signed["workpaper"]["transport"]["tracker_valuation"]
+        if "settlement_inputs" in cut:
+            if "tracker_billing" in cut or cut["settlement_inputs"]["billing"] != original:
+                return False
+        elif cut.get("tracker_billing") != original:
+            return False
+        if not (pin == price["input_digest"] == cut["billing"]["input"]
+                and all(row["true_up"]["closing_dth"] == true_up["closing_dth"]
+                        and row["true_up"]["cas_root"] == true_up["cas_root"] for row in original["agreements"])):
+            return False
+        source = price["prices"][0]
         doc = source["document"]
         if (doc["true_up_root"] != true_up["cas_root"]
                 or round(Fraction(true_up["closing_dth"]) * Fraction(doc["cents_per_dth"])) != cents):
@@ -1167,7 +1183,7 @@ def main():
         cli("shared.balance", trial_balance, predicate=lambda d: balance(d, fuel=(42347550,), vintages=2))
 
         first_price = cli("tracker.credit", export_cut(over),
-                          predicate=lambda d: priced_cut(d, [preview, over], credit, [None, 42347550]))
+                          predicate=lambda d: priced_cut(d, [preview, over], credit, [None, 42347550], shared_inputs))
         zero = paper(None, over, tracker_valuation=valuation(cut, credit, cents_per_dth="1/1000000", accounts=[]))
         launch("round-zero", [preview, over, zero])
         cli("zero.withdraw", slots, predicate=lambda d: len(d["active_keys"]) == 1 and len(d["receipts"]) == 5
@@ -1182,7 +1198,7 @@ def main():
         cli("tracker.prefix", export_cut(over), predicate=lambda d:
             d["outbox"] == first_price["outbox"] and d["outbox_digest"] == first_price["outbox_digest"])
         cli("tracker.reinstated", export_cut(again), predicate=lambda d:
-            priced_cut(d, chain, credit, [None, 42347550, 0, 42347550])
+            priced_cut(d, chain, credit, [None, 42347550, 0, 42347550], shared_inputs)
             and d["outbox"]["documents"][:3] == first_price["outbox"]["documents"])
         launch("reject.index.early", chain + [paper(None, again, tracker_valuation=dict(cut, withdraw=True))],
                "fuel withdrawal requires a superseded true-up")
@@ -1285,6 +1301,9 @@ def main():
             doc = data["outbox"]
             return ([v["transport"]["close-tracker"] for v in doc["vintages"]] == labels[:count]
                     and [i for i, v in enumerate(doc["vintages"]) if "tracker_inputs" in v] == [1]
+                    and [i for i, v in enumerate(doc["vintages"]) if "tracker_billing" in v] == [1]
+                    and priced_cut(data, [preview, first_zero, retired, replayed][:count], credit,
+                                   [None, 0, None, None][:count], shared_inputs)
                     and len(doc["documents"]) == count
                     and all(":fa.close-adit:" in d["key"] for d in doc["documents"]))
 
@@ -1480,7 +1499,7 @@ def main():
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
         cli("refund.export", export_cut(priced), predicate=lambda d:
             d["outbox"]["vintages"][-1]["transport"]["close-refund"] == "2000658"
-            and priced_cut(d, history, t, [None, None, -93164610])
+            and priced_cut(d, history, t, [None, None, -93164610], prepared)
             and d["outbox"]["vintages"][-1]["transport"]["close-tracker"] ==
                 {posted["receipts"][5]["boundary"]: posted["receipts"][5]["amount_cents"]}
             and [r["body_digest"] for r in d["outbox"]["documents"]] ==

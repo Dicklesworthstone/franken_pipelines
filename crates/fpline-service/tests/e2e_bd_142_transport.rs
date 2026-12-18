@@ -4,6 +4,7 @@ use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
 use fpline_envelope::json::{Value as J, encode, parse};
 use fpline_fa_bridge::{ChartOfAccounts, month};
+use fpline_units::Rational;
 use std::{
     collections::BTreeMap,
     fs,
@@ -13,6 +14,16 @@ use std::{
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+fn last_cut(export: &mut BTreeMap<String, J>) -> &mut BTreeMap<String, J> {
+    let Some(J::Array(cuts)) = export.get_mut("vintages") else {
+        panic!()
+    };
+    let Some(J::Object(cut)) = cuts.last_mut() else {
+        panic!()
+    };
+    cut
+}
 
 // Read the real synthetic daemon's signed month with the independent
 // consumer. Its key stays in the fixture data directory, outside the
@@ -113,6 +124,47 @@ fn read_transport_month() {
     let J::Object(mut export) = parse(&raw).unwrap() else {
         panic!()
     };
+    let J::Array(vintages) = &export["vintages"] else {
+        panic!()
+    };
+    let fuel = &checked.fuel_history;
+    assert_eq!(fuel.len(), vintages.len());
+    let priced = |i: usize, dth, cents, agreements: &[&str]| {
+        let month::FuelState::Priced(positions) = &fuel[i] else {
+            panic!("missing fuel at {step} approval {i}")
+        };
+        assert_eq!(positions.len(), 1);
+        let one = &positions["sys_clock"];
+        assert_eq!(one.tracker, "trk_billing");
+        assert_eq!(one.clause, "fuel-reset-1");
+        assert_eq!(one.closing_dth, Rational::from_integer(dth));
+        assert_eq!(one.signed_cents, cents);
+        assert_eq!(
+            one.agreements
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            agreements
+        );
+    };
+    let shared = &["sa_A", "sa_split"];
+    if step.starts_with("tracker.") {
+        assert_eq!(fuel[0], month::FuelState::Unapproved);
+        if step.starts_with("tracker.zero.") {
+            priced(1, 130200, 0, shared);
+            assert!(fuel[2..].iter().all(|s| *s == month::FuelState::Withdrawn));
+        } else {
+            priced(1, 130200, 42347550, shared);
+            if step == "tracker.reinstated" {
+                priced(2, 130200, 0, shared);
+                priced(3, 130200, 42347550, shared);
+            }
+        }
+    } else if step == "refund.export" {
+        priced(2, -286440, -93164610, &["sa_A"]);
+    } else if step == "plant.export" {
+        assert!(fuel.iter().all(|s| *s == month::FuelState::NoTransport));
+    }
     let mut reject = |mut changed: BTreeMap<String, J>| {
         assert!(changed.remove("manifest_mac").is_some());
         let mut unsigned = J::Object(changed);
@@ -132,6 +184,109 @@ fn read_transport_month() {
             Some("inconsistent transport approval")
         );
     };
+    if matches!(
+        step.as_str(),
+        "tracker.credit" | "refund.export" | "tracker.zero.original"
+    ) {
+        // Double the gas and halve the price. Even before rounding the
+        // product is unchanged, as are the journal and true-up reference.
+        let mut candidate = export.clone();
+        let Some(J::Array(prices)) = last_cut(&mut candidate).get_mut("tracker_inputs") else {
+            panic!()
+        };
+        let [J::Object(price)] = prices.as_mut_slice() else {
+            panic!()
+        };
+        let doc = price.get_mut("document").unwrap();
+        let J::Object(fields) = doc else { panic!() };
+        let rate = if step == "tracker.zero.original" {
+            "1/2000000"
+        } else {
+            "1301/8"
+        };
+        let doubled = if step == "refund.export" {
+            "-572880"
+        } else {
+            "260400"
+        };
+        fields.insert("cents_per_dth".into(), J::string(rate));
+        let pin = hash(&encode(doc).unwrap());
+        price.insert("document_digest".into(), J::string(pin.to_hex()));
+        price.insert("closing_dth".into(), J::string(doubled));
+        reject(candidate);
+    }
+    if step == "tracker.credit" {
+        let mut missing = export.clone();
+        assert!(last_cut(&mut missing).remove("tracker_billing").is_some());
+        reject(missing);
+        for change in [
+            "stale_pin",
+            "closing_dth",
+            "clause",
+            "tracker",
+            "cas_root",
+            "filed",
+        ] {
+            let mut candidate = export.clone();
+            let cut = last_cut(&mut candidate);
+            let source = cut.get_mut("tracker_billing").unwrap();
+            let J::Object(fields) = source else { panic!() };
+            let Some(J::Array(shares)) = fields.get_mut("agreements") else {
+                panic!()
+            };
+            let J::Object(second) = &mut shares[1] else {
+                panic!()
+            };
+            let Some(J::Object(event)) = second.get_mut("true_up") else {
+                panic!()
+            };
+            if change == "stale_pin" {
+                fields.insert("eligible".into(), J::Bool(true));
+            } else {
+                let value = match change {
+                    "closing_dth" => J::string("130201"),
+                    "cas_root" => J::string(hash(b"different true-up").to_hex()),
+                    "filed" => J::Bool(true),
+                    _ => J::string("different"),
+                };
+                assert!(event.insert(change.into(), value).is_some());
+                // Even a new input digest must not let a dissenting share pass.
+                let pin = hash(&encode(source).unwrap());
+                let Some(J::Object(billing)) = cut.get_mut("billing") else {
+                    panic!()
+                };
+                billing.insert("input".into(), J::string(pin.to_hex()));
+            }
+            reject(candidate);
+        }
+    } else if step == "tracker.reinstated" {
+        // The first two prices cover both shares. Changing the assignment
+        // at reinstatement does not change the boundary, price or posting.
+        let mut candidate = export.clone();
+        let cut = last_cut(&mut candidate);
+        let source = cut.get_mut("tracker_billing").unwrap();
+        let J::Object(fields) = source else { panic!() };
+        let Some(J::Array(shares)) = fields.get_mut("agreements") else {
+            panic!()
+        };
+        assert_eq!(shares.len(), 2);
+        shares.pop().unwrap();
+        let pin = hash(&encode(source).unwrap());
+        let Some(J::Object(billing)) = cut.get_mut("billing") else {
+            panic!()
+        };
+        billing.insert("input".into(), J::string(pin.to_hex()));
+        reject(candidate);
+    } else if step == "refund.export" {
+        let mut duplicate = export.clone();
+        let cut = last_cut(&mut duplicate);
+        let J::Object(paid) = &cut["settlement_inputs"] else {
+            panic!()
+        };
+        let source = paid["billing"].clone();
+        cut.insert("tracker_billing".into(), source);
+        reject(duplicate);
+    }
     if step == "parties.export" {
         for change in ["offset", "missing", "duplicate", "wrong_bill"] {
             let mut candidate = export.clone();

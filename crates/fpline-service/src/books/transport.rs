@@ -66,6 +66,25 @@ struct Settlement {
     billing_input: J,
 }
 
+// These are exactly the fields hashed by billing_inputs, before the
+// explanatory meter and true-up reports are added to the service reply.
+fn billing_input(data: &Map) -> J {
+    J::Object(
+        [
+            "world",
+            "system",
+            "production_month",
+            "meter_plan_digest",
+            "agreements",
+            "boundaries",
+            "eligible",
+        ]
+        .into_iter()
+        .filter_map(|k| data.get(k).map(|v| (k.to_owned(), v.clone())))
+        .collect(),
+    )
+}
+
 impl Settlement {
     // Billing already validated the retained CAS and adoption links. Keep
     // the signed changes here, never add successive cumulative invoices.
@@ -123,27 +142,11 @@ impl Settlement {
         if !by_id.is_empty() || !payments.is_empty() {
             return Err(MISMATCH);
         }
-        // Preserve exactly the input hashed by billing_inputs. Metered fuel
-        // and true-up reports are added after the digest is computed.
-        let billing_input = J::Object(
-            [
-                "world",
-                "system",
-                "production_month",
-                "meter_plan_digest",
-                "agreements",
-                "boundaries",
-                "eligible",
-            ]
-            .into_iter()
-            .filter_map(|k| data.get(k).map(|v| (k.to_owned(), v.clone())))
-            .collect(),
-        );
         Ok(Self {
             totals,
             original,
             agreements,
-            billing_input,
+            billing_input: billing_input(data),
         })
     }
 
@@ -438,6 +441,9 @@ pub(super) struct Binding {
     cut: Option<Cut>,
     approval: Option<Approval>,
     valuation: Option<Valuation>,
+    // Only needed before collection. Paid cuts already retain the same
+    // billing input in their settlement evidence.
+    pub(super) tracker_billing: Option<J>,
     // A positive price can round to zero cents on every boundary. That
     // approval has no journal key, but a later withdrawal still retires it.
     previously_priced: bool,
@@ -559,11 +565,21 @@ impl Binding {
                 refund,
             })
         };
+        let tracker_billing = if valuation.is_some() && approval.is_none() {
+            let input = billing_input(&snapshot.data);
+            if fingerprint(&input)? != snapshot.digest {
+                return Err(MISMATCH);
+            }
+            Some(input)
+        } else {
+            None
+        };
         Ok(Self {
             system,
             pin,
             cut,
             valuation,
+            tracker_billing,
             approval,
             previously_priced: was_priced || prior.is_some_and(|p| p.previously_priced),
             keys: prior.map(|p| p.keys.clone()).unwrap_or_default(),
@@ -1044,6 +1060,7 @@ mod tests {
             cut: None,
             approval: None,
             valuation: None,
+            tracker_billing: None,
             previously_priced: false,
             keys: BTreeMap::new(),
         };
@@ -1328,6 +1345,7 @@ mod tests {
             pin: hash(b"meter plan"),
             cut: None,
             valuation: None,
+            tracker_billing: None,
             previously_priced: false,
             keys: BTreeMap::new(),
             approval: Some(Approval {
@@ -1427,6 +1445,7 @@ mod tests {
                 cut: None,
                 approval: None,
                 valuation: Some(valued),
+                tracker_billing: None,
                 previously_priced: false,
                 keys: BTreeMap::new(),
             };
