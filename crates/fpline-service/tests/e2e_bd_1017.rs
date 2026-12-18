@@ -902,13 +902,7 @@ fn quantity(row: &J, key: &str) -> Q {
     parse_rational_str(word(row, key)).unwrap()
 }
 
-// Meter quantities come from the service's authenticated station detail.
-// The approved input supplies the absolute inventory and the dated quote.
-fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q) {
-    let station = field(field(result, "observed"), "station");
-    let [window] = rows(field(station, "windows")) else {
-        panic!("one gas day")
-    };
+fn approved_row(packet: &J) -> &J {
     let [revision] = rows(field(packet, "revisions")) else {
         panic!("one approval")
     };
@@ -916,6 +910,17 @@ fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q) {
     let [row] = rows(field(series, "windows")) else {
         panic!("one window")
     };
+    row
+}
+
+// Meter quantities come from the service's authenticated station detail.
+// The approved input supplies the absolute inventory and the dated quote.
+fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q, Q) {
+    let station = field(field(result, "observed"), "station");
+    let [window] = rows(field(station, "windows")) else {
+        panic!("one gas day")
+    };
+    let row = approved_row(packet);
     let prices = field(row, "prices");
     assert_eq!(word(prices, "quote"), word(window, "quote"));
     assert_eq!(quantity(prices, "gas"), price);
@@ -941,7 +946,18 @@ fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q) {
         billed,
         Q::from_integer(exact.round(RoundingMode::HalfEven).unwrap().value)
     );
-    (arm, carry)
+    let power = quantity(row, "power_kwh")
+        .checked_mul(quantity(prices, "power"))
+        .unwrap();
+    let posted = quantity(field(field(result, "observed"), "trial"), "855");
+    let remainder = quantity(window, "power_carry");
+    assert_eq!(posted, quantity(window, "power_cents"));
+    assert_eq!(posted.checked_add(remainder).unwrap(), power);
+    assert_eq!(
+        posted,
+        Q::from_integer(power.round(RoundingMode::HalfEven).unwrap().value)
+    );
+    (arm, carry, remainder)
 }
 
 // The fixed bill exposes the full change in expense. The tracker allocates
@@ -959,11 +975,36 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         fixed_owner_share: quantity(terms, "owner_share"),
         provisional_dth: quantity(terms, "provisional"),
     };
-    let comparison = first.compare(&second, contract);
+    let operating = terms.get("operating") == Some(&J::Bool(true));
+    let strict = first.compare(&second, contract);
+    let detailed = first.compare_operating_costs(&second, contract);
+    let changed_usage = ["power_kwh", "labor_minutes"]
+        .into_iter()
+        .any(|key| field(approved_row(baseline), key) != field(approved_row(input), key));
+    if changed_usage {
+        assert_eq!(strict, Err("unmatched station comparison"));
+    } else {
+        assert_eq!(
+            strict.as_ref(),
+            detailed.as_ref().map(|value| &value.outcome)
+        );
+    }
+    let comparison = if operating {
+        detailed.as_ref().map(|value| &value.outcome)
+    } else {
+        strict.as_ref()
+    }
+    .map_err(|reason| *reason);
     let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
     if let Err(reason) = comparison.as_ref()
         && *reason != "unbalanced capture"
     {
+        if !operating && changed_usage {
+            // capture_wrong_power still fails the strict comparison.
+            let value = detailed.as_ref().unwrap();
+            assert_eq!(value.change.power_cents, 0);
+            assert_eq!(value.change.power_carry_cents, Q::new(1, 2).unwrap());
+        }
         return Ok(obj([
             ("observed", obj([("refused", J::string(*reason))])),
             ("pins", J::Array(pins)),
@@ -971,8 +1012,8 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     }
     // Keep the independent recomputation from the service trial and
     // readings. No expected amounts come from the production comparison.
-    let (before, before_carry) = capture_arm(baseline, &base, price);
-    let (after, after_carry) = capture_arm(input, &action, price);
+    let (before, before_carry, before_power) = capture_arm(baseline, &base, price);
+    let (after, after_carry, after_power) = capture_arm(input, &action, price);
     let delta = |account: &str| {
         let amount = |r: &J| {
             word(field(field(r, "observed"), "trial"), account)
@@ -981,8 +1022,13 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         };
         amount(&action).checked_sub(amount(&base)).unwrap()
     };
-    let cost = delta("864");
-    assert_eq!((delta("853"), delta("855")), (0, 0));
+    let cost = delta("864") + delta("853") + delta("855");
+    let power_carry = after_power.checked_sub(before_power).unwrap();
+    let exact_cost = Q::from_integer(cost).checked_add(power_carry).unwrap();
+    if !operating {
+        assert_eq!((delta("853"), delta("855")), (0, 0));
+        assert_eq!(power_carry, Q::ZERO);
+    }
     let fixed = Terms {
         effective: word(terms, "effective").parse().unwrap(),
         end_exclusive: word(terms, "end_exclusive").parse().unwrap(),
@@ -990,7 +1036,7 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             owner_share: quantity(terms, "owner_share"),
         }),
         approved_cents_per_dth: Some(price),
-        owner_cost_cents: Q::from_integer(cost),
+        owner_cost_cents: exact_cost,
     };
     let tracker = Terms {
         clause: Some(Clause::Tracker {
@@ -1004,6 +1050,7 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     assert_eq!(before.residual().unwrap(), Q::ZERO);
     if residual != Q::ZERO {
         assert_eq!(comparison.unwrap_err(), "unbalanced capture");
+        assert_eq!(detailed.as_ref().unwrap_err(), &"unbalanced capture");
         let invalid = Err(fpline_tariff::capture::Error::Incompatible);
         assert_eq!(owner, invalid);
         assert_eq!(shared, invalid);
@@ -1014,6 +1061,13 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         return Ok(obj([("observed", observed), ("pins", J::Array(pins))]));
     }
     let comparison = comparison?;
+    let detail = detailed.as_ref().unwrap();
+    assert_eq!(comparison, &detail.outcome);
+    assert_eq!(detail.change.labor_cents, delta("853"));
+    assert_eq!(detail.change.power_cents, delta("855"));
+    assert_eq!(detail.change.maintenance_cents, delta("864"));
+    assert_eq!(detail.change.power_carry_cents, power_carry);
+    assert_eq!(detail.exact_cost_cents, exact_cost);
     assert_eq!(
         comparison.baseline_digest.to_hex(),
         word(&pins[0], "signed_month")
@@ -1037,12 +1091,18 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     // The signed trial contains individually rounded invoices. Restore
     // each remainder before rounding the change in owner's benefit once.
     let booked = -delta("854") - cost;
-    assert_eq!((delta("232"), delta("242")), (booked, 0));
-    let carry = before_carry.checked_sub(after_carry).unwrap();
+    assert_eq!(delta("232"), -delta("854") - delta("855") - delta("864"));
+    assert_eq!(delta("242"), -delta("853"));
+    assert_eq!(delta("232") + delta("242"), booked);
+    let carry = before_carry
+        .checked_sub(after_carry)
+        .unwrap()
+        .checked_sub(power_carry)
+        .unwrap();
     assert_eq!(comparison.booked_saving_cents, booked);
     assert_eq!(comparison.carry_delta_cents, carry);
     assert_eq!(comparison.incremental_cost_cents, cost);
-    if price == Q::from_integer(400) && owner.saved_dth == Q::from_integer(10) {
+    if !operating && price == Q::from_integer(400) && owner.saved_dth == Q::from_integer(10) {
         let split = first
             .compare(
                 &second,
@@ -1073,16 +1133,33 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     if carry == Q::ZERO {
         assert_eq!(owner.owner_net_cents, booked);
     }
+    // Each principal rounds separately. With a fractional power cost and
+    // a fractional gas benefit these rounded amounts can differ by a cent.
+    let shipper = shared.shipper_dth.checked_mul(price).unwrap();
+    assert_eq!(shipper.checked_sub(exact_cost).unwrap(), exact);
     assert_eq!(
-        owner.owner_net_cents,
-        shared.owner_net_cents + shared.shipper_value_cents
+        shared.shipper_value_cents,
+        shipper.round(RoundingMode::HalfEven).unwrap().value
     );
-    let observed = obj([
+    assert_eq!(
+        shared.owner_net_cents,
+        -exact_cost.round(RoundingMode::HalfEven).unwrap().value
+    );
+    if !operating {
+        assert_eq!(
+            owner.owner_net_cents,
+            shared.owner_net_cents + shared.shipper_value_cents
+        );
+    }
+    let mut observed = obj([
         ("saved_dth", J::string(format_rational(owner.saved_dth))),
         ("fixed_owner", J::string(owner.owner_net_cents.to_string())),
         ("booked_owner", J::string(booked.to_string())),
         ("carry_delta", J::string(format_rational(carry))),
-        ("owner_cost", J::string(cost.to_string())),
+        (
+            "owner_cost",
+            J::string(format_rational(detail.exact_cost_cents)),
+        ),
         (
             "tracker_owner",
             J::string(shared.owner_net_cents.to_string()),
@@ -1100,6 +1177,22 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             J::string(shared.shipper_value_cents.to_string()),
         ),
     ]);
+    if operating {
+        for (key, value) in [
+            ("labor_delta", detail.change.labor_cents.to_string()),
+            (
+                "maintenance_delta",
+                detail.change.maintenance_cents.to_string(),
+            ),
+            ("power_delta", detail.change.power_cents.to_string()),
+            (
+                "power_carry_delta",
+                format_rational(detail.change.power_carry_cents),
+            ),
+        ] {
+            map(&mut observed).insert(key.into(), J::string(value));
+        }
+    }
     Ok(obj([("observed", observed), ("pins", J::Array(pins))]))
 }
 
@@ -1223,7 +1316,33 @@ fn replay_station_windows() {
     ];
     assert_eq!(&steps[66..75], unmatched);
     assert_eq!(steps[75], "capture_precise");
-    assert_eq!(&denied[38..], unmatched);
+    assert_eq!(&denied[38..47], unmatched);
+    assert_eq!(
+        &steps[76..],
+        [
+            "capture_source",
+            "operating_power",
+            "operating_labor",
+            "operating_same_bill",
+            "operating_mixed",
+            "operating_offset",
+            "operating_no_gas_change",
+            "operating_two_carries",
+            "operating_unchanged",
+            "operating_reuse",
+            "operating_rate",
+            "operating_negative_cost",
+        ]
+    );
+    assert_eq!(
+        &denied[47..],
+        [
+            "capture_source",
+            "operating_reuse",
+            "operating_rate",
+            "operating_negative_cost"
+        ]
+    );
     assert_eq!(&denied[..37], &steps[20..57]);
     assert_eq!(
         service_refusals,
@@ -1286,6 +1405,6 @@ fn replay_station_windows() {
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 76);
+    assert_eq!(steps.len(), 88);
     assert_eq!(entries.len(), steps.len() + 2);
 }

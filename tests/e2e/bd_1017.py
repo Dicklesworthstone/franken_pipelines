@@ -201,6 +201,14 @@ def approval(period, root, batch, gen, expected, control):
     return dict(batch=batch, paper=paper, digest=tl.blake3_hex(encode(paper)))
 
 
+def approved_day(packet, root, writes):
+    readings = {r["claim_id"]: F(r["qty_mantissa"]) / 10**r["qty_scale"] for r in writes}
+    packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
+    packet["plan"] = meter_plan(packet, ["east"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    return packet
+
+
 def capture_cases():
     """Use the frozen tariff answers to check two independently signed station folds."""
     reference = {row["id"]: row for row in REFERENCE["cases"]}
@@ -227,11 +235,7 @@ def capture_cases():
                 # The same fuel, expense and delivery, but an unexplained
                 # extra Dth on the receipt meter. Keep it in the workpaper.
                 writes[0]["qty_mantissa"] = str(int(writes[0]["qty_mantissa"]) + 1)
-            readings = {r["claim_id"]: r["qty_mantissa"] for r in writes}
-            packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
-            packet["plan"] = meter_plan(packet, ["east"])
-            packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
-            arms.append(packet)
+            arms.append(approved_day(packet, root, writes))
         base, action = arms
         action["comparison"] = dict(baseline=base, effective=term["effective"],
             end_exclusive=REFERENCE["scope"]["end_exclusive"], owner_share=term["parameter"],
@@ -280,10 +284,7 @@ def capture_cases():
         elif fault == "precision":
             for ticket, scale in zip(writes, (2, 3, 1, 4)):
                 ticket.update(qty_scale=scale, qty_mantissa=str(int(ticket["qty_mantissa"]) * 10**scale))
-        readings = {r["claim_id"]: F(r["qty_mantissa"]) / 10**r["qty_scale"] for r in writes}
-        packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
-        packet["plan"] = meter_plan(packet, ["east"])
-        packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+        approved_day(packet, root, writes)
         packet["comparison"] = deepcopy(fixed_terms)
         if fault == "precision":
             yield "capture_precise", packet, deepcopy(fixed_expected)
@@ -294,6 +295,70 @@ def capture_cases():
             packet["comparison"]["end_exclusive"] = row["day"]
         reason = "comparison requires purchased fuel" if fault == "retained" else "unmatched station comparison"
         yield "capture_wrong_" + fault, packet, {"refused": reason}
+
+    # Two individually valid approvals cannot bind different operating
+    # records to one source, even when gas and all four meters agree.
+    packet, root, writes = package("no_saving")
+    baseline = fixed_terms["baseline"]["revisions"][0]["paper"]["station_windows"]["windows"][0]
+    root["windows"][0]["source"] = baseline["source"]
+    approved_day(packet, root, writes)
+    packet["comparison"] = deepcopy(fixed_terms)
+    yield "capture_source", packet, {"refused": "conflicting station evidence"}
+    yield from operating_cases(fixed_terms)
+
+
+def operating_cases(terms):
+    """Calculate from quantities and rates, independently of the posting oracle."""
+    # The baseline buys 100 Dth and 1 kWh, pays 30 minutes and spends 500 cents on maintenance.
+    for case, arm, kwh, minutes in (
+            ("power", "save", "2001", 30),
+            ("labor", "save", "1", 106),
+            ("same_bill", "save", "3/2", 30),
+            ("mixed", "save", "2", 31),
+            ("offset", "save", "203/3", 27),
+            ("no_gas_change", "no_saving", "4/3", 32),
+            ("two_carries", "save", "4/3", 30),
+            ("unchanged", "baseline", "1", 30),
+            ("reuse", "baseline", "1", 31),
+            ("rate", "save", "2", 30),
+            ("negative_cost", "baseline", "1", 29)):
+        packet, root, writes = package(arm)
+        row = root["windows"][0]
+        row.update(power_kwh=kwh, labor_minutes=minutes)
+        if case not in ("reuse", "unchanged"):
+            row["source"] = h("station register " + case)
+        contract = dict(deepcopy(terms), operating=True)
+        if case == "rate":
+            row["prices"].update(power="2", quote=h("different power rate"))
+        if case == "two_carries":
+            base, base_root, readings = package("baseline")
+            contract["price"] = "28499/190"
+            for window in (row, base_root["windows"][0]):
+                window["prices"].update(gas=contract["price"], quote=h(row["day"] + contract["price"]))
+            contract["baseline"] = approved_day(base, base_root, readings)
+        approved_day(packet, root, writes)
+        packet["comparison"] = contract
+        name = "operating_" + case
+        if case in ("reuse", "rate", "negative_cost"):
+            reason = "conflicting station evidence" if case == "reuse" else "unmatched station comparison"
+            yield name, packet, {"refused": reason}
+            continue
+        price = F(contract["price"])
+        saved = 10 if arm == "save" else 0
+        labor = round(F(2000 * minutes, 60)) - 1000
+        maintenance = 0 if arm == "baseline" else 1500
+        power = F(3, 2) * F(kwh)
+        posted_power = round(power) - 2
+        cost = labor + maintenance + power - F(3, 2)
+        billed = round(100 * price) - round((100 - saved) * price) - labor - maintenance - posted_power
+        benefit = price * saved - cost
+        yield name, packet, {
+            "saved_dth": str(saved), "fixed_owner": str(round(benefit)), "booked_owner": str(billed),
+            "carry_delta": str(benefit - billed), "owner_cost": str(cost), "tracker_owner": str(round(-cost)),
+            "billed_dth": "0", "returned_dth": str(saved), "shipper_value": str(round(price * saved)),
+            "labor_delta": str(labor), "maintenance_delta": str(maintenance), "power_delta": str(posted_power),
+            "power_carry_delta": str(power - F(3, 2) - posted_power),
+        }
 
 
 def cases():

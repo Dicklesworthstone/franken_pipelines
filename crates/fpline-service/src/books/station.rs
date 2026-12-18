@@ -182,6 +182,19 @@ fn pin(v: &J) -> Checked<Digest> {
     Ok(hash(&json::encode(v).map_err(|_| SOURCE)?))
 }
 
+// A meter correction or repricing can cite the same station record.
+// Its own dated inputs must agree even across independent approvals.
+pub(crate) fn station_record(input: &J) -> Checked<(Digest, Digest)> {
+    let J::Object(row) = input else {
+        return Err(SOURCE);
+    };
+    let reference = digest(row.get("source").ok_or(SOURCE)?)?;
+    let mut record = row.clone();
+    record.remove("meters");
+    record.remove("prices");
+    Ok((reference, pin(&J::Object(record))?))
+}
+
 // Round the cumulative bill per station, month and account, carrying
 // subcent fractions across days. A wage is rounded per approved time record.
 fn accrue(carry: &mut Q, increment: Q) -> Checked<i128> {
@@ -695,12 +708,8 @@ pub(super) fn derive(
             return Err(PRICE);
         }
         sources.bind_station(digest(&price["quote"])?, pin(&row["prices"])?)?;
-        // A new measurement or price need not replace the underlying
-        // station record. Its own dated inputs must stay unchanged.
-        let mut record = row.clone();
-        record.remove("meters");
-        record.remove("prices");
-        sources.bind_station(digest(&row["source"])?, pin(&J::Object(record))?)?;
+        let (reference, contents) = station_record(input)?;
+        sources.bind_station(reference, contents)?;
         let hourly = cents(&price["hourly_cents"])?;
         let minutes = number(&row["labor_minutes"])?;
         let labor = wages(hourly, minutes)

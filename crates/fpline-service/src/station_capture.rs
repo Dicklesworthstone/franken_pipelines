@@ -37,11 +37,60 @@ pub struct Alternatives {
 pub struct Comparison {
     pub baseline_digest: Digest,
     pub action_digest: Digest,
+    /// Change in posted operating costs other than gas, action less baseline.
     pub incremental_cost_cents: i128,
+    /// Net reduction in posted costs across all four accounts.
     pub booked_saving_cents: i128,
+    /// Add to booked savings to restore both energy invoice remainders.
     pub carry_delta_cents: Q,
     pub fixed: Effects,
     pub tracker: Effects,
+}
+
+/// Posted non-gas accounts and the unposted remainder of account 855.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperatingCosts {
+    pub labor_cents: i128,
+    pub power_cents: i128,
+    pub maintenance_cents: i128,
+    pub power_carry_cents: Q,
+}
+
+impl OperatingCosts {
+    fn change_from(self, base: Self) -> Checked<Self> {
+        let delta = |after: i128, before| after.checked_sub(before).ok_or(RANGE);
+        Ok(Self {
+            labor_cents: delta(self.labor_cents, base.labor_cents)?,
+            power_cents: delta(self.power_cents, base.power_cents)?,
+            maintenance_cents: delta(self.maintenance_cents, base.maintenance_cents)?,
+            power_carry_cents: self
+                .power_carry_cents
+                .checked_sub(base.power_carry_cents)
+                .map_err(|_| RANGE)?,
+        })
+    }
+
+    fn totals(self) -> Checked<(i128, Q)> {
+        let posted = self
+            .maintenance_cents
+            .checked_add(self.labor_cents)
+            .and_then(|n| n.checked_add(self.power_cents))
+            .ok_or(RANGE)?;
+        let exact = Q::from_integer(posted)
+            .checked_add(self.power_carry_cents)
+            .map_err(|_| RANGE)?;
+        Ok((posted, exact))
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct OperatingComparison {
+    pub outcome: Comparison,
+    /// Action less baseline, including offsetting changes in different accounts.
+    pub change: OperatingCosts,
+    /// Posted incremental cost plus the change in power carry. Payroll
+    /// is final at the approved time-record rounding boundary.
+    pub exact_cost_cents: Q,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -57,8 +106,6 @@ struct Scope {
     composition: Digest,
     rates: Digest,
     price: Q,
-    power_kwh: Q,
-    labor_minutes: u16,
 }
 
 /// One selected approval. Construction checks the signed month and both
@@ -78,7 +125,11 @@ pub struct StationDay {
     closing: Q,
     gas: i128,
     carry: Q,
-    maintenance: i128,
+    source: Digest,
+    record: Digest,
+    power_kwh: Q,
+    labor_minutes: u16,
+    costs: OperatingCosts,
 }
 
 fn get<'a>(row: &'a J, name: &str) -> Checked<&'a J> {
@@ -333,12 +384,8 @@ impl StationDay {
         let carry = quantity(window, "gas_carry")?;
         check_bill(fuel, price, gas, carry)?;
         let power_kwh = quantity(row, "power_kwh")?;
-        check_bill(
-            power_kwh,
-            quantity(quote, "power")?,
-            power,
-            quantity(window, "power_carry")?,
-        )?;
+        let power_carry = quantity(window, "power_carry")?;
+        check_bill(power_kwh, quantity(quote, "power")?, power, power_carry)?;
         let J::Number(minutes) = get(row, "labor_minutes")? else {
             return Err(INPUT);
         };
@@ -353,6 +400,7 @@ impl StationDay {
         }
         let day: CivilDate = day.parse().map_err(|_| INPUT)?;
         let points = meter_points(route, row, detail, window, day)?;
+        let (source, record) = crate::books::station_record(row)?;
         crate::books::accruals::verify_station_day(&verified, expected, paper, window, day)
             .map_err(|_| MONEY)?;
         let arm = Self {
@@ -369,8 +417,6 @@ impl StationDay {
                 composition: pin(detail, "composition")?,
                 rates: fingerprint(quote)?,
                 price,
-                power_kwh,
-                labor_minutes,
             },
             day,
             service: text(detail, "service")?.into(),
@@ -383,7 +429,16 @@ impl StationDay {
             closing: quantity(row, "closing")?,
             gas,
             carry,
-            maintenance,
+            source,
+            record,
+            power_kwh,
+            labor_minutes,
+            costs: OperatingCosts {
+                labor_cents: labor,
+                power_cents: power,
+                maintenance_cents: maintenance,
+                power_carry_cents: power_carry,
+            },
         };
         if arm.gas_day().residual().map_err(|_| INPUT)? != quantity(window, "unallocated")? {
             return Err(INPUT);
@@ -405,11 +460,27 @@ impl StationDay {
         }
     }
 
-    /// Value the action relative to this baseline. An unexplained imbalance
-    /// remains visible in the source, but cannot become a fuel saving.
+    /// Hold power use and paid minutes constant to isolate fuel and maintenance.
     pub fn compare(&self, action: &Self, terms: Alternatives) -> Checked<Comparison> {
+        if self.power_kwh != action.power_kwh || self.labor_minutes != action.labor_minutes {
+            return Err(SCOPE);
+        }
+        Ok(self.compare_operating_costs(action, terms)?.outcome)
+    }
+
+    /// Value changes in power usage, paid time and maintenance at the same
+    /// approved rates. The tariff requires a nonnegative total incremental
+    /// cost. An unexplained gas imbalance cannot become a fuel saving.
+    pub fn compare_operating_costs(
+        &self,
+        action: &Self,
+        terms: Alternatives,
+    ) -> Checked<OperatingComparison> {
         if self.scope != action.scope || terms.cents_per_dth != self.scope.price {
             return Err(SCOPE);
+        }
+        if self.source == action.source && self.record != action.record {
+            return Err("conflicting station evidence");
         }
         let before = self.gas_day();
         let after = action.gas_day();
@@ -418,16 +489,18 @@ impl StationDay {
         {
             return Err("unbalanced capture");
         }
-        let cost = action
-            .maintenance
-            .checked_sub(self.maintenance)
-            .ok_or(RANGE)?;
+        let change = action.costs.change_from(self.costs)?;
+        let (cost, exact_cost_cents) = change.totals()?;
         let booked = self
             .gas
             .checked_sub(action.gas)
             .and_then(|n| n.checked_sub(cost))
             .ok_or(RANGE)?;
-        let carry = self.carry.checked_sub(action.carry).map_err(|_| RANGE)?;
+        let carry = self
+            .carry
+            .checked_sub(action.carry)
+            .and_then(|q| q.checked_sub(change.power_carry_cents))
+            .map_err(|_| RANGE)?;
         let tariff = |clause| {
             compare(
                 before,
@@ -437,7 +510,7 @@ impl StationDay {
                     end_exclusive: terms.end_exclusive,
                     clause: Some(clause),
                     approved_cents_per_dth: Some(terms.cents_per_dth),
-                    owner_cost_cents: Q::from_integer(cost),
+                    owner_cost_cents: exact_cost_cents,
                 },
             )
             .map_err(|_| SCOPE)
@@ -455,20 +528,24 @@ impl StationDay {
             != fixed
                 .saved_dth
                 .checked_mul(self.scope.price)
-                .and_then(|q| q.checked_sub(Q::from_integer(cost)))
+                .and_then(|q| q.checked_sub(exact_cost_cents))
                 .map_err(|_| RANGE)?
             || fixed.saved_dth != tracker.saved_dth
         {
             return Err(MONEY);
         }
-        Ok(Comparison {
-            baseline_digest: self.digest,
-            action_digest: action.digest,
-            incremental_cost_cents: cost,
-            booked_saving_cents: booked,
-            carry_delta_cents: carry,
-            fixed,
-            tracker,
+        Ok(OperatingComparison {
+            outcome: Comparison {
+                baseline_digest: self.digest,
+                action_digest: action.digest,
+                incremental_cost_cents: cost,
+                booked_saving_cents: booked,
+                carry_delta_cents: carry,
+                fixed,
+                tracker,
+            },
+            change,
+            exact_cost_cents,
         })
     }
 }
@@ -481,6 +558,38 @@ mod tests {
     const BASIS: &str = "dry_60F_14.73psia";
     const CLAIM: &str = "clm_east202602010";
     const POINT: &str = "pt_syn_PT-100";
+
+    #[test]
+    fn account_changes_conserve_exact_power_across_both_tie_directions() {
+        // A quarter-cent per kWh includes both half-even tie directions.
+        let bill = |kwh: i128, labor, maintenance| {
+            let floor = kwh / 4;
+            let posted = match kwh % 4 {
+                0 | 1 => floor,
+                2 => floor + floor % 2,
+                _ => floor + 1,
+            };
+            OperatingCosts {
+                labor_cents: labor,
+                maintenance_cents: maintenance,
+                power_cents: posted,
+                power_carry_cents: Q::new(kwh - 4 * posted, 4).unwrap(),
+            }
+        };
+        for before in 0..=32 {
+            for after in 0..=32 {
+                let base = bill(before, 1000, 500);
+                let action = bill(after, 900, 600);
+                let change = action.change_from(base).unwrap();
+                assert_eq!((change.labor_cents, change.maintenance_cents), (-100, 100));
+                let (posted, exact) = change.totals().unwrap();
+                assert_eq!(posted, action.power_cents - base.power_cents);
+                assert_eq!(exact, Q::new(after - before, 4).unwrap());
+            }
+        }
+        assert_eq!(bill(0, i128::MAX, 1).totals(), Err(RANGE));
+        assert_eq!(bill(1, i128::MAX, 0).totals(), Err(RANGE));
+    }
 
     fn reference(root: &str, vintage: u32) -> J {
         J::Object(

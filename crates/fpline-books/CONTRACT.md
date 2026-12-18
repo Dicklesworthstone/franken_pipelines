@@ -470,17 +470,27 @@ stay unchanged. The service still verifies the stored objects and their
 writer provenance when it serves the cut.
 
 Each run must cover one station and one gas day with fully purchased
-fuel. The runs must share the physical and commercial scope, price
-document, electricity use and paid minutes. Matching rounded bills
-can hide a difference in consumption. Service, delivery, inventory
-endpoints, quality and other losses must agree. Maintenance can increase
-or stay unchanged. A fleet total, an in-kind allocation, an unmatched
-price or a nonzero residual cannot establish savings in this comparison.
+fuel. The runs must share the physical and commercial scope and the
+dated price document. Service, delivery, inventory endpoints, quality
+and other losses must agree. A fleet total, an in-kind allocation or a
+nonzero residual cannot establish savings here. When two approvals cite
+the same station record, its operating inputs must match. Meter tickets
+and quotes have their own evidence.
 
-`booked_saving_cents` is the change in purchased fuel expense net of
-incremental maintenance. Add `carry_delta_cents` to recover the exact
-change before assigning the benefit and rounding. The `fixed` and
-`tracker` results each show owner net cents, shipper value and gas
+`compare` holds electricity use and paid minutes constant. Maintenance
+can increase or stay unchanged. For an intervention that also changes
+power or labor, call `baseline.compare_operating_costs(&action, terms)`.
+Its `change` gives the action minus the baseline for posted labor (853),
+power (855), maintenance (864) and the separate power invoice remainder.
+The tariff requires a nonnegative total `exact_cost_cents`. This total
+includes the power remainder and uses wages rounded per time record.
+
+Both methods return a `Comparison`, directly or in `outcome`.
+`booked_saving_cents` is the reduction in purchased gas expense (854)
+less the change in the three other posted accounts. Add `carry_delta_cents`
+to restore the gas and power remainders before assigning the benefit.
+Each principal's net rounds independently to the nearest cent, with
+ties to even. The `fixed` and `tracker` results each show owner net cents, shipper value and gas
 quantities. The two signed month digests identify the inputs.
 
 The BD-1017 integration test checks the result against the independent
@@ -490,6 +500,12 @@ Under the fixed bill, the owner keeps 2,500 cents. Under full true-up,
 the shipper receives 10 Dth and the owner bears the 1,500-cent cost.
 These are alternative allocations of the same benefit. The comparison
 creates no additional journal entries and requires zero unexplained gas.
+
+At the same gas price, using 2,000 more kWh at 1.5 cents per kWh adds
+3,000 cents. The owner now loses 500 cents under the fixed bill despite
+saving the same 10 Dth. Even a change from 1 to 1.5 kWh matters. Both
+bills post 2 cents, but the extra 0.75 cent reduces the rounded fixed
+benefit from 2,500 to 2,499 cents.
 
 ## Evidence class of outputs
 
