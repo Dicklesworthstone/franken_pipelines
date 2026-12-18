@@ -283,8 +283,18 @@ fn run_case(input: &J) -> Result<J, &'static str> {
     }
     let mut vintages = vec![];
     let mut prior = J::Null;
+    let mut prior_anchor = None;
     for (index, rev) in rows(field(input, "revisions")).iter().enumerate() {
-        if index == 1
+        prior_anchor = previous.as_ref().map(|p| {
+            let paper = field(rows(field(p, "vintages")).last().unwrap(), "workpaper");
+            field(field(paper, "station_windows"), "anchor").clone()
+        });
+        let approved = approve(&mut node, &req, rev, prior);
+        prior = field(&approved, "approved_digest").clone();
+        vintages.push(approved);
+        // The January correction may be the last recorded approval, even
+        // when no replacement February workpaper has yet been submitted.
+        if index == 0
             && let Some(change) = input.get("prior_correction")
         {
             let J::Array(history) = map(previous.as_mut().unwrap()).get_mut("vintages").unwrap()
@@ -294,17 +304,10 @@ fn run_case(input: &J) -> Result<J, &'static str> {
             let predecessor = field(history.last().unwrap(), "approved_digest").clone();
             history.push(approve(&mut node, &req, change, predecessor));
         }
-        let approved = approve(&mut node, &req, rev, prior);
-        prior = field(&approved, "approved_digest").clone();
-        vintages.push(approved);
     }
     if deferred {
         previous = Some(approve_previous(&mut node, field(input, "previous")));
     }
-    let prior_anchor = previous.as_ref().map(|p| {
-        let paper = field(rows(field(p, "vintages")).last().unwrap(), "workpaper");
-        field(field(paper, "station_windows"), "anchor").clone()
-    });
     let month = obj([
         ("book", J::string("bk_gas")),
         ("period", field(input, "period").clone()),
@@ -346,6 +349,32 @@ fn run_case(input: &J) -> Result<J, &'static str> {
         (node.dispatch(req.clone()), J::Null)
     };
     let view = reply.envelope.data();
+    if input.get("prior_correction").is_some() && vintages.len() == 1 {
+        // A direct export of the newest approval must honor the same
+        // continuity check even if the ordinary read exposed no cuts.
+        let approved = &vintages[0];
+        let mut export = req.clone();
+        let windows = field(field(approved, "workpaper"), "station_windows");
+        export
+            .args
+            .insert("outbox_at".into(), field(windows, "anchor").clone());
+        export.args.insert(
+            "approved_digest".into(),
+            field(approved, "approved_digest").clone(),
+        );
+        let export_reply = node.dispatch(export);
+        assert_eq!(export_reply.exit, reply.exit);
+        match export_reply.exit {
+            ExitCode::Ok => assert!(export_reply.envelope.data().contains_key("outbox")),
+            ExitCode::Conflict => {
+                assert_eq!(export_reply.envelope.refusal().unwrap().code(), 561);
+                for key in ["outbox", "outbox_digest", "operating_accruals", "receipts"] {
+                    assert!(!export_reply.envelope.data().contains_key(key));
+                }
+            }
+            _ => panic!("{}", export_reply.human),
+        }
+    }
     if !matches!(reply.exit, ExitCode::Ok) {
         for k in [
             "operating_accruals",
@@ -742,7 +771,7 @@ fn replay_station_windows() {
         format!("blake3:{}", hash(&trace).to_hex())
     );
     assert_eq!(
-        &steps[..18],
+        &steps[..20],
         [
             "baseline",
             "save",
@@ -761,11 +790,13 @@ fn replay_station_windows() {
             "month_alias_join",
             "month_alias_revision",
             "month_replacement",
-            "month_independent"
+            "month_independent",
+            "month_reaffirmed",
+            "month_rebased"
         ]
     );
     assert_eq!(
-        &steps[52..],
+        &steps[57..],
         [
             "capture_fixed",
             "capture_price_low",
@@ -778,7 +809,7 @@ fn replay_station_windows() {
             "capture_residual"
         ]
     );
-    assert_eq!(&denied[..34], &steps[18..52]);
+    assert_eq!(&denied[..37], &steps[20..57]);
     assert_eq!(
         service_refusals,
         [
@@ -791,7 +822,10 @@ fn replay_station_windows() {
             "month_revision_missing",
             "month_alias_stale",
             "month_alias_cas",
-            "month_alias_revision_missing"
+            "month_alias_revision_missing",
+            "month_shifted",
+            "month_alias_shifted",
+            "month_replacement_shifted"
         ]
     );
     assert_eq!(
@@ -831,9 +865,12 @@ fn replay_station_windows() {
             "month_alias_future",
             "month_alias_unapproved",
             "month_alias_revision_missing",
+            "month_shifted",
+            "month_alias_shifted",
+            "month_replacement_shifted",
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 61);
+    assert_eq!(steps.len(), 66);
     assert_eq!(entries.len(), steps.len() + 2);
 }

@@ -52,6 +52,7 @@ pub(super) struct Evidence {
     pub documents: Vec<J>,
     pub ids: BTreeSet<fpline_claim::ScopeId>,
     pub snapshot: Arc<Snapshot>,
+    opening_current: bool,
     points: BTreeMap<PointDay, u64>,
     routing: Routing,
     first: CivilDate,
@@ -91,6 +92,9 @@ impl Snapshot {
 impl Evidence {
     // Ignore corrections outside the stations and gas days admitted here.
     pub(super) fn current(&self, node: &ServiceNode) -> bool {
+        if !self.opening_current {
+            return false;
+        }
         let earliest = self
             .points
             .values()
@@ -413,6 +417,18 @@ pub(super) fn derive(
     } else {
         BTreeMap::new()
     };
+    // The meter reports a change, not the absolute stock. A later approved
+    // workpaper can move both endpoints without changing that ticket. The
+    // preceding archive is complete and immutable for this replay. Compare
+    // only linked balances, keeping the cut above for historical exports.
+    let opening_current = if openings.is_empty() {
+        true
+    } else {
+        let latest = previous_month
+            .and_then(|archive| archive.station_at(u64::MAX))
+            .ok_or(COVERAGE)?;
+        latest.number <= number || link_inventory(&routing, &latest.closing)? == openings
+    };
     let mut live = tickets(node, cap, &points)?;
     let mut ordered = BTreeMap::new();
     for input in rows {
@@ -713,6 +729,7 @@ pub(super) fn derive(
         detail,
         documents: charges.documents,
         ids: charges.ids,
+        opening_current,
         points,
         routing,
         first,

@@ -321,7 +321,10 @@ preserves the link through the meter, and a meter replacement preserves it
 through the station. Reject a name and point that identify different prior
 balances or two openings claiming one close. A station sharing neither
 identifier starts independently. Correcting the prior closing day's inventory
-ticket makes the dependent read stale.
+ticket makes the dependent read stale. A later approved change to the absolute
+closing balance also makes the dependent read stale, even when the metered
+change is identical. A receipt correction that preserves the closing balance
+and inventory ticket leaves the opening valid.
 
 The signed station detail includes `opening_inventory` for each station
 carried across month-end. It identifies the closing day, amount, meter,

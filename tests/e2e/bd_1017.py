@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from bd142_books import ROOT, FIXTURE, PIN, encode
+import cargo_parent
 import testlog_v1 as tl
 
 GAS = ROOT / "fixtures/tariff/compressor_capture_1008.json"
@@ -77,7 +78,7 @@ def package(name, first_day=None):
         stations = ["west"]
     for station in stations:
         # Exchange complete planned boundaries, never individual roles.
-        swapped = name in ("month_replacement", "month_conflict", "month_duplicate")
+        swapped = name in ("month_replacement", "month_replacement_shifted", "month_conflict", "month_duplicate")
         points = points_for({"east": "west", "west": "east"}[station] if swapped else station)
         root["fleet"].append(dict(station=station, tracker="tracker_" + station,
                                   boundary="boundary_" + station, points=points))
@@ -241,10 +242,11 @@ def cases():
         month_conflict="ambiguous station opening inventory", month_duplicate="ambiguous station opening inventory")
     for fault in ("gap", "stale", "cas", "future", "unapproved", "revision_missing"):
         denied["month_alias_" + fault] = denied["month_" + fault]
+    denied.update(month_shifted="stale", month_alias_shifted="stale", month_replacement_shifted="stale")
     for name in ["baseline", "save", "reprice", "maintenance", "spring", "autumn", "permutation", "revision",
                  "zero_delivery", "fresh_quote", "month_join", "month_unrelated", "month_outside",
                  "month_revision", "month_alias_join", "month_alias_revision", "month_replacement",
-                 "month_independent", *denied]:
+                 "month_independent", "month_reaffirmed", "month_rebased", *denied]:
         packet, root, writes = package(name)
         if name == "permutation":
             root["fleet"].reverse()
@@ -275,6 +277,18 @@ def cases():
                 packet["prior_correction"] = approval(prior["period"], series, [revised], 1, *oracle(series, old))
                 if scenario == "month_revision_missing":
                     packet["withhold"] = dict(claim=revised["claim_id"], affected=[False, True])
+            if scenario in ("month_shifted", "month_replacement_shifted", "month_reaffirmed", "month_rebased"):
+                # January is corrected after the first February approval.
+                # Only the receipt ticket changes. The inventory meter still
+                # reports zero, whether the two absolute stocks are 50 or 51.
+                revised = dict(batch[0], vintage=1, claim_id="clm_jan_receipts",
+                               qty_mantissa="1101", correction_reason="corrected receipt")
+                old[revised["claim_id"]] = revised["qty_mantissa"]
+                close = series["windows"][0]
+                close["meters"]["receipts"]["claim"] = revised["claim_id"]
+                if scenario != "month_reaffirmed":
+                    close.update(opening="51", closing="51", source=h("revised January stock"))
+                packet["prior_correction"] = approval(prior["period"], series, [revised], 1, *oracle(series, old))
             window = root["windows"][0]
             if scenario == "month_gap":
                 # Both months conserve independently, but 20 Dth appear overnight.
@@ -287,7 +301,7 @@ def cases():
                 packet[when] = [dict(old_reading, vintage=1, claim_id="clm_prior_change",
                     qty_mantissa=str(int(old_reading["qty_mantissa"])+1), correction_reason="prior adjustment")]
         stations = sorted(s["station"] for s in root["fleet"])
-        if name in ("month_conflict", "month_replacement", "month_independent"):
+        if name in ("month_conflict", "month_replacement", "month_replacement_shifted", "month_independent"):
             stations.append("west")
         if name in ("basis", "negative"):
             # Legal tickets at ingress. The workpaper then mixes a wet receipt
@@ -314,8 +328,9 @@ def cases():
             for row in (root["fleet"][0]["points"], root["windows"][0]["meters"]):
                 row["fuel"], row["deliveries"] = row["deliveries"], row["fuel"]
         observations = {r["claim_id"]: r["qty_mantissa"] for r in writes}
-        corrected = "prior_correction" in packet or name in (
-            "revision", "changed_quote", "changed_invoice", "fresh_quote", "cas_original", "cas_revision")
+        corrected = name.replace("month_alias_", "month_", 1) in (
+            "month_revision", "month_revision_missing", "month_rebased", "revision",
+            "changed_quote", "changed_invoice", "fresh_quote", "cas_original", "cas_revision")
         for gen in range(2 if corrected else 1):
             batch = deepcopy(writes)
             if gen or name == "stale":
@@ -340,7 +355,8 @@ def cases():
             expected["cuts"] = gen+1
             if "previous" in packet and name != "month_independent":
                 prior_cut = packet["prior_correction"] if gen and "prior_correction" in packet else packet["previous"]
-                inventory = prior_cut["batch"][-1]
+                original = packet["previous"]["batch"][3]
+                inventory = next((r for r in prior_cut["batch"] if r["point_id"] == original["point_id"]), original)
                 expected["station"]["opening_inventory"] = {"east": dict(
                     point=inventory["point_id"], day=inventory["gas_day"], claim=inventory["claim_id"],
                     closing=prior_cut["paper"]["station_windows"]["windows"][0]["closing"])}
@@ -381,7 +397,8 @@ def cases():
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
-     zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent) = positive
+     zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent,
+     reaffirmed, rebased) = positive
     def first(r):
         return r["station"]["windows"][0]
 
@@ -413,7 +430,10 @@ def check_relations(positive):
             and first(zero)["deliveries"] == "0" and first(zero)["unallocated"] == "0"
             and zero["trial"] == spring["trial"] and fresh["trial"] == repriced["trial"]
             and fresh["station"]["boundaries"] == revision["station"]["boundaries"]
-            and joined == unrelated == outside
+            and joined == unrelated == outside == reaffirmed
+            and rebased["station"]["opening_inventory"]["east"]["closing"] == "51"
+            and rebased["station"]["opening_inventory"]["east"]["claim"] == joined["station"]["opening_inventory"]["east"]["claim"]
+            and without_opening(rebased) == revision
             and original_name(alias) == replacement == joined and original_name(alias_revision) == carried
             and independent == base
             and joined["station"]["opening_inventory"]["east"]["closing"] == "50"
@@ -427,7 +447,7 @@ def reader():
         if os.environ.get("XTASK_BIN") != "/usr/bin/false":
             raise ValueError("run through Cargo")
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
-    path = Path(f"/proc/{os.getppid()}/exe").resolve(strict=True)
+    path = cargo_parent.executable()
     pin = tl.blake3_file(str(path))
     if (path != Path(os.environ["BD1017_PROBE"]) or not path.name.startswith("e2e_bd_1017-")
             or path.parent.name != "deps" or pin != "blake3:" + os.environ["BD1017_PROBE_DIGEST"]):
@@ -446,6 +466,7 @@ def main():
                 stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                 fixtures=tl.blake3_file(str(GAS)), tax=PIN, script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1017.sh")),
                 driver=tl.blake3_file(__file__))
+    pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
     pins["bin:service"] = digest
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     log = tl.TestlogWriter("BD-1017", str(ROOT), __file__, "integration", pins, label,
