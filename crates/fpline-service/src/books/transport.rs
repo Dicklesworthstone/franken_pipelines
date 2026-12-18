@@ -320,23 +320,24 @@ impl Valuation {
                 .ok_or("expected reduced fuel index price")?;
             let value =
                 value_fuel(position.closing, price).map_err(|_| "invalid fuel valuation")?;
-            let (debit, credit, cents) = match value {
+            match value {
                 FuelDeferral::Under(n) => {
                     balances.asset = balances
                         .asset
                         .checked_add(n)
                         .map_err(|_| "fuel asset overflow")?;
-                    ("182.3", "854", n.minor())
                 }
                 FuelDeferral::Over(n) => {
                     balances.liability = balances
                         .liability
                         .checked_add(n)
                         .map_err(|_| "fuel liability overflow")?;
-                    ("854", "254", n.minor())
                 }
-                FuelDeferral::Zero => ("", "", 0),
-            };
+                FuelDeferral::Zero => {}
+            }
+            let (debit, credit, cents) = value
+                .posting()
+                .map_or(("", "", 0), |(dr, cr, n)| (dr, cr, n.minor()));
             let citations = array(&d["accounts"])?;
             let expected: Vec<_> = [debit, credit]
                 .into_iter()

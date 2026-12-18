@@ -10,6 +10,7 @@ license-file = "../../LICENSE"
 resolver = "3"
 
 [dependencies]
+fpline-books = { path = "../../crates/fpline-books" }
 fpline-claim = { path = "../../crates/fpline-claim" }
 fpline-core = { path = "../../crates/fpline-core" }
 fpline-cos = { path = "../../crates/fpline-cos" }

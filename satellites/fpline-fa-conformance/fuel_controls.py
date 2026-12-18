@@ -1,0 +1,190 @@
+"""Independent controls for simulated fuel settlements. No posting or book access."""
+from collections import Counter, defaultdict
+import csv
+from datetime import date
+import hashlib
+import hmac
+import io
+import json
+import re
+import subprocess
+import sys
+
+from monthly import encode, require, unique
+from fa_process import persist
+
+# Review the entire Python import closure together. A manifest-supplied
+# revision alone cannot detect a locally modified reader or currency scale.
+REVISION = "9c201c9174ed1ac5fe646d751e4fc713a3ec3473"
+PINS = {
+    "scripts/forensic_intake.py": "e5c893146275d7530a2cc1ba12874e9fb1efcb66ae1aee817f08afa4978bfb64",
+    "scripts/plaintext_oracle.py": "0e8d8ea4c5a5ba2dd762fe9e4178205b4b61ce7837523cccbb9fff8eee1b8c8e",
+    "scripts/public_ledger.py": "e44269ab333cd36e61e8cc40d0d54f8bec75c6d7d11d4581d18b0435e8870af7",
+    "scripts/public_ledger_source.py": "b9cc4046f14d55715edb527a53bdc7e290a48bc9a31b78ceec61ace4e0bfed67",
+    "tools/public-data/oklahoma_gl.py": "beb48299d25f98d8c1d84176ad651a5d1fe78a6382dbb7696ca9b2a65bb62110",
+    "registries/units.toml": "281dd87b83c6601bed1c99362e2bf5eb12b2d7a02339b53e2457e23d28762488",
+}
+HEADER = "path table start end account legal_entity legal_entity_vid unit postings debit_minor credit_minor".split()
+GL = ["Entry ID", "Date", "Account", "Entity", "Debit", "Credit", "Currency", "Memo"]
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def csv_bytes(rows):
+    stream = io.StringIO(newline="")
+    csv.writer(stream, lineterminator="\n").writerows(rows)
+    return stream.getvalue().encode()
+
+
+def checked_reader(script, revision):
+    require(revision == REVISION, "unreviewed FA source revision")
+    require(script.is_absolute() and script.is_file(), "supply FPLINE_FA_INTAKE")
+    script = script.resolve()
+    root = script.parents[1]
+    require(script == root / "scripts/forensic_intake.py", "wrong FA tool")
+    for name, digest in PINS.items():
+        require(sha((root / name).read_bytes()) == digest, "FA source pin mismatch " + name)
+    return script
+
+
+def controls(legs, start, end, locator):
+    """Bind the export locator after the expected source postings are frozen."""
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    require(first <= last, "backward activity period")
+    cells = defaultdict(lambda: [0, 0, 0])
+    for entry, when, account, entity, unit, signed, tracker, boundary in legs:
+        require(first <= date.fromisoformat(when) <= last, "uncovered leg " + entry)
+        require(type(signed) is int and signed != 0, "invalid gross leg")
+        cell = cells[account, entity, unit]
+        cell[0] += 1
+        cell[1 if signed > 0 else 2] += abs(signed)
+    return [[locator, "csv", start, end, account, entity, "", unit, *row]
+            for (account, entity, unit), row in sorted(cells.items())]
+
+
+def journal(legs):
+    rows = [GL]
+    for entry, when, account, entity, unit, signed, tracker, boundary in legs:
+        require(type(signed) is int and signed, "invalid signed amount")
+        major, minor = divmod(abs(signed), 100)
+        amount = f"{major}.{minor:02d}"
+        rows.append([entry, when, account, entity, amount if signed > 0 else "",
+                     amount if signed < 0 else "", unit, tracker + "/" + boundary])
+    return csv_bytes(rows)
+
+
+def read_legs(raw):
+    """Inspect the same two-decimal synthetic export that FA inventories."""
+    rows = csv.reader(io.StringIO(raw.decode("utf8"), newline=""), strict=True)
+    require(next(rows, None) == GL, "wrong journal header")
+    legs = []
+    for entry, when, account, entity, dr, cr, unit, memo in rows:
+        require(bool(dr) != bool(cr) and re.fullmatch(r"(?:0|[1-9][0-9]*)\.[0-9]{2}", dr or cr),
+                "wrong gross amount or side")
+        tracker, boundary = memo.split("/")
+        signed = int((dr or cr).replace(".", "")) * (1 if dr else -1)
+        require(signed, "zero journal leg")
+        legs.append([entry, when, account, entity, unit, signed, tracker, boundary])
+    return legs
+
+
+class SourceControls:
+    """Authenticate the independent population, including nonposting trackers.
+
+    The session key belongs to the synthetic test driver. Never derive a control
+    from the candidate ledger or treat this signature as operator approval.
+    """
+    def __init__(self, directory, key, population, legs, period, locator):
+        require(len(key) >= 32 and population and legs, "incomplete source controls")
+        require(len({p[0] for p in population}) == len(population), "repeated source control")
+        body = encode(dict(population=population, legs=legs, period=period))
+        self.path = persist(directory / "sources.json", body)
+        self.signature = hmac.digest(key, b"fpline.synthetic.fuel.v1\0" + body, "sha256")
+        self.locator = locator
+        rows = controls(legs, *period, locator)
+        raw = csv_bytes([HEADER, *rows])
+        self.csv = persist(directory / "controls.csv", raw)
+        self.pin = sha(raw)
+
+    def read(self, key):
+        body = self.path.read_bytes()
+        require(hmac.compare_digest(self.signature, hmac.digest(
+            key, b"fpline.synthetic.fuel.v1\0" + body, "sha256")), "source authentication failed")
+        data = json.loads(body, object_pairs_hook=unique)
+        rows = controls(data["legs"], *data["period"], self.locator)
+        require(self.pin == sha(csv_bytes([HEADER, *rows])) == sha(self.csv.read_bytes()),
+                "activity control changed")
+        return data
+
+    def first_difference(self, key, population, legs):
+        """Compare multisets without losing duplicate IDs or nonposting sources."""
+        expected = self.read(key)
+        for name, actual in (("population", population), ("legs", legs)):
+            wanted = Counter(map(tuple, expected[name]))
+            found = Counter(map(tuple, actual))
+            delta = (wanted - found) + (found - wanted)
+            if delta:
+                first = min(delta, key=lambda r: (r[1], r[0], r[2:]))
+                return name, first[0], first[2]
+        return None
+
+    def reconcile(self, reader, directory, key, population):
+        """A clean aggregate report alone cannot settle source coverage."""
+        self.read(key)
+        path = directory / self.locator
+        require(path.parent == directory and not path.is_symlink() and path.is_file()
+                and path.stat().st_size <= 16 * 1024 * 1024, "invalid fuel export")
+        raw = path.read_bytes()
+        legs = read_legs(raw)
+        diff = self.first_difference(key, population, legs)
+        report, base = reader.compare(directory, self.csv, self.pin, (0, 8))
+        require(report["event"] == "forensic_controls" and path.read_bytes() == raw,
+                "source or comparison unavailable")
+        self.read(key)
+        matched = (diff is None and report["status"] == "matched" and report["exit"] == 0
+                   and report["coverage"] == {"included_tables": 1, "included_legs": len(legs)})
+        return dict(matched=matched, first=diff, export_sha256=sha(raw), report=report, base=base)
+
+
+class Intake:
+    """Run only the reviewed reader, with manifest and unit pins on all followups."""
+    def __init__(self, script, revision):
+        self.script = checked_reader(script, revision)
+        self.last = None
+
+    def run(self, directory, args=(), expected=0):
+        checked_reader(self.script, REVISION)
+        cmd = [sys.executable, "-B", "-E", "-s", "-S", str(self.script), str(directory), *args]
+        result = subprocess.run(cmd, capture_output=True, timeout=30, cwd=directory, check=False)
+        self.last = (cmd, result.returncode)
+        allowed = (expected,) if isinstance(expected, int) else expected
+        require(result.returncode in allowed, f"intake exited {result.returncode}, expected {expected}")
+        data = json.loads(result.stdout, object_pairs_hook=unique)
+        require(data.get("exit", result.returncode) == result.returncode, "inconsistent intake exit")
+        return data
+
+    def compare(self, directory, control, pin, expected=0):
+        inventory = self.run(directory)
+        require(inventory["units_sha256"] == PINS["registries/units.toml"], "unreviewed units")
+        base = ["--expect-manifest", inventory["manifest_sha256"], "--expect-units", inventory["units_sha256"]]
+        report = self.run(directory, [*base, "--controls", str(control), "--expect-controls", pin], expected)
+        if report["event"] == "forensic_controls":
+            require(report["controls_sha256"] == pin and report["manifest_sha256"] == base[1]
+                    and report["units_sha256"] == base[3] and report["next_argv"] is None,
+                    "incomplete or unbound activity comparison")
+        return report, base
+
+    def trace(self, directory, base, cell, entry_id):
+        selector = cell["selector_argv"]
+        require(len(selector) == 2 and selector[0].startswith("--cell=")
+                and selector[1] == "--dates=" + cell["start"] + ".." + cell["end"], "wrong cell selector")
+        detail = self.run(directory, [*base, *selector])
+        leg = next((r for r in detail["legs"] if r["entry_id"] == entry_id), None)
+        require(leg and leg["selector_argv"] == ["--entry=" + entry_id], "missing source selector")
+        entry = self.run(directory, [*base, *leg["selector_argv"]])
+        group, = entry["groups"]
+        require(len(group["legs"]) == 2 and all(r["entry_id"] == entry_id for r in group["legs"]),
+                "incomplete source entry")
+        return group["legs"]

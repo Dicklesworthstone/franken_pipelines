@@ -1,6 +1,7 @@
 //! BD-196 lab compiler. Always writes to stdout, never to a real operator book.
 #![forbid(unsafe_code)]
 mod adjustment;
+mod fuel;
 mod page700;
 mod recovery;
 mod transport;
@@ -287,6 +288,7 @@ fn signing_input(mut input: impl Read) -> Result<String> {
 fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
+        [op] if op == "fuel-activity" => fuel::compile(input),
         [op, before, after] if op == "transport-revision" => {
             let old = transport::Summary::read(before)?;
             let new = transport::Summary::read(after)?;
@@ -372,7 +374,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             packet_with_source(log.documents(), &secret, &dest, &chart, source.as_ref())
         }
         _ => Err(concat!(
-            "expected chart 201|352, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
+            "expected chart 201|352, fuel-activity, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
             "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
             "transport-revision BEFORE AFTER, transport-adjustment BEFORE AFTER APPROVAL PROPOSAL WORKPAPER, ",
             "close-outbox SAMPLE, month-transport BOOK_ID SOURCE, compile-transport BOOK_ID BOOK PRINCIPAL SOURCE OUTBOX..., ",

@@ -12,6 +12,18 @@ pub enum FuelDeferral {
     Zero,
 }
 
+impl FuelDeferral {
+    /// Part 201 debit, credit and gross USD amount for one priced boundary.
+    /// A zero valuation still has a quantity witness but no journal legs.
+    pub fn posting(self) -> Option<(&'static str, &'static str, UsdMoney)> {
+        match self {
+            Self::Under(n) => Some(("182.3", "854", n)),
+            Self::Over(n) => Some(("854", "254", n)),
+            Self::Zero => None,
+        }
+    }
+}
+
 pub fn value_fuel(closing_dth: Rational, cents_per_dth: Rational) -> Result<FuelDeferral> {
     if !cents_per_dth.is_positive() {
         return Err(Error::Invalid("nonpositive fuel index"));
