@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 from monthly import encode, require, unique
 from fa_process import persist
@@ -119,12 +120,15 @@ class SourceControls:
         return data
 
     def first_difference(self, key, population, legs):
+        return self._difference(self.read(key), population, legs)
+
+    @staticmethod
+    def _difference(expected, population, legs):
         """Find the earliest disagreement across nonposting sources and GL legs.
 
         Use the source before its postings only for the same date and ID.
         Row order never breaks a tie or cancels a duplicated posting.
         """
-        expected = self.read(key)
         candidates = []
         for rank, (name, actual) in enumerate((("population", population), ("legs", legs))):
             wanted = Counter(map(tuple, expected[name]))
@@ -138,22 +142,45 @@ class SourceControls:
         _, entry, _, name, field = min(candidates)
         return name, entry, field
 
+    @staticmethod
+    def _drill(expected, population, legs, locations, first):
+        """Keep both sides of the first difference, even when one side is absent."""
+        if first is None:
+            return None
+        kind, entry, field = first
+        # The compiler reserves the -R suffix for a correction's reversal.
+        # A population fault can affect both the reversal and the new amount.
+        source = entry.removesuffix("-R") if kind == "legs" else entry
+        entries = {entry} if kind == "legs" else {source, source + "-R"}
+        return dict(kind=kind, field=field, source=source, entry=entry,
+                    expected_sources=[p for p in expected["population"] if p[0] == source],
+                    observed_sources=[p for p in population if p[0] == source],
+                    expected_legs=[r for r in expected["legs"] if r[0] in entries],
+                    observed_legs=[dict(row=n, leg=r) for n, r in zip(locations, legs, strict=True)
+                                   if r[0] in entries])
+
     def reconcile(self, reader, directory, key, population):
         """A clean aggregate report alone cannot settle source coverage."""
-        self.read(key)
+        expected = self.read(key)
+        population = [list(row) for row in population]
         path = directory / self.locator
         require(path.parent == directory and not path.is_symlink() and path.is_file()
                 and path.stat().st_size <= 16 * 1024 * 1024, "invalid fuel export")
         raw = path.read_bytes()
         legs = read_legs(raw)
-        diff = self.first_difference(key, population, legs)
+        diff = self._difference(expected, population, legs)
         report, base = reader.compare(directory, self.csv, self.pin, (0, 8))
+        comparison_exec = reader.last
+        digest = sha(raw)
+        locations = reader.source_rows(directory, base, self.locator, digest, legs)
+        drill = self._drill(expected, population, legs, locations, diff)
         require(report["event"] == "forensic_controls" and path.read_bytes() == raw,
                 "source or comparison unavailable")
         self.read(key)
         matched = (diff is None and report["status"] == "matched" and report["exit"] == 0
                    and report["coverage"] == {"included_tables": 1, "included_legs": len(legs)})
-        return dict(matched=matched, first=diff, export_sha256=sha(raw), report=report, base=base)
+        return dict(matched=matched, first=diff, drill=drill, export_sha256=digest,
+                    report=report, base=base, comparison_exec=comparison_exec)
 
 
 class Intake:
@@ -165,8 +192,9 @@ class Intake:
     def run(self, directory, args=(), expected=0):
         checked_reader(self.script, REVISION)
         cmd = [sys.executable, "-B", "-E", "-s", "-S", str(self.script), str(directory), *args]
+        start = time.monotonic_ns()
         result = subprocess.run(cmd, capture_output=True, timeout=30, cwd=directory, check=False)
-        self.last = (cmd, result.returncode)
+        self.last = (cmd, result.returncode, (time.monotonic_ns() - start) / 1e6)
         allowed = (expected,) if isinstance(expected, int) else expected
         require(result.returncode in allowed, f"intake exited {result.returncode}, expected {expected}")
         data = json.loads(result.stdout, object_pairs_hook=unique)
@@ -183,6 +211,30 @@ class Intake:
                     and report["units_sha256"] == base[3] and report["next_argv"] is None,
                     "incomplete or unbound activity comparison")
         return report, base
+
+    def source_rows(self, directory, base, locator, digest, legs):
+        """Bind every local memo to the corresponding physical FA source row.
+
+        A repeated ID or one missing side can exclude a whole table from
+        gross controls. The file selector still includes the original rows.
+        """
+        detail = self.run(directory, [*base, "--file=" + locator])
+        require(detail["event"] == "forensic_source" and detail["manifest_sha256"] == base[1]
+                and detail["units_sha256"] == base[3], "unbound source inventory")
+        file, = detail["files"]
+        table, = file["tables"]
+        require(file["path"] == locator and file["sha256"] == digest
+                and file["selector_argv"]["file"] == ["--file=" + locator]
+                and table["name"] == "csv" and table["row_count"] == len(legs)
+                and table["role"] == ("ledger" if legs else "unresolved"), "wrong fuel source")
+        locations = []
+        for number, (row, leg) in enumerate(zip(table["rows"], legs, strict=True), 2):
+            entry, when, account, entity, unit, signed, _, _ = leg
+            require((row["row"], row["entry_id"], row["date"], row["account"], row["legal_entity"],
+                     row["unit"], row["signed_minor"]) == (number, entry, when, account, entity, unit, str(signed)),
+                    "fuel source row mismatch")
+            locations.append(row["row"])
+        return locations
 
     def trace(self, directory, base, cell, entry_id):
         selector = cell["selector_argv"]

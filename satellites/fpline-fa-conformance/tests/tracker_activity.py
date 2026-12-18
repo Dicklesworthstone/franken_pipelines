@@ -71,10 +71,69 @@ def cases(population, legs):
             # A later omitted March 31 correction must not hide the March 1
             # tracker swap. FA's three gross activity cells still match.
             yield "mixed", [p for p in population if p[0] != "CB"], changed, 0, "OA"
+    # A complete missing pair can still leave a balanced GL. Partial and
+    # repeated entries instead exclude the entire table from FA controls.
+    original = [r for r in legs if r[0] == "OA"]
+    reversal = [r for r in legs if r[0] == "CA-R"]
+    yield "permuted", population[::-1], legs[::-1], 0, None
+    yield "duplicate", population, legs + original, 8, "OA"
+    yield "duplicate_moved", population, legs[2:] + original * 2, 8, "OA"
+    yield "partial", population, legs[1:], 8, "OA"
+    yield "empty", population, [], 8, "OA"
+    yield "double_reversal", population, legs + reversal, 8, "CA-R"
+    yield "lost_correction", [p for p in population if p[0] != "CA"], legs, 0, "CA"
+    for name in ("side", "dated"):
+        changed = deepcopy(legs)
+        for row in changed:
+            if row[0] == "OA":
+                if name == "side":
+                    row[5] = -row[5]
+                else:
+                    row[1] = "2026-03-11"
+        yield name, population, changed, 8 if name == "side" else 0, "OA"
+
+
+# First field, independent source counts, expected leg count and original
+# CSV record numbers (including header). Never infer these from net cents.
+DRILLS = {
+    "removed": ("254", 1, 1, 2, []),
+    "churn": ("254", 0, 0, 0, [14, 15]),
+    "missing": ("182.3", 1, 1, 2, []),
+    "skipped": ("A", 1, 0, 0, []),
+    "repeated": ("A", 1, 2, 0, []),
+    "duplicate": ("254", 1, 1, 2, [2, 3, 14, 15]),
+    "duplicate_moved": ("254", 1, 1, 2, [12, 13, 14, 15]),
+    "partial": ("854", 1, 1, 2, [2]),
+    "empty": ("254", 1, 1, 2, []),
+    "double_reversal": ("254", 1, 1, 2, [6, 7, 14, 15]),
+    "lost_correction": ("A", 1, 0, 4, [6, 7, 8, 9]),
+    **{name: ("254", 1, 1, 2, [2, 3]) for name in ("unit", "entity", "swapped", "mixed", "side", "dated")},
+}
+
+
+def check_drill(name, first, detail, expected, inputs, rows):
+    if first is None:
+        require(detail is None, "unexpected disagreement")
+        return [], []
+    field, before, after, count, positions = DRILLS[name]
+    source = "CA" if name == "double_reversal" else first
+    kind = "population" if name in ("skipped", "repeated", "lost_correction") else "legs"
+    wanted_entries = {"CA", "CA-R"} if name == "lost_correction" else {first}
+    require(detail["expected_sources"] == [p for p in expected["population"] if p[0] == source]
+            and detail["observed_sources"] == [p for p in inputs if p[0] == source]
+            and detail["expected_legs"] == [r for r in expected["legs"] if r[0] in wanted_entries]
+            and detail["observed_legs"] == [dict(row=i, leg=rows[i-2]) for i in positions],
+            "wrong source or leg evidence")
+    wanted = [kind, source, first, field, before, after, count, positions]
+    actual = [detail["kind"], detail["source"], detail["entry"], detail["field"],
+              len(detail["expected_sources"]), len(detail["observed_sources"]),
+              len(detail["expected_legs"]), [r["row"] for r in detail["observed_legs"]]]
+    return wanted, actual
 
 
 def exercise(work, reader, control, key, candidate, emit):
     population, legs = candidate["population"], candidate["legs"]
+    expected = control.read(key)
     require(control.first_difference(key, population, legs) is None, "wrong input population or legs")
     require(control.first_difference(key, population[::-1], legs[::-1]) is None, "order-dependent controls")
     for i, source in enumerate(population):
@@ -108,10 +167,16 @@ def exercise(work, reader, control, key, candidate, emit):
         report, base = comparison["report"], comparison["base"]
         checked = read_legs(file.read_bytes())
         diff = comparison["first"]
-        require(comparison["matched"] == (name == "original") and comparison["export_sha256"] == sha(raw),
+        clean = name in ("original", "permuted")
+        require(comparison["matched"] == clean and comparison["export_sha256"] == sha(raw),
                 "incorrect combined reconciliation")
-        require(report["coverage"] == {"included_tables": 1, "included_legs": len(rows)}
-                and report["status"] == ("mismatch" if status else "matched"), "wrong coverage or status")
+        if name in ("duplicate", "duplicate_moved", "partial", "empty", "double_reversal"):
+            excluded = "unresolved_tables" if name == "empty" else "excluded_ledger_tables"
+            require(report["coverage"] == {excluded: 1} and report["status"] == "incomplete",
+                    "incomplete ledger counted as covered")
+        else:
+            require(report["coverage"] == {"included_tables": 1, "included_legs": len(rows)}
+                    and report["status"] == ("mismatch" if status else "matched"), "wrong coverage or status")
         totals = report["totals"]
         mismatches = sum(totals[k] for k in ("changed", "extra", "missing"))
         require(totals["expected"] == 3 and (mismatches > 0) == bool(status), "gross mismatch count")
@@ -124,9 +189,13 @@ def exercise(work, reader, control, key, candidate, emit):
         metric = dict(cells=totals["observed"], legs=len(checked), mismatches=mismatches,
                       debits=sum(max(0, r[5]) for r in checked), credits=sum(max(0, -r[5]) for r in checked),
                       export_sha256=sha(raw), control_sha256=control.pin,
+                      manifest_sha256=report["manifest_sha256"], units_sha256=report["units_sha256"],
+                      evidence_digest=tl.blake3_hex(encode(comparison["drill"])),
                       population_digest=tl.blake3_hex(encode(inputs)))
-        emit(name, reader.last, dict(exit=status, first=first or "none", matched=name == "original"),
+        emit(name, comparison["comparison_exec"], dict(exit=status, first=first or "none", matched=clean),
              dict(exit=report["exit"], first=diff[1] if diff else "none", matched=comparison["matched"]), metric)
+        wanted, actual = check_drill(name, first, comparison["drill"], expected, inputs, rows)
+        emit(name + "_source", reader.last, wanted, actual, {})
         if name == "churn":
             cell = next(d for d in report["differences"] if d["account"] == "854")
             found = reader.trace(directory, base, cell, first)
@@ -139,6 +208,31 @@ def exercise(work, reader, control, key, candidate, emit):
             emit("mixed_drill", reader.last,
                  [[PERIOD[0], "854", "4000"], [PERIOD[0], "254", "-4000"]],
                  [[r["date"], r["account"], r["signed_minor"]] for r in found], dict(entry=diff[1]))
+        if name == "duplicate":
+            # A diagnostic may show four physical rows. A caller asking
+            # for one complete two-leg posting must still be refused.
+            try:
+                reader.entry(directory, base, first)
+            except ValueError as exc:
+                require(str(exc) == "incomplete source entry", "wrong duplicate refusal")
+                emit("duplicate_pair", reader.last, dict(matched=False, reason="incomplete source entry"),
+                     dict(matched=False, reason=str(exc)), {})
+            else:
+                raise ValueError("accepted duplicate entry as a single posting")
+        if name == "original":
+            # Keep the FA inventory fixed. Try an unrelated digest, then
+            # attach the same local legs to different physical rows.
+            for step, pin, local, reason in [
+                    ("wrong_digest", sha(journal(rows[::-1])), checked, "wrong fuel source"),
+                    ("wrong_rows", sha(raw), checked[::-1], "fuel source row mismatch")]:
+                try:
+                    reader.source_rows(directory, base, FILE, pin, local)
+                except ValueError as exc:
+                    require(str(exc) == reason, "wrong source binding refusal")
+                    emit(step, reader.last, dict(matched=False, reason=reason),
+                         dict(matched=False, reason=str(exc)), {})
+                else:
+                    raise ValueError("accepted unrelated source evidence")
         require(file.read_bytes() == raw and list(directory.iterdir()) == [file], "intake modified source")
 
     for name, expected in (("hash", 8), ("overlap", 2)):
@@ -177,14 +271,11 @@ def main():
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     log = tl.TestlogWriter("BD-1009", str(ROOT), __file__, "satellite", pins, label,
                            replay_argv=["bash", "tests/e2e/bd_1009.sh"])
-    last = time.monotonic_ns()
-
     def emit(name, execution, wanted, got, metrics):
-        nonlocal last
-        end = time.monotonic_ns()
         rec = None
+        elapsed = 0.0
         if execution:
-            cmd, code = execution
+            cmd, code, elapsed = execution
             tool = "compiler" if name == "compile" else "fa-intake"
             rec = dict(bin=tool, bin_digest=pins["bin:" + tool], argv=list(map(str, cmd)), env={},
                        exit=code if code >= 0 else None, signal=-code if code < 0 else None,
@@ -197,13 +288,12 @@ def main():
                  observed=tl.capture_typed_value(got), cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if rejected else "none",
                  reason=None if ok else "control_failed", refusal=None, fault=None, exec_rec=rec,
-                 elapsed_ms=(end-last)/1e6)
+                 elapsed_ms=elapsed)
         if metrics:
             log.emit(step=name + ".counts", inputs=pins, seed={"kind": "lab", "value": "0"},
                      expected=None, observed=tl.capture_typed_value(metrics),
                      cmp_op="none", verdict="PASS", decision="measured", reason=None,
                      refusal=None, fault=None, exec_rec=None, elapsed_ms=0.0)
-        last = end
 
     try:
         reader = Intake(script, os.environ.get("FPLINE_FA_REV"))
@@ -211,12 +301,14 @@ def main():
         binary = Executable(work, compiler, "compiler", os.environ.get("FPLINE_FA_COMPILER_BLAKE3"),
                             tl.blake3_file)
         rows = list(sources())
+        start = time.monotonic_ns()
         result = binary.run(["fuel-activity"], work, encode(rows))
+        elapsed = (time.monotonic_ns() - start) / 1e6
         require(result.returncode == 0, "fuel compiler failed")
         packet = json.loads(result.stdout, object_pairs_hook=unique)
         permuted = binary.run(["fuel-activity"], work, encode(rows[::-1]))
         require(permuted.returncode == 0 and permuted.stdout == result.stdout, "order-dependent activity")
-        emit("compile", (result.args, result.returncode), [6, 12],
+        emit("compile", (result.args, result.returncode, elapsed), [6, 12],
              [len(packet["population"]), len(packet["legs"])], {})
         exercise(work, reader, control, key, packet, emit)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
