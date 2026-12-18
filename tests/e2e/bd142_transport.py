@@ -443,6 +443,31 @@ def plant_history_ok(data, rows, withdrawn=False):
         accounts=sorted(accounts, key=lambda a: a["account"]))]
 
 
+def priced_cut(data, papers, true_up, amounts):
+    """Compare signed prices with the approved papers and retained true-up."""
+    cuts = data["outbox"]["vintages"]
+    if len(cuts) != len(papers) or len(cuts) != len(amounts):
+        return False
+    for cut, signed, cents in zip(cuts, papers, amounts, strict=True):
+        if cut["digest"] != signed["approved_digest"]:
+            return False
+        if cents is None:
+            if "tracker_inputs" in cut:
+                return False
+            continue
+        source = signed["workpaper"]["transport"]["tracker_valuation"]["prices"][0]
+        doc = source["document"]
+        if (doc["true_up_root"] != true_up["cas_root"]
+                or round(Fraction(true_up["closing_dth"]) * Fraction(doc["cents_per_dth"])) != cents):
+            return False
+        expected = dict(boundary="sys_clock", opening_dth=true_up["opening_dth"], closing_dth=true_up["closing_dth"],
+                        document=doc, document_digest=source["digest"], rounding="half_even", amount_cents=str(abs(cents)))
+        if (cut["tracker_inputs"] != [expected]
+                or cut["transport"]["close-tracker"] != {"sys_clock": str(abs(cents))}):
+            return False
+    return True
+
+
 def tracker_history_ok(data, rows):
     # Workpaper g1 posts tracker g0. After the withdrawal, the next
     # generation posts fresh with no live predecessor.
@@ -1122,6 +1147,9 @@ def main():
         cli("shared.over", status, predicate=lambda d: [t["state"] for t in d["tasks"][:3]] ==
             ["complete", "complete", "missing"] and len(d["transport"]["tracker_valuation"]["prices"]) == 1)
         cli("shared.balance", trial_balance, predicate=lambda d: balance(d, fuel=(42347550,), vintages=2))
+
+        first_price = cli("tracker.credit", export_cut(over),
+                          predicate=lambda d: priced_cut(d, [preview, over], credit, [None, 42347550]))
         zero = paper(None, over, tracker_valuation=valuation(cut, credit, cents_per_dth="1/1000000", accounts=[]))
         launch("round-zero", [preview, over, zero])
         cli("zero.withdraw", slots, predicate=lambda d: len(d["active_keys"]) == 1 and len(d["receipts"]) == 5
@@ -1133,6 +1161,11 @@ def main():
             and d["receipts"][-1]["key"].endswith(":g2") and d["receipts"][-1]["amount_cents"] == "42347550")
         chain = [preview, over, zero, again]
         cli("zero.history", trial_balance, predicate=lambda d: tracker_history_ok(d, chain))
+        cli("tracker.prefix", export_cut(over), predicate=lambda d:
+            d["outbox"] == first_price["outbox"] and d["outbox_digest"] == first_price["outbox_digest"])
+        cli("tracker.reinstated", export_cut(again), predicate=lambda d:
+            priced_cut(d, chain, credit, [None, 42347550, 0, 42347550])
+            and d["outbox"]["documents"][:3] == first_price["outbox"]["documents"])
         launch("reject.index.early", chain + [paper(None, again, tracker_valuation=dict(cut, withdraw=True))],
                "fuel withdrawal requires a superseded true-up")
 
@@ -1233,6 +1266,7 @@ def main():
         def zero_labels(data, count):
             doc = data["outbox"]
             return ([v["transport"]["close-tracker"] for v in doc["vintages"]] == labels[:count]
+                    and [i for i, v in enumerate(doc["vintages"]) if "tracker_inputs" in v] == [1]
                     and len(doc["documents"]) == count
                     and all(":fa.close-adit:" in d["key"] for d in doc["documents"]))
 
@@ -1426,6 +1460,7 @@ def main():
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
         cli("refund.export", export_cut(priced), predicate=lambda d:
             d["outbox"]["vintages"][-1]["transport"]["close-refund"] == "2000658"
+            and priced_cut(d, history, t, [None, None, -93164610])
             and d["outbox"]["vintages"][-1]["transport"]["close-tracker"] ==
                 {posted["receipts"][5]["boundary"]: posted["receipts"][5]["amount_cents"]}
             and [r["body_digest"] for r in d["outbox"]["documents"]] ==

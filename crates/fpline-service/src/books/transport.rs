@@ -269,6 +269,17 @@ fn fingerprint(value: &J) -> Checked<Digest> {
 }
 
 impl Valuation {
+    // Include rounded zeros: there is no journal receipt to recover their
+    // original quantity, price or true-up root from.
+    fn details(&self) -> J {
+        J::Array(
+            self.prices
+                .values()
+                .map(|price| J::Object(price.detail.clone()))
+                .collect(),
+        )
+    }
+
     fn parse(
         value: &J,
         system: &str,
@@ -730,6 +741,10 @@ impl Binding {
         Ok((cut, self.export_status()?))
     }
 
+    pub(super) fn tracker_inputs(&self) -> Option<J> {
+        self.valuation.as_ref().map(Valuation::details)
+    }
+
     fn export_status(&self) -> Checked<J> {
         let mut status = Map::new();
         for slot in ["rev-firm", "rev-usage", "close-refund"] {
@@ -853,15 +868,7 @@ impl Binding {
                 "tracker_valuation".into(),
                 obj([
                     ("digest", J::string(v.evidence.to_hex())),
-                    (
-                        "prices",
-                        J::Array(
-                            v.prices
-                                .values()
-                                .map(|p| J::Object(p.detail.clone()))
-                                .collect(),
-                        ),
-                    ),
+                    ("prices", v.details()),
                 ]),
             );
             "approved"
@@ -1358,6 +1365,20 @@ mod tests {
                 link.export_status().unwrap().get("close-tracker"),
                 Some(&obj([("sys_a", money(8)), ("sys_b", money(8))]))
             );
+            let Some(J::Array(inputs)) = link.tracker_inputs() else {
+                panic!("missing priced boundaries")
+            };
+            assert_eq!(inputs.len(), 2);
+            for (row, boundary, closing, price) in [
+                (&inputs[0], "sys_a", "-3/2", &under),
+                (&inputs[1], "sys_b", "3/2", &over),
+            ] {
+                assert_eq!(row.get("boundary"), Some(&J::string(boundary)));
+                assert_eq!(row.get("closing_dth"), Some(&J::string(closing)));
+                assert_eq!(row.get("amount_cents"), Some(&money(8)));
+                assert_eq!(row.get("document_digest"), price.get("digest"));
+                assert_eq!(row.get("document"), price.get("document"));
+            }
         }
         for bad in [
             index("trk_b", &a, "5", &["854", "254"]),

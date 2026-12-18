@@ -1,9 +1,15 @@
 //! Read an operator-approved, synthetic service month without a daemon or FA.
 //! The caller must supply the separately retained export digest and scope.
 //! The document MAC key comes from the verifier, never from the export.
-use crate::{ChartOfAccounts, OutboxDocument, OutboxLog, ShadowExecutor, ShadowFold, Side};
+use crate::{
+    ChartOfAccounts, OutboxDocument, OutboxLog, PostEntry, ShadowExecutor, ShadowFold, Side,
+};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_formats::json::{Value as V, encode_sorted, parse};
+use fpline_units::{
+    Rational, RoundingMode,
+    rational::{format_rational, parse_rational_str},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SCHEMA: &str = "fpline.signed-month/2";
@@ -177,14 +183,134 @@ fn revenue(value: &V) -> Checked<(i128, BTreeMap<&str, i128>)> {
     Ok((total, split))
 }
 
+fn exact(row: &V, name: &str) -> Checked<Rational> {
+    let raw = field(row, name)?;
+    parse_rational_str(raw)
+        .ok()
+        .filter(|q| format_rational(*q) == raw)
+        .ok_or(TRANSPORT)
+}
+
+// Repricing a retained true-up can change the index, never the gas.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct TrueUp<'a> {
+    tracker: &'a str,
+    boundary: &'a str,
+    system: &'a str,
+    clause: &'a str,
+    opening: Rational,
+    closing: Rational,
+}
+
+// The service prices each boundary separately. Recompute from the approved
+// inputs here, independently of both the service's gross cents and the fold.
+// A shortfall and excess can have identical cents and opposite obligations.
+fn verify_trackers<'a>(
+    inputs: &'a V,
+    summary: &V,
+    system: &str,
+    period: &str,
+    mut entries: BTreeMap<&str, &PostEntry>,
+    history: &mut BTreeMap<Digest, TrueUp<'a>>,
+) -> Checked<()> {
+    let V::Array(prices) = inputs else {
+        return Err(TRANSPORT);
+    };
+    let mut totals = amounts(summary)?;
+    let mut trackers = BTreeSet::new();
+    for price in prices {
+        let boundary = field(price, "boundary")?;
+        let doc = price.get("document").ok_or(TRANSPORT)?;
+        let pin = hash(&encode_sorted(doc).map_err(|_| TRANSPORT)?);
+        let root = Digest::parse_hex(field(doc, "true_up_root")?).map_err(|_| TRANSPORT)?;
+        let source = TrueUp {
+            tracker: field(doc, "tracker")?,
+            boundary,
+            system: field(doc, "system")?,
+            clause: field(doc, "clause")?,
+            opening: exact(price, "opening_dth")?,
+            closing: exact(price, "closing_dth")?,
+        };
+        if field(price, "document_digest")? != pin.to_hex()
+            || field(price, "rounding")? != "half_even"
+            || source.system != system
+            || field(doc, "period")? != period
+            || field(doc, "kind")? != "compressor_fuel"
+            || !trackers.insert(source.tracker)
+            || history
+                .insert(root, source)
+                .is_some_and(|old| old != source)
+        {
+            return Err(TRANSPORT);
+        }
+        field(doc, "source")?;
+        let rate = exact(doc, "cents_per_dth")?;
+        if !rate.is_positive() {
+            return Err(TRANSPORT);
+        }
+        let net = source
+            .closing
+            .checked_mul(rate)
+            .and_then(|q| q.round(RoundingMode::HalfEven))
+            .map_err(|_| TRANSPORT)?
+            .value;
+        let gross = net.checked_abs().ok_or(TRANSPORT)?;
+        if totals.remove(boundary) != Some(gross)
+            || cents(price.get("amount_cents").ok_or(TRANSPORT)?)? != gross
+        {
+            return Err(TRANSPORT);
+        }
+        let accounts = rows(doc, "accounts")?;
+        let entry = entries.remove(boundary);
+        if net == 0 {
+            if entry.is_some() || !accounts.is_empty() {
+                return Err(TRANSPORT);
+            }
+            continue;
+        }
+        let (debit, credit) = if net < 0 {
+            ("182.3", "854")
+        } else {
+            ("854", "254")
+        };
+        let lines = &entry.ok_or(TRANSPORT)?.lines;
+        if accounts.len() != 2 || lines.len() != 2 {
+            return Err(TRANSPORT);
+        }
+        for (witness, (side, account)) in accounts
+            .iter()
+            .zip([(Side::Debit, debit), (Side::Credit, credit)])
+        {
+            let citation = format!("18 CFR Part 201 Account {account}");
+            let line = lines
+                .iter()
+                .find(|line| line.side == side)
+                .ok_or(TRANSPORT)?;
+            if witness.as_str() != Some(citation.as_str())
+                || line.ecfr_citation.as_deref() != Some(citation.as_str())
+                || line.account != account
+                || line.amount.minor() != gross
+            {
+                return Err(TRANSPORT);
+            }
+        }
+    }
+    if !totals.is_empty() || !entries.is_empty() {
+        return Err(TRANSPORT);
+    }
+    Ok(())
+}
+
 // The journal already passed MAC, predecessor, per-approval inventory
 // and balanced-fold verification. Match the signed explanations against
 // those active entries, including historical approvals before a correction.
-fn verify_transport(vintages: &[V], documents: &[OutboxDocument]) -> Checked<()> {
+fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) -> Checked<()> {
     let mut previous: Option<&V> = None;
+    let mut true_ups = BTreeMap::new();
     for vintage in vintages {
         let active = rows(vintage, "active_keys")?;
         let mut posted = BTreeMap::new();
+        let mut fuel = BTreeMap::new();
         for doc in documents {
             let key = &doc.body.key;
             let kind = key.slot_kind();
@@ -192,25 +318,34 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument]) -> Checked<()>
                 continue;
             }
             let entry = doc.body.entry.as_ref().ok_or(TRANSPORT)?;
+            if kind == "close-tracker" {
+                let binding = doc.body.workpaper.as_ref().ok_or(TRANSPORT)?;
+                if binding.workpaper_digest.strip_prefix("blake3:")
+                    != Some(field(vintage, "digest")?)
+                    || fuel.insert(key.scope_unit(), entry).is_some()
+                {
+                    return Err(TRANSPORT);
+                }
+                continue;
+            }
             let total = entry
                 .lines
                 .iter()
                 .filter(|l| l.side == Side::Debit)
                 .try_fold(0_i128, |sum, l| sum.checked_add(l.amount.minor()))
                 .ok_or(TRANSPORT)?;
-            // Tracker amounts belong to individual boundaries. The other
-            // three slots each have a single system-wide posting.
-            let boundary = if kind == "close-tracker" {
-                key.scope_unit()
-            } else {
-                ""
-            };
-            if posted.insert((kind, boundary), total).is_some() {
+            if posted.insert(kind, total).is_some() {
                 return Err(TRANSPORT);
             }
         }
         let billed = matches!(vintage.get("billing"), Some(V::Object(_)));
         let status = vintage.get("transport").ok_or(TRANSPORT)?;
+        let inputs = vintage.get("tracker_inputs");
+        if inputs.is_some() != matches!(status.get("close-tracker"), Some(V::Object(_)))
+            || (inputs.is_none() && !fuel.is_empty())
+        {
+            return Err(TRANSPORT);
+        }
         match status {
             V::Null if previous.is_none() && !billed && posted.is_empty() => continue,
             V::Object(fields) if fields.len() == SLOTS.len() => {}
@@ -249,28 +384,30 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument]) -> Checked<()>
                     .values()
                     .zip(usage_split.values())
                     .any(|(&a, &b)| a == 0 && b == 0)
-                || posted.remove(&("rev-firm", "")).unwrap_or(0) != firm_total
-                || posted.remove(&("rev-usage", "")).unwrap_or(0) != usage_total
+                || posted.remove("rev-firm").unwrap_or(0) != firm_total
+                || posted.remove("rev-usage").unwrap_or(0) != usage_total
             {
                 return Err(TRANSPORT);
             }
             match refund.as_str() {
                 Some("unapproved") if was_unapproved("close-refund") => {}
                 Some("withdrawn") if !was_unapproved("close-refund") => {}
-                _ if posted.remove(&("close-refund", "")) == Some(cents(refund)?) => {}
+                _ if posted.remove("close-refund") == Some(cents(refund)?) => {}
                 _ => return Err(TRANSPORT),
             }
         }
         match tracker.as_str() {
             Some("unapproved") if was_unapproved("close-tracker") => {}
             Some("withdrawn") if !was_unapproved("close-tracker") => {}
-            None => {
-                for (boundary, n) in amounts(tracker)? {
-                    if posted.remove(&("close-tracker", boundary)).unwrap_or(0) != n {
-                        return Err(TRANSPORT);
-                    }
-                }
-            }
+            None => verify_trackers(
+                inputs.ok_or(TRANSPORT)?,
+                tracker,
+                field(vintage.get("billing").ok_or(TRANSPORT)?, "system")?,
+                period,
+                fuel,
+                &mut true_ups,
+            )
+            .map_err(|_| TRANSPORT)?,
             _ => return Err(TRANSPORT),
         }
         if !posted.is_empty() {
@@ -445,7 +582,11 @@ pub fn verify(
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
-    verify_transport(rows(&authenticated, "vintages")?, log.documents())?;
+    verify_transport(
+        rows(&authenticated, "vintages")?,
+        log.documents(),
+        expected.period,
+    )?;
     Ok(Verified {
         documents: log.documents().to_owned(),
         fold,
@@ -455,12 +596,192 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PostingLine;
+    use fpline_money::UsdMoney;
+
+    fn price(boundary: &str, tracker: &str, closing: &str, rate: &str, signed: i128) -> V {
+        let accounts = match signed {
+            0 => vec![],
+            1.. => vec!["854", "254"],
+            _ => vec!["182.3", "854"],
+        };
+        let doc = V::Object(vec![
+            ("system".into(), V::string("SYS-A")),
+            ("period".into(), V::string("2027-03")),
+            ("tracker".into(), V::string(tracker)),
+            (
+                "true_up_root".into(),
+                V::string(hash(tracker.as_bytes()).to_hex()),
+            ),
+            ("kind".into(), V::string("compressor_fuel")),
+            ("source".into(), V::string("index_march")),
+            ("clause".into(), V::string("true_up")),
+            ("cents_per_dth".into(), V::string(rate)),
+            (
+                "accounts".into(),
+                V::Array(
+                    accounts
+                        .into_iter()
+                        .map(|code| V::string(format!("18 CFR Part 201 Account {code}")))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let pin = hash(&encode_sorted(&doc).unwrap());
+        V::Object(vec![
+            ("document".into(), doc),
+            ("document_digest".into(), V::string(pin.to_hex())),
+            ("boundary".into(), V::string(boundary)),
+            ("opening_dth".into(), V::string("0")),
+            ("closing_dth".into(), V::string(closing)),
+            ("rounding".into(), V::string("half_even")),
+            (
+                "amount_cents".into(),
+                V::string(signed.unsigned_abs().to_string()),
+            ),
+        ])
+    }
+
+    fn posting(debit: &str, credit: &str, gross: i128) -> PostEntry {
+        let line = |side, code: &str| PostingLine {
+            entity: "GasCo".into(),
+            account: code.into(),
+            side,
+            amount: UsdMoney::new(gross).as_money(),
+            dimensions: BTreeMap::new(),
+            ecfr_citation: Some(format!("18 CFR Part 201 Account {code}")),
+            memo: None,
+        };
+        PostEntry {
+            description: "Synthetic compressor fuel deferral".into(),
+            source_workflow: Some("Accrue".into()),
+            lines: vec![line(Side::Credit, credit), line(Side::Debit, debit)],
+        }
+    }
+
+    #[test]
+    fn swapping_opposite_tracker_obligations_preserves_gross_but_fails_replay() {
+        for (quantity, rate, gross) in [
+            ("3/2", "5", 8_i128),
+            ("5/2", "5", 12),
+            ("10", "400", 4000),
+            ("2", "400", 800),
+        ] {
+            let short = price("east", "a", &format!("-{quantity}"), rate, -gross);
+            let excess = price("west", "b", quantity, rate, gross);
+            let summary = V::Object(vec![
+                ("east".into(), V::string(gross.to_string())),
+                ("west".into(), V::string(gross.to_string())),
+            ]);
+            let asset = posting("182.3", "854", gross);
+            let liability = posting("854", "254", gross);
+            let check = |prices, a: &PostEntry, b: &PostEntry| {
+                verify_trackers(
+                    &V::Array(prices),
+                    &summary,
+                    "SYS-A",
+                    "2027-03",
+                    BTreeMap::from([("east", a), ("west", b)]),
+                    &mut BTreeMap::new(),
+                )
+            };
+            for inputs in [
+                vec![short.clone(), excess.clone()],
+                vec![excess.clone(), short.clone()],
+            ] {
+                assert_eq!(check(inputs.clone(), &asset, &liability), Ok(()));
+                assert_eq!(check(inputs, &liability, &asset), Err(TRANSPORT));
+            }
+            let repeated = price("west", "a", quantity, rate, gross);
+            for bad in [
+                vec![short.clone()],
+                vec![short.clone(), short.clone()],
+                vec![short, repeated],
+            ] {
+                assert_eq!(check(bad, &asset, &liability), Err(TRANSPORT));
+            }
+        }
+    }
+
+    #[test]
+    fn zero_requires_exact_price_evidence_and_no_posting() {
+        let summary = parse(br#"{"east":"0"}"#).unwrap();
+        let inputs = |q, rate| V::Array(vec![price("east", "a", q, rate, 0)]);
+        let check = |row: &V, system: &str, period: &str| {
+            verify_trackers(
+                row,
+                &summary,
+                system,
+                period,
+                BTreeMap::new(),
+                &mut BTreeMap::new(),
+            )
+        };
+        for q in ["-1/2", "0", "1/2"] {
+            let zero = inputs(q, "1");
+            assert_eq!(check(&zero, "SYS-A", "2027-03"), Ok(()));
+            for (system, period) in [("SYS-B", "2027-03"), ("SYS-A", "2027-04")] {
+                assert!(check(&zero, system, period).is_err());
+            }
+            let active = posting("182.3", "854", 1);
+            assert!(
+                verify_trackers(
+                    &zero,
+                    &summary,
+                    "SYS-A",
+                    "2027-03",
+                    BTreeMap::from([("east", &active)]),
+                    &mut BTreeMap::new(),
+                )
+                .is_err()
+            );
+        }
+        for (q, rate) in [
+            ("-501/1000", "1"),
+            ("501/1000", "1"),
+            ("1/2", "0"),
+            ("0", "-1"),
+            ("0", "2/2"),
+            ("-0", "1"),
+            ("2/4", "1"),
+            ("1", "1/0"),
+            ("170141183460469231731687303715884105727", "2"),
+            ("-170141183460469231731687303715884105728", "1"),
+        ] {
+            assert!(check(&inputs(q, rate), "SYS-A", "2027-03").is_err());
+        }
+        // All three would price to zero. The same true-up can be repriced,
+        // but the third version silently changes its signed quantity.
+        let history = [
+            inputs("1/2", "1"),
+            inputs("1/2", "1/4"),
+            inputs("-1/2", "1/4"),
+        ];
+        let mut roots = BTreeMap::new();
+        for (i, row) in history.iter().enumerate() {
+            assert_eq!(
+                verify_trackers(
+                    row,
+                    &summary,
+                    "SYS-A",
+                    "2027-03",
+                    BTreeMap::new(),
+                    &mut roots
+                ),
+                if i == 2 { Err(TRANSPORT) } else { Ok(()) }
+            );
+        }
+    }
 
     #[test]
     fn zero_tracker_keeps_approval_history_without_a_posting() {
         let cut = |billed: bool, label: &str| {
-            let billing = if billed { "{}" } else { "null" };
-            parse(
+            let billing = if billed {
+                r#"{"system":"SYS-A"}"#
+            } else {
+                "null"
+            };
+            let mut value = parse(
                 format!(
                     r#"{{"billing":{billing},"active_keys":[],"transport":{{
                 "rev-firm":"unapproved","rev-usage":"unapproved",
@@ -468,7 +789,17 @@ mod tests {
                 )
                 .as_bytes(),
             )
-            .unwrap()
+            .unwrap();
+            if label.starts_with('{') {
+                let V::Object(fields) = &mut value else {
+                    panic!()
+                };
+                fields.push((
+                    "tracker_inputs".into(),
+                    V::Array(vec![price("sys_clock", "a", "130200", "1/1000000", 0)]),
+                ));
+            }
+            value
         };
         let preview = cut(false, r#""unapproved""#);
         let zero = cut(true, r#"{"sys_clock":"0"}"#);
@@ -482,7 +813,7 @@ mod tests {
             zero.clone(),
         ];
         for end in 1..=history.len() {
-            assert_eq!(verify_transport(&history[..end], &[]), Ok(()));
+            assert_eq!(verify_transport(&history[..end], &[], "2027-03"), Ok(()));
         }
         for bad in [
             [preview.clone(), withdraw.clone()],
@@ -494,7 +825,7 @@ mod tests {
             [preview.clone(), cut(true, r#"{"sys_clock":"1"}"#)],
             [preview, cut(true, r#"{"sys_clock":"00"}"#)],
         ] {
-            assert_eq!(verify_transport(&bad, &[]), Err(TRANSPORT));
+            assert_eq!(verify_transport(&bad, &[], "2027-03"), Err(TRANSPORT));
         }
     }
 

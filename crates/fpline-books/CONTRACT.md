@@ -270,6 +270,25 @@ an explicit zero amount and no active entry. Withdrawing it still changes
 its label to `withdrawn`. It stays withdrawn until a new valuation, even
 if it never produced a journal entry.
 
+Every priced vintage includes `tracker_inputs` in the signed manifest.
+These are the same boundary records as `tracker_valuation.prices` in the
+approved transport view. Each retains opening and closing Dth, the approved
+price document and its digest, rounding rule and gross cents. Unapproved
+and withdrawn vintages omit the field. For an older version 2 export with
+priced trackers but no inputs, re-export the cut and retain its new digest.
+The individual signed journal documents stay unchanged.
+
+The reader checks the document digest, system, period, tracker and true-up
+root. Repricing the same true-up must preserve its boundary, clause and
+opening and closing quantities. The reader multiplies signed closing Dth
+by the exact price and rounds once
+per boundary. A shortfall debits 182.3 and credits 854. An excess debits
+854 and credits 254. Rounded zeros require empty account witnesses and no
+active posting. Each approval is checked against its own active keys,
+including approvals later superseded. The service verifies the retained
+true-ups at the selected cut. The offline reader verifies consistency of
+the signed inputs and postings without accessing the meter store.
+
 ## Metered compressor costs
 
 For `bk_gas`, a pinned workpaper may supply `station_windows` alongside

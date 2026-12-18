@@ -65,6 +65,7 @@ def cases():
         ("signed_omission", "inconsistent transport approval"),
         ("signed_phantom", "inconsistent transport approval"),
         ("signed_withdrawal", "inconsistent transport approval"),
+        ("signed_orphan", "inconsistent transport approval"),
     ]:
         expected = dict(refused=refusal)
         diagnostic = {

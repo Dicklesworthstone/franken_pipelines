@@ -213,12 +213,14 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         "unlabelled" => {
             map(&mut rows(&mut out, "vintages")[0]).remove("transport");
         }
-        "signed_omission" | "signed_phantom" | "signed_withdrawal" => {
+        "signed_omission" | "signed_phantom" | "signed_withdrawal" | "signed_orphan" => {
             // Check the historical approval, even when the latest one
             // and every monetary document are intact and authenticated.
             let first = map(&mut rows(&mut out, "vintages")[0]);
             if fault == "signed_omission" {
                 first.remove("transport");
+            } else if fault == "signed_orphan" {
+                first.insert("tracker_inputs".into(), J::Array(vec![]));
             } else {
                 let tracker = if fault == "signed_phantom" {
                     obj([("sys_clock", J::string("0"))])
@@ -455,8 +457,9 @@ fn signed_month() {
             "signed_omission",
             "signed_phantom",
             "signed_withdrawal",
+            "signed_orphan",
         ]
     );
-    assert_eq!(steps.len(), 25);
+    assert_eq!(steps.len(), 26);
     assert_eq!(rows.len(), steps.len() + 2);
 }

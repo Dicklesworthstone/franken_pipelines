@@ -61,15 +61,59 @@ fn read_transport_month() {
     let Some(J::Array(cuts)) = export.get_mut("vintages") else {
         panic!()
     };
-    let Some(J::Object(last)) = cuts.last_mut() else {
+    // Corrupt the first price even when a subsequent withdrawal and
+    // reinstatement have already removed that journal key from the live set.
+    let selected = if matches!(
+        step.as_str(),
+        "tracker.credit" | "tracker.prefix" | "tracker.reinstated"
+    ) {
+        cuts.get_mut(1)
+    } else {
+        cuts.last_mut()
+    };
+    let Some(J::Object(cut)) = selected else {
         panic!()
     };
-    let Some(J::Object(summary)) = last.get_mut("transport") else {
+    let Some(J::Object(summary)) = cut.get_mut("transport") else {
         assert_eq!(step, "plant.export");
         println!("BD142_MONTH_VERIFIED");
         return;
     };
     match step.as_str() {
+        "tracker.prefix" => {
+            assert!(cut.remove("tracker_inputs").is_some());
+        }
+        "tracker.credit" | "tracker.reinstated" => {
+            let Some(J::Array(prices)) = cut.get_mut("tracker_inputs") else {
+                panic!()
+            };
+            let [J::Object(price)] = prices.as_mut_slice() else {
+                panic!()
+            };
+            assert_eq!(price["amount_cents"], J::string("42347550"));
+            assert_eq!(price["closing_dth"], J::string("130200"));
+            let doc = price.get_mut("document").unwrap();
+            let J::Object(fields) = doc else { panic!() };
+            if step == "tracker.credit" {
+                // Keep the approved document digest but change the source.
+                fields.insert("source".into(), J::string("another_index"));
+            } else {
+                // Price the same magnitude as an asset. Both the citations
+                // and digest agree with the altered price. The signed journal
+                // still posted a liability, with precisely the same cents.
+                fields.insert(
+                    "accounts".into(),
+                    J::Array(
+                        ["182.3", "854"]
+                            .map(|n| J::string(format!("18 CFR Part 201 Account {n}")))
+                            .into(),
+                    ),
+                );
+                let pin = hash(&encode(doc).unwrap());
+                price.insert("document_digest".into(), J::string(pin.to_hex()));
+                price.insert("closing_dth".into(), J::string("-130200"));
+            }
+        }
         "parties.export" => {
             // Shift a cent between components without changing the total,
             // each agreement's combined amount or either split's arithmetic.
@@ -194,10 +238,13 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "shared.scope",
         "shared.over",
         "shared.balance",
+        "tracker.credit",
         "zero.withdraw",
         "zero.balance",
         "zero.reinstate",
         "zero.history",
+        "tracker.prefix",
+        "tracker.reinstated",
         "reject.index.early",
         "reject.base.policy",
         "reject.base.unpriced",
