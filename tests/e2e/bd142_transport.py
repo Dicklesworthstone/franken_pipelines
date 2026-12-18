@@ -444,6 +444,14 @@ def plant_history_ok(data, rows, withdrawn=False):
         accounts=sorted(accounts, key=lambda a: a["account"]))]
 
 
+def settlement_matches(cut, preview, tender):
+    """Match the retained billing cut and each receipt to independent CLI inputs."""
+    fields = ("world", "system", "production_month", "meter_plan_digest", "agreements", "boundaries", "eligible")
+    source = {k: preview["transport"][k] for k in fields}
+    return (tl.blake3_hex(encode(source)) == tender["input_digest"] == cut["billing"]["input"]
+            and cut["settlement_inputs"] == {"billing": source, "collections": tender["collections"]})
+
+
 def priced_cut(data, papers, true_up, amounts):
     """Compare signed prices with the approved papers and retained true-up."""
     cuts = data["outbox"]["vintages"]
@@ -451,6 +459,8 @@ def priced_cut(data, papers, true_up, amounts):
         return False
     for cut, signed, cents in zip(cuts, papers, amounts, strict=True):
         if cut["digest"] != signed["approved_digest"]:
+            return False
+        if ("settlement_inputs" in cut) != (signed["workpaper"]["transport"]["settlement"] is not None):
             return False
         if cents is None:
             if "tracker_inputs" in cut:
@@ -1333,8 +1343,10 @@ def main():
         party_history = [start, paper(dict(tender, refund_provision=cited), start)]
         launch("both", party_history)
         def parties_match(data):
-            cut = data["outbox"]["vintages"][-1]["transport"]
-            return (cut["close-refund"] == "3000987"
+            preview, active = data["outbox"]["vintages"]
+            cut = active["transport"]
+            return ("settlement_inputs" not in preview and settlement_matches(active, both, tender)
+                    and cut["close-refund"] == "3000987"
                     and cut["rev-firm"]["agreements"] == {"sa_A": "620000000", "sa_split": "620000000"}
                     and cut["rev-usage"]["agreements"] == {"sa_A": "7440000", "sa_split": "7440000"})
 
@@ -2051,6 +2063,9 @@ def main():
                 return (doc["world"] == world and doc["basis_state"] == "ShadowUncertified"
                         and data["outbox_digest"] == tl.blake3_hex(encode(doc))
                         and history[0]["transport"]["rev-usage"] == "unapproved"
+                        and "settlement_inputs" not in history[0]
+                        and settlement_matches(history[1], initial, paid["workpaper"]["transport"]["settlement"])
+                        and settlement_matches(active, initial if usage == "1" else updated, source["transport"]["settlement"])
                         and active["recorded"] == cut and active["approval"] == vintage["approval"]
                         and active["billing"]["input"] == source["transport"]["settlement"]["input_digest"]
                         and active["transport"]["rev-usage"] == dict(cents=usage, agreements={"sa_A": usage})

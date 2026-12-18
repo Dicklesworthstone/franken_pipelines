@@ -1,0 +1,361 @@
+//! Reconcile the signed bill input with both the cash receipts and the
+//! journal split. Two agreements can trade firm for usage without changing
+//! either journal total or either agreement's total collection.
+use super::{
+    BTreeMap, BTreeSet, Checked, Digest, PostEntry, Side, TRANSPORT, V, cents, encode_sorted,
+    field, hash,
+};
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct VerifiedSettlement {
+    pub approval: String,
+    pub recorded: String,
+    pub workpaper: String,
+    pub workpaper_digest: Digest,
+    pub billing_input: Digest,
+    pub system: String,
+    pub meter_plan: Digest,
+    /// A zero component has no live key at this approval.
+    pub firm_key: Option<String>,
+    pub usage_key: Option<String>,
+    pub agreements: BTreeMap<String, AgreementSettlement>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct AgreementSettlement {
+    pub boundary: String,
+    pub firm_cents: i128,
+    pub usage_cents: i128,
+    /// Original bill followed by each signed change, including zero changes.
+    pub bills: Vec<Bill>,
+    pub collections: BTreeMap<String, i128>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Bill {
+    pub reference: String,
+    pub cas_root: Digest,
+    pub delta_cents: i128,
+    pub adoption: Option<Adoption>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Adoption {
+    pub ppa_ref: String,
+    pub source_vintage: String,
+    pub receipt: Digest,
+}
+
+pub(super) fn check_posting(entry: &PostEntry, gross: i128) -> Checked<()> {
+    if gross <= 0 || entry.lines.len() != 2 {
+        return Err(TRANSPORT);
+    }
+    for (side, account) in [(Side::Debit, "131"), (Side::Credit, "489.2")] {
+        let line = entry
+            .lines
+            .iter()
+            .find(|l| l.side == side)
+            .ok_or(TRANSPORT)?;
+        let citation = format!("18 CFR Part 201 Account {account}");
+        if line.account != account
+            || line.amount.minor() != gross
+            || !line.dimensions.is_empty()
+            || line.ecfr_citation.as_deref() != Some(citation.as_str())
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    Ok(())
+}
+
+fn digest(row: &V, key: &str) -> Checked<Digest> {
+    Digest::parse_hex(field(row, key)?).map_err(|_| TRANSPORT)
+}
+
+// The twenty-item outbox inventory limit does not apply to individual
+// payments or meter corrections within a single posting.
+fn list<'a>(row: &'a V, key: &str) -> Checked<&'a [V]> {
+    match row.get(key) {
+        Some(V::Array(items)) => Ok(items),
+        _ => Err(TRANSPORT),
+    }
+}
+
+fn bills(row: &V, total: i128) -> Checked<Vec<Bill>> {
+    let chain = list(row, "bills")?;
+    let changes = list(row, "adoptions")?;
+    if chain.len().checked_sub(1) != Some(changes.len()) {
+        return Err(TRANSPORT);
+    }
+    let mut refs = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let mut adopted = BTreeSet::new();
+    let mut sum = 0_i128;
+    let mut bills = Vec::with_capacity(chain.len());
+    for (i, bill) in chain.iter().enumerate() {
+        let reference = field(bill, "reference")?;
+        let cas_root = digest(bill, "cas_root")?;
+        let raw = field(bill, "delta_cents")?;
+        let delta_cents = raw.parse::<i128>().map_err(|_| TRANSPORT)?;
+        if delta_cents.to_string() != raw || !refs.insert(reference) || !roots.insert(cas_root) {
+            return Err(TRANSPORT);
+        }
+        let adoption = if i == 0 {
+            if bill.get("ppa_ref").is_some() {
+                return Err(TRANSPORT);
+            }
+            None
+        } else {
+            let change = &changes[i - 1];
+            let ppa_ref = field(bill, "ppa_ref")?;
+            if ppa_ref != field(change, "ppa_ref")? || !adopted.insert(ppa_ref) {
+                return Err(TRANSPORT);
+            }
+            Some(Adoption {
+                ppa_ref: ppa_ref.into(),
+                source_vintage: field(change, "source_vintage")?.into(),
+                receipt: digest(change, "receipt")?,
+            })
+        };
+        sum = sum.checked_add(delta_cents).ok_or(TRANSPORT)?;
+        bills.push(Bill {
+            reference: reference.into(),
+            cas_root,
+            delta_cents,
+            adoption,
+        });
+    }
+    if sum != total {
+        return Err(TRANSPORT);
+    }
+    Ok(bills)
+}
+
+fn agreement(row: &V, firm: i128, usage: i128) -> Checked<AgreementSettlement> {
+    let cumulative = row.get("cumulative").ok_or(TRANSPORT)?;
+    let total = firm.checked_add(usage).ok_or(TRANSPORT)?;
+    if field(row, "state")? != "prepared" || total <= 0 {
+        return Err(TRANSPORT);
+    }
+    for (key, expected) in [
+        ("reservation_cents", firm),
+        ("usage_cents", usage),
+        ("revenue_cents", total),
+        ("overrun_cents", 0),
+        ("surcharge_cents", 0),
+        ("cash_fuel_cents", 0),
+        ("release_cents", 0),
+        ("service_cents", 0),
+    ] {
+        if cents(cumulative.get(key).ok_or(TRANSPORT)?)? != expected {
+            return Err(TRANSPORT);
+        }
+    }
+    Ok(AgreementSettlement {
+        boundary: field(row, "boundary")?.into(),
+        firm_cents: firm,
+        usage_cents: usage,
+        bills: bills(row, total)?,
+        collections: BTreeMap::new(),
+    })
+}
+
+type Receipts = BTreeMap<String, (String, i128)>;
+
+fn collect(
+    rows: &[V],
+    agreements: &mut BTreeMap<String, AgreementSettlement>,
+    seen: &mut Receipts,
+) -> Checked<()> {
+    let mut current = BTreeSet::new();
+    for row in rows {
+        let id = field(row, "agreement")?;
+        let receipt = field(row, "receipt")?;
+        let amount = cents(row.get("amount_cents").ok_or(TRANSPORT)?)?;
+        let paid = agreements.get_mut(id).ok_or(TRANSPORT)?;
+        if amount == 0
+            || !current.insert(receipt)
+            || seen
+                .get(receipt)
+                .is_some_and(|(owner, n)| owner != id || *n != amount)
+        {
+            return Err(TRANSPORT);
+        }
+        seen.insert(receipt.into(), (id.into(), amount));
+        paid.collections.insert(receipt.into(), amount);
+    }
+    for paid in agreements.values() {
+        let cash = paid
+            .collections
+            .values()
+            .try_fold(0_i128, |a, b| a.checked_add(*b))
+            .ok_or(TRANSPORT)?;
+        if Some(cash) != paid.firm_cents.checked_add(paid.usage_cents) {
+            return Err(TRANSPORT);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify(
+    vintage: &V,
+    world: &str,
+    period: &str,
+    [mut firm, mut usage]: [BTreeMap<&str, i128>; 2],
+    mut keys: BTreeMap<&str, String>,
+    receipts: &mut Receipts,
+    prior: Option<&VerifiedSettlement>,
+) -> Checked<VerifiedSettlement> {
+    let pin = vintage.get("billing").ok_or(TRANSPORT)?;
+    let inputs = vintage.get("settlement_inputs").ok_or(TRANSPORT)?;
+    let source = inputs.get("billing").ok_or(TRANSPORT)?;
+    let billing_input = hash(&encode_sorted(source).map_err(|_| TRANSPORT)?);
+    let system = field(pin, "system")?;
+    let meter_plan = digest(pin, "meter_plan")?;
+    if billing_input != digest(pin, "input")?
+        || field(source, "world")? != world
+        || field(source, "production_month")?.strip_prefix("PM") != Some(period)
+        || field(source, "system")? != system
+        || digest(source, "meter_plan_digest")? != meter_plan
+        || source.get("eligible") != Some(&V::Bool(true))
+        || prior.is_some_and(|p| {
+            p.system != system
+                || p.meter_plan != meter_plan
+                || p.agreements
+                    .keys()
+                    .map(String::as_str)
+                    .ne(firm.keys().copied())
+        })
+    {
+        return Err(TRANSPORT);
+    }
+    let boundaries = source.get("boundaries").ok_or(TRANSPORT)?;
+    let mut agreements = BTreeMap::new();
+    for row in list(source, "agreements")? {
+        let id = field(row, "agreement")?;
+        let paid = agreement(
+            row,
+            firm.remove(id).ok_or(TRANSPORT)?,
+            usage.remove(id).ok_or(TRANSPORT)?,
+        )?;
+        if !matches!(boundaries.get(&paid.boundary), Some(V::Object(_))) {
+            return Err(TRANSPORT);
+        }
+        if let Some(previous) = prior {
+            let old = previous.agreements.get(id).ok_or(TRANSPORT)?;
+            // A reissue can change preparation references while retaining
+            // the same meter events. A new correction must extend the chain.
+            let reissue = paid.bills.len() == old.bills.len()
+                && paid
+                    .bills
+                    .iter()
+                    .zip(&old.bills)
+                    .all(|(a, b)| a.adoption == b.adoption && a.delta_cents == b.delta_cents);
+            if old.boundary != paid.boundary || (!reissue && !paid.bills.starts_with(&old.bills)) {
+                return Err(TRANSPORT);
+            }
+        }
+        agreements.insert(id.into(), paid);
+    }
+    if !firm.is_empty() || !usage.is_empty() || agreements.is_empty() {
+        return Err(TRANSPORT);
+    }
+    collect(list(inputs, "collections")?, &mut agreements, receipts)?;
+    Ok(VerifiedSettlement {
+        approval: field(vintage, "approval")?.into(),
+        recorded: field(vintage, "recorded")?.into(),
+        workpaper: field(vintage, "workpaper")?.into(),
+        workpaper_digest: digest(vintage, "digest")?,
+        billing_input,
+        system: system.into(),
+        meter_plan,
+        firm_key: keys.remove("rev-firm"),
+        usage_key: keys.remove("rev-usage"),
+        agreements,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::month::parse;
+
+    fn prepared() -> String {
+        format!(
+            r#"{{
+            "agreement":"a","boundary":"east","state":"prepared",
+            "bills":[
+                {{"reference":"bill","cas_root":"{}","delta_cents":"110"}},
+                {{"reference":"change","cas_root":"{}","delta_cents":"-10","ppa_ref":"ppa"}}
+            ],
+            "adoptions":[{{"ppa_ref":"ppa","source_vintage":"march_2","receipt":"{}"}}],
+            "cumulative":{{"reservation_cents":"60","usage_cents":"40","revenue_cents":"100",
+                "overrun_cents":"0","surcharge_cents":"0","cash_fuel_cents":"0",
+                "release_cents":"0","service_cents":"0"}}
+        }}"#,
+            hash(b"original").to_hex(),
+            hash(b"adjustment").to_hex(),
+            hash(b"adoption").to_hex()
+        )
+    }
+
+    #[test]
+    fn every_redistribution_preserving_both_journal_and_collection_totals_is_detected() {
+        let source = parse(prepared().as_bytes()).unwrap();
+        for move_cents in -40..=40 {
+            for delta in [move_cents, -move_cents] {
+                let result = agreement(&source, 60 + delta, 40 - delta);
+                assert_eq!(result.is_ok(), delta == 0);
+            }
+        }
+        let paid = agreement(&source, 60, 40).unwrap();
+        assert!(paid.bills[0].adoption.is_none());
+        assert_eq!(
+            paid.bills[1].adoption.as_ref().unwrap().receipt,
+            hash(b"adoption")
+        );
+        for (from, to) in [
+            ("-10", "-010"),
+            ("-10", "-11"),
+            ("110\"", "170141183460469231731687303715884105728\""),
+            ("\"ppa\"", "\"other\""),
+            ("\"prepared\"", "\"missing_adjustment\""),
+            ("\"service_cents\":\"0\"", "\"service_cents\":\"1\""),
+            ("\"change\"", "\"bill\""),
+        ] {
+            let bad = prepared().replacen(from, to, 1);
+            assert_eq!(
+                agreement(&parse(bad.as_bytes()).unwrap(), 60, 40),
+                Err(TRANSPORT)
+            );
+        }
+    }
+
+    #[test]
+    fn cash_can_repeat_between_approvals_but_cannot_change_owner_or_amount() {
+        let source = parse(prepared().as_bytes()).unwrap();
+        let mut seen = Receipts::new();
+        let mut pay = |a: &str, b: &str, first: &str, second: &str| {
+            let mut agreements = BTreeMap::from([
+                ("a".into(), agreement(&source, 60, 40).unwrap()),
+                ("b".into(), agreement(&source, 60, 40).unwrap()),
+            ]);
+            let cash = format!(
+                r#"{{"cash":[
+                {{"agreement":"a","receipt":"{a}","amount_cents":"{first}"}},
+                {{"agreement":"a","receipt":"extra","amount_cents":"{second}"}},
+                {{"agreement":"b","receipt":"{b}","amount_cents":"100"}}
+            ]}}"#
+            );
+            let inputs = parse(cash.as_bytes()).unwrap();
+            collect(list(&inputs, "cash").unwrap(), &mut agreements, &mut seen)
+        };
+        assert_eq!(pay("one", "two", "80", "20"), Ok(()));
+        assert_eq!(pay("one", "two", "80", "20"), Ok(()));
+        assert_eq!(pay("two", "one", "80", "20"), Err(TRANSPORT));
+        assert_eq!(pay("one", "two", "79", "21"), Err(TRANSPORT));
+        assert_eq!(pay("one", "one", "80", "20"), Err(TRANSPORT));
+        assert_eq!(pay("new", "two", "81", "20"), Err(TRANSPORT));
+        assert_eq!(pay("newer", "two", "080", "20"), Err(TRANSPORT));
+    }
+}

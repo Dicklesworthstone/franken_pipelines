@@ -12,6 +12,9 @@ use fpline_units::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod settlement;
+pub use settlement::{Adoption, AgreementSettlement, Bill, VerifiedSettlement};
+
 pub const SCHEMA: &str = "fpline.signed-month/2";
 
 /// Raw private MAC key supplied independently by the local books operator.
@@ -30,6 +33,8 @@ pub struct Expected<'a> {
 pub struct Verified {
     pub documents: Vec<OutboxDocument>,
     pub fold: ShadowFold,
+    /// Paid approvals in historical order, including superseded settlements.
+    pub settlements: Vec<VerifiedSettlement>,
 }
 
 type Checked<T> = Result<T, &'static str>;
@@ -304,12 +309,20 @@ fn verify_trackers<'a>(
 // The journal already passed MAC, predecessor, per-approval inventory
 // and balanced-fold verification. Match the signed explanations against
 // those active entries, including historical approvals before a correction.
-fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) -> Checked<()> {
+fn verify_transport(
+    vintages: &[V],
+    documents: &[OutboxDocument],
+    period: &str,
+    world: &str,
+) -> Checked<Vec<VerifiedSettlement>> {
     let mut previous: Option<&V> = None;
     let mut true_ups = BTreeMap::new();
+    let mut settlements = Vec::new();
+    let mut receipts = BTreeMap::new();
     for vintage in vintages {
         let active = rows(vintage, "active_keys")?;
         let mut posted = BTreeMap::new();
+        let mut revenue_keys = BTreeMap::new();
         let mut fuel = BTreeMap::new();
         for doc in documents {
             let key = &doc.body.key;
@@ -318,12 +331,12 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) 
                 continue;
             }
             let entry = doc.body.entry.as_ref().ok_or(TRANSPORT)?;
+            let binding = doc.body.workpaper.as_ref().ok_or(TRANSPORT)?;
+            if binding.workpaper_digest.strip_prefix("blake3:") != Some(field(vintage, "digest")?) {
+                return Err(TRANSPORT);
+            }
             if kind == "close-tracker" {
-                let binding = doc.body.workpaper.as_ref().ok_or(TRANSPORT)?;
-                if binding.workpaper_digest.strip_prefix("blake3:")
-                    != Some(field(vintage, "digest")?)
-                    || fuel.insert(key.scope_unit(), entry).is_some()
-                {
+                if fuel.insert(key.scope_unit(), entry).is_some() {
                     return Err(TRANSPORT);
                 }
                 continue;
@@ -334,6 +347,10 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) 
                 .filter(|l| l.side == Side::Debit)
                 .try_fold(0_i128, |sum, l| sum.checked_add(l.amount.minor()))
                 .ok_or(TRANSPORT)?;
+            if matches!(kind, "rev-firm" | "rev-usage") {
+                settlement::check_posting(entry, total)?;
+                revenue_keys.insert(kind, key.as_str().to_owned());
+            }
             if posted.insert(kind, total).is_some() {
                 return Err(TRANSPORT);
             }
@@ -343,6 +360,8 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) 
         let inputs = vintage.get("tracker_inputs");
         if inputs.is_some() != matches!(status.get("close-tracker"), Some(V::Object(_)))
             || (inputs.is_none() && !fuel.is_empty())
+            || vintage.get("settlement_inputs").is_some()
+                != matches!(status.get("rev-firm"), Some(V::Object(_)))
         {
             return Err(TRANSPORT);
         }
@@ -389,6 +408,18 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) 
             {
                 return Err(TRANSPORT);
             }
+            settlements.push(
+                settlement::verify(
+                    vintage,
+                    world,
+                    period,
+                    [firm_split, usage_split],
+                    revenue_keys,
+                    &mut receipts,
+                    settlements.last(),
+                )
+                .map_err(|_| TRANSPORT)?,
+            );
             match refund.as_str() {
                 Some("unapproved") if was_unapproved("close-refund") => {}
                 Some("withdrawn") if !was_unapproved("close-refund") => {}
@@ -415,7 +446,7 @@ fn verify_transport(vintages: &[V], documents: &[OutboxDocument], period: &str) 
         }
         previous = Some(status);
     }
-    Ok(())
+    Ok(settlements)
 }
 
 /// A single failure discards the entire candidate. Nothing is dispatched.
@@ -582,14 +613,16 @@ pub fn verify(
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
-    verify_transport(
+    let settlements = verify_transport(
         rows(&authenticated, "vintages")?,
         log.documents(),
         expected.period,
+        field(&authenticated, "world")?,
     )?;
     Ok(Verified {
         documents: log.documents().to_owned(),
         fold,
+        settlements,
     })
 }
 
@@ -657,6 +690,27 @@ mod tests {
             source_workflow: Some("Accrue".into()),
             lines: vec![line(Side::Credit, credit), line(Side::Debit, debit)],
         }
+    }
+
+    #[test]
+    fn cash_revenue_requires_the_undimensioned_cited_pair() {
+        let mut entry = posting("131", "489.2", 761);
+        assert_eq!(settlement::check_posting(&entry, 761), Ok(()));
+        for wrong in [
+            posting("489.2", "131", 761),
+            posting("131", "489.2", 762),
+            posting("131", "489.2", 0),
+            posting("131", "496", 761),
+        ] {
+            assert_eq!(settlement::check_posting(&wrong, 761), Err(TRANSPORT));
+        }
+        entry.lines[0]
+            .dimensions
+            .insert("party".into(), "ship_one".into());
+        assert_eq!(settlement::check_posting(&entry, 761), Err(TRANSPORT));
+        entry.lines[0].dimensions.clear();
+        entry.lines[1].ecfr_citation = None;
+        assert_eq!(settlement::check_posting(&entry, 761), Err(TRANSPORT));
     }
 
     #[test]
@@ -813,7 +867,10 @@ mod tests {
             zero.clone(),
         ];
         for end in 1..=history.len() {
-            assert_eq!(verify_transport(&history[..end], &[], "2027-03"), Ok(()));
+            assert_eq!(
+                verify_transport(&history[..end], &[], "2027-03", "sim"),
+                Ok(vec![])
+            );
         }
         for bad in [
             [preview.clone(), withdraw.clone()],
@@ -825,7 +882,10 @@ mod tests {
             [preview.clone(), cut(true, r#"{"sys_clock":"1"}"#)],
             [preview, cut(true, r#"{"sys_clock":"00"}"#)],
         ] {
-            assert_eq!(verify_transport(&bad, &[], "2027-03"), Err(TRANSPORT));
+            assert_eq!(
+                verify_transport(&bad, &[], "2027-03", "sim"),
+                Err(TRANSPORT)
+            );
         }
     }
 

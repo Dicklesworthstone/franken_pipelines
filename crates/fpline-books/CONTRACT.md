@@ -270,6 +270,24 @@ an explicit zero amount and no active entry. Withdrawing it still changes
 its label to `withdrawn`. It stays withdrawn until a new valuation, even
 if it never produced a journal entry.
 
+Each paid approval carries `settlement_inputs` in the signed manifest.
+Its `billing` object is the exact input to the approved billing digest.
+Its `collections` are the approved cash receipts. The reader recomputes
+the digest, checks each agreement's firm and usage cents against its
+cumulative bill, and adds the original and signed changes exactly once.
+Each correction must match its adoption. Receipts must cover each
+agreement in full. A later approval can repeat a receipt only for the
+same agreement and amount. Revenue debits 131 and credits 489.2.
+
+`Verified::settlements` lists paid approvals in order, with their recorded
+cuts, workpapers, journal keys, bills, adoptions and receipts. A zero
+component has no live key. Previews and price-only approvals omit
+`settlement_inputs`. The service checks the retained billing records.
+The offline reader checks the signed evidence without contacting the
+meter store or a bank. For an older version 2 month containing payments
+without this evidence, re-export the cut and retain its new digest.
+The billing digest and signed journal documents stay unchanged.
+
 Every priced vintage includes `tracker_inputs` in the signed manifest.
 These are the same boundary records as `tracker_valuation.prices` in the
 approved transport view. Each retains opening and closing Dth, the approved

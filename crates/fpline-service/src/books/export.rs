@@ -187,11 +187,13 @@ impl Archive {
             ),
             ("transport", status),
         ]);
-        if let (Some(prices), J::Object(row)) = (
-            transport.and_then(transport::Binding::tracker_inputs),
-            &mut approval,
-        ) {
-            row.insert("tracker_inputs".into(), prices);
+        if let (Some(binding), J::Object(row)) = (transport, &mut approval) {
+            if let Some(prices) = binding.tracker_inputs() {
+                row.insert("tracker_inputs".into(), prices);
+            }
+            if let Some(inputs) = binding.settlement_inputs()? {
+                row.insert("settlement_inputs".into(), inputs);
+            }
         }
         if let (Some(s), J::Object(row)) = (stations, &mut approval) {
             let report = json::encode(&s.detail).map_err(|_| "station detail")?;

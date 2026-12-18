@@ -5,6 +5,7 @@ use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_b
 use fpline_envelope::json::{Value as J, encode, parse};
 use fpline_fa_bridge::{ChartOfAccounts, month};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Read,
     os::unix::fs::DirBuilderExt,
@@ -52,12 +53,151 @@ fn read_transport_month() {
         .unwrap();
     let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
+    if step == "parties.export" {
+        let [paid] = checked.settlements.as_slice() else {
+            panic!()
+        };
+        assert_eq!(paid.workpaper_digest, expected.workpaper);
+        assert_eq!(paid.recorded, recorded);
+        assert_eq!(paid.workpaper, "wkp_transport_1");
+        assert_eq!(paid.agreements.len(), 2);
+        for key in [&paid.firm_key, &paid.usage_key] {
+            assert!(checked.fold.active_keys.contains(key.as_ref().unwrap()));
+        }
+        let a = &paid.agreements["sa_A"];
+        assert_eq!((a.firm_cents, a.usage_cents), (620000000, 7440000));
+        assert_eq!(
+            a.collections,
+            BTreeMap::from([
+                ("cash_first".into(), 600000000),
+                ("cash_final".into(), 27440000),
+            ])
+        );
+        let b = &paid.agreements["sa_split"];
+        assert_eq!(
+            b.collections,
+            BTreeMap::from([("cash_second".into(), 627440000)])
+        );
+        assert_eq!(b.bills[0].delta_cents, 627440000);
+        assert_ne!(a.bills[0].cas_root, b.bills[0].cas_root);
+    } else if step.starts_with("zero.current") {
+        let [first, last] = checked.settlements.as_slice() else {
+            panic!()
+        };
+        assert_eq!(last.workpaper_digest, expected.workpaper);
+        let before = &first.agreements["sa_A"];
+        let after = &last.agreements["sa_A"];
+        assert!(first.usage_key.is_some() && last.usage_key.is_none());
+        assert_eq!(before.usage_cents, 1);
+        assert_eq!(after.usage_cents, 0);
+        assert_eq!(before.bills, after.bills[..1]);
+        assert_eq!(
+            after
+                .bills
+                .iter()
+                .map(|b| b.delta_cents)
+                .collect::<Vec<_>>(),
+            [620000001, -1, 0]
+        );
+        assert_eq!(
+            after.bills[2].adoption.as_ref().unwrap().source_vintage,
+            "clm_mar_v2"
+        );
+        assert_eq!(after.collections["cash_after"], 620000000);
+    } else if step.starts_with("tracker.") || step == "plant.export" {
+        assert!(checked.settlements.is_empty());
+    }
 
     // A producer can make an accounting error before it signs. Preserve
     // every journal byte and give the changed summary a genuine test MAC.
     let J::Object(mut export) = parse(&raw).unwrap() else {
         panic!()
     };
+    let mut reject = |mut changed: BTreeMap<String, J>| {
+        assert!(changed.remove("manifest_mac").is_some());
+        let mut unsigned = J::Object(changed);
+        let tag = month::sign_manifest(
+            &encode(&unsigned).unwrap(),
+            &Digest::from_bytes(key).to_hex(),
+        )
+        .unwrap();
+        let J::Object(fields) = &mut unsigned else {
+            panic!()
+        };
+        fields.insert("manifest_mac".into(), J::string(tag));
+        let bad = encode(&unsigned).unwrap();
+        expected.digest = hash(&bad);
+        assert_eq!(
+            month::verify(&bad, &expected, &chart, &key).err(),
+            Some("inconsistent transport approval")
+        );
+    };
+    if step == "parties.export" {
+        for change in ["offset", "missing", "duplicate", "wrong_bill"] {
+            let mut candidate = export.clone();
+            let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
+                panic!()
+            };
+            let Some(J::Object(cut)) = cuts.last_mut() else {
+                panic!()
+            };
+            match change {
+                "offset" => {
+                    // Both journal totals, both cash amounts and even each
+                    // agreement's combined revenue still reconcile.
+                    let Some(J::Object(summary)) = cut.get_mut("transport") else {
+                        panic!()
+                    };
+                    for (slot, a, b) in [
+                        ("rev-firm", "620000001", "619999999"),
+                        ("rev-usage", "7439999", "7440001"),
+                    ] {
+                        let Some(J::Object(row)) = summary.get_mut(slot) else {
+                            panic!()
+                        };
+                        let Some(J::Object(parts)) = row.get_mut("agreements") else {
+                            panic!()
+                        };
+                        parts.insert("sa_A".into(), J::string(a));
+                        parts.insert("sa_split".into(), J::string(b));
+                    }
+                }
+                "missing" => {
+                    assert!(cut.remove("settlement_inputs").is_some());
+                }
+                "duplicate" => {
+                    let Some(J::Object(evidence)) = cut.get_mut("settlement_inputs") else {
+                        panic!()
+                    };
+                    let Some(J::Array(cash)) = evidence.get_mut("collections") else {
+                        panic!()
+                    };
+                    let J::Object(row) = &mut cash[1] else {
+                        panic!()
+                    };
+                    row.insert("receipt".into(), J::string("cash_first"));
+                }
+                "wrong_bill" => {
+                    let Some(J::Object(pin)) = cut.get_mut("billing") else {
+                        panic!()
+                    };
+                    pin.insert("input".into(), J::string(hash(b"another bill").to_hex()));
+                }
+                _ => unreachable!(),
+            }
+            reject(candidate);
+        }
+    } else if step == "zero.current" {
+        let mut candidate = export.clone();
+        let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
+            panic!()
+        };
+        let J::Object(old) = &mut cuts[1] else {
+            panic!()
+        };
+        assert!(old.remove("settlement_inputs").is_some());
+        reject(candidate);
+    }
     let Some(J::Array(cuts)) = export.get_mut("vintages") else {
         panic!()
     };
@@ -141,23 +281,7 @@ fn read_transport_month() {
             summary.remove("rev-usage");
         }
     }
-    export.remove("manifest_mac");
-    let mut changed = J::Object(export);
-    let tag = month::sign_manifest(
-        &encode(&changed).unwrap(),
-        &Digest::from_bytes(key).to_hex(),
-    )
-    .unwrap();
-    let J::Object(fields) = &mut changed else {
-        panic!()
-    };
-    fields.insert("manifest_mac".into(), J::string(tag));
-    let bad = encode(&changed).unwrap();
-    expected.digest = hash(&bad);
-    assert_eq!(
-        month::verify(&bad, &expected, &chart, &key).err(),
-        Some("inconsistent transport approval")
-    );
+    reject(export);
     println!("BD142_MONTH_VERIFIED");
 }
 

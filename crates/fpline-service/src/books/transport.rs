@@ -63,6 +63,7 @@ struct Settlement {
     totals: Revenue,
     original: i128,
     agreements: Map,
+    billing_input: J,
 }
 
 impl Settlement {
@@ -122,10 +123,27 @@ impl Settlement {
         if !by_id.is_empty() || !payments.is_empty() {
             return Err(MISMATCH);
         }
+        // Preserve exactly the input hashed by billing_inputs. Metered fuel
+        // and true-up reports are added after the digest is computed.
+        let billing_input = J::Object(
+            [
+                "world",
+                "system",
+                "production_month",
+                "meter_plan_digest",
+                "agreements",
+                "boundaries",
+                "eligible",
+            ]
+            .into_iter()
+            .filter_map(|k| data.get(k).map(|v| (k.to_owned(), v.clone())))
+            .collect(),
+        );
         Ok(Self {
             totals,
             original,
             agreements,
+            billing_input,
         })
     }
 
@@ -745,6 +763,20 @@ impl Binding {
         self.valuation.as_ref().map(Valuation::details)
     }
 
+    pub(super) fn settlement_inputs(&self) -> Checked<Option<J>> {
+        let Some(approval) = &self.approval else {
+            return Ok(None);
+        };
+        let billing = &approval.revenue.billing_input;
+        if fingerprint(billing).map_err(|_| MISMATCH)? != self.cut.as_ref().ok_or(MISMATCH)?.input {
+            return Err(MISMATCH);
+        }
+        Ok(Some(obj([
+            ("billing", billing.clone()),
+            ("collections", approval.collections.clone()),
+        ])))
+    }
+
     fn export_status(&self) -> Checked<J> {
         let mut status = Map::new();
         for slot in ["rev-firm", "rev-usage", "close-refund"] {
@@ -1275,9 +1307,23 @@ mod tests {
                 ),
             ]));
         }
-        let data = Map::from([("agreements".into(), J::Array(agreements))]);
+        let mut data = Map::from([
+            ("agreements".into(), J::Array(agreements)),
+            ("boundaries".into(), J::Object(Map::new())),
+            ("world".into(), J::string("sim.w7kq2ma.3e81c0d9")),
+            ("system".into(), J::string("SYS-A")),
+            ("production_month".into(), J::string("PM2027-03")),
+            (
+                "meter_plan_digest".into(),
+                J::string(hash(b"meter plan").to_hex()),
+            ),
+            ("eligible".into(), J::Bool(true)),
+        ]);
+        let signed = J::Object(data.clone());
+        data.insert("fuel_true_ups".into(), J::Object(Map::new()));
+        data.insert("metered_fuel_dth".into(), J::Object(Map::new()));
         let revenue = Settlement::read(&data, &charges, &cash).unwrap();
-        let link = Binding {
+        let mut link = Binding {
             system: "SYS-A".into(),
             pin: hash(b"meter plan"),
             cut: None,
@@ -1287,9 +1333,32 @@ mod tests {
             approval: Some(Approval {
                 revenue,
                 refund: None,
-                collections: J::Array(vec![]),
+                collections: J::Array(
+                    cash.iter()
+                        .map(|row| {
+                            obj([
+                                ("agreement", J::string(row.agreement.to_string())),
+                                ("receipt", J::string(row.receipt.to_string())),
+                                ("amount_cents", money(row.amount.minor())),
+                            ])
+                        })
+                        .collect(),
+                ),
             }),
         };
+        assert_eq!(link.settlement_inputs(), Err(MISMATCH));
+        link.cut = Some(Cut {
+            anchor: "anchor_1".into(),
+            input: fingerprint(&J::Object(data.clone())).unwrap(),
+        });
+        assert_eq!(link.settlement_inputs(), Err(MISMATCH));
+        link.cut.as_mut().unwrap().input = fingerprint(&signed).unwrap();
+        let evidence = link.settlement_inputs().unwrap().unwrap();
+        assert_eq!(evidence.get("billing"), Some(&signed));
+        assert_eq!(
+            evidence.get("collections"),
+            Some(&link.approval.as_ref().unwrap().collections)
+        );
         let status = link.export_status().unwrap();
         for (slot, n) in [("rev-firm", 100), ("rev-usage", 10)] {
             let field = status.get(slot).unwrap();
