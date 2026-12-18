@@ -355,18 +355,20 @@ pub(crate) fn verify_station_series(
     expected: &fpline_fa_bridge::month::Expected<'_>,
     paper: &J,
     detail: &J,
-) -> Checked<()> {
+) -> Checked<InventoryCut> {
     let end = verified.approvals.last().ok_or(MISMATCH)?.effective_date;
     let period = Month::new(end.year(), end.month()).map_err(|_| MISMATCH)?;
     let mut sources = Sources::default();
-    let charges = station::replay_report(
+    let (charges, inventory) = station::replay_report(
         paper.get("station_windows").ok_or(MISMATCH)?,
         detail,
         period,
         &mut sources,
+        expected,
     )?;
     verify_entries(verified, expected, paper, &charges, period, &mut sources)
-        .map_err(|_| "station invoices do not match signed postings")
+        .map_err(|_| "station invoices do not match signed postings")?;
+    Ok(inventory)
 }
 
 fn verify_entries(

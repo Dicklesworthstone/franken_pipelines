@@ -50,6 +50,32 @@ def meter_roots(packet):
             yield {axis: meter_root(writes[row["meters"][axis]["claim"]]) for axis in AXES}
 
 
+def expected_openings(packet):
+    """Read the day's final stock and inventory ticket from the earlier inputs."""
+    prior = packet["previous"]
+    tickets = {r["claim_id"]: r for r in prior["batch"]}
+    for index, current in enumerate(packet["revisions"]):
+        if index and "prior_correction" in packet:
+            prior = packet["prior_correction"]
+            tickets.update((r["claim_id"], r) for r in prior["batch"])
+        series = prior["paper"]["station_windows"]
+        closes = {w["station"]: w for w in series["windows"] if w["day"] == series["last"]}
+        result = {}
+        for route in current["paper"]["station_windows"]["fleet"]:
+            name = route["station"]
+            # The alias fixtures retain the old point. The replacement
+            # keeps the old station name. West alone supplies no east stock.
+            old = "east" if name == "east_new" else name
+            if old not in closes:
+                continue
+            row = closes[old]
+            claim = row["meters"]["inventory_change"]["claim"]
+            ticket = tickets[claim]
+            result[name] = {"station": old, "point": ticket["point_id"], "claim": claim,
+                            "day": row["day"], "closing": row["closing"], "cas": meter_root(ticket)}
+        yield result
+
+
 def points_for(station):
     start = {"east": 100, "west": 200, "control": 300}[station]
     return {axis: f"pt_syn_PT-{start+i}" for i, axis in enumerate(AXES)}
@@ -543,12 +569,30 @@ def cases():
     packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
     yield packet["name"], packet, dict(expected, cuts=1)
 
+    # Equal stocks at both stations make a cross-station substitution
+    # invisible to a quantity-only reconciliation.
+    previous, january, earlier = package("month_pair", "2026-01-31")
+    packet, february, writes = package("month_pair")
+    january["windows"].reverse()
+    february["fleet"].reverse()
+    old = {r["claim_id"]: r["qty_mantissa"] for r in earlier}
+    packet["previous"] = approval(previous["period"], january, earlier, 0, *oracle(january, old))
+    readings = {r["claim_id"]: r["qty_mantissa"] for r in writes}
+    expected, control = oracle(february, readings)
+    packet["revisions"] = [approval(packet["period"], february, writes, 0, expected, control)]
+    packet["plan"] = meter_plan(packet, ["east", "west"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    expected["station"]["opening_inventory"] = {
+        station: {"point": points_for(station)["inventory_change"], "day": "2026-01-31",
+                  "claim": f"clm_{station}202601313", "closing": "50"} for station in ("east", "west")}
+    yield packet["name"], packet, dict(expected, cuts=1)
+
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
      zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent,
-     reaffirmed, rebased, shared) = positive
+     reaffirmed, rebased, shared, pair) = positive
     def first(r):
         return r["station"]["windows"][0]
 
@@ -565,6 +609,11 @@ def check_relations(positive):
         return result
 
     expected = next(c["expected"] for c in REFERENCE["cases"] if c["id"] == "fixed")
+    if not (pair["station"]["opening_inventory"]["east"] == joined["station"]["opening_inventory"]["east"]
+            and pair["station"]["boundaries"]["boundary_east"] == joined["station"]["boundaries"]["boundary_east"]
+            and pair["station"]["boundaries"]["boundary_west"]["retained"] == "100"
+            and pair["trial"]["854"] == joined["trial"]["854"]):
+        raise ValueError("month pair inventory or retained fuel mismatch")
     joint = shared["station"]["boundaries"]["boundary_joint"]
     windows = shared["station"]["windows"]
     if not (joint == {"tracker": "tracker_joint", "receipts": "4402", "deliveries": "4000", "fuel": "400",
@@ -660,6 +709,8 @@ def main():
             inputs["baseline_plan"] = "blake3:" + base["plan_digest"]
         if "previous" in packet:
             inputs["previous_paper"] = "blake3:" + packet["previous"]["digest"]
+            if "refused" not in expected:
+                expected = dict(expected, openings=list(expected_openings(packet)))
         if "prior_correction" in packet:
             inputs["prior_correction"] = "blake3:" + packet["prior_correction"]["digest"]
         if result.get("withheld_cas"):
@@ -667,6 +718,12 @@ def main():
         if "carry_anchor_digest" in result:
             inputs["carry_anchor"] = "blake3:" + result["carry_anchor_digest"]
             inputs["carry_cas"] = "blake3:" + result["carry_cas"]
+        if "west_carry_anchor_digest" in result:
+            inputs["west_carry_anchor"] = "blake3:" + result["west_carry_anchor_digest"]
+            inputs["west_carry_cas"] = "blake3:" + result["west_carry_cas"]
+        for i, cut in enumerate(result.get("prior_pins", [])):
+            inputs[f"prior_month_{i}"] = "blake3:" + cut["signed_month"]
+            inputs[f"prior_report_{i}"] = "blake3:" + cut["station_detail"]
         for i, cut in enumerate(result.get("cut_pins", [])):
             inputs[f"cut_month_{i}"] = "blake3:" + cut["signed_month"]
             inputs[f"cut_report_{i}"] = "blake3:" + cut["station_detail"]

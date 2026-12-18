@@ -478,6 +478,32 @@ sum of each station's **last** gas carry. Adding every day's carry
 would count outstanding balances twice. The unexplained 6 Dth remain
 outside both purchases and retained fuel.
 
+### Check opening stock against the previous month
+
+Retain the prior station export at the approval that supplied the opening.
+Read each export with its own expected pins and approved workpaper.
+
+```rust
+let january = StationSeries::read_export(&jan_line, &jan_scope, &key, &jan_paper)?;
+let february = StationSeries::read_export(&feb_line, &feb_scope, &key, &feb_paper)?;
+let openings = february.opening_from(&january)?;
+let source = openings.get("east_new").ok_or("missing prior close")?;
+```
+
+Here `source.station` is the January name and `source.closing_dth` is
+the absolute stock in that workpaper. The last meter reading measures
+only the day's change. A correction can move both endpoints by 1 Dth
+and leave that reading unchanged.
+
+The two series must meet at a month boundary in the same simulated world,
+entity and meter plan. The reader matches each station by name or inventory
+point and checks the basis, closing amount, day, point, claim, CAS root
+and recorded anchor against the signed opening. An independent station
+has no entry. An ambiguous match, missing link or extra link fails the
+whole comparison. A single export can establish internal consistency
+but cannot establish which prior records were omitted. The pair checks
+the selected approvals, even after a later correction.
+
 ### Compare a compressor action with its baseline
 
 With the `m1` feature, use `fpline_service::station_capture` on two

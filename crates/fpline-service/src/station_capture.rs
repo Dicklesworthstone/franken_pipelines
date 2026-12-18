@@ -239,6 +239,21 @@ pub struct StationSeries {
     pub meter_plan_digest: Digest,
     pub month: month::Verified,
     pub boundaries: BTreeMap<String, BoundaryBalance>,
+    inventory: crate::books::InventoryCut,
+}
+
+/// The closing stock is an absolute quantity in the approved workpaper.
+/// The cited meter measures the change during that day, not the stock.
+#[derive(Debug, Eq, PartialEq)]
+pub struct InventoryClose {
+    pub station: String,
+    pub day: CivilDate,
+    pub closing_dth: Q,
+    pub point: String,
+    pub claim: String,
+    pub cas: Digest,
+    pub recorded: String,
+    pub anchor_digest: Digest,
 }
 
 /// Quantities and charges across all stations on one tracker. Carry values
@@ -335,6 +350,14 @@ fn export(line: &[u8], expected: &month::Expected<'_>) -> Checked<(Vec<u8>, J)> 
 }
 
 impl StationSeries {
+    /// Verify this opening against the independently selected prior export.
+    /// Returns the exact prior closes keyed by the current station name.
+    /// A station with neither a name nor an inventory meter in common starts
+    /// independently. A missing, ambiguous or extra link fails the whole join.
+    pub fn opening_from<'a>(&self, prior: &'a Self) -> Checked<BTreeMap<&str, &'a InventoryClose>> {
+        self.inventory.opening_from(&prior.inventory)
+    }
+
     /// Read a complete station report at the requested historical cut.
     pub fn read_export(
         line: &[u8],
@@ -382,12 +405,14 @@ impl StationSeries {
         if meter_plan_digest.as_bytes() == &[0; 32] {
             return Err(INPUT);
         }
-        crate::books::accruals::verify_station_series(&verified, expected, paper, detail)?;
+        let inventory =
+            crate::books::accruals::verify_station_series(&verified, expected, paper, detail)?;
         Ok(Self {
             digest: expected.digest,
             meter_plan_digest,
             month: verified,
             boundaries: boundary_balances(detail, text(source, "last")?)?,
+            inventory,
         })
     }
 }

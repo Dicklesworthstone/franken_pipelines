@@ -85,27 +85,31 @@ fn reject_rebound_meter(
     );
 }
 
-fn reject_reissued_report(
-    mut export: J,
-    detail: J,
-    paper: &J,
-    expected: &fpline_fa_bridge::month::Expected<'_>,
-    signer: Digest,
-    reason: &str,
-) {
+fn reissue_report(mut export: J, detail: &J, signer: Digest) -> Vec<u8> {
     let Some(J::Array(cuts)) = map(&mut export).get_mut("vintages") else {
         panic!()
     };
     let selected = map(cuts.last_mut().unwrap()).get_mut("stations").unwrap();
     map(selected).insert(
         "detail_digest".into(),
-        J::string(hash(&encode(&detail).unwrap()).to_hex()),
+        J::string(hash(&encode(detail).unwrap()).to_hex()),
     );
     assert!(map(&mut export).remove("manifest_mac").is_some());
     let tag = fpline_fa_bridge::month::sign_manifest(&encode(&export).unwrap(), &signer.to_hex())
         .unwrap();
     map(&mut export).insert("manifest_mac".into(), J::string(tag));
-    let raw = encode(&export).unwrap();
+    encode(&export).unwrap()
+}
+
+fn reject_reissued_report(
+    export: J,
+    detail: J,
+    paper: &J,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+    reason: &str,
+) {
+    let raw = reissue_report(export, &detail, signer);
     let expected = fpline_fa_bridge::month::Expected {
         digest: hash(&raw),
         ..*expected
@@ -120,6 +124,74 @@ fn reject_reissued_report(
         StationDay::read(&raw, &expected, signer.as_bytes(), paper, &detail).unwrap_err(),
         reason
     );
+}
+
+// Each altered report still has a valid signature, closing amount and
+// journal. The missing evidence is only apparent with both exports.
+fn check_opening_evidence(
+    prior: &StationSeries,
+    export: &J,
+    detail: &J,
+    paper: &J,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+) {
+    let reject = |changed: J| {
+        let raw = reissue_report(export.clone(), &changed, signer);
+        let scope = fpline_fa_bridge::month::Expected {
+            digest: hash(&raw),
+            ..*expected
+        };
+        let current =
+            StationSeries::read(&raw, &scope, signer.as_bytes(), paper, &changed).unwrap();
+        assert_eq!(
+            current.opening_from(prior),
+            Err("station opening evidence mismatch")
+        );
+    };
+    let mut omitted = detail.clone();
+    assert!(map(&mut omitted).remove("opening_inventory").is_some());
+    reject(omitted);
+    for (key, value) in [
+        ("claim", J::string("clm_other")),
+        ("point", J::string("pt_other")),
+        ("cas", J::string(hash(b"another ticket").to_hex())),
+    ] {
+        let mut changed = detail.clone();
+        let links = map(&mut changed).get_mut("opening_inventory").unwrap();
+        map(map(links).get_mut("east").unwrap()).insert(key.into(), value);
+        reject(changed);
+    }
+    // The two stations must still cite a single cut within February's
+    // report. Change that shared reference for both of them.
+    for (key, value) in [
+        ("anchor", J::string("anc_0000000000000001")),
+        ("anchor_digest", J::string(hash(b"another cut").to_hex())),
+    ] {
+        let mut changed = detail.clone();
+        let links = map(map(&mut changed).get_mut("opening_inventory").unwrap());
+        for note in links.values_mut() {
+            assert_ne!(field(note, key), &value);
+            map(note).insert(key.into(), value.clone());
+        }
+        reject(changed);
+    }
+    // Two real 50 Dth closes, exchanged intact. Totals still agree.
+    let mut swapped = detail.clone();
+    let links = map(map(&mut swapped).get_mut("opening_inventory").unwrap());
+    assert_eq!(
+        word(&links["east"], "closing"),
+        word(&links["west"], "closing")
+    );
+    let east = links.remove("east").unwrap();
+    let west = links.insert("west".into(), east).unwrap();
+    links.insert("east".into(), west);
+    reject(swapped);
+    let mut partial = detail.clone();
+    map(map(&mut partial).get_mut("opening_inventory").unwrap())
+        .remove("west")
+        .unwrap();
+    reject(partial);
 }
 
 fn check_shared_boundary(
@@ -509,6 +581,49 @@ fn approve(node: &mut ServiceNode, req: &ServiceRequest, rev: &J, prior: J) -> J
     ])
 }
 
+fn prior_export(
+    node: &mut ServiceNode,
+    req: &ServiceRequest,
+    approved: &J,
+    world: &WorldId,
+    signer: Digest,
+) -> (StationSeries, J) {
+    let paper = field(approved, "workpaper");
+    let windows = field(paper, "station_windows");
+    let mut get = req.clone();
+    get.args.extend(Map::from([
+        ("period".into(), field(paper, "period").clone()),
+        ("outbox_at".into(), field(windows, "anchor").clone()),
+        (
+            "approved_digest".into(),
+            field(approved, "approved_digest").clone(),
+        ),
+        ("station_detail".into(), J::Bool(true)),
+    ]));
+    let reply = node.dispatch(get);
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    let result = reply.envelope.data();
+    let expected = fpline_fa_bridge::month::Expected {
+        digest: hash(&encode(&result["outbox"]).unwrap()),
+        world,
+        book: "bk_gas",
+        entity: "GasCo",
+        period: word(paper, "period"),
+        recorded: word(windows, "anchor"),
+        workpaper: Digest::parse_hex(word(approved, "approved_digest")).unwrap(),
+    };
+    let line = reply.envelope.encode_line().unwrap();
+    let series = StationSeries::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
+    let report = hash(&encode(&result["station_detail"]).unwrap());
+    (
+        series,
+        obj([
+            ("signed_month", J::string(expected.digest.to_hex())),
+            ("station_detail", J::string(report.to_hex())),
+        ]),
+    )
+}
+
 fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'static str> {
     let world = WorldId::parse(word(input, "world")).unwrap();
     let dir = std::env::temp_dir().join(format!(
@@ -609,7 +724,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     ]);
     // Deliberately send the later period first. Replay must link by date.
     let mut months = vec![month];
-    months.extend(previous);
+    months.extend(previous.clone());
     let data = encode(&obj([
         ("schema", J::string("fpline.books-replay/1")),
         ("world", J::string(world.to_string())),
@@ -624,6 +739,13 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         assert!(!reply.envelope.data().contains_key("outbox_cuts"));
         return Err(reason);
     }
+    // Retain each January export before withholding evidence or writing a
+    // subsequent correction. The join itself has no access to the node.
+    let (prior_series, prior_pins): (Vec<_>, Vec<_>) = previous
+        .iter()
+        .flat_map(|p| rows(field(p, "vintages")))
+        .map(|approval| prior_export(&mut node, &req, approval, &world, signer))
+        .unzip();
     if let Some(changes) = input.get("later") {
         write(&mut node, &req, changes, true);
     }
@@ -739,6 +861,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     let mut amounts = Map::new();
     let mut signed_month = None;
     let mut report_pins = Vec::new();
+    let mut openings = Vec::new();
     let mut day = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
@@ -802,6 +925,42 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         assert_eq!(series.meter_plan_digest, pin);
         assert_eq!(series.month.approvals, verified.approvals);
         assert_eq!(series.month.fold, verified.fold);
+        if previous.is_some() {
+            // In this sequence the second January approval falls strictly
+            // between the two February approvals (or after the only one).
+            let prior = &prior_series[index];
+            assert_eq!(
+                prior.opening_from(&series),
+                Err("incompatible station months")
+            );
+            if prior_series.len() == 2 {
+                assert_eq!(
+                    series.opening_from(&prior_series[1 - index]),
+                    Err("station opening evidence mismatch")
+                );
+            }
+            let mut sources = Map::new();
+            for (name, close) in series.opening_from(prior).unwrap() {
+                let note = field(field(&report, "opening_inventory"), name);
+                assert_eq!(word(note, "anchor"), close.recorded);
+                assert_eq!(word(note, "anchor_digest"), close.anchor_digest.to_hex());
+                sources.insert(
+                    name.to_owned(),
+                    obj([
+                        ("station", J::string(&close.station)),
+                        ("point", J::string(&close.point)),
+                        ("claim", J::string(&close.claim)),
+                        ("day", J::string(close.day.to_string())),
+                        ("closing", J::string(format_rational(close.closing_dth))),
+                        ("cas", J::string(close.cas.to_hex())),
+                    ]),
+                );
+            }
+            openings.push(J::Object(sources));
+            if word(input, "name") == "month_pair" {
+                check_opening_evidence(prior, out, &report, paper, &expected, signer);
+            }
+        }
         if word(input, "name") == "shared_boundary" {
             check_shared_boundary(&series, out, &report, paper, &expected, signer);
         }
@@ -927,29 +1086,38 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         assert!(!info.contains_key("opening_inventory"));
     } else if let Some(expected) = prior_anchor {
         let inventory = map(info.get_mut("opening_inventory").unwrap());
-        assert_eq!(inventory.len(), 1);
-        let name = if word(input, "name").starts_with("month_alias_") {
-            "east_new"
+        let names: &[&str] = if word(input, "name").starts_with("month_alias_") {
+            &["east_new"]
+        } else if word(input, "name") == "month_pair" {
+            &["east", "west"]
         } else {
-            "east"
+            &["east"]
         };
-        let opening = inventory.get_mut(name).unwrap();
-        let ticket = retained_ticket(&node, word(opening, "claim"));
-        assert_eq!(word(opening, "point"), ticket.point_id);
-        assert_eq!(word(opening, "day"), ticket.gas_day);
-        assert_eq!(word(opening, "cas"), ticket.source_cas_digest.to_hex());
+        assert_eq!(inventory.len(), names.len());
         let id = expected.as_str().unwrap();
         let stored = fs::read(dir.join("ops").join(format!("{id}.json"))).unwrap();
         let (_, anchor) =
             fpline_ledger::anchor::decode_stored_anchor_json(&stored, id, &world.to_string())
                 .unwrap();
-        assert_eq!(word(opening, "anchor_digest"), anchor.digest().to_hex());
-        let row = map(opening);
-        assert_eq!(row.remove("anchor").unwrap(), expected);
-        for name in ["anchor_digest", "cas"] {
-            let value = row.remove(name).unwrap();
-            Digest::parse_hex(value.as_str().unwrap()).unwrap();
-            carry_pins.insert(format!("carry_{name}"), value);
+        for &name in names {
+            let opening = inventory.get_mut(name).unwrap();
+            let ticket = retained_ticket(&node, word(opening, "claim"));
+            assert_eq!(word(opening, "point"), ticket.point_id);
+            assert_eq!(word(opening, "day"), ticket.gas_day);
+            assert_eq!(word(opening, "cas"), ticket.source_cas_digest.to_hex());
+            assert_eq!(word(opening, "anchor_digest"), anchor.digest().to_hex());
+            let row = map(opening);
+            assert_eq!(row.remove("anchor").unwrap(), expected);
+            for key in ["anchor_digest", "cas"] {
+                let value = row.remove(key).unwrap();
+                Digest::parse_hex(value.as_str().unwrap()).unwrap();
+                let prefix = if name == "west" {
+                    "west_carry"
+                } else {
+                    "carry"
+                };
+                carry_pins.insert(format!("{prefix}_{key}"), value);
+            }
         }
     }
     assert_eq!(
@@ -1002,6 +1170,11 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         ("withheld_cas", withheld),
     ]);
     map(&mut result).extend(carry_pins);
+    if previous.is_some() {
+        map(map(&mut result).get_mut("observed").unwrap())
+            .insert("openings".into(), J::Array(openings));
+        map(&mut result).insert("prior_pins".into(), J::Array(prior_pins));
+    }
     Ok((result, day))
 }
 
@@ -1513,6 +1686,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(steps[88], "shared_boundary");
-    assert_eq!(steps.len(), 89);
+    assert_eq!(steps[89], "month_pair");
+    assert_eq!(steps.len(), 90);
     assert_eq!(entries.len(), steps.len() + 2);
 }

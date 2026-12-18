@@ -2,6 +2,7 @@
 //! quantities do not depend on a rate, a cash invoice, or a fitted residual.
 use super::replay::{array, cents, digest, fields, id, number, text};
 use super::*;
+use crate::station_capture::InventoryClose;
 use fpline_books::accruals::wages;
 use fpline_envelope::json;
 use fpline_formats::trench_m1::MeasVintageDelta;
@@ -19,6 +20,7 @@ const SOURCE: &str = "invalid station source";
 const RANGE: &str = "station arithmetic overflow";
 const COVERAGE: &str = "incomplete or duplicate station interval";
 const AMBIGUOUS_CARRY: &str = "ambiguous station opening inventory";
+const WRONG_CARRY: &str = "station opening evidence mismatch";
 const PRICE: &str = "missing or invalid station price";
 const BASIS_MISMATCH: &str = "incompatible station basis or quality";
 const ROUNDING: &str = "HalfEven: station/month/account cumulative, wages per time record";
@@ -33,11 +35,19 @@ fn link_inventory<'a>(
     routing: &'a Routing,
     closing: &'a BTreeMap<String, (Q, String)>,
 ) -> Checked<BTreeMap<&'a str, &'a (Q, String)>> {
+    link_by_point(routing, closing, |close| close.1.as_str())
+}
+
+fn link_by_point<'a, 'b, T>(
+    routing: &'a Routing,
+    closing: &'b BTreeMap<String, T>,
+    point_of: impl Fn(&T) -> &str,
+) -> Checked<BTreeMap<&'a str, &'b T>> {
     let mut links = BTreeMap::new();
     let mut used = BTreeSet::new();
     for (name, (_, _, [_, _, _, point])) in routing {
         for (prior, close) in closing {
-            if name != prior && point != &close.1 {
+            if name != prior && point.as_str() != point_of(close) {
                 continue;
             }
             if !used.insert(prior) || links.insert(name.as_str(), close).is_some() {
@@ -46,6 +56,77 @@ fn link_inventory<'a>(
         }
     }
     Ok(links)
+}
+
+fn opening_note(
+    anchor: &str,
+    anchor_digest: Digest,
+    day: &str,
+    point: &str,
+    claim: &str,
+    cas: Digest,
+    closing: Q,
+) -> J {
+    obj([
+        ("anchor", J::string(anchor)),
+        ("anchor_digest", J::string(anchor_digest.to_hex())),
+        ("day", J::string(day)),
+        ("point", J::string(point)),
+        ("claim", J::string(claim)),
+        ("cas", J::string(cas.to_hex())),
+        ("closing", rational(closing)),
+    ])
+}
+
+// Keep the verified endpoints separate from the caller's editable summaries.
+pub(crate) struct InventoryCut {
+    world: WorldId,
+    entity: String,
+    plan: Digest,
+    basis: String,
+    first: CivilDate,
+    last: CivilDate,
+    routing: Routing,
+    opening: Map,
+    closing: BTreeMap<String, InventoryClose>,
+}
+
+impl InventoryCut {
+    pub(crate) fn opening_from<'a>(
+        &self,
+        prior: &'a Self,
+    ) -> Checked<BTreeMap<&str, &'a InventoryClose>> {
+        if self.world != prior.world
+            || self.entity != prior.entity
+            || self.plan != prior.plan
+            || self.first.unix_days() - prior.last.unix_days() != 1
+            || self.first.month() == prior.last.month()
+        {
+            return Err("incompatible station months");
+        }
+        let links = link_by_point(&self.routing, &prior.closing, |close| close.point.as_str())?;
+        if !links.is_empty() && self.basis != prior.basis {
+            return Err(BASIS_MISMATCH);
+        }
+        if self.opening.len() != links.len() {
+            return Err(WRONG_CARRY);
+        }
+        for (&name, close) in &links {
+            let note = opening_note(
+                &close.recorded,
+                close.anchor_digest,
+                &close.day.to_string(),
+                &close.point,
+                &close.claim,
+                close.cas,
+                close.closing_dth,
+            );
+            if self.opening.get(name) != Some(&note) {
+                return Err(WRONG_CARRY);
+            }
+        }
+        Ok(links)
+    }
 }
 
 pub(super) struct Evidence {
@@ -382,7 +463,8 @@ pub(super) fn replay_report(
     detail: &J,
     period: fpline_time::Month,
     sources: &mut accruals::Sources,
-) -> Checked<Vec<J>> {
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+) -> Checked<(Vec<J>, InventoryCut)> {
     let layout = layout(series, period)?;
     let root = layout.root;
     let mismatch = "station boundary mismatch";
@@ -423,7 +505,8 @@ pub(super) fn replay_report(
     {
         return Err(mismatch);
     }
-    if let Some(carry) = detail.get("opening_inventory") {
+    let selected_digest = digest(detail.get("anchor_digest").ok_or(COVERAGE)?)?;
+    let opening = if let Some(carry) = detail.get("opening_inventory") {
         let J::Object(links) = carry else {
             return Err(COVERAGE);
         };
@@ -433,7 +516,6 @@ pub(super) fn replay_report(
         let mut cut = None;
         let counter = |v: &J| text(v).ok().and_then(fpline_ledger::anchor::anchor_number);
         let selected = counter(&root["anchor"]).ok_or(COVERAGE)?;
-        let selected_digest = digest(detail.get("anchor_digest").ok_or(COVERAGE)?)?;
         if links.is_empty() || yesterday.month() == layout.first.month() {
             return Err(COVERAGE);
         }
@@ -467,8 +549,47 @@ pub(super) fn replay_report(
                 return Err("station linepack discontinuity");
             }
         }
+        links.clone()
+    } else {
+        Map::new()
+    };
+    // Each closing stock comes from the approved workpaper. The final
+    // day's verified ticket alone would prove only the change in stock.
+    let mut closing = BTreeMap::new();
+    for ((name, day), row) in layout.ordered.keys().zip(windows) {
+        if *day != layout.last {
+            continue;
+        }
+        let ticket = row
+            .get("meters")
+            .and_then(|m| m.get("inventory_change"))
+            .ok_or(METER)?;
+        closing.insert(
+            name.clone(),
+            InventoryClose {
+                station: name.clone(),
+                day: *day,
+                closing_dth: calculated.linepack.get(name).ok_or(COVERAGE)?.1,
+                point: text(ticket.get("point").ok_or(METER)?)?.into(),
+                claim: text(ticket.get("claim").ok_or(METER)?)?.into(),
+                cas: digest(ticket.get("cas").ok_or(METER)?)?,
+                recorded: expected.recorded.into(),
+                anchor_digest: selected_digest,
+            },
+        );
     }
-    Ok(calculated.charges.documents)
+    let inventory = InventoryCut {
+        world: expected.world.clone(),
+        entity: expected.entity.into(),
+        plan: digest(detail.get("meter_plan_digest").ok_or(METER)?)?,
+        basis: basis.into(),
+        first: layout.first,
+        last: layout.last,
+        routing: layout.routing,
+        opening,
+        closing,
+    };
+    Ok((calculated.charges.documents, inventory))
 }
 
 // Live approvals and exported months must use exactly the same set of
@@ -880,15 +1001,15 @@ pub(super) fn derive(
         }
         carry.insert(
             name,
-            obj([
-                ("anchor", J::string(&old.anchor)),
-                ("anchor_digest", J::string(old.anchor_digest.to_hex())),
-                ("day", J::string(&ticket.gas_day)),
-                ("point", J::string(&ticket.point_id)),
-                ("claim", J::string(&ticket.claim_id)),
-                ("cas", J::string(ticket.source_cas_digest.to_hex())),
-                ("closing", rational(*prior_end)),
-            ]),
+            opening_note(
+                &old.anchor,
+                old.anchor_digest,
+                &ticket.gas_day,
+                &ticket.point_id,
+                &ticket.claim_id,
+                ticket.source_cas_digest,
+                *prior_end,
+            ),
         );
         readings.insert(key, ticket);
     }
@@ -945,6 +1066,83 @@ pub(super) fn derive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_requires_adjacent_months_in_the_same_books() {
+        let cut = |stamp: &str| {
+            let day: CivilDate = stamp.parse().unwrap();
+            let point = "pt_syn_PT-103";
+            let claim = "clm_inventory";
+            let anchor = "anc_0000000000000001";
+            let close = InventoryClose {
+                station: "east".into(),
+                day,
+                closing_dth: Q::from_integer(50),
+                point: point.into(),
+                claim: claim.into(),
+                cas: hash(claim.as_bytes()),
+                recorded: anchor.into(),
+                anchor_digest: hash(anchor.as_bytes()),
+            };
+            let mut points = [const { String::new() }; 4];
+            points[3] = point.into();
+            InventoryCut {
+                world: WorldId::parse("sim.w7kq2ma.3e81c0d9").unwrap(),
+                entity: "GasCo".into(),
+                plan: hash(b"plan"),
+                basis: "dry".into(),
+                first: day,
+                last: day,
+                routing: Routing::from([(
+                    "east".into(),
+                    ("boundary".into(), "tracker".into(), points),
+                )]),
+                opening: Map::new(),
+                closing: BTreeMap::from([("east".into(), close)]),
+            }
+        };
+        for (end, start) in [("2026-12-31", "2027-01-01"), ("2028-02-29", "2028-03-01")] {
+            let prior = cut(end);
+            let mut next = cut(start);
+            let close = &prior.closing["east"];
+            assert_eq!(next.opening_from(&prior), Err(WRONG_CARRY));
+            next.opening.insert(
+                "east".into(),
+                opening_note(
+                    &close.recorded,
+                    close.anchor_digest,
+                    end,
+                    &close.point,
+                    &close.claim,
+                    close.cas,
+                    close.closing_dth,
+                ),
+            );
+            assert_eq!(next.opening_from(&prior).unwrap()["east"], close);
+            let incompatible = Err("incompatible station months");
+            assert_eq!(next.opening_from(&next), incompatible);
+            let mut other = cut(end);
+            other.entity = "Other".into();
+            assert_eq!(next.opening_from(&other), incompatible);
+            other = cut(end);
+            other.world = WorldId::parse("sim.w7kq2ma.3e81c0da").unwrap();
+            assert_eq!(next.opening_from(&other), incompatible);
+            other = cut(end);
+            other.plan = hash(b"another plan");
+            assert_eq!(next.opening_from(&other), incompatible);
+            other = cut(end);
+            other.basis = "wet".into();
+            assert_eq!(next.opening_from(&other), Err(BASIS_MISMATCH));
+            next.routing.get_mut("east").unwrap().2[3] = "new_meter".into();
+            let route = next.routing.remove("east").unwrap();
+            next.routing.insert("new_station".into(), route);
+            assert_eq!(next.opening_from(&prior), Err(WRONG_CARRY));
+            next.opening.clear();
+            assert!(next.opening_from(&prior).unwrap().is_empty());
+            next.first = next.first.checked_add_days(1).unwrap();
+            assert_eq!(next.opening_from(&prior), incompatible);
+        }
+    }
 
     #[test]
     fn inventory_follows_a_rename_or_replacement_exactly_once() {
