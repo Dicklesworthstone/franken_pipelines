@@ -9,6 +9,7 @@ import sys
 import tempfile
 import tomllib
 
+import cargo_parent
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
 from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, readiness_ok, return_on_base
 from bd142_books import QUESTION_STEPS, adit_schedule, question_failure, question_header
@@ -883,15 +884,19 @@ def linked_question(env, qid, anchor, first, second):
 def main():
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True)) for k in ("fpline", "fplined")}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
-    # Run the parent Cargo executable itself, even if a parallel build
-    # replaces its path. Only the false-binary smoke lacks a parent probe.
-    probe = Path(f"/proc/{os.getppid()}/exe")
+    # Keep the running image on Linux even if another build replaces its
+    # path. On Darwin recheck the pinned executable before each export.
+    probe = None
     if "BD142_MONTH_PROBE" in os.environ:
-        owner = probe.resolve(strict=True)
+        owner = cargo_parent.executable()
         if (owner != Path(os.environ["BD142_MONTH_PROBE"]) or owner.parent.name != "deps"
                 or not owner.name.startswith("e2e_bd_142_transport-")):
             raise ValueError("unbound month reader")
+        probe = owner if sys.platform == "darwin" else Path(f"/proc/{os.getppid()}/exe")
         inputs["month_reader"] = tl.blake3_file(str(probe))
+        if inputs["month_reader"] != os.environ.get("BD142_MONTH_PROBE_DIGEST"):
+            raise ValueError("unexpected month reader digest")
+    inputs["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
     inputs.update(tax=tl.blake3_file(str(FIXTURE)), fixtures=tl.blake3_file(str(FIX)), windows=tl.blake3_file(str(meters.FIXTURE)),
                   flags=tl.blake3_file(str(FLAGS)), basis_reasons=tl.blake3_file(str(REASONS)),
                   question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
@@ -940,7 +945,10 @@ def main():
         # bytes go through stdin. The reader opens the fixture signer itself.
         raw = json.dumps(data["outbox"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         digest = tl.blake3_hex(raw)
-        if digest != data["outbox_digest"]:
+        if digest != data["outbox_digest"] or probe is None:
+            return False
+        if sys.platform == "darwin" and (cargo_parent.executable() != probe
+                                         or tl.blake3_file(str(probe)) != inputs["month_reader"]):
             return False
         proof["month_reader"] = inputs["month_reader"]
         proof["signed_month"] = "blake3:" + digest

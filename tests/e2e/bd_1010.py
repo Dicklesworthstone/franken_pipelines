@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from bd142_books import ROOT, FIXTURE, PIN, VECTORS, VECTORS_PIN, capital_package, package, oracle_fold, encode
+import cargo_parent
 import testlog_v1 as tl
 
 
@@ -17,7 +18,7 @@ def reader():
         if os.environ.get("XTASK_BIN") != "/usr/bin/false":
             raise ValueError("use the owning Cargo test")
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
-    path = Path(f"/proc/{os.getppid()}/exe").resolve(strict=True)
+    path = cargo_parent.executable()
     pin = tl.blake3_file(str(path))
     if (path != Path(os.environ["BD1010_PROBE"]) or not path.name.startswith("e2e_bd_1010-")
             or path.parent.name != "deps" or pin != "blake3:" + os.environ["BD1010_PROBE_DIGEST"]):
@@ -84,6 +85,7 @@ def main():
                 stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                 fixtures=PIN, vectors=VECTORS_PIN, oracle=tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py")),
                 script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1010.sh")), driver=tl.blake3_file(__file__))
+    pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
     pins["bin:service"] = digest
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     log = tl.TestlogWriter("BD-1010", str(ROOT), __file__, "integration", pins, label,

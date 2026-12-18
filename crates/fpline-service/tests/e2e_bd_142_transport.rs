@@ -185,12 +185,31 @@ fn transport_settlement_replays_the_full_compensating_chain() {
     let path = dir.join("transport.ndjson");
     let probe = std::env::current_exe().unwrap();
     let probe_digest = hash_binary_file(&probe).unwrap();
-    let output = Command::new("bash")
+    let mut driver = Command::new("bash");
+    driver
         .arg(root.join("tests/e2e/bd142_transport.sh"))
         .env("FPLINE_BIN", &cli)
         .env("FPLINED_BIN", daemon)
         .env("BD142_MONTH_PROBE", &probe)
-        .env("FPLINE_TESTLOG_OUT", &path)
+        .env("FPLINE_TESTLOG_OUT", &path);
+    // A different reader at the same path must fail before any data is sent.
+    let stale = driver
+        .env(
+            "BD142_MONTH_PROBE_DIGEST",
+            format!("blake3:{}", hash(b"stale").to_hex()),
+        )
+        .output()
+        .unwrap();
+    let diagnostic = String::from_utf8_lossy(&stale.stderr);
+    assert!(!stale.status.success() && !path.exists());
+    assert!(
+        diagnostic
+            .trim_end()
+            .ends_with("unexpected month reader digest"),
+        "{diagnostic}"
+    );
+    let output = driver
+        .env("BD142_MONTH_PROBE_DIGEST", &probe_digest)
         .output()
         .unwrap();
     let raw = fs::read(&path).unwrap();
@@ -212,6 +231,7 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         ("windows", "fixtures/tariff/fix_core_11_12m.json"),
         ("mutation_library", "tests/e2e/bd142_transport.py"),
         ("books_checks", "tests/e2e/bd142_books.py"),
+        ("cargo_parent", "tests/e2e/cargo_parent.py"),
         ("question_registry", "registries/questions.toml"),
     ] {
         ctx.expected_inputs
