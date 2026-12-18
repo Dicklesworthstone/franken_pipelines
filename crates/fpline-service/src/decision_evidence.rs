@@ -285,6 +285,98 @@ fn stop(row: &V, at: Option<Stage>) -> Checked<Option<Stop>> {
     }
 }
 
+#[derive(Default)]
+struct History {
+    sources: BTreeMap<String, (u64, u32, Digest)>,
+    destinations: BTreeMap<String, (u64, Digest)>,
+    agreements: BTreeMap<(String, String), (u64, Digest)>,
+    papers: BTreeMap<Digest, Digest>,
+}
+
+impl History {
+    // The packet is canonical and allocation has already checked every
+    // endpoint. Group its sorted links once, preserving source order.
+    fn record(&mut self, root: &V, paths: &[Allocation]) -> Checked<()> {
+        let pin = |v: &V| {
+            json::encode_sorted(v)
+                .map(|bytes| hash(&bytes))
+                .map_err(|_| "codec")
+        };
+        let sequence = |r: &V| text(r, "recorded")?.parse::<u64>().map_err(|_| "sequence");
+        for row in rows(root, "sources")? {
+            let id = text(row, "id")?.to_owned();
+            let seq = sequence(row)?;
+            let version = text(row, "revision")?
+                .parse::<u32>()
+                .map_err(|_| "revision")?;
+            let content = pin(row)?;
+            if let Some((old_seq, old_version, old)) =
+                self.sources.insert(id, (seq, version, content))
+                && content != old
+                && (seq <= old_seq || version <= old_version)
+            {
+                return Err("stale");
+            }
+        }
+        let mut incoming = BTreeMap::<&str, Vec<V>>::new();
+        for path in paths {
+            incoming
+                .entry(&path.destination)
+                .or_default()
+                .push(V::Array(vec![
+                    V::string(path.source_digest.to_hex()),
+                    V::string(path.dth.to_string()),
+                ]));
+        }
+        for row in rows(root, "destinations")? {
+            let id = text(row, "id")?;
+            let pair = (
+                text(row, "agreement")?.to_owned(),
+                text(row, "tracker")?.to_owned(),
+            );
+            let seq = sequence(row)?;
+            let content = pin(row)?;
+            // Both the local row name and the commercial identity survive
+            // corrections. Renaming a row cannot backdate the same account.
+            for old in [
+                self.destinations.insert(id.into(), (seq, content)),
+                self.agreements.insert(pair, (seq, content)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if content != old.1 && seq <= old.0 {
+                    return Err("stale");
+                }
+            }
+            // Later posting evidence may complete a partial path. The same
+            // paper cannot authorize a different split, vintage or price.
+            let mut terms = [
+                "agreement",
+                "tracker",
+                "dth",
+                "effective",
+                "until",
+                "clause",
+                "price",
+            ]
+            .into_iter()
+            .map(|k| get(row, k).cloned())
+            .collect::<Checked<Vec<_>>>()?;
+            terms.push(V::Array(incoming.remove(id).ok_or("join")?));
+            let basis = pin(&V::Array(terms))?;
+            if self
+                .papers
+                .insert(digest(row, "workpaper")?, basis)
+                .is_some_and(|old| old != basis)
+            {
+                return Err("workpaper");
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Scope<'_> {
     fn matched(&self, row: &V) -> Checked<()> {
         if WorldId::parse(text(row, "world")?).as_ref() != Ok(self.world) {
@@ -335,7 +427,8 @@ impl Scope<'_> {
         let mut previous = None;
         let mut identity = None;
         let mut seen = BTreeSet::new();
-        let mut versions = BTreeMap::new();
+        let mut versions = History::default();
+        let mut last_number = None;
         let mut label = Label::public();
         let mut ceiling = Ceiling::Measured;
         for (i, (packet, cut)) in packets.iter().zip(cuts).enumerate() {
@@ -366,6 +459,16 @@ impl Scope<'_> {
             if !seen.insert(anchor) {
                 return Err("cycle");
             }
+            // Several publications can share an observed second and the
+            // same two context heads. Only the service counter orders them.
+            let number =
+                fpline_ledger::anchor::anchor_number(&cut.anchor.anchor_id).ok_or("anchor")?;
+            if last_number
+                .replace(number)
+                .is_some_and(|last| last >= number)
+            {
+                return Err("cut");
+            }
             let predecessor = optional_digest(&root, "predecessor")?;
             if predecessor != previous {
                 return Err(if predecessor.is_none() {
@@ -390,32 +493,7 @@ impl Scope<'_> {
                 }
             }
             let allocations = self.allocate(&root, cut, &mut label, &mut ceiling)?;
-            // A correction is a new reading at a later cut. An unchanged
-            // source may carry forward, but a changed source cannot inherit
-            // its predecessor's vintage or backdate its recorded sequence.
-            for key in ["sources", "destinations"] {
-                for row in rows(&root, key)? {
-                    let id = text(row, "id")?.to_owned();
-                    let seq = text(row, "recorded")?
-                        .parse::<u64>()
-                        .map_err(|_| "sequence")?;
-                    let version = if key == "sources" {
-                        text(row, "revision")?
-                            .parse::<u32>()
-                            .map_err(|_| "revision")?
-                    } else {
-                        0
-                    };
-                    let content = hash(&json::encode_sorted(row).map_err(|_| "codec")?);
-                    if let Some((old_seq, old_version, old)) =
-                        versions.insert((key, id), (seq, version, content))
-                        && content != old
-                        && (seq <= old_seq || (key == "sources" && version <= old_version))
-                    {
-                        return Err("stale");
-                    }
-                }
-            }
+            versions.record(&root, &allocations)?;
             let revision_digest = hash(&canonical);
             if revision_digest != cut.revision_digest {
                 return Err("pin");

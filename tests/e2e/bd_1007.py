@@ -43,7 +43,7 @@ def frame(kind, version, body):
             + body + struct.pack("<I", crc ^ 0xffffffff))
 
 
-def measurement(point, n, units):
+def measurement(point, n, units, root=None):
     def block(data):
         return struct.pack("<I", len(data)) + data
     qty = frame(1, 1, (100 * units).to_bytes(16, "little", signed=True) + b"\2\2\2"
@@ -52,13 +52,14 @@ def measurement(point, n, units):
     predecessor = b"\0" if n == 1 else b"\1" + struct.pack("<I", n - 2)
     reason = b"\0" if n == 1 else b"\1" + block(b"revised")
     body = (fields + struct.pack("<I", n - 1) + predecessor + block(qty) + b"\0"
-            + bytes.fromhex(h(f"root{point}{n}")) + reason)
+            + bytes.fromhex(root or h(f"root{point}{n}")) + reason)
     return tl.blake3_hex(frame(0xA201, 2, body))
 
 
-def anchor(n):
+def anchor(n, serial=None):
     # FMT-ANCHOR-1 in ContextId order, independently of the service.
-    body = (f"fpline.anchor/1\nid=anc_{n:016x}\ncommit_head={h(f'head{n}')}\nreg_epoch=1\n"
+    serial = n if serial is None else serial
+    body = (f"fpline.anchor/1\nid=anc_{serial:016d}\ncommit_head={h(f'head{n}')}\nreg_epoch=1\n"
             f"schema_epoch=1\npolicy_epoch=1\ntz={TZ}\nstack_lock={h('synthetic-stack')}\n"
             f"code_rev=BD-1007\nrecord_time={1773000000 + 86400 * n}:0\n")
     for context in ("CELL-POST", "CELL-MEAS"):
@@ -106,6 +107,30 @@ def revision(n, predecessor):
     return packet, answer
 
 
+def service_inputs(first, second, a, b):
+    """Predict four real writer frames independently of the daemon's clock."""
+    packets, answers = deepcopy(([first, second], [a, b]))
+    for i, (packet, answer) in enumerate(zip(packets, answers)):
+        # Each pair of measurements is followed by a physical close, which
+        # advances both the measurement log and the close obligation.
+        for row in [packet["scope"], *packet["sources"], *packet["destinations"]]:
+            row["world"] = "sho.deplocal.1"
+        packet.update(anchor=None, predecessor=None)
+        answer.update(anchor=None, digest=None, previous=None)
+        for j, row in enumerate(packet["sources"]):
+            point, units = row["id"], int(row["dth"])
+            raw = (f"fpline.meas.evidence/1|claim=clm_{point}_{i+1}|point={point}|day=2026-03-07|v={i}"
+                   f"|qty={100*units}e-2:Dth:dry1").encode()
+            root = tl.blake3_hex(b"fpline.cas.v1.leaf\0" + struct.pack("<II", 0, len(raw))
+                                 + bytes.fromhex(tl.blake3_hex(raw)))
+            row.update(recorded=str(3*i+j+1), cas=root, content=measurement(point, i+1, units, root))
+            for path in answer["forward"]:
+                if path[0] == point:
+                    path[2] = row["content"]
+        answer["backward"] = sorted(answer["forward"], key=lambda p: (p[3], p[0]))
+    return dict(retained=True, packets=packets, pins=[tl.blake3_hex(encode(p)) for p in packets]), answers
+
+
 def cases():
     first, a = revision(1, None)
     second, b = revision(2, a["digest"])
@@ -118,6 +143,61 @@ def cases():
         for key in ("sources", "links", "destinations"):
             packet[key].reverse()
     yield "permutation", shuffled, [a, b], "order"
+    service, expected = service_inputs(first, second, a, b)
+    yield "retained", service, expected, "retained_meters"
+    # Late evidence for the very same allocation is allowed. Only the
+    # posting advances. The measurements and approved papers stay put.
+    posted = deepcopy(second)
+    posted.update(anchor=anchor(3), predecessor=b["digest"])
+    posted["destinations"][1].update(recorded="3", entry=h("postB2"), certificate=h("certB2"), missing=None)
+    final = deepcopy(b)
+    final.update(anchor=posted["anchor"], previous=b["digest"], digest=tl.blake3_hex(encode(posted)))
+    for path in final["forward"]:
+        if path[3] == "B":
+            path[-3:] = [h("postB2"), h("certB2"), "complete"]
+    final["backward"] = sorted(final["forward"], key=lambda p: (p[3], p[0]))
+    yield "posted", dict(packets=[first, second, posted], pins=pins+[final["digest"]],
+                         cuts=[(1, 1, 1), (2, 2, 2), (3, 3, 2)]), [a, b, final], "certificate"
+
+    # Same second and context heads. Only the decimal publication counter
+    # orders these snapshots. Re-pin both endpoints in each direction.
+    for start, end in [(9, 10), (10, 9)]:
+        left, right = deepcopy(first), deepcopy(first)
+        left["anchor"] = anchor(1, start)
+        left_pin = tl.blake3_hex(encode(left))
+        right.update(anchor=anchor(1, end), predecessor=left_pin)
+        right_pin = tl.blake3_hex(encode(right))
+        expected = [dict(a, anchor=left["anchor"], digest=left_pin),
+                    dict(a, anchor=right["anchor"], digest=right_pin, previous=left_pin)]
+        tied = dict(packets=[left, right], pins=[left_pin, right_pin], cuts=[(1, start, 1), (1, end, 1)])
+        if end > start:
+            yield "same_second", tied, expected, "cut"
+        else:
+            yield "reverse_cut", tied, {"refused": "cut"}, "cut"
+
+    # Unlike a simple pin mismatch, these internally balanced edits have
+    # independent, matching revision digests. Reject the history itself.
+    for name in ("renamed", "reused", "reallocated"):
+        edit = deepcopy(first if name == "reallocated" else second)
+        edit.update(anchor=anchor(2), predecessor=a["digest"])
+        target = edit["destinations"][0]
+        if name == "renamed":
+            target.update(id="C", recorded="1", workpaper=first["destinations"][0]["workpaper"])
+            for link in edit["links"]:
+                if link["to"] == "A":
+                    link["to"] = "C"
+            edit["destinations"].sort(key=lambda r: r["id"])
+            edit["links"].sort(key=lambda r: (r["from"], r["to"]))
+        elif name == "reused":
+            target["workpaper"] = first["destinations"][0]["workpaper"]
+        else:
+            # Both original source and agreement totals are unchanged.
+            for link, amount in zip(edit["links"], [3, 3, 2, 2]):
+                link["dth"] = str(amount)
+        cut = (2, 2, 1 if name == "reallocated" else 2)
+        packet = dict(packets=[first, edit], pins=[a["digest"], tl.blake3_hex(encode(edit))],
+                      cuts=[(1, 1, 1), cut])
+        yield name, packet, {"refused": "stale" if name == "renamed" else "workpaper"}, "destinations.workpaper"
     changes = [
         ("world", "sources", 0, "world", "sim.w7kq2ma.4e81c0d9", "world"),
         ("book", "destinations", 1, "book", "BOOK2", "book"),
@@ -183,7 +263,7 @@ def refusal(field):
         return dict(code="FPLINE-REF-305", title="WorldMismatch")
     if field == "basis":
         return dict(code="FPLINE-REF-180", title="BasisMismatch")
-    if field in ("anchor", "future", "stale"):
+    if field in ("anchor", "future", "stale", "cut"):
         return dict(code="FPLINE-REF-561", title="StaleAnchor")
     return dict(code="FPLINE-REF-103", title="SupportMismatch")
 
@@ -200,8 +280,9 @@ log = tl.TestlogWriter("BD-1007", str(ROOT), __file__, "integration", pins, labe
                        replay_argv=["bash", "tests/e2e/bd_1007.sh"])
 cmd = [probe, "--ignored", "--exact", "explain_decision", "--nocapture", "--test-threads=1"]
 for name, packet, expected, kind in entries:
+    if not packet.get("retained") and "cuts" not in packet:
+        packet = dict(packet, cuts=[(n, n, n) for n in range(1, len(packet["packets"])+1)])
     raw = encode(packet)
-    cut = len(packet["packets"])
     started = time.monotonic_ns()
     run = subprocess.run(cmd, input=raw, capture_output=True, timeout=30, check=False)
     elapsed = (time.monotonic_ns() - started) / 1e6
@@ -213,8 +294,29 @@ for name, packet, expected, kind in entries:
     execution = dict(bin="service", bin_digest=digest, argv=cmd, env={}, exit=rc if rc >= 0 else None,
                      signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                      envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
-    inputs = dict(pins, packet=tl.blake3_bytes(raw), cutoff="blake3:" + anchor(cut),
-                  source="blake3:" + packet["pins"][-1])
+    inputs = dict(pins, packet=tl.blake3_bytes(raw), source="blake3:" + packet["pins"][-1])
+    for i, row in enumerate(packet["packets"]):
+        for j, source in enumerate(row["sources"]):
+            inputs[f"frame_{i}_{j}"] = "blake3:" + source["content"]
+            inputs[f"cas_{i}_{j}"] = "blake3:" + source["cas"]
+    if packet.get("retained"):
+        # Only the two published anchor digests depend on the running service.
+        # Recompute the predecessor chain and all approved pins from our inputs.
+        if isinstance(actual, list) and len(actual) == len(expected):
+            previous = None
+            for i, (template, answer, result) in enumerate(zip(packet["packets"], expected, actual)):
+                published = result["anchor"]
+                check(len(bytes.fromhex(published)) == 32, "invalid service anchor")
+                approved = dict(template, anchor=published, predecessor=previous)
+                pin = tl.blake3_hex(encode(approved))
+                answer.update(digest=pin, anchor=published, previous=previous or "start")
+                inputs[f"approval_{i}"] = "blake3:" + pin
+                inputs[f"cut_{i}"] = "blake3:" + published
+                previous = pin
+            check(inputs["cut_0"] != inputs["cut_1"], "service reused anchor")
+    else:
+        head, serial, _ = packet["cuts"][-1]
+        inputs["cutoff"] = "blake3:" + anchor(head, serial)
     ok = actual == expected and rc == 0
     log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
              expected=dict(tl.capture_typed_value(expected), src="spec:BD-1007"),
