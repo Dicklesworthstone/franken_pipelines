@@ -38,11 +38,41 @@ pub fn named_principal(name: &str) -> Result<u128, BridgeError> {
     )?))
 }
 
+// These are separate FA v1 wire limits. The external detail can be valid
+// while the PostEntry that must carry the identical key is impossible.
+const POST_KEY_BYTES: usize = 64;
+const FEED_KEY_BYTES: usize = 128;
+
+fn check_key(key: &str, feed_member: Option<usize>) -> Result<(), BridgeError> {
+    let len = key.len();
+    let post_invalid = !(1..=POST_KEY_BYTES).contains(&len);
+    let feed_invalid = feed_member.is_some() && !(1..=FEED_KEY_BYTES).contains(&len);
+    if !post_invalid && !feed_invalid {
+        return Ok(());
+    }
+    let mut fields = Vec::new();
+    if let Some(member) = feed_member {
+        fields.push(format!("member={member}"));
+    }
+    if post_invalid {
+        fields.push(format!("PostEntry.idempotency_key limit={POST_KEY_BYTES}"));
+    }
+    if feed_invalid {
+        fields.push(format!("feed.batch_key limit={FEED_KEY_BYTES}"));
+    }
+    Err(BridgeError::InvalidKey(format!(
+        "FA preflight bytes={len} {} key_digest=blake3:{}",
+        fields.join(", "),
+        hash(key.as_bytes()).to_hex()
+    )))
+}
+
 /// FA prints opaque book bytes in order and vertex IDs as hexadecimal u128.
 pub fn entry_vid(book: [u8; 16], principal: u128, key: &str) -> Result<String, BridgeError> {
-    if key.is_empty() || key.len() > 64 || book == [0; 16] || principal == 0 {
-        return Err(invalid("invalid FA destination or idempotency key"));
+    if book == [0; 16] || principal == 0 {
+        return Err(invalid("invalid FA destination"));
     }
+    check_key(key, None)?;
     let raw = vertex(
         b"fa:vid:entry:v1",
         &[&book, &principal.to_le_bytes(), key.as_bytes()],
@@ -84,8 +114,6 @@ fn request(doc: &OutboxDocument, dest: &Destination) -> Result<NativeRequest, Br
             "native original requires generation zero".into(),
         ));
     }
-    // The feed accepts a 128-byte batch ID but FA PostEntry limits the
-    // idempotency key to 64. Never truncate, hash or otherwise change it.
     if body.workpaper.is_none() || body.evidence_refs.is_empty() {
         return Err(invalid("expected workpaper evidence"));
     }
@@ -191,6 +219,11 @@ pub fn compile_month(
     }
     let fold = ShadowExecutor::new(chart, BTreeMap::from([(period.to_owned(), status)]))
         .fold(docs, secret)?;
+    // Authenticate first. Report the original one-based input position even
+    // when a retry would be deduplicated during request construction.
+    for (index, doc) in docs.iter().enumerate() {
+        check_key(doc.body.key.as_str(), Some(index + 1))?;
+    }
     let mut seen = BTreeSet::new();
     let requests = docs
         .iter()

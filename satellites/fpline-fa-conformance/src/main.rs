@@ -77,6 +77,17 @@ fn month(
     receipts: Option<&str>,
     transport: Option<&transport::Summary>,
 ) -> Result<Vec<OutboxDocument>> {
+    synthetic_month(sample, secret, receipts, transport, "af")
+}
+
+// Choose the source slot before sealing. Never rename a retained document.
+fn synthetic_month(
+    sample: u32,
+    secret: &str,
+    receipts: Option<&str>,
+    transport: Option<&transport::Summary>,
+    construction_slot: &str,
+) -> Result<Vec<OutboxDocument>> {
     let x = i128::from(sample);
     let plant = 1_000_000_000 + x * 100_000;
     let dep = compute_monthly_depreciation(plant, plant, Rational::new(3, 100)?)?;
@@ -132,7 +143,7 @@ fn month(
             build_depreciation_entry(ENTITY, "403", dep.minor(), "Group depreciation")?,
         ),
         (
-            "af",
+            construction_slot,
             build_afudc_post_entry(ENTITY, "P1", "Construction financing", &af)?
                 .ok_or("empty AFUDC")?,
         ),
@@ -209,6 +220,12 @@ fn packet_with_source(
     fold_packet(docs, fold, rows)
 }
 
+fn signed_documents(docs: &[OutboxDocument]) -> Result<Vec<V>> {
+    docs.iter()
+        .map(|doc| -> Result<V> { Ok(parse_source_json(&doc.encode_json()?)?) })
+        .collect()
+}
+
 fn fold_packet(docs: &[OutboxDocument], fold: ShadowFold, rows: Vec<V>) -> Result<V> {
     let balances = fold
         .trial_balance
@@ -246,15 +263,11 @@ fn fold_packet(docs: &[OutboxDocument], fold: ShadowFold, rows: Vec<V>) -> Resul
             ])
         })
         .collect();
-    let outbox = docs
-        .iter()
-        .map(|doc| -> Result<V> { Ok(parse_source_json(&doc.encode_json()?)?) })
-        .collect::<Result<Vec<_>>>()?;
     Ok(obj([
         ("requests", V::Array(rows)),
         ("shadow", V::Array(balances)),
         ("register", V::Array(register)),
-        ("outbox", V::Array(outbox)),
+        ("outbox", V::Array(signed_documents(docs)?)),
         ("basis_state", V::string(fold.basis_state().as_str())),
         ("fold_digest", V::string(fold.fold_digest)),
         ("chart_digest", V::string(fold.chart_digest)),
@@ -305,6 +318,11 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             "352" => chart_json(&ChartOfAccounts::from_toml(PART352)?),
             _ => Err("unknown chart".into()),
         },
+        [op, sample] if op == "close-outbox" => {
+            let secret = signing_input(input)?;
+            let docs = synthetic_month(sample.parse()?, &secret, None, None, "close-afudc")?;
+            Ok(V::Array(signed_documents(&docs)?))
+        }
         [op, book_id, sample, rest @ ..] if op == "month" && rest.len() <= 1 => {
             let dest = destination(book_id, "RC", "operator")?;
             let secret = signing_input(input)?;
@@ -357,7 +375,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             "expected chart 201|352, month BOOK_ID SAMPLE [RECEIPTS_CSV], page700 BOOK_ID YEAR, recovery SEED, ",
             "adjustment KEY CENTS APPROVAL PROPOSAL WORKPAPER, ",
             "transport-revision BEFORE AFTER, transport-adjustment BEFORE AFTER APPROVAL PROPOSAL WORKPAPER, ",
-            "month-transport BOOK_ID SOURCE, compile-transport BOOK_ID BOOK PRINCIPAL SOURCE OUTBOX..., ",
+            "close-outbox SAMPLE, month-transport BOOK_ID SOURCE, compile-transport BOOK_ID BOOK PRINCIPAL SOURCE OUTBOX..., ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
         .into()),

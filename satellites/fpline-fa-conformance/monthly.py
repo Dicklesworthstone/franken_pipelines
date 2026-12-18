@@ -200,8 +200,21 @@ def feed_rows(rows, source, *, signed_input):
     return [dict(row, source_digest=digest(n, row)) for n, row in enumerate(rows)]
 
 
+def check_dispatch_keys(keys):
+    """The signed slot must fit both wire fields unchanged, even in reference mode."""
+    for member, key in enumerate(keys, 1):
+        raw = key.encode("utf-8")
+        failed = [f"{field} limit={limit}" for field, limit in
+                  (("PostEntry.idempotency_key", 64), ("feed.batch_key", 128))
+                  if not 1 <= len(raw) <= limit]
+        if failed:
+            raise ValueError(f"FA preflight bytes={len(raw)} member={member} "
+                             f"{', '.join(failed)} key_digest={tl.blake3_bytes(raw)}")
+
+
 def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
               command="compile", source_binding=None, transport_source=None):
+    check_dispatch_keys(inputs)
     expected = accumulate([r for rows in inputs.values() for r in rows])
     if compiler is None:
         # A separately labelled FA-only run. No simulated shadow fold or Rust receipt.
@@ -334,7 +347,8 @@ def stage_feed(book, request, *, date=DATE):
     key = detail["batch_key"]
     require(detail["effective_date"] == date, "outbox date differs from booked date")
     vid = request["entry"]
-    require(len(key.encode()) <= 64 and entry(book.id, key) == vid, "invalid entry identity")
+    check_dispatch_keys([key])
+    require(entry(book.id, key) == vid, "invalid entry identity")
     path = book.directory / vid
     rows = detail["rows"]
     require(2 <= len(rows) <= 128 and len({r["source_digest"] for r in rows}) == len(rows),
@@ -359,6 +373,7 @@ def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None,
     staged = staged if staged is not None else stage_feed(book, request, date=date)
     detail = request["detail"]
     vid, key = request["entry"], detail["batch_key"]
+    check_dispatch_keys([key])
     path = book.directory / vid
     workpaper = path.with_suffix(".bin")
     legs, d = staged["legs"], staged["native"]
