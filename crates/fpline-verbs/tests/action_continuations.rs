@@ -105,7 +105,7 @@ fn make_catalog(rows: &[Row], bindings: Vec<CommandBinding>) -> Catalog {
     let handles = rows.iter().map(|row| (row.id.replace('.', "_"), argument_count as Handler)).collect();
     Catalog::new(&verbs(rows), &refusals(), bindings, handles, vec![OutputSchema {
         id: "https://example.invalid/fpline/result/1".into(),
-        document: json::parse(br#"{"$id":"https://example.invalid/fpline/result/1","type":"object"}"#).unwrap(),
+        document: json::parse(br#"{"$id":"https://example.invalid/fpline/result/1","type":"object","required":["id"],"properties":{"id":{"type":"string"}}}"#).unwrap(),
     }]).unwrap()
 }
 fn catalog() -> Catalog { let rows = rows(); make_catalog(&rows, bindings(&rows)) }

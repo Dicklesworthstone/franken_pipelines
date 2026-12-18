@@ -5,6 +5,7 @@
   "type": "object",
   "required": ["kind", "source", "source_attested", "calendar_digest", "input_digest", "source_anchor", "interest_included"],
   "properties": {
+    "kind": {"enum": ["refund_portfolio", "subject_to_refund_range", "prospective_only", "withheld"]},
     "source": {"enum": ["caller_scenario", "bundled_example"]},
     "source_attested": {"const": false},
     "interest_included": {"type": "boolean"},

@@ -13,6 +13,40 @@ fn configure(setup: &mut Setup, declaration: bool) {
     setup.rig.node.configure_filing_reads(config).unwrap();
 }
 include!("packet_fixture.rs");
+
+// BD-980 AC3. Exercise the published schema against actual service envelopes
+// from both outcomes of the retained movement fixture.
+fn check_question_contract(reply: &ServiceReply) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("python3")
+        .args(["-B", "tests/e2e/bd_980.py", "--rates"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .spawn().unwrap();
+    let payload = json::encode_object(reply.envelope.data()).unwrap();
+    child.stdin.take().unwrap().write_all(&payload).unwrap();
+    assert!(child.wait().unwrap().success(), "Q-RATES-02 output contract");
+}
+
+// An M0-only deployment cannot return the M1 books payload. This dispatch
+// error has a different title and exit than the registry's domain refusal
+// 201, so it is tested as a wire contract separately from the BD-042 log.
+#[cfg(not(feature = "m1"))]
+#[test]
+fn unavailable_books_have_no_success_payload() {
+    let mut s = setup(Case::default());
+    let reply = call(&mut s, "books.book.list", Args::new(), None);
+    assert_eq!(reply.exit, ExitCode::Usage);
+    assert_eq!(reply.envelope.verb(), "service.dispatch");
+    let reason = reply.envelope.refusal().unwrap();
+    assert_eq!(reason.code(), 201);
+    assert_eq!(reason.title(), "UnknownVerb");
+    assert_eq!(reply.envelope.data(), &Args::from([
+        ("untrusted".into(), JsonValue::Array(vec![])),
+    ]));
+}
+
 fn refused(reply: &ServiceReply, code: u16) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
     assert_eq!(reply.envelope.refusal().unwrap().code(), code, "{}", reply.human);
@@ -143,6 +177,7 @@ fn equal_pct_values_do_not_make_movement_archives_interchangeable() {
         if let Some(screen) = screen { request.insert("screen_ref".into(), JsonValue::string(screen)); }
         let answer = call(&mut s, "question.run", request, None);
         ok(&answer);
+        check_question_contract(&answer);
         let data = answer.envelope.data();
         assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
         assert_eq!(data["steps_executed"], JsonValue::unsigned(2));
@@ -482,6 +517,7 @@ fn strict_tariff_defaults_and_optional_screen_rules_preserve_breach_and_missed_d
         question.remove("vintage");
         question.insert("question_id".into(), JsonValue::string("Q-RATES-02"));
         let answer = call(&mut setup, "question.run", question.clone(), None); ok(&answer);
+        check_question_contract(&answer);
         assert_eq!(answer.envelope.anchor(), Some(setup.anchor.as_str()));
         let data = answer.envelope.data();
         assert_eq!(data["answered_by_expected_refusal"], JsonValue::Bool(true));

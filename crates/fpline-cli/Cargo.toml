@@ -18,5 +18,9 @@ m0 = []
 fpline-verbs = { path = "../fpline-verbs" }
 fpline-runtime = { path = "../fpline-runtime" }
 
+[dev-dependencies]
+fpline-coupon = { path = "../fpline-coupon" }
+fpline-object = { path = "../fpline-object" }
+
 [lints]
 workspace = true

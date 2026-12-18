@@ -3,6 +3,7 @@
   "$id": "urn:fpline:tariff.ceiling.run:output:1",
   "title": "Movement ceiling and optional base freight comparison",
   "type": "object",
+  "oneOf": [{"$ref":"#/$defs/sourceMovement"},{"$ref":"#/$defs/admittedMovement"},{"$ref":"#/$defs/rollover"}],
   "properties": {
     "source_evidence_schema": {"const": "fpline.ceiling-source/1"},
     "invoice_screen": {"$ref": "#/$defs/invoice_screen"}
@@ -31,6 +32,164 @@
     }}
   },
   "$defs": {
+    "sourceMovement": {
+      "type": "object",
+      "if": {"properties":{"comparison":{"const":"not_indexed"}}},
+      "then": {"properties":{"ceiling":{"type":"null"}}},
+      "else": {"properties":{"ceiling":{"type":"object"}},"if":{"properties":{"comparison":{"const":"rounding_tie"}}},"then":{"properties":{"ceiling":{"properties":{"rounding_tie":{"const":true},"single":{"type":"null"}}}}},"else":{"properties":{"ceiling":{"properties":{"rounding_tie":{"const":false},"single":{"type":"object"}}}}}},
+      "required": [
+        "recipe",
+        "source_evidence_schema",
+        "movement",
+        "ceiling",
+        "comparison",
+        "rule_check",
+        "input_anchor",
+        "calculation_digest",
+        "basis",
+        "company_id",
+        "movement_id",
+        "index_year"
+      ],
+      "properties": {
+        "recipe": {"const":"ceiling"},
+        "source_evidence_schema": {"const":"fpline.ceiling-source/1"},
+        "movement": {
+          "type": "object",
+          "required": ["carrier","origin","destination","service","customer","effective"],
+          "properties": {
+            "carrier": {"type":"string"},
+            "origin": {"type":"string"},
+            "destination": {"type":"string"},
+            "service": {
+              "type": "object",
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["service","tariff_item"]}}
+            },
+            "customer": {
+              "type": ["object","null"],
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["all","specific"]}}
+            },
+            "effective": {"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}
+          }
+        },
+        "ceiling": {
+          "type": ["object","null"],
+          "required": ["fingerprint","lower","upper","rounding_tie","single"],
+          "properties": {
+            "fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "lower": {"$ref":"#/$defs/amount"},
+            "upper": {"$ref":"#/$defs/amount"},
+            "rounding_tie": {"type":"boolean"},
+            "single": {"anyOf":[{"$ref":"#/$defs/amount"},{"type":"null"}]}
+          }
+        },
+        "comparison": {"enum":["within_ceiling","above_ceiling","rounding_tie","not_indexed"]},
+        "rule_check": {
+          "oneOf": [
+            {"type":"object","required":["state"],"properties":{"state":{"const":"satisfied"}}},
+            {
+              "type": "object",
+              "required": ["reason","state","refusal_code"],
+              "properties": {
+                "reason": {"type":"string"},
+                "state": {"const":"not_satisfied"},
+                "refusal_code": {"type":["integer","null"]}
+              }
+            }
+          ]
+        },
+        "input_anchor": {"type":"string"},
+        "calculation_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "basis": {"type":"string"},
+        "company_id": {"type":"string"},
+        "movement_id": {"type":"string"},
+        "index_year": {"type":"integer"}
+      }
+    },
+    "admittedMovement": {
+      "type": "object",
+      "required": [
+        "movement_id",
+        "status",
+        "basis",
+        "comparison",
+        "change",
+        "engine",
+        "index_year",
+        "prior_ceiling_units",
+        "prior_filed_rate_units",
+        "proposed_rate_units",
+        "reset_base_units",
+        "fingerprint"
+      ],
+      "properties": {
+        "movement_id": {"type":"string"},
+        "status": {"type":"string"},
+        "basis": {"type":"string"},
+        "comparison": {"type":"string"},
+        "change": {"type":"string"},
+        "engine": {"const":"fpline-tariff::movement::assess_movement"},
+        "index_year": {"type":"integer"},
+        "prior_ceiling_units": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+        "prior_filed_rate_units": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+        "proposed_rate_units": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+        "reset_base_units": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+        "fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+      }
+    },
+    "rollover": {
+      "type": "object",
+      "required": ["rollover_id","timing","engine","boundary_unix_secs","anchor_count","inventory_fingerprint"],
+      "properties": {
+        "rollover_id": {"type":"string"},
+        "timing": {"type":"string"},
+        "engine": {"const":"fpline-tariff::rollover"},
+        "boundary_unix_secs": {"type":"integer"},
+        "anchor_count": {"type":"integer","minimum":0},
+        "inventory_fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "status": {"type":"string"},
+        "reconciled": {
+          "type": "object",
+          "required": [
+            "declared_baseline",
+            "assessed_at_boundary",
+            "missing_at_boundary",
+            "new_to_declared_inventory",
+            "fingerprint"
+          ],
+          "properties": {
+            "declared_baseline": {"type":"integer","minimum":0},
+            "assessed_at_boundary": {"type":"integer","minimum":0},
+            "missing_at_boundary": {"type":"integer","minimum":0},
+            "new_to_declared_inventory": {"type":"integer","minimum":0},
+            "fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    },
+    "amount": {
+      "type": "object",
+      "required": ["basis_id","units","scale","unit","price"],
+      "properties": {
+        "basis_id": {"type":"string"},
+        "units": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+        "scale": {"const":4},
+        "unit": {"const":"USD/bbl"},
+        "price": {
+          "type": "object",
+          "required": ["basis_id","denominator_kind","currency","mantissa","scale"],
+          "properties": {
+            "basis_id": {"type":"string"},
+            "denominator_kind": {"type":"string"},
+            "currency": {"const":"USD"},
+            "mantissa": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "scale": {"type":"integer","minimum":0}
+          }
+        }
+      }
+    },
     "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "id": {"type": "string", "pattern": "^[a-zA-Z0-9._:/-]{1,96}$"},
     "uint": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},

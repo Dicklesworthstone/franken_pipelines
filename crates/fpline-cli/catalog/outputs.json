@@ -1,0 +1,4724 @@
+{
+  "alignment.xwalk.explain": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:alignment.xwalk.explain:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "engine",
+          "history_id",
+          "cut_anchor_id",
+          "scheme",
+          "identifier",
+          "valid_at_unix_secs",
+          "candidate_count",
+          "company_count",
+          "key_point_count",
+          "respondent_count",
+          "lifecycle_event_count",
+          "evidence_count",
+          "view_fingerprint",
+          "candidates"
+        ],
+        "properties": {
+          "engine": {"type":"string"},
+          "history_id": {"type":"string"},
+          "cut_anchor_id": {"type":"string"},
+          "scheme": {"type":"string"},
+          "identifier": {"type":"string"},
+          "valid_at_unix_secs": {"type":"integer"},
+          "candidate_count": {"type":"integer","minimum":0},
+          "company_count": {"type":"integer","minimum":0},
+          "key_point_count": {"type":"integer","minimum":0},
+          "respondent_count": {"type":"integer","minimum":0},
+          "lifecycle_event_count": {"type":"integer","minimum":0},
+          "evidence_count": {"type":"integer","minimum":0},
+          "view_fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["link_id","entity_kind","entity_id","state","proposed_state","confidence","confidence_exact"],
+              "properties": {
+                "link_id": {"type":"string"},
+                "entity_kind": {"type":"string"},
+                "entity_id": {"type":"string"},
+                "state": {"type":"string"},
+                "proposed_state": {"type":"string"},
+                "confidence": {"type":"string"},
+                "confidence_exact": {"type":"number"}
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "left_normalized",
+          "right_normalized",
+          "name_policy_digest",
+          "normalization_function_digest",
+          "matching_function_digest",
+          "exact_normalized_match",
+          "shared_tokens",
+          "left_only_tokens",
+          "right_only_tokens",
+          "identifier_match",
+          "token_jaccard"
+        ],
+        "properties": {
+          "left_normalized": {"type":"string"},
+          "right_normalized": {"type":"string"},
+          "name_policy_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "normalization_function_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "matching_function_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "exact_normalized_match": {"type":"boolean"},
+          "shared_tokens": {"type":"array","items":{"type":"string"}},
+          "left_only_tokens": {"type":"array","items":{"type":"string"}},
+          "right_only_tokens": {"type":"array","items":{"type":"string"}},
+          "identifier_match": {"type":["boolean","null"]},
+          "token_jaccard": {"type":["string","null"]},
+          "token_jaccard_numerator": {"type":"integer","minimum":0},
+          "token_jaccard_denominator": {"type":"integer","minimum":0}
+        }
+      }
+    ]
+  },
+  "alignment.xwalk.get": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:alignment.xwalk.get:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "engine",
+          "history_id",
+          "cut_anchor_id",
+          "scheme",
+          "identifier",
+          "valid_at_unix_secs",
+          "candidate_count",
+          "company_count",
+          "key_point_count",
+          "respondent_count",
+          "lifecycle_event_count",
+          "evidence_count",
+          "view_fingerprint",
+          "candidates"
+        ],
+        "properties": {
+          "engine": {"type":"string"},
+          "history_id": {"type":"string"},
+          "cut_anchor_id": {"type":"string"},
+          "scheme": {"type":"string"},
+          "identifier": {"type":"string"},
+          "valid_at_unix_secs": {"type":"integer"},
+          "candidate_count": {"type":"integer","minimum":0},
+          "company_count": {"type":"integer","minimum":0},
+          "key_point_count": {"type":"integer","minimum":0},
+          "respondent_count": {"type":"integer","minimum":0},
+          "lifecycle_event_count": {"type":"integer","minimum":0},
+          "evidence_count": {"type":"integer","minimum":0},
+          "view_fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["link_id","entity_kind","entity_id","state","proposed_state","confidence","confidence_exact"],
+              "properties": {
+                "link_id": {"type":"string"},
+                "entity_kind": {"type":"string"},
+                "entity_id": {"type":"string"},
+                "state": {"type":"string"},
+                "proposed_state": {"type":"string"},
+                "confidence": {"type":"string"},
+                "confidence_exact": {"type":"number"}
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "disposition",
+          "name_policy_digest",
+          "normalization_function_digest",
+          "matching_function_digest",
+          "history_function_digest"
+        ],
+        "properties": {
+          "disposition": {"type":"string"},
+          "name_policy_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "normalization_function_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "matching_function_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "history_function_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "raw_name": {"type":"string"},
+          "normalized_name": {"type":"string"},
+          "scheme": {"type":"string"},
+          "identifier": {"type":"string"},
+          "match_scope": {"type":"string"},
+          "admitted_fact_count": {"type":"integer","minimum":0},
+          "has_admitted_records": {"type":"boolean"},
+          "truncated": {"type":"boolean"},
+          "admitted_fact_ids": {"type":"array","items":{"type":"string"},"maxItems":64}
+        }
+      }
+    ]
+  },
+  "anchor.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:anchor.show:output:1",
+    "type": "object",
+    "required": ["anchor_id","lane","clear_heads","opaque_commitments"],
+    "properties": {
+      "anchor_id": {"type":"string"},
+      "lane": {"type":"string"},
+      "clear_heads": {"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+      "opaque_commitments": {"type":"object","additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+      "cut_earliest_unix_secs": {"type":"integer"}
+    }
+  },
+  "books.book.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.book.list:output:1",
+    "type": "object",
+    "required": ["basis_state","currency","synthetic","world","books_digest","books"],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "books": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["book","respondent","entity","system","basis","part"],
+          "properties": {
+            "book": {"type":"string"},
+            "respondent": {"type":"string"},
+            "entity": {"type":"string"},
+            "system": {"type":"string"},
+            "basis": {"type":"string"},
+            "part": {"type":"string"}
+          }
+        }
+      }
+    }
+  },
+  "books.close.status": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.close.status:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "close_run",
+      "status",
+      "stage",
+      "tasks",
+      "missing_inputs",
+      "tax_workpaper_replayed"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "close_run": {"type":"string"},
+      "status": {"enum":["ready","incomplete"]},
+      "stage": {"enum":["provisional","adjustment","final"]},
+      "tasks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["task","state","reason"],
+          "properties": {"task":{"type":"string"},"state":{"type":"string"},"reason":{"type":["string","null"]}}
+        }
+      },
+      "missing_inputs": {"type":"array","items":{"type":"string"}},
+      "tax_workpaper_replayed": {"type":"boolean"},
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.metric-bridge.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.metric-bridge.run:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "method",
+      "identity_version",
+      "base_cut",
+      "current_cut",
+      "base_cents",
+      "current_cents",
+      "delta_cents",
+      "rounding_cents",
+      "effects_cents",
+      "additive"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "method": {"const":"LMDI-I"},
+      "identity_version": {"type":"string"},
+      "base_cut": {"type":"string"},
+      "current_cut": {"type":"string"},
+      "base_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "current_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "delta_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "rounding_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "effects_cents": {"type":"object","additionalProperties":{"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}},
+      "additive": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","kind","delta_cents"],
+          "properties": {
+            "id": {"type":"string"},
+            "kind": {"type":"string"},
+            "delta_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "reason": {"type":"string"}
+          }
+        }
+      },
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.metric.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.metric.run:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "unit",
+      "metric",
+      "definition",
+      "rules_version",
+      "driver_source",
+      "rules_digest",
+      "numerator",
+      "denominator",
+      "income_cents",
+      "rate_base_cents",
+      "equity_bps",
+      "debt_return_cents"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "unit": {"enum":["USD_cents","ratio"]},
+      "metric": {"type":"string"},
+      "definition": {"type":"string"},
+      "rules_version": {"type":"string"},
+      "driver_source": {"type":"string"},
+      "rules_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "denominator": {"type":"string","pattern":"^[1-9][0-9]*$"},
+      "income_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "rate_base_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "equity_bps": {"type":"integer","minimum":0},
+      "debt_return_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "calculation": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["operation"],
+          "properties": {
+            "operation": {"type":"string"},
+            "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "subtotal_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "denominator_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}
+          }
+        }
+      },
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.slot.check": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.slot.check:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "receipts",
+      "active_keys"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "receipts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": {"type":"string"},
+            "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "ledger": {"type":"string"}
+          }
+        }
+      },
+      "active_keys": {"type":"array","items":{"type":"string"}},
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.slot.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.slot.show:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "receipts",
+      "active_keys"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "receipts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": {"type":"string"},
+            "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "ledger": {"type":"string"}
+          }
+        }
+      },
+      "active_keys": {"type":"array","items":{"type":"string"}},
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.trial-balance.explain": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.trial-balance.explain:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "account",
+      "lines",
+      "receipts"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "account": {"type":"string"},
+      "lines": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["key","outbox","side","amount_cents","reversed"],
+          "properties": {
+            "key": {"type":"string"},
+            "outbox": {"type":"string"},
+            "side": {"type":"string"},
+            "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "reversed": {"type":"boolean"},
+            "party": {"type":"string"},
+            "cost_center": {"type":"string"},
+            "project": {"type":"string"}
+          }
+        }
+      },
+      "receipts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": {"type":"string"},
+            "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "ledger": {"type":"string"}
+          }
+        }
+      },
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "books.trial-balance.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:books.trial-balance.show:output:1",
+    "type": "object",
+    "required": [
+      "basis_state",
+      "currency",
+      "synthetic",
+      "world",
+      "books_digest",
+      "scope",
+      "period",
+      "package_digest",
+      "workpaper",
+      "workpaper_digest",
+      "ledger",
+      "approval",
+      "chart_digest",
+      "scope_kind",
+      "accounts"
+    ],
+    "properties": {
+      "basis_state": {"type":"string"},
+      "currency": {"const":"USD"},
+      "synthetic": {"const":true},
+      "world": {"type":"string"},
+      "books_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "scope": {
+        "type": "object",
+        "required": ["book","respondent","entity","system","basis","part"],
+        "properties": {
+          "book": {"type":"string"},
+          "respondent": {"type":"string"},
+          "entity": {"type":"string"},
+          "system": {"type":"string"},
+          "basis": {"type":"string"},
+          "part": {"type":"string"}
+        }
+      },
+      "period": {"type":"string"},
+      "package_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "workpaper": {"type":"string"},
+      "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "ledger": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "approval": {"type":"string"},
+      "chart_digest": {"type":"string"},
+      "scope_kind": {"type":"string"},
+      "accounts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["account","debit_cents","credit_cents","net_debit_cents"],
+          "properties": {
+            "account": {"type":"string"},
+            "debit_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "credit_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "net_debit_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}
+          }
+        }
+      },
+      "fold_digest": {"type":"string"},
+      "stale_fuel_period": {"type":"string"}
+    },
+    "if": {"required":["stale_fuel_period"]},
+    "then": {"not":{"required":["fold_digest"]}},
+    "else": {"required":["fold_digest"]}
+  },
+  "cert.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:cert.show:output:1",
+    "type": "object",
+    "required": ["cert_id","subject","gate_id","durability_claim","digest"],
+    "properties": {
+      "cert_id": {"type":"string"},
+      "subject": {"type":"string"},
+      "gate_id": {"type":"string"},
+      "durability_claim": {"type":"string"},
+      "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "doctor.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:doctor.run:output:1",
+    "type": "object",
+    "required": ["role","profile","projection_backend","projections_rebuilt","checks","backend_manifest"],
+    "properties": {
+      "role": {"type":"string"},
+      "profile": {"type":"string"},
+      "projection_backend": {"type":"string"},
+      "projections_rebuilt": {"type":"boolean"},
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","status","evidence","fix"],
+          "properties": {
+            "id": {"type":"string"},
+            "status": {"type":"string"},
+            "evidence": {"type":"string"},
+            "fix": {"type":"string"}
+          }
+        }
+      },
+      "backend_manifest": {
+        "type": "object",
+        "required": [
+          "os",
+          "arch",
+          "filesystem_label",
+          "flush_mode",
+          "support_status",
+          "deployment_support",
+          "support_reason",
+          "device",
+          "digest",
+          "reference_host"
+        ],
+        "properties": {
+          "os": {"type":"string"},
+          "arch": {"type":"string"},
+          "filesystem_label": {"type":"string"},
+          "flush_mode": {"type":"string"},
+          "support_status": {"type":"string"},
+          "deployment_support": {"type":"string"},
+          "support_reason": {"type":"string"},
+          "device": {"type":["integer","null"]},
+          "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "reference_host": {"type":["string","null"]}
+        }
+      }
+    }
+  },
+  "effect.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:effect.list:output:1",
+    "type": "object",
+    "required": ["count","families"],
+    "properties": {
+      "count": {"type":"integer","minimum":0},
+      "families": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "role_required",
+              "stage",
+              "reference",
+              "continuation",
+              "effect_id",
+              "effect_digest",
+              "family",
+              "generation",
+              "witness_stale",
+              "last_released",
+              "diff"
+            ],
+            "properties": {
+              "role_required": {"type":"string"},
+              "stage": {"type":"string"},
+              "reference": {"type":"string"},
+              "continuation": {"type":"string"},
+              "effect_id": {"type":"string"},
+              "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "family": {"enum":["bill","trueup"]},
+              "generation": {"type":"integer","minimum":0},
+              "witness_stale": {"type":"boolean"},
+              "last_released": {"type":"null"},
+              "diff": {"type":"null"}
+            }
+          }
+        }
+      }
+    }
+  },
+  "effect.status": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:effect.status:output:1",
+    "type": "object",
+    "required": [
+      "role_required",
+      "stage",
+      "reference",
+      "continuation",
+      "effect_id",
+      "effect_digest",
+      "family",
+      "generation",
+      "witness_stale",
+      "last_released",
+      "diff",
+      "preparation_root"
+    ],
+    "properties": {
+      "role_required": {"type":"string"},
+      "stage": {"type":"string"},
+      "reference": {"type":"string"},
+      "continuation": {"type":"string"},
+      "effect_id": {"type":"string"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "family": {"enum":["bill","trueup"]},
+      "generation": {"type":"integer","minimum":0},
+      "witness_stale": {"type":"boolean"},
+      "last_released": {"type":"null"},
+      "diff": {"type":"null"},
+      "preparation_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "withdrawal_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "supersedes_effect": {"type":"string"}
+    }
+  },
+  "effect.withdraw": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:effect.withdraw:output:1",
+    "type": "object",
+    "required": ["slot","world","reference","effect_id","effect_digest","status","seq","cas_root"],
+    "properties": {
+      "slot": {"type":"string"},
+      "world": {"type":"string"},
+      "reference": {"type":"string"},
+      "effect_id": {"type":"string"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "status": {"enum":["withdrawn","already_withdrawn"]},
+      "seq": {"type":"integer","minimum":0},
+      "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "forecast.receipt.record": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:forecast.receipt.record:output:1",
+    "type": "object",
+    "required": [
+      "registration_id",
+      "receipt_authentication",
+      "receipt_source",
+      "commitment_digest",
+      "receipt_policy_digest",
+      "receipt_proof_digest",
+      "cas_blake3",
+      "receipt_checkpoint_size",
+      "receipt_earliest_unix_secs",
+      "receipt_latest_unix_secs",
+      "counted_eligible",
+      "already_prepared",
+      "cell_fcst_seq"
+    ],
+    "properties": {
+      "registration_id": {"type":"string"},
+      "receipt_authentication": {"type":"string"},
+      "receipt_source": {"type":"string"},
+      "commitment_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "receipt_policy_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "receipt_proof_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "receipt_checkpoint_size": {"type":"integer","minimum":0},
+      "receipt_earliest_unix_secs": {"type":"integer"},
+      "receipt_latest_unix_secs": {"type":"integer"},
+      "counted_eligible": {"type":"boolean"},
+      "already_prepared": {"type":"boolean"},
+      "cell_fcst_seq": {"type":"integer","minimum":0}
+    }
+  },
+  "forecast.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:forecast.register:output:1",
+    "type": "object",
+    "required": [
+      "registration_id",
+      "input_anchor",
+      "receipt_authentication",
+      "already_prepared",
+      "commitment_digest",
+      "cas_blake3",
+      "cell_fcst_seq",
+      "is_nowcast_at_issue",
+      "counted_eligible"
+    ],
+    "properties": {
+      "registration_id": {"type":"string"},
+      "input_anchor": {"type":"string"},
+      "receipt_authentication": {"type":"string"},
+      "already_prepared": {"type":"boolean"},
+      "commitment_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "cell_fcst_seq": {"type":"integer","minimum":0},
+      "is_nowcast_at_issue": {"type":"boolean"},
+      "counted_eligible": {"type":"boolean"},
+      "request_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "status_ref": {"type":"string"},
+      "outcome_json": {"type":"string"}
+    }
+  },
+  "forecast.resolve": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:forecast.resolve:output:1",
+    "type": "object",
+    "anyOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "effective_disposition",
+          "receipt_authentication",
+          "proof_digest",
+          "counted_eligible",
+          "already_prepared",
+          "cell_fcst_seq",
+          "cas_blake3"
+        ],
+        "properties": {
+          "effective_disposition": {"type":"string"},
+          "receipt_authentication": {"type":"string"},
+          "proof_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "counted_eligible": {"type":"boolean"},
+          "already_prepared": {"type":"boolean"},
+          "cell_fcst_seq": {"type":"integer","minimum":0},
+          "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "registration_id",
+          "new_disposition",
+          "is_correction",
+          "already_prepared",
+          "cell_fcst_seq",
+          "correction_digest",
+          "cas_blake3"
+        ],
+        "properties": {
+          "registration_id": {"type":"string"},
+          "new_disposition": {"type":"string"},
+          "is_correction": {"const":true},
+          "already_prepared": {"type":"boolean"},
+          "cell_fcst_seq": {"type":"integer","minimum":0},
+          "correction_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      }
+    ]
+  },
+  "gate.check": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.check:output:1",
+    "type": "object",
+    "description": "Read data.overall_pass for readiness. Inspect stages[].satisfied and missing_reason for each unmet stage. A successful check can still report a blocked gate.",
+    "required": [
+      "milestone",
+      "commit",
+      "build_profile",
+      "overall_pass",
+      "satisfied_stages",
+      "total_stages",
+      "ob_m0_stop_open",
+      "delivery_stopped",
+      "report_digest",
+      "stages"
+    ],
+    "properties": {
+      "milestone": {"type":"string"},
+      "commit": {"type":"string"},
+      "build_profile": {"type":"string"},
+      "overall_pass": {"type":"boolean"},
+      "satisfied_stages": {"type":"integer","minimum":0},
+      "total_stages": {"type":"integer","minimum":0},
+      "ob_m0_stop_open": {"type":"boolean"},
+      "delivery_stopped": {"type":"boolean"},
+      "report_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "stages": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["gate_id","stage","requirement","satisfied","selected_record_id","missing_reason","exclusions"],
+          "properties": {
+            "gate_id": {"type":"string"},
+            "stage": {"type":"string"},
+            "requirement": {"type":"string"},
+            "satisfied": {"type":"boolean"},
+            "selected_record_id": {"type":["string","null"]},
+            "missing_reason": {"type":["string","null"]},
+            "exclusions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["record_id","reason"],
+                "properties": {"record_id":{"type":"string"},"reason":{"type":"string"},"detail":{"type":"string"}}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "gate.decision.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.decision.register:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["decision_id","outcome_json","already_prepared"],
+        "properties": {"decision_id":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "decision_id",
+          "decision",
+          "gate_id",
+          "cited_record_id",
+          "already_prepared",
+          "cell_dec_seq",
+          "ob_m0_stop_open",
+          "delivery_stopped",
+          "ka_rb_01_fix_cycle"
+        ],
+        "properties": {
+          "decision_id": {"type":"string"},
+          "decision": {"type":"string"},
+          "gate_id": {"type":"string"},
+          "cited_record_id": {"type":"string"},
+          "already_prepared": {"const":false},
+          "cell_dec_seq": {"type":"integer","minimum":0},
+          "ob_m0_stop_open": {"type":"boolean"},
+          "delivery_stopped": {"type":"boolean"},
+          "ka_rb_01_fix_cycle": {"type":"integer","minimum":0}
+        }
+      }
+    ]
+  },
+  "gate.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.list:output:1",
+    "type": "object",
+    "required": ["milestone","gate_count","gates_registry_digest","gates"],
+    "properties": {
+      "milestone": {"type":["string","null"]},
+      "gate_count": {"type":"integer","minimum":0},
+      "gates_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "gates": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","owner","kind","milestone","stages","latest_outcome","latest_record_id"],
+          "properties": {
+            "id": {"type":"string"},
+            "owner": {"type":"string"},
+            "kind": {"type":"string"},
+            "milestone": {"type":"string"},
+            "stages": {"type":"array","items":{"type":"string"}},
+            "latest_outcome": {"type":["string","null"]},
+            "latest_record_id": {"type":["string","null"]}
+          }
+        }
+      }
+    }
+  },
+  "gate.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.register:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["record_id","outcome_json","already_prepared"],
+        "properties": {"record_id":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "record_id",
+          "gate_id",
+          "stage",
+          "outcome",
+          "log_evidence",
+          "already_prepared",
+          "cell_gate_seq",
+          "cas_root",
+          "ob_m0_stop_open",
+          "delivery_stopped",
+          "ka_rb_01_fix_cycle"
+        ],
+        "properties": {
+          "record_id": {"type":"string"},
+          "gate_id": {"type":"string"},
+          "stage": {"type":"string"},
+          "outcome": {"type":"string"},
+          "log_evidence": {"type":"string"},
+          "already_prepared": {"const":false},
+          "cell_gate_seq": {"type":"integer","minimum":0},
+          "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "ob_m0_stop_open": {"type":"boolean"},
+          "delivery_stopped": {"type":"boolean"},
+          "ka_rb_01_fix_cycle": {"type":"integer","minimum":0}
+        }
+      }
+    ]
+  },
+  "gate.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.run:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "from_record",
+          "gate_id",
+          "stage",
+          "outcome",
+          "commit",
+          "build_profile",
+          "anchor_id",
+          "log_evidence",
+          "verification_mode",
+          "execution_status",
+          "cas_root",
+          "recomputed_witness_digest",
+          "cas_payload_verified",
+          "witness_decoded",
+          "anchor_digest",
+          "cell_gate_seq",
+          "reproduced",
+          "cell_gate_unchanged"
+        ],
+        "properties": {
+          "from_record": {"type":"string"},
+          "gate_id": {"type":"string"},
+          "stage": {"type":"string"},
+          "outcome": {"type":"string"},
+          "commit": {"type":"string"},
+          "build_profile": {"type":"string"},
+          "anchor_id": {"type":"string"},
+          "log_evidence": {"type":"string"},
+          "verification_mode": {"type":"string"},
+          "execution_status": {"type":"string"},
+          "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "recomputed_witness_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cas_payload_verified": {"type":"boolean"},
+          "witness_decoded": {"type":"boolean"},
+          "anchor_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cell_gate_seq": {"type":"integer","minimum":0},
+          "reproduced": {"type":"boolean"},
+          "cell_gate_unchanged": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "gate_id",
+          "commit",
+          "build_profile",
+          "anchor_id",
+          "m0_ingested_input_check",
+          "verdict_digest",
+          "anchor_digest",
+          "registry_digest",
+          "filing_cohort_digest",
+          "cell_gate_unchanged"
+        ],
+        "properties": {
+          "gate_id": {"type":"string"},
+          "commit": {"type":"string"},
+          "build_profile": {"type":"string"},
+          "anchor_id": {"type":"string"},
+          "m0_ingested_input_check": {"type":"string"},
+          "verdict_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "anchor_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "filing_cohort_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cell_gate_unchanged": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "gate_id",
+          "release_id",
+          "outcome",
+          "closure_check_mode",
+          "attends",
+          "publishable",
+          "common_set_satisfied",
+          "data_01_plan_digest_matched",
+          "closure_count",
+          "closure_passed",
+          "receipt_digest",
+          "capabilities",
+          "cell_gate_unchanged"
+        ],
+        "properties": {
+          "gate_id": {"type":"string"},
+          "release_id": {"type":"string"},
+          "outcome": {"type":"string"},
+          "closure_check_mode": {"type":"string"},
+          "attends": {"type":"boolean"},
+          "publishable": {"type":"boolean"},
+          "common_set_satisfied": {"type":"boolean"},
+          "data_01_plan_digest_matched": {"type":"boolean"},
+          "closure_count": {"type":"integer","minimum":0},
+          "closure_passed": {"type":"boolean"},
+          "receipt_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id","disposition","witness_count"],
+              "properties": {
+                "id": {"type":"string"},
+                "disposition": {"type":"string"},
+                "witness_count": {"type":"integer","minimum":0}
+              }
+            }
+          },
+          "cell_gate_unchanged": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "stage",
+          "slot_key",
+          "bound_slot_record_id",
+          "cut_anchor_id",
+          "bound_slot_version",
+          "discrepancy_bps",
+          "requires_supersession",
+          "passed",
+          "receipt_digest",
+          "cell_gate_unchanged"
+        ],
+        "properties": {
+          "stage": {"type":"string"},
+          "slot_key": {"type":"string"},
+          "bound_slot_record_id": {"type":"string"},
+          "cut_anchor_id": {"type":"string"},
+          "bound_slot_version": {"type":"integer","minimum":0},
+          "discrepancy_bps": {"type":"integer","minimum":0},
+          "requires_supersession": {"type":"boolean"},
+          "passed": {"type":"boolean"},
+          "receipt_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cell_gate_unchanged": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["stage","total_registered","nowcast_count","holdout_count","passed","cell_gate_unchanged"],
+        "properties": {
+          "stage": {"type":"string"},
+          "total_registered": {"type":"integer","minimum":0},
+          "nowcast_count": {"type":"integer","minimum":0},
+          "holdout_count": {"type":"integer","minimum":0},
+          "passed": {"type":"boolean"},
+          "cell_gate_unchanged": {"type":"boolean"}
+        }
+      }
+    ]
+  },
+  "gate.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gate.show:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "record_id",
+          "gate_id",
+          "stage",
+          "commit",
+          "build_profile",
+          "outcome",
+          "claim_kind",
+          "anchor_id",
+          "subject",
+          "scope",
+          "log_evidence",
+          "seq",
+          "anchor_digest",
+          "measured_denominators",
+          "input_digests",
+          "composite"
+        ],
+        "properties": {
+          "record_id": {"type":"string"},
+          "gate_id": {"type":"string"},
+          "stage": {"type":"string"},
+          "commit": {"type":"string"},
+          "build_profile": {"type":"string"},
+          "outcome": {"type":"string"},
+          "claim_kind": {"type":"string"},
+          "anchor_id": {"type":"string"},
+          "subject": {"type":"string"},
+          "scope": {"type":"string"},
+          "log_evidence": {"type":"string"},
+          "seq": {"type":"integer","minimum":0},
+          "anchor_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "measured_denominators": {"type":"integer","minimum":0},
+          "input_digests": {"type":"array","items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+          "composite": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["gate_id","owner","kind","milestone","certifies","pass_rule","fallback","aliases","stages","records"],
+        "properties": {
+          "gate_id": {"type":"string"},
+          "owner": {"type":"string"},
+          "kind": {"type":"string"},
+          "milestone": {"type":"string"},
+          "certifies": {"type":"string"},
+          "pass_rule": {"type":"string"},
+          "fallback": {"type":"string"},
+          "aliases": {"type":"array","items":{"type":"string"}},
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["stage","producer","acceptance_class","membership"],
+              "properties": {
+                "stage": {"type":"string"},
+                "producer": {"type":"string"},
+                "acceptance_class": {"type":"string"},
+                "membership": {"type":"string"}
+              }
+            }
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "record_id",
+                "gate_id",
+                "stage",
+                "commit",
+                "build_profile",
+                "outcome",
+                "claim_kind",
+                "anchor_id",
+                "subject",
+                "scope",
+                "log_evidence",
+                "seq",
+                "anchor_digest",
+                "measured_denominators",
+                "input_digests",
+                "composite"
+              ],
+              "properties": {
+                "record_id": {"type":"string"},
+                "gate_id": {"type":"string"},
+                "stage": {"type":"string"},
+                "commit": {"type":"string"},
+                "build_profile": {"type":"string"},
+                "outcome": {"type":"string"},
+                "claim_kind": {"type":"string"},
+                "anchor_id": {"type":"string"},
+                "subject": {"type":"string"},
+                "scope": {"type":"string"},
+                "log_evidence": {"type":"string"},
+                "seq": {"type":"integer","minimum":0},
+                "anchor_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "measured_denominators": {"type":"integer","minimum":0},
+                "input_digests": {"type":"array","items":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                "composite": {"type":"boolean"}
+              }
+            }
+          },
+          "child_stages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "stage_key",
+                "child_gate",
+                "child_stage",
+                "producer",
+                "class",
+                "threshold_row",
+                "threshold_row_digest",
+                "permitted_outcomes"
+              ],
+              "properties": {
+                "stage_key": {"type":"string"},
+                "child_gate": {"type":"string"},
+                "child_stage": {"type":"string"},
+                "producer": {"type":"string"},
+                "class": {"type":"string"},
+                "threshold_row": {"type":"string"},
+                "threshold_row_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "permitted_outcomes": {"type":"array","items":{"type":"string"}}
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "lane.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:lane.show:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "kind",
+          "lane",
+          "lane_digest",
+          "is_public",
+          "has_ceii",
+          "restrictions",
+          "controller_reachable",
+          "declassification_m0_allowed"
+        ],
+        "properties": {
+          "kind": {"const":"lane_descriptor"},
+          "lane": {"type":"string"},
+          "lane_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "is_public": {"type":"boolean"},
+          "has_ceii": {"type":"boolean"},
+          "restrictions": {"type":"array","items":{"type":"string"}},
+          "controller_reachable": {"const":false},
+          "declassification_m0_allowed": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "timing_class",
+          "id",
+          "object_kind",
+          "owning_context",
+          "kind",
+          "projection",
+          "object_digest",
+          "input_count",
+          "policy_epoch",
+          "policy_digest",
+          "lane",
+          "lane_digest",
+          "is_public",
+          "has_ceii",
+          "restrictions",
+          "controller_reachable",
+          "declassification_m0_allowed"
+        ],
+        "properties": {
+          "timing_class": {"type":"string"},
+          "id": {"type":"string"},
+          "object_kind": {"type":"string"},
+          "owning_context": {"type":"string"},
+          "kind": {"const":"object_lane"},
+          "projection": {"const":"visible"},
+          "object_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "input_count": {"type":"integer","minimum":0},
+          "policy_epoch": {"type":"integer","minimum":0},
+          "policy_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "lane": {"type":"string"},
+          "lane_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "is_public": {"type":"boolean"},
+          "has_ceii": {"type":"boolean"},
+          "restrictions": {"type":"array","items":{"type":"string"}},
+          "controller_reachable": {"const":false},
+          "declassification_m0_allowed": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["timing_class","projection","digest","lane","controller_reachable"],
+        "properties": {
+          "timing_class": {"type":"string"},
+          "projection": {"const":"redacted"},
+          "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "lane": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "controller_reachable": {"const":false},
+          "untrusted": {"type":"array","items":{"type":"string"},"maxItems":0}
+        },
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "required": ["timing_class","projection","controller_reachable"],
+        "properties": {
+          "timing_class": {"type":"string"},
+          "projection": {"const":"not_found"},
+          "controller_reachable": {"const":false}
+        }
+      }
+    ]
+  },
+  "log.verify": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:log.verify:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["context","damage_class","verified_seq","segment_bytes"],
+        "properties": {
+          "context": {"type":"string"},
+          "damage_class": {"const":"healthy"},
+          "verified_seq": {"type":"integer","minimum":0},
+          "segment_bytes": {"type":"integer","minimum":0}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["context","damage_class","verified_prefix_seq","torn_offset","torn_tail_bytes"],
+        "properties": {
+          "context": {"type":"string"},
+          "damage_class": {"const":"F2(a):torn_tail"},
+          "verified_prefix_seq": {"type":"integer","minimum":0},
+          "torn_offset": {"type":"integer","minimum":0},
+          "torn_tail_bytes": {"type":"integer","minimum":0},
+          "quarantined_file": {"type":"string"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["context","detail","damage_class","damaged_seq","auto_repaired"],
+        "properties": {
+          "context": {"type":"string"},
+          "detail": {"type":"string"},
+          "damage_class": {"enum":["F2(b):possibly_committed","F2(c):recorded_loss"]},
+          "damaged_seq": {"type":"integer","minimum":0},
+          "auto_repaired": {"const":false}
+        }
+      }
+    ]
+  },
+  "obligation.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:obligation.list:output:1",
+    "type": "object",
+    "required": [
+      "live_only",
+      "open_count",
+      "count",
+      "conservation_verified",
+      "quiescent",
+      "unpersisted_live_ids",
+      "conservation",
+      "obligations"
+    ],
+    "properties": {
+      "live_only": {"type":"boolean"},
+      "open_count": {"type":"integer","minimum":0},
+      "count": {"type":"integer","minimum":0},
+      "conservation_verified": {"type":"boolean"},
+      "quiescent": {"type":"boolean"},
+      "unpersisted_live_ids": {"type":"array","items":{"type":"string"}},
+      "conservation": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["reserved","committed","aborted","live"],
+          "properties": {
+            "reserved": {"type":"integer","minimum":0},
+            "committed": {"type":"integer","minimum":0},
+            "aborted": {"type":"integer","minimum":0},
+            "live": {"type":"integer","minimum":0}
+          }
+        }
+      },
+      "obligations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","state"],
+          "properties": {
+            "id": {"type":"string"},
+            "state": {"type":"string"},
+            "gate_id": {"type":["string","null"]},
+            "triggering_gtr": {"type":["string","null"]},
+            "ka_rb_01_fix_cycle": {"type":"integer","minimum":0},
+            "delivery_stopped": {"type":"boolean"},
+            "automaton": {"type":"string"},
+            "automaton_state": {"type":"string"},
+            "status": {"type":"string"},
+            "subject": {"type":"string"},
+            "due_label": {"type":["string","null"]}
+          }
+        }
+      }
+    }
+  },
+  "obligation.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:obligation.register:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["obligation_id","outcome_json","already_prepared"],
+        "properties": {"obligation_id":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "obligation_id",
+          "kind",
+          "automaton_state",
+          "status",
+          "already_prepared",
+          "cell_post_seq",
+          "conservation_verified"
+        ],
+        "properties": {
+          "obligation_id": {"type":"string"},
+          "kind": {"type":"string"},
+          "automaton_state": {"type":"string"},
+          "status": {"type":"string"},
+          "already_prepared": {"const":false},
+          "cell_post_seq": {"type":"integer","minimum":0},
+          "conservation_verified": {"type":"boolean"},
+          "oac_vintage_key": {"type":"string"},
+          "nonotice_cutoff_unix": {"type":"integer"},
+          "nonotice_timely": {"type":"boolean"}
+        }
+      }
+    ]
+  },
+  "open.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:open.list:output:1",
+    "type": "object",
+    "required": ["count","open_registry_digest","open_authored_digest","as_of_unix_seconds","rows"],
+    "properties": {
+      "count": {"type":"integer","minimum":0},
+      "open_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "open_authored_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "as_of_unix_seconds": {"type":"integer"},
+      "rows": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "owner",
+            "owner_detail",
+            "status",
+            "effective_status",
+            "needed_by",
+            "needed_by_display",
+            "default",
+            "aliases",
+            "closed_by",
+            "active_scopes",
+            "expired_decision_count",
+            "blocks",
+            "blocking_milestones",
+            "question_digest"
+          ],
+          "properties": {
+            "id": {"type":"string"},
+            "owner": {"type":"string"},
+            "owner_detail": {"type":"string"},
+            "status": {"type":"string"},
+            "effective_status": {"type":"string"},
+            "needed_by": {"type":"string"},
+            "needed_by_display": {"type":"string"},
+            "default": {"type":"string"},
+            "aliases": {"type":"array","items":{"type":"string"}},
+            "closed_by": {"type":["string","null"]},
+            "active_scopes": {"type":"array","items":{"type":"string"}},
+            "expired_decision_count": {"type":"integer","minimum":0},
+            "blocks": {"type":"array","items":{"type":"string"}},
+            "blocking_milestones": {"type":"array","items":{"type":"string"}},
+            "question_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    }
+  },
+  "open.resolve": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:open.resolve:output:1",
+    "type": "object",
+    "anyOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","outcome_json","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "odr_id",
+          "open_id",
+          "decider_role",
+          "decided_at",
+          "already_prepared",
+          "question_digest",
+          "scope",
+          "expires_at",
+          "gates_rerun",
+          "cell_dec_seq",
+          "cas_blake3"
+        ],
+        "properties": {
+          "odr_id": {"type":"string"},
+          "open_id": {"type":"string"},
+          "decider_role": {"type":"string"},
+          "decided_at": {"type":"string"},
+          "already_prepared": {"type":"boolean"},
+          "question_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "scope": {"type":["string","null"]},
+          "expires_at": {"type":["string","null"]},
+          "gates_rerun": {"type":"array","items":{"type":"string"}},
+          "cell_dec_seq": {"type":"integer","minimum":0},
+          "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      }
+    ]
+  },
+  "open.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:open.show:output:1",
+    "type": "object",
+    "required": [
+      "matched_as",
+      "question",
+      "decided_by",
+      "id",
+      "owner",
+      "owner_detail",
+      "status",
+      "effective_status",
+      "needed_by",
+      "needed_by_display",
+      "default",
+      "aliases",
+      "closed_by",
+      "active_scopes",
+      "expired_decision_count",
+      "blocks",
+      "blocking_milestones",
+      "question_digest",
+      "as_of_unix_seconds",
+      "options",
+      "evidence_links",
+      "open_registry_digest",
+      "decision_count",
+      "history_redacted",
+      "decision_history"
+    ],
+    "properties": {
+      "matched_as": {"type":"string"},
+      "question": {"type":"string"},
+      "decided_by": {"type":"string"},
+      "id": {"type":"string"},
+      "owner": {"type":"string"},
+      "owner_detail": {"type":"string"},
+      "status": {"type":"string"},
+      "effective_status": {"type":"string"},
+      "needed_by": {"type":"string"},
+      "needed_by_display": {"type":"string"},
+      "default": {"type":"string"},
+      "aliases": {"type":"array","items":{"type":"string"}},
+      "closed_by": {"type":["string","null"]},
+      "active_scopes": {"type":"array","items":{"type":"string"}},
+      "expired_decision_count": {"type":"integer","minimum":0},
+      "blocks": {"type":"array","items":{"type":"string"}},
+      "blocking_milestones": {"type":"array","items":{"type":"string"}},
+      "question_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "as_of_unix_seconds": {"type":"integer"},
+      "options": {"type":"array","items":{"type":"string"}},
+      "evidence_links": {"type":"array","items":{"type":"string"}},
+      "open_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "decision_count": {"type":"integer","minimum":0},
+      "history_redacted": {"type":"boolean"},
+      "decision_history": {
+        "type": "array",
+        "items": {"type":"object","required":["odr_id"],"properties":{"odr_id":{"type":"string"}}}
+      }
+    },
+    "if": {"required":["history_redacted"],"properties":{"history_redacted":{"const":true}}},
+    "then": {"properties":{"decision_history":{"maxItems":0}}}
+  },
+  "oracle.verify": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:oracle.verify:output:1",
+    "type": "object",
+    "required": [
+      "oracle_id",
+      "status",
+      "captured_by",
+      "reviewer",
+      "publisher_version",
+      "retrieved_at",
+      "licence",
+      "oracle_version",
+      "record_digest",
+      "expected_digest_matched",
+      "index_digest",
+      "inputs_digest",
+      "outputs_digest",
+      "input_bytes",
+      "output_bytes",
+      "tombstoned_by_version",
+      "cfr_edition"
+    ],
+    "properties": {
+      "oracle_id": {"type":"string"},
+      "status": {"type":"string"},
+      "captured_by": {"type":"string"},
+      "reviewer": {"type":"string"},
+      "publisher_version": {"type":"string"},
+      "retrieved_at": {"type":"string"},
+      "licence": {"type":"string"},
+      "oracle_version": {"type":"integer","minimum":0},
+      "record_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "expected_digest_matched": {"type":"boolean"},
+      "index_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "inputs_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "outputs_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "input_bytes": {"type":"integer","minimum":0},
+      "output_bytes": {"type":"integer","minimum":0},
+      "tombstoned_by_version": {"type":["integer","null"]},
+      "cfr_edition": {"type":["string","null"]}
+    }
+  },
+  "principal.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:principal.show:output:1",
+    "type": "object",
+    "required": [
+      "principal_id",
+      "credential_id",
+      "world",
+      "audience",
+      "surface",
+      "authz_engine",
+      "bound_uid",
+      "policy_epoch",
+      "roles"
+    ],
+    "properties": {
+      "principal_id": {"type":"string"},
+      "credential_id": {"type":"string"},
+      "world": {"type":"string"},
+      "audience": {"type":"string"},
+      "surface": {"type":"string"},
+      "authz_engine": {"type":"string"},
+      "bound_uid": {"type":"integer","minimum":0},
+      "policy_epoch": {"type":"integer","minimum":0},
+      "roles": {"type":"array","items":{"type":"string"}}
+    }
+  },
+  "prover.fuel.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:prover.fuel.show:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": [
+          "system",
+          "period",
+          "tariff_capture_term",
+          "unit",
+          "cut_unix_secs",
+          "snapshot_sha256",
+          "oracle_sha256",
+          "linkbase_sha256",
+          "tolerance_sha256",
+          "full_census_conforms",
+          "rows",
+          "fuel_scope"
+        ],
+        "properties": {
+          "system": {"type":"string"},
+          "period": {"type":"string"},
+          "tariff_capture_term": {"type":"string"},
+          "unit": {"const":"Dth"},
+          "cut_unix_secs": {"type":"integer"},
+          "snapshot_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "oracle_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "linkbase_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "tolerance_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "full_census_conforms": {"type":"boolean"},
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["basis_status"],
+              "properties": {
+                "basis_status": {"type":"string"},
+                "actual": {
+                  "type": ["object","null"],
+                  "required": ["numerator","denominator"],
+                  "properties": {
+                    "numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+                    "denominator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}
+                  }
+                }
+              }
+            }
+          },
+          "fuel_scope": {"enum":["synthetic_replay","filing_preflight"]}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "system",
+          "period",
+          "world",
+          "basis",
+          "level",
+          "tickets",
+          "plan_digest",
+          "tickets_digest",
+          "knowledge_state",
+          "evidence_class",
+          "binding",
+          "observed_dth",
+          "residual_dth",
+          "actual_dth",
+          "screen",
+          "investigation",
+          "balance_rank",
+          "unsupported_directions",
+          "fuel_retention"
+        ],
+        "properties": {
+          "system": {"type":"string"},
+          "period": {"type":"string"},
+          "world": {"type":"string"},
+          "basis": {"type":"string"},
+          "level": {"type":"string"},
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["axis","day","point","claim_id","vintage","dth","record_digest","source_root"],
+              "properties": {
+                "axis": {"type":"string"},
+                "day": {"type":"string"},
+                "point": {"type":"string"},
+                "claim_id": {"type":"string"},
+                "vintage": {"type":"integer","minimum":0},
+                "dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+                "record_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                "source_root": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+              }
+            }
+          },
+          "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "tickets_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "knowledge_state": {"const":"derived"},
+          "evidence_class": {"const":"synthetic"},
+          "binding": {"const":false},
+          "observed_dth": {
+            "type": "object",
+            "required": ["receipts","deliveries","fuel","inventory_change"],
+            "properties": {
+              "receipts": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "deliveries": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "fuel": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "inventory_change": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+            }
+          },
+          "residual_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "actual_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "screen": {"enum":["measurement-dominated","nonnegative"]},
+          "investigation": {"type":["string","null"]},
+          "balance_rank": {"type":"integer","minimum":0},
+          "unsupported_directions": {"type":"array","items":{"type":"string"}},
+          "fuel_retention": {
+            "type": "object",
+            "required": ["basis_status","fuel_used_dth","lu_dth","actual_dth","retained_dth","difference_dth"],
+            "properties": {
+              "basis_status": {"type":"string"},
+              "fuel_used_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "lu_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "actual_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "retained_dth": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "difference_dth": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+            }
+          }
+        }
+      }
+    ]
+  },
+  "prover.lauf-posterior.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:prover.lauf-posterior.run:output:1",
+    "type": "object",
+    "required": [
+      "system",
+      "period",
+      "world",
+      "basis",
+      "level",
+      "tickets",
+      "plan_digest",
+      "tickets_digest",
+      "knowledge_state",
+      "evidence_class",
+      "binding",
+      "observed_dth",
+      "residual_dth",
+      "actual_dth",
+      "screen",
+      "investigation",
+      "balance_rank",
+      "unsupported_directions"
+    ],
+    "properties": {
+      "system": {"type":"string"},
+      "period": {"type":"string"},
+      "world": {"type":"string"},
+      "basis": {"type":"string"},
+      "level": {"type":"string"},
+      "tickets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["axis","day","point","claim_id","vintage","dth","record_digest","source_root"],
+          "properties": {
+            "axis": {"type":"string"},
+            "day": {"type":"string"},
+            "point": {"type":"string"},
+            "claim_id": {"type":"string"},
+            "vintage": {"type":"integer","minimum":0},
+            "dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+            "record_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "source_root": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+          }
+        }
+      },
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "tickets_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "knowledge_state": {"const":"derived"},
+      "evidence_class": {"const":"synthetic"},
+      "binding": {"const":false},
+      "observed_dth": {
+        "type": "object",
+        "required": ["receipts","deliveries","fuel","inventory_change"],
+        "properties": {
+          "receipts": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "deliveries": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "fuel": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "inventory_change": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+        }
+      },
+      "residual_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "actual_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "screen": {"enum":["measurement-dominated","nonnegative"]},
+      "investigation": {"type":["string","null"]},
+      "balance_rank": {"type":"integer","minimum":0},
+      "unsupported_directions": {"type":"array","items":{"type":"string"}},
+      "reconciliation": {
+        "type": "object",
+        "required": ["sigma_dth","estimate_dth","adjustment_dth","degrees_of_freedom","chi_square","axis_order","binding"],
+        "properties": {
+          "sigma_dth": {
+            "type": "object",
+            "required": ["receipts","deliveries","fuel","inventory_change"],
+            "properties": {
+              "receipts": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "deliveries": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "fuel": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "inventory_change": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+            }
+          },
+          "estimate_dth": {
+            "type": "object",
+            "required": ["receipts","deliveries","fuel","inventory_change"],
+            "properties": {
+              "receipts": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "deliveries": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "fuel": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "inventory_change": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+            }
+          },
+          "adjustment_dth": {
+            "type": "object",
+            "required": ["receipts","deliveries","fuel","inventory_change"],
+            "properties": {
+              "receipts": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "deliveries": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "fuel": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+              "inventory_change": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+            }
+          },
+          "degrees_of_freedom": {"type":"integer","minimum":0},
+          "chi_square": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "axis_order": {"type":"array","items":{"type":"string"}},
+          "binding": {"type":"boolean"}
+        }
+      }
+    }
+  },
+  "prover.ppa.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:prover.ppa.prepare:output:1",
+    "type": "object",
+    "required": ["ppa_ref","status","predecessor_root","source_seq","delta_dth","seq"],
+    "properties": {
+      "ppa_ref": {"type":"string"},
+      "status": {"enum":["prepared","already_prepared"]},
+      "predecessor_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "source_seq": {"type":"integer","minimum":0},
+      "delta_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "seq": {"type":"integer","minimum":0}
+    }
+  },
+  "question.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:question.list:output:1",
+    "type": "object",
+    "required": ["count","questions_registry_digest","questions"],
+    "properties": {
+      "count": {"type":"integer","minimum":0},
+      "questions_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "questions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","reader","audience","owner","question","milestone","status","fixture","modes"],
+          "properties": {
+            "id": {"type":"string"},
+            "reader": {"type":"string"},
+            "audience": {"type":"string"},
+            "owner": {"type":"string"},
+            "question": {"type":"string"},
+            "milestone": {"type":"string"},
+            "status": {"type":"string"},
+            "fixture": {"type":"string"},
+            "modes": {"type":"array","items":{"enum":["G","S","L"]}}
+          }
+        }
+      },
+      "coverage_through": {"type":"string"}
+    }
+  },
+  "question.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:question.run:output:1",
+    "type": "object",
+    "description": "Read data.answered_by_expected_refusal before using steps. A listed refusal ends the answer with next_action null. For Q-RATES-02, two successful reads end at a blocked packet.prepare. Inspect next_action.guard and code, never submit this action. An outer refusal is a failed request.",
+    "required": [
+      "question_id",
+      "reader",
+      "question",
+      "questions_registry_digest",
+      "pinned_anchor",
+      "authority_unchanged",
+      "answered_by_expected_refusal",
+      "steps_executed",
+      "steps",
+      "next_action",
+      "expected_refusals"
+    ],
+    "properties": {
+      "question_id": {"type":"string"},
+      "reader": {"type":"string"},
+      "question": {"type":"string"},
+      "questions_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "pinned_anchor": {"type":["string","null"]},
+      "authority_unchanged": {"type":"boolean"},
+      "answered_by_expected_refusal": {"type":"boolean"},
+      "steps_executed": {"type":"integer","minimum":0},
+      "steps": {"type":"array","items":{"$ref":"#/$defs/step"}},
+      "next_action": {
+        "type": ["object","null"],
+        "required": [
+          "verb",
+          "class",
+          "disposition",
+          "why",
+          "step_index",
+          "pinned_anchor",
+          "requires_explicit_caller_invocation"
+        ],
+        "properties": {
+          "verb": {"type":"string"},
+          "class": {"type":"string"},
+          "disposition": {"type":"string"},
+          "why": {"type":"string"},
+          "step_index": {"type":"integer","minimum":0},
+          "pinned_anchor": {"type":["string","null"]},
+          "requires_explicit_caller_invocation": {"const":true},
+          "callable": {"type":"boolean"},
+          "guard": {"type":"string"},
+          "code": {"type":"string"},
+          "title": {"type":"string"}
+        }
+      },
+      "expected_refusals": {"type":"array","items":{"type":"integer","minimum":0}}
+    },
+    "if": {"required":["question_id"],"properties":{"question_id":{"const":"Q-RATES-02"}}},
+    "then": {
+      "if": {
+        "required": ["answered_by_expected_refusal"],
+        "properties": {"answered_by_expected_refusal":{"const":false}}
+      },
+      "then": {
+        "properties": {
+          "steps_executed": {"const":2},
+          "next_action": {"$ref":"#/$defs/blockedPacket"},
+          "steps": {
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "properties": {
+                  "verb": {"const":"tariff.ceiling"},
+                  "ok": {"const":true},
+                  "envelope": {
+                    "properties": {
+                      "data": {
+                        "$ref": "#/$defs/ceiling",
+                        "properties": {"rule_check":{"properties":{"state":{"const":"satisfied"}}}}
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "verb": {"const":"ratebase.screen"},
+                  "ok": {"const":true},
+                  "envelope": {"properties":{"data":{"$ref":"#/$defs/pct"}}}
+                }
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "next_action": {"type":"null"},
+          "steps": {
+            "minItems": 1,
+            "maxItems": 2,
+            "contains": {
+              "properties": {
+                "ok": {"const":false},
+                "expected_refusal_answer": {"const":true},
+                "envelope": {
+                  "properties": {
+                    "refusal": {"properties":{"code":{"enum":["FPLINE-REF-221","FPLINE-REF-706","FPLINE-REF-707"]}}}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "steps_executed": {"const":1},
+              "steps": {
+                "minItems": 1,
+                "maxItems": 1,
+                "prefixItems": [{"properties":{"verb":{"const":"tariff.ceiling"},"ok":{"const":false}}}]
+              }
+            }
+          },
+          {
+            "properties": {
+              "steps_executed": {"const":2},
+              "steps": {
+                "minItems": 2,
+                "maxItems": 2,
+                "prefixItems": [
+                  {"properties":{"verb":{"const":"tariff.ceiling"},"ok":{"const":true}}},
+                  {"properties":{"verb":{"const":"ratebase.screen"},"ok":{"const":false}}}
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "$defs": {
+      "step": {
+        "type": "object",
+        "required": ["verb","class","step_index","ok","expected_refusal_answer","exit_code","envelope"],
+        "properties": {
+          "verb": {"type":"string"},
+          "class": {"type":"string"},
+          "step_index": {"type":"integer","minimum":0},
+          "ok": {"type":"boolean"},
+          "expected_refusal_answer": {"type":"boolean"},
+          "exit_code": {"enum":[0,2,3,4,5,6,7,8,9]},
+          "envelope": {"$ref":"#/$defs/frame"}
+        },
+        "if": {"required":["ok"],"properties":{"ok":{"const":true}}},
+        "then": {
+          "properties": {
+            "exit_code": {"const":0},
+            "envelope": {"properties":{"refusal":{"type":"null"},"event":{"const":"result"}}},
+            "expected_refusal_answer": {"const":false}
+          }
+        },
+        "else": {
+          "properties": {
+            "envelope": {"properties":{"refusal":{"$ref":"#/$defs/refusal"},"event":{"const":"refusal"}}},
+            "exit_code": {"enum":[2,3,4,5,6,7,8,9]}
+          }
+        }
+      },
+      "frame": {
+        "type": "object",
+        "required": ["verb","event","mode","v","data","anchor","certificate","flags","warnings","refusal","next_actions"],
+        "properties": {
+          "verb": {"type":"string"},
+          "event": {"enum":["result","refusal"]},
+          "mode": {"enum":["gym","shadow","live-advisory"]},
+          "v": {"const":1},
+          "data": {"type":"object"},
+          "anchor": {"type":["string","null"]},
+          "certificate": {"type":["string","null"]},
+          "flags": {
+            "type": "object",
+            "required": [
+              "execution_authorized",
+              "integrity_signoff",
+              "maop_of_record_claim",
+              "regulatory_compliance_claim",
+              "custody_transfer_certified",
+              "filing_claim",
+              "return_to_service",
+              "hca_designation",
+              "no_leak_claim",
+              "tariff_effectiveness_claim"
+            ],
+            "properties": {
+              "execution_authorized": {"const":false},
+              "integrity_signoff": {"const":false},
+              "maop_of_record_claim": {"const":false},
+              "regulatory_compliance_claim": {"const":false},
+              "custody_transfer_certified": {"const":false},
+              "filing_claim": {"const":false},
+              "return_to_service": {"const":false},
+              "hca_designation": {"const":false},
+              "no_leak_claim": {"const":false},
+              "tariff_effectiveness_claim": {"const":false}
+            },
+            "additionalProperties": false
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["code","text"],
+              "properties": {"code":{"type":"string"},"text":{"type":"string"}}
+            }
+          },
+          "refusal": {"anyOf":[{"$ref":"#/$defs/refusal"},{"type":"null"}]},
+          "next_actions": {"type":"array","items":{"$ref":"#/$defs/action"}}
+        }
+      },
+      "action": {
+        "type": "object",
+        "required": ["disposition","why","verb_id","schema_version","class","anchor","mcp_cluster","mcp_tool","args"],
+        "properties": {
+          "disposition": {"type":"string"},
+          "why": {"type":"string"},
+          "verb_id": {"type":["string","null"]},
+          "schema_version": {"type":["integer","null"]},
+          "class": {"type":["string","null"]},
+          "anchor": {"type":["string","null"]},
+          "mcp_cluster": {"type":["string","null"]},
+          "mcp_tool": {"type":["string","null"]},
+          "args": {"type":"object"}
+        }
+      },
+      "refusal": {
+        "type": "object",
+        "required": ["title","why","code","evidence","fix","retry_after","also_failing"],
+        "properties": {
+          "title": {"type":"string"},
+          "why": {"type":"string"},
+          "code": {"type":"string","pattern":"^FPLINE-REF-[0-9]{3}$"},
+          "evidence": {"type":"array","items":{"type":"string"}},
+          "fix": {"type":"array","items":{"$ref":"#/$defs/action"}},
+          "retry_after": {"type":["integer","null"]},
+          "also_failing": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["title","code","why"],
+              "properties": {"title":{"type":"string"},"code":{"type":"string"},"why":{"type":"string"}}
+            }
+          }
+        }
+      },
+      "blockedPacket": {
+        "type": "object",
+        "required": [
+          "title",
+          "why",
+          "verb",
+          "class",
+          "step_index",
+          "disposition",
+          "callable",
+          "guard",
+          "code",
+          "pinned_anchor",
+          "requires_explicit_caller_invocation"
+        ],
+        "properties": {
+          "title": {"type":"string"},
+          "why": {"type":"string"},
+          "verb": {"const":"packet.prepare"},
+          "class": {"const":"prepare"},
+          "step_index": {"const":2},
+          "disposition": {"const":"await_outcome"},
+          "callable": {"const":false},
+          "guard": {"enum":["G-AUTH","G-UU","G-FILE","G-BASIS"]},
+          "code": {"type":"string","pattern":"^FPLINE-REF-[0-9]{3}$"},
+          "pinned_anchor": {"type":["string","null"]},
+          "requires_explicit_caller_invocation": {"const":true}
+        },
+        "not": {"anyOf":[{"required":["args"]},{"required":["idempotency_key"]}]},
+        "oneOf": [
+          {
+            "properties": {"guard":{"const":"G-AUTH"},"code":{"const":"FPLINE-REF-306"},"title":{"enum":["RoleNotHeld"]}}
+          },
+          {
+            "properties": {"guard":{"const":"G-UU"},"code":{"const":"FPLINE-REF-201"},"title":{"enum":["ScreenRequired"]}}
+          },
+          {
+            "properties": {
+              "guard": {"const":"G-FILE"},
+              "code": {"const":"FPLINE-REF-201"},
+              "title": {"enum":["UnknownScreenRef","ScreenScopeMismatch"]}
+            }
+          },
+          {
+            "properties": {
+              "guard": {"const":"G-BASIS"},
+              "code": {"const":"FPLINE-REF-272"},
+              "title": {"enum":["RateBasisJoinMissing"]}
+            }
+          },
+          {
+            "properties": {
+              "guard": {"const":"G-FILE"},
+              "code": {"const":"FPLINE-REF-542"},
+              "title": {"enum":["UnexpectedScreenRecipe"]}
+            }
+          }
+        ]
+      },
+      "ceiling": {
+        "type": "object",
+        "required": ["recipe","source_evidence_schema","movement","ceiling","comparison","rule_check"],
+        "properties": {
+          "recipe": {"const":"ceiling"},
+          "source_evidence_schema": {"const":"fpline.ceiling-source/1"},
+          "movement": {
+            "type": "object",
+            "required": ["carrier","origin","destination","service","customer","effective"],
+            "properties": {
+              "carrier": {"type":"string"},
+              "origin": {"type":"string"},
+              "destination": {"type":"string"},
+              "service": {
+                "type": "object",
+                "required": ["name","kind"],
+                "properties": {"name":{"type":"string"},"kind":{"enum":["service","tariff_item"]}}
+              },
+              "customer": {
+                "type": ["object","null"],
+                "required": ["name","kind"],
+                "properties": {"name":{"type":"string"},"kind":{"enum":["all","specific"]}}
+              },
+              "effective": {"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}
+            }
+          },
+          "ceiling": {
+            "type": ["object","null"],
+            "required": ["fingerprint","lower","upper","rounding_tie","single"],
+            "properties": {
+              "fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "lower": {"$ref":"#/$defs/amount"},
+              "upper": {"$ref":"#/$defs/amount"},
+              "rounding_tie": {"type":"boolean"},
+              "single": {"anyOf":[{"$ref":"#/$defs/amount"},{"type":"null"}]}
+            }
+          },
+          "comparison": {"enum":["within_ceiling","above_ceiling","rounding_tie","not_indexed"]},
+          "rule_check": {
+            "oneOf": [
+              {"type":"object","required":["state"],"properties":{"state":{"const":"satisfied"}}},
+              {
+                "type": "object",
+                "required": ["reason","state","refusal_code"],
+                "properties": {
+                  "reason": {"type":"string"},
+                  "state": {"const":"not_satisfied"},
+                  "refusal_code": {"type":["integer","null"]}
+                }
+              }
+            ]
+          }
+        },
+        "if": {"properties":{"comparison":{"const":"not_indexed"}}},
+        "then": {"properties":{"ceiling":{"type":"null"}}},
+        "else": {
+          "properties": {"ceiling":{"type":"object"}},
+          "if": {"properties":{"comparison":{"const":"rounding_tie"}}},
+          "then": {"properties":{"ceiling":{"properties":{"rounding_tie":{"const":true},"single":{"type":"null"}}}}},
+          "else": {
+            "properties": {"ceiling":{"properties":{"rounding_tie":{"const":false},"single":{"type":"object"}}}}
+          }
+        }
+      },
+      "amount": {
+        "type": "object",
+        "required": ["basis_id","units","scale","unit","price"],
+        "properties": {
+          "basis_id": {"type":"string"},
+          "units": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "scale": {"const":4},
+          "unit": {"const":"USD/bbl"},
+          "price": {
+            "type": "object",
+            "required": ["basis_id","denominator_kind","currency","mantissa","scale"],
+            "properties": {
+              "basis_id": {"type":"string"},
+              "denominator_kind": {"type":"string"},
+              "currency": {"const":"USD"},
+              "mantissa": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+              "scale": {"type":"integer","minimum":0}
+            }
+          }
+        }
+      },
+      "pct": {
+        "type": "object",
+        "required": [
+          "company_id",
+          "movement_id",
+          "input_anchor",
+          "recipe",
+          "source_evidence_schema",
+          "movement",
+          "year",
+          "disposition",
+          "gap_pp_exact",
+          "threshold_pp",
+          "rate_change_pct_exact",
+          "cos_change_pct_exact",
+          "vintage"
+        ],
+        "properties": {
+          "company_id": {"type":"string"},
+          "movement_id": {"type":"string"},
+          "input_anchor": {"type":"string"},
+          "recipe": {"const":"pct"},
+          "source_evidence_schema": {"const":"fpline.pct-source/1"},
+          "movement": {
+            "type": "object",
+            "required": ["carrier","origin","destination","service","customer","effective"],
+            "properties": {
+              "carrier": {"type":"string"},
+              "origin": {"type":"string"},
+              "destination": {"type":"string"},
+              "service": {
+                "type": "object",
+                "required": ["name","kind"],
+                "properties": {"name":{"type":"string"},"kind":{"enum":["service","tariff_item"]}}
+              },
+              "customer": {
+                "type": ["object","null"],
+                "required": ["name","kind"],
+                "properties": {"name":{"type":"string"},"kind":{"enum":["all","specific"]}}
+              },
+              "effective": {"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}
+            }
+          },
+          "year": {"type":"integer"},
+          "disposition": {"enum":["below_threshold","above_threshold","undecidable"]},
+          "gap_pp_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+          "threshold_pp": {"type":"integer"},
+          "rate_change_pct_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+          "cos_change_pct_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+          "vintage": {"const":"latest-at-cut"}
+        },
+        "if": {"required":["disposition"],"properties":{"disposition":{"const":"undecidable"}}},
+        "else": {"properties":{"gap_pp_exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"}}},
+        "description": "Undecidable can include a measured gap. Use disposition to decide, even when the arithmetic is available."
+      }
+    },
+    "else": {
+      "if": {"properties":{"question_id":{"const":"Q-AGENT-01"}}},
+      "then": {
+        "properties": {
+          "answered_by_expected_refusal": {"const":false},
+          "steps_executed": {"const":2},
+          "next_action": {"type":"null"},
+          "steps": {
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "properties": {
+                  "step_index": {"const":0},
+                  "ok": {"const":true},
+                  "verb": {"const":"anchor.show"},
+                  "envelope": {
+                    "properties": {
+                      "verb": {"const":"anchor.show"},
+                      "data": {
+                        "required": ["anchor_id","lane","clear_heads","opaque_commitments"],
+                        "properties": {
+                          "anchor_id": {"type":"string"},
+                          "lane": {"type":"string"},
+                          "clear_heads": {"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+                          "opaque_commitments": {
+                            "type": "object",
+                            "additionalProperties": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+                          },
+                          "cut_earliest_unix_secs": {"type":"integer"}
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "step_index": {"const":1},
+                  "ok": {"const":true},
+                  "verb": {"const":"doctor.run"},
+                  "envelope": {
+                    "properties": {
+                      "verb": {"const":"doctor.run"},
+                      "data": {
+                        "required": [
+                          "role",
+                          "profile",
+                          "projection_backend",
+                          "projections_rebuilt",
+                          "checks",
+                          "backend_manifest"
+                        ],
+                        "properties": {
+                          "role": {"type":"string"},
+                          "profile": {"type":"string"},
+                          "projection_backend": {"type":"string"},
+                          "projections_rebuilt": {"type":"boolean"},
+                          "checks": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": ["id","status","evidence","fix"],
+                              "properties": {
+                                "id": {"type":"string"},
+                                "status": {"type":"string"},
+                                "evidence": {"type":"string"},
+                                "fix": {"type":"string"}
+                              }
+                            }
+                          },
+                          "backend_manifest": {
+                            "type": "object",
+                            "required": [
+                              "os",
+                              "arch",
+                              "filesystem_label",
+                              "flush_mode",
+                              "support_status",
+                              "deployment_support",
+                              "support_reason",
+                              "device",
+                              "digest",
+                              "reference_host"
+                            ],
+                            "properties": {
+                              "os": {"type":"string"},
+                              "arch": {"type":"string"},
+                              "filesystem_label": {"type":"string"},
+                              "flush_mode": {"type":"string"},
+                              "support_status": {"type":"string"},
+                              "deployment_support": {"type":"string"},
+                              "support_reason": {"type":"string"},
+                              "device": {"type":["integer","null"]},
+                              "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                              "reference_host": {"type":["string","null"]}
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "question.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:question.show:output:1",
+    "type": "object",
+    "required": ["questions_registry_digest","card"],
+    "properties": {
+      "questions_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "card": {
+        "type": "object",
+        "required": [
+          "id",
+          "reader",
+          "audience",
+          "owner",
+          "question",
+          "milestone",
+          "status",
+          "fixture",
+          "modes",
+          "sources",
+          "access",
+          "slots",
+          "recipe",
+          "answer_fields",
+          "expected_refusals"
+        ],
+        "properties": {
+          "id": {"type":"string"},
+          "reader": {"type":"string"},
+          "audience": {"type":"string"},
+          "owner": {"type":"string"},
+          "question": {"type":"string"},
+          "milestone": {"type":"string"},
+          "status": {"type":"string"},
+          "fixture": {"type":"string"},
+          "modes": {"type":"array","items":{"enum":["G","S","L"]}},
+          "sources": {"type":"array","items":{"type":"string"}},
+          "access": {"type":["string","null"]},
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name","kind","required","default"],
+              "properties": {
+                "name": {"type":"string"},
+                "kind": {"type":"string"},
+                "required": {"type":"boolean"},
+                "default": {"type":["string","null"]}
+              }
+            }
+          },
+          "recipe": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["verb","class","args","page_limit"],
+              "properties": {
+                "verb": {"type":"string"},
+                "class": {"type":"string"},
+                "args": {"type":"object","additionalProperties":{"type":"string"}},
+                "page_limit": {"type":"integer","minimum":0}
+              }
+            }
+          },
+          "answer_fields": {"type":"array","items":{"type":"string"}},
+          "expected_refusals": {"type":"array","items":{"type":"integer","minimum":0}}
+        }
+      }
+    }
+  },
+  "ratebase.known-answer.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:ratebase.known-answer.run:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["ka_id","status"],
+        "properties": {
+          "ka_id": {"type":"string"},
+          "status": {"const":"screen_comparison_not_gate_receipt"},
+          "oracle": {"type":"string"},
+          "index_year": {"type":"integer"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["oracle","accession","vintage","ka_id","conforms","independent_comparison_conforms"],
+        "properties": {
+          "oracle": {"type":"string"},
+          "accession": {"type":"string"},
+          "vintage": {"type":"string"},
+          "ka_id": {"const":"KA-RB-01"},
+          "conforms": {"type":"boolean"},
+          "independent_comparison_conforms": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["accession","ka_id","oracle","status","known_answer_qualified","comparison_digest"],
+        "properties": {
+          "accession": {"type":"string"},
+          "ka_id": {"const":"KA-RB-01R"},
+          "oracle": {"type":["string","null"]},
+          "status": {"enum":["incomplete","failed"]},
+          "known_answer_qualified": {"const":false},
+          "comparison_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["ka_id","comparison_scope","conforms","known_answer_qualified"],
+        "properties": {
+          "ka_id": {"const":"KA-RB-02"},
+          "comparison_scope": {"enum":["historical_notice_multipliers","selected_notice_multipliers","declared_annual_cohort"]},
+          "conforms": {"type":"boolean"},
+          "known_answer_qualified": {"const":false}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["ka_id","conforms","oracle_sha256","annual_comparison_conforms","physical_key_verified"],
+        "properties": {
+          "ka_id": {"const":"KA-RB-03"},
+          "conforms": {"type":"boolean"},
+          "oracle_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "annual_comparison_conforms": {"type":"boolean"},
+          "physical_key_verified": {"type":"boolean"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["ka_id","recipe","conforms","same_inputs","snapshot_sha256","known_answer_qualified"],
+        "properties": {
+          "ka_id": {"const":"KA-RB-04"},
+          "recipe": {"const":"census"},
+          "conforms": {"type":"boolean"},
+          "same_inputs": {"type":"boolean"},
+          "snapshot_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "known_answer_qualified": {"const":false}
+        }
+      }
+    ]
+  },
+  "ratebase.screen.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:ratebase.screen.register:output:1",
+    "type": "object",
+    "required": ["screen_id","already_prepared","cell_scr_seq","screen_cas_blake3"],
+    "properties": {
+      "screen_id": {"type":"string"},
+      "already_prepared": {"type":"boolean"},
+      "cell_scr_seq": {"type":"integer","minimum":0},
+      "screen_cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "recipe": {"type":"string"},
+      "company_id": {"type":"string"},
+      "report_year": {"type":"integer"},
+      "cut_anchor_id": {"type":"string"},
+      "cut_anchor_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "reg.diff": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:reg.diff:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["cite","from_edition","to_edition","from_source_sha256","to_source_sha256","changed_count","entries"],
+        "properties": {
+          "cite": {"type":"string"},
+          "from_edition": {"type":"string"},
+          "to_edition": {"type":"string"},
+          "from_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "to_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "changed_count": {"type":"integer","minimum":0},
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "change",
+                "ordinal",
+                "from_text",
+                "to_text",
+                "from_raw_sha256",
+                "to_raw_sha256",
+                "from_text_sha256",
+                "to_text_sha256",
+                "from_locator",
+                "to_locator"
+              ],
+              "properties": {
+                "change": {"type":"string"},
+                "ordinal": {"type":"integer","minimum":0},
+                "from_text": {"type":["string","null"]},
+                "to_text": {"type":["string","null"]},
+                "from_raw_sha256": {"type":["string","null"]},
+                "to_raw_sha256": {"type":["string","null"]},
+                "from_text_sha256": {"type":["string","null"]},
+                "to_text_sha256": {"type":["string","null"]},
+                "from_locator": {"type":["string","null"]},
+                "to_locator": {"type":["string","null"]}
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "engine",
+          "before_source_sha256",
+          "after_source_sha256",
+          "added_count",
+          "changed_count",
+          "absent_count",
+          "total_changes",
+          "changes"
+        ],
+        "properties": {
+          "engine": {"type":"string"},
+          "before_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "after_source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "added_count": {"type":"integer","minimum":0},
+          "changed_count": {"type":"integer","minimum":0},
+          "absent_count": {"type":"integer","minimum":0},
+          "total_changes": {"type":"integer","minimum":0},
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "change",
+                "company_id",
+                "option_code",
+                "version",
+                "tariff_id",
+                "record_id",
+                "before_content_sha256",
+                "after_content_sha256"
+              ],
+              "properties": {
+                "change": {"type":"string"},
+                "company_id": {"type":"string"},
+                "option_code": {"type":"string"},
+                "version": {"type":"string"},
+                "tariff_id": {"type":"integer"},
+                "record_id": {"type":"integer"},
+                "before_content_sha256": {"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+                "after_content_sha256": {"type":["string","null"],"pattern":"^[0-9a-f]{64}$"}
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "reg.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:reg.list:output:1",
+    "type": "object",
+    "required": ["pending_only","count","citations"],
+    "properties": {
+      "pending_only": {"type":"boolean"},
+      "count": {"type":"integer","minimum":0},
+      "citations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id","cite","edition","owning_row","status","regime_pending"],
+          "properties": {
+            "id": {"type":"string"},
+            "cite": {"type":"string"},
+            "edition": {"type":"string"},
+            "owning_row": {"type":"string"},
+            "status": {"type":"string"},
+            "regime_pending": {"type":"boolean"}
+          }
+        }
+      }
+    }
+  },
+  "reg.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:reg.show:output:1",
+    "type": "object",
+    "required": [
+      "cite",
+      "edition",
+      "as_of",
+      "effective_from",
+      "provenance",
+      "superseded_on",
+      "heading",
+      "source_sha256",
+      "regime_pending",
+      "pending_notices",
+      "paragraphs"
+    ],
+    "properties": {
+      "cite": {"type":"string"},
+      "edition": {"type":"string"},
+      "as_of": {"type":"string"},
+      "effective_from": {"type":"string"},
+      "provenance": {"type":"string"},
+      "superseded_on": {"type":["string","null"]},
+      "heading": {"type":["string","null"]},
+      "source_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "regime_pending": {"type":"boolean"},
+      "pending_notices": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["citation_id","docket","fr_cite","comments_close"],
+          "properties": {
+            "citation_id": {"type":"string"},
+            "docket": {"type":"string"},
+            "fr_cite": {"type":"string"},
+            "comments_close": {"type":"string"}
+          }
+        }
+      },
+      "paragraphs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["paragraph","text","locator_path","status","text_sha256","raw_sha256"],
+          "properties": {
+            "paragraph": {"type":"string"},
+            "text": {"type":"string"},
+            "locator_path": {"type":"string"},
+            "status": {"type":"string"},
+            "text_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    }
+  },
+  "repair.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:repair.prepare:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["context","next_command","plan_digest","verified_prefix_seq"],
+        "properties": {
+          "context": {"type":"string"},
+          "next_command": {"type":"string"},
+          "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "verified_prefix_seq": {"type":"integer","minimum":0}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["plan_digest","already_prepared"],
+        "properties": {"plan_digest":{"type":"string"},"already_prepared":{"const":true}}
+      }
+    ]
+  },
+  "repair.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:repair.run:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","outcome_json","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": ["plan_digest","already_prepared","previous_receipt"],
+        "properties": {
+          "plan_digest": {"type":"string"},
+          "already_prepared": {"const":true},
+          "previous_receipt": {
+            "type": "object",
+            "required": ["context","new_segment_file","retained_old_segment","new_generation","plan_digest"],
+            "properties": {
+              "context": {"type":"string"},
+              "new_segment_file": {"type":"string"},
+              "retained_old_segment": {"type":"string"},
+              "new_generation": {"type":"integer","minimum":0},
+              "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": ["already_prepared","receipt"],
+        "properties": {
+          "already_prepared": {"const":false},
+          "receipt": {
+            "type": "object",
+            "required": ["context","new_segment_file","retained_old_segment","new_generation","plan_digest"],
+            "properties": {
+              "context": {"type":"string"},
+              "new_segment_file": {"type":"string"},
+              "retained_old_segment": {"type":"string"},
+              "new_generation": {"type":"integer","minimum":0},
+              "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+            }
+          }
+        }
+      }
+    ]
+  },
+  "replay.bundle.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:replay.bundle.prepare:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["erb_id","outcome_json","already_prepared"],
+        "properties": {"erb_id":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "erb_id",
+          "anchor_id",
+          "world_id",
+          "requested_class",
+          "failure_domain_id",
+          "bundle_digest",
+          "segment_count",
+          "cas_count",
+          "receipt_count",
+          "tzif",
+          "blinding_vault_included",
+          "lane_tags",
+          "absence_list",
+          "m0_qualified_classes",
+          "stack_lock_digest",
+          "stack_lock_included",
+          "registries",
+          "already_prepared"
+        ],
+        "properties": {
+          "erb_id": {"type":"string"},
+          "anchor_id": {"type":"string"},
+          "world_id": {"type":"string"},
+          "requested_class": {"type":"string"},
+          "failure_domain_id": {"type":"string"},
+          "bundle_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "segment_count": {"type":"integer","minimum":0},
+          "cas_count": {"type":"integer","minimum":0},
+          "receipt_count": {"type":"integer","minimum":0},
+          "tzif": {
+            "type": ["object","null"],
+            "required": ["zone","release"],
+            "properties": {"zone":{"type":"string"},"release":{"type":"string"}}
+          },
+          "blinding_vault_included": {"type":"boolean"},
+          "lane_tags": {"type":"array","items":{"type":"string"}},
+          "absence_list": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["object_ref","reason"],
+              "properties": {"object_ref":{"type":"string"},"reason":{"type":"string"}}
+            }
+          },
+          "m0_qualified_classes": {"type":"array","items":{"type":"string"}},
+          "stack_lock_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "stack_lock_included": {"type":"boolean"},
+          "registries": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["epoch","blake3"],
+              "properties": {
+                "epoch": {"type":"integer","minimum":0},
+                "blake3": {"type":["string","null"],"pattern":"^[0-9a-f]{64}$"}
+              }
+            }
+          },
+          "already_prepared": {"const":false},
+          "backup_placement": {"type":"string"},
+          "backup_verified": {"type":"boolean"},
+          "backup_complete": {"type":"boolean"},
+          "backup_report": {
+            "type": "object",
+            "required": [
+              "erb_id",
+              "anchor_id",
+              "separate_failure_domain",
+              "projections_rebuilt_from_genesis",
+              "copied_projections_ignored",
+              "effective_lane_tags",
+              "report_digest",
+              "classes"
+            ],
+            "properties": {
+              "erb_id": {"type":"string"},
+              "anchor_id": {"type":"string"},
+              "separate_failure_domain": {"type":"boolean"},
+              "projections_rebuilt_from_genesis": {"type":"boolean"},
+              "copied_projections_ignored": {"type":"integer","minimum":0},
+              "effective_lane_tags": {"type":"array","items":{"type":"string"}},
+              "report_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "classes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type":"string"},
+                    "reason": {"type":"string"},
+                    "missing": {"type":"array","items":{"type":"string"}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "replay.bundle.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:replay.bundle.show:output:1",
+    "type": "object",
+    "required": [
+      "erb_id",
+      "anchor_id",
+      "world_id",
+      "requested_class",
+      "failure_domain_id",
+      "bundle_digest",
+      "segment_count",
+      "cas_count",
+      "receipt_count",
+      "tzif",
+      "blinding_vault_included",
+      "lane_tags",
+      "absence_list",
+      "m0_qualified_classes",
+      "stack_lock_digest",
+      "stack_lock_included",
+      "registries"
+    ],
+    "properties": {
+      "erb_id": {"type":"string"},
+      "anchor_id": {"type":"string"},
+      "world_id": {"type":"string"},
+      "requested_class": {"type":"string"},
+      "failure_domain_id": {"type":"string"},
+      "bundle_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "segment_count": {"type":"integer","minimum":0},
+      "cas_count": {"type":"integer","minimum":0},
+      "receipt_count": {"type":"integer","minimum":0},
+      "tzif": {
+        "type": ["object","null"],
+        "required": ["zone","release"],
+        "properties": {"zone":{"type":"string"},"release":{"type":"string"}}
+      },
+      "blinding_vault_included": {"type":"boolean"},
+      "lane_tags": {"type":"array","items":{"type":"string"}},
+      "absence_list": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["object_ref","reason"],
+          "properties": {"object_ref":{"type":"string"},"reason":{"type":"string"}}
+        }
+      },
+      "m0_qualified_classes": {"type":"array","items":{"type":"string"}},
+      "stack_lock_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "stack_lock_included": {"type":"boolean"},
+      "registries": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["epoch","blake3"],
+          "properties": {
+            "epoch": {"type":"integer","minimum":0},
+            "blake3": {"type":["string","null"],"pattern":"^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    }
+  },
+  "replay.bundle.verify": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:replay.bundle.verify:output:1",
+    "type": "object",
+    "required": ["backup_placement","report"],
+    "properties": {
+      "backup_placement": {"type":"string"},
+      "report": {
+        "type": "object",
+        "required": [
+          "erb_id",
+          "anchor_id",
+          "separate_failure_domain",
+          "projections_rebuilt_from_genesis",
+          "copied_projections_ignored",
+          "effective_lane_tags",
+          "report_digest",
+          "classes"
+        ],
+        "properties": {
+          "erb_id": {"type":"string"},
+          "anchor_id": {"type":"string"},
+          "separate_failure_domain": {"type":"boolean"},
+          "projections_rebuilt_from_genesis": {"type":"boolean"},
+          "copied_projections_ignored": {"type":"integer","minimum":0},
+          "effective_lane_tags": {"type":"array","items":{"type":"string"}},
+          "report_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "classes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["status"],
+              "properties": {
+                "status": {"type":"string"},
+                "reason": {"type":"string"},
+                "missing": {"type":"array","items":{"type":"string"}}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "replay.restore.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:replay.restore.run:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","outcome_json","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": ["already_prepared","report"],
+        "properties": {
+          "already_prepared": {"const":false},
+          "report": {
+            "type": "object",
+            "required": [
+              "erb_id",
+              "anchor_id",
+              "separate_failure_domain",
+              "projections_rebuilt_from_genesis",
+              "copied_projections_ignored",
+              "effective_lane_tags",
+              "report_digest",
+              "classes"
+            ],
+            "properties": {
+              "erb_id": {"type":"string"},
+              "anchor_id": {"type":"string"},
+              "separate_failure_domain": {"type":"boolean"},
+              "projections_rebuilt_from_genesis": {"type":"boolean"},
+              "copied_projections_ignored": {"type":"integer","minimum":0},
+              "effective_lane_tags": {"type":"array","items":{"type":"string"}},
+              "report_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "classes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type":"string"},
+                    "reason": {"type":"string"},
+                    "missing": {"type":"array","items":{"type":"string"}}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "stack.verify": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:stack.verify:output:1",
+    "type": "object",
+    "required": ["verified","stack_lock_digest","stack_lock_bytes","tz_snapshot_digest"],
+    "properties": {
+      "verified": {"type":"boolean"},
+      "stack_lock_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "stack_lock_bytes": {"type":"integer","minimum":0},
+      "tz_snapshot_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "pin_evaluation": {
+        "type": "object",
+        "required": ["row_id","age_days","cadence_days","reserve_ob_pin","stale","refusal_code","certificate_tag"],
+        "properties": {
+          "row_id": {"type":"string"},
+          "age_days": {"type":"integer"},
+          "cadence_days": {"type":"integer"},
+          "reserve_ob_pin": {"type":"boolean"},
+          "stale": {"type":"boolean"},
+          "refusal_code": {"type":["integer","null"]},
+          "certificate_tag": {"type":["string","null"]}
+        }
+      }
+    }
+  },
+  "stamp.draft.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:stamp.draft.prepare:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["draft_id","outcome_json","already_prepared"],
+        "properties": {"draft_id":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": [
+          "engine",
+          "draft_id",
+          "filing_spec_id",
+          "form",
+          "respondent_cid",
+          "watermark",
+          "assurance_disposition",
+          "draft_digest",
+          "canonical_bytes_digest",
+          "form_year",
+          "computed_total_cos_minor",
+          "filed_total_cos_minor",
+          "cos_residual_minor",
+          "gap_count",
+          "diff_count",
+          "edit_check_count",
+          "pages",
+          "gaps",
+          "diffs",
+          "edit_checks",
+          "already_prepared",
+          "seq",
+          "cas_root"
+        ],
+        "properties": {
+          "engine": {"type":"string"},
+          "draft_id": {"type":"string"},
+          "filing_spec_id": {"type":"string"},
+          "form": {"type":"string"},
+          "respondent_cid": {"type":"string"},
+          "watermark": {"type":"string"},
+          "assurance_disposition": {"type":"string"},
+          "draft_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "canonical_bytes_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "form_year": {"type":"integer"},
+          "computed_total_cos_minor": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+          "filed_total_cos_minor": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+          "cos_residual_minor": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+          "gap_count": {"type":"integer","minimum":0},
+          "diff_count": {"type":"integer","minimum":0},
+          "edit_check_count": {"type":"integer","minimum":0},
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["schedule","watermark","page_number","lines"],
+              "properties": {
+                "schedule": {"type":"string"},
+                "watermark": {"type":"string"},
+                "page_number": {"type":"integer","minimum":0},
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["line","caption","concept","sign","unit","scale","amount_minor"],
+                    "properties": {
+                      "line": {"type":"string"},
+                      "caption": {"type":"string"},
+                      "concept": {"type":"string"},
+                      "sign": {"type":"string"},
+                      "unit": {"type":"string"},
+                      "scale": {"type":"integer"},
+                      "amount_minor": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["line","concept","reason","evidence_needed"],
+              "properties": {
+                "line": {"type":"string"},
+                "concept": {"type":"string"},
+                "reason": {"type":"string"},
+                "evidence_needed": {"type":"string"}
+              }
+            }
+          },
+          "diffs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["line","field","expected","observed","locator"],
+              "properties": {
+                "line": {"type":"string"},
+                "field": {"type":"string"},
+                "expected": {"type":"string"},
+                "observed": {"type":"string"},
+                "locator": {"type":"string"}
+              }
+            }
+          },
+          "edit_checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id","rule_source","outcome","detail"],
+              "properties": {
+                "id": {"type":"string"},
+                "rule_source": {"type":"string"},
+                "outcome": {"type":"string"},
+                "detail": {"type":"string"}
+              }
+            }
+          },
+          "already_prepared": {"type":"boolean"},
+          "seq": {"type":"integer","minimum":0},
+          "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      }
+    ]
+  },
+  "survey.provenance.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.provenance.show:output:1",
+    "type": "object",
+    "anyOf": [
+      {
+        "type": "object",
+        "required": [
+          "fact_id",
+          "owning_context",
+          "raw_id",
+          "kind",
+          "provenance_verified",
+          "cell_src_seq",
+          "batch_digest",
+          "cas_blake3",
+          "raw_sha256",
+          "bytes"
+        ],
+        "properties": {
+          "fact_id": {"type":"string"},
+          "owning_context": {"type":"string"},
+          "raw_id": {"type":"string"},
+          "kind": {"const":"raw_object"},
+          "provenance_verified": {"const":true},
+          "cell_src_seq": {"type":"integer","minimum":0},
+          "batch_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "bytes": {"type":"integer","minimum":0}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "fact_id",
+          "owning_context",
+          "kind",
+          "verification_mode",
+          "provenance_verified",
+          "source_trace_verified",
+          "cell_fil_seq",
+          "raw_sha256",
+          "batch_digest",
+          "cas_blake3",
+          "bytes"
+        ],
+        "properties": {
+          "fact_id": {"type":"string"},
+          "owning_context": {"type":"string"},
+          "kind": {"type":"string"},
+          "verification_mode": {"type":"string"},
+          "provenance_verified": {"type":"boolean"},
+          "source_trace_verified": {"type":"boolean"},
+          "cell_fil_seq": {"type":"integer","minimum":0},
+          "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "batch_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "bytes": {"type":"integer","minimum":0}
+        }
+      },
+      {
+        "type": "object",
+        "required": [
+          "fact_id",
+          "owning_context",
+          "kind",
+          "verification_mode",
+          "filing_id",
+          "filing_act",
+          "schedule",
+          "line_code",
+          "provenance_verified",
+          "source_trace_verified",
+          "cell_fil_seq",
+          "cell_src_seq",
+          "fact_digest",
+          "raw_sha256",
+          "raw_cas_blake3",
+          "fact_cas_blake3",
+          "admission_cas_blake3",
+          "availability_witness_cas_blake3"
+        ],
+        "properties": {
+          "fact_id": {"type":"string"},
+          "owning_context": {"type":"string"},
+          "kind": {"type":"string"},
+          "verification_mode": {"type":"string"},
+          "filing_id": {"type":"string"},
+          "filing_act": {"type":"string"},
+          "schedule": {"type":"string"},
+          "line_code": {"type":"string"},
+          "provenance_verified": {"type":"boolean"},
+          "source_trace_verified": {"type":"boolean"},
+          "cell_fil_seq": {"type":"integer","minimum":0},
+          "cell_src_seq": {"type":"integer","minimum":0},
+          "fact_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "raw_cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "fact_cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "admission_cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "availability_witness_cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      }
+    ]
+  },
+  "survey.raw.get": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.raw.get:output:1",
+    "type": "object",
+    "required": ["raw_id","cell_src_seq","batch_digest","cas_blake3","raw_sha256","bytes","raw_hex"],
+    "properties": {
+      "raw_id": {"type":"string"},
+      "cell_src_seq": {"type":"integer","minimum":0},
+      "batch_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "cas_blake3": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "bytes": {"type":"integer","minimum":0},
+      "raw_hex": {"type":"string","pattern":"^([0-9a-f]{2})*$"},
+      "locator": {"type":"string"},
+      "byte_offset": {"type":"integer","minimum":0},
+      "page_bytes": {"type":"integer","minimum":0},
+      "next_offset": {"type":["integer","null"]},
+      "raw_utf8": {"type":["string","null"]}
+    },
+    "dependentRequired": {"byte_offset":["page_bytes","next_offset"],"next_offset":["byte_offset","page_bytes"]}
+  },
+  "survey.raw.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.raw.register:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","outcome_json","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": ["raw_id","source_key","locator","already_prepared","cas_root","raw_sha256","bytes","cell_src_seq"],
+        "properties": {
+          "raw_id": {"type":"string"},
+          "source_key": {"type":"string"},
+          "locator": {"type":"string"},
+          "already_prepared": {"const":false},
+          "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "raw_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "bytes": {"type":"integer","minimum":0},
+          "cell_src_seq": {"type":"integer","minimum":0}
+        }
+      }
+    ]
+  },
+  "survey.slot.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.slot.register:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["status_ref","outcome_json","already_prepared"],
+        "properties": {"status_ref":{"type":"string"},"outcome_json":{"type":"string"},"already_prepared":{"const":true}}
+      },
+      {
+        "type": "object",
+        "required": ["cut_anchor_id","already_prepared","version","public_digest","cas_root","cell_dec_seq"],
+        "properties": {
+          "cut_anchor_id": {"type":"string"},
+          "already_prepared": {"const":false},
+          "version": {"type":"integer","minimum":0},
+          "public_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "cell_dec_seq": {"type":"integer","minimum":0}
+        }
+      }
+    ]
+  },
+  "survey.source.check": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.source.check:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["source_key","endpoint","admitted","catalog_digest","terms_digest","admission_fingerprint"],
+        "properties": {
+          "source_key": {"type":"string"},
+          "endpoint": {"type":"string"},
+          "admitted": {"type":"boolean"},
+          "catalog_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "terms_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "admission_fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["engine","source_key","catalog_digest","terms_digest","plan_fingerprint","entry_count","entries"],
+        "properties": {
+          "engine": {"type":"string"},
+          "source_key": {"type":"string"},
+          "catalog_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "terms_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "plan_fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "entry_count": {"type":"integer","minimum":0},
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["target","endpoint","attempt","admission_fingerprint","refusal_code","refusal_title"],
+              "properties": {
+                "target": {"type":"string"},
+                "endpoint": {"type":"string"},
+                "attempt": {"type":"boolean"},
+                "admission_fingerprint": {"type":["string","null"]},
+                "refusal_code": {"type":["integer","null"]},
+                "refusal_title": {"type":["string","null"]}
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "survey.source.harvest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.source.harvest:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["already_prepared","outcome_json"],
+        "properties": {"already_prepared":{"const":true},"outcome_json":{"type":"string"}}
+      },
+      {
+        "type": "object",
+        "required": ["request_id","plan_file","already_prepared","staged","daemon_outbound_network"],
+        "properties": {
+          "request_id": {"type":"string"},
+          "plan_file": {"type":"string"},
+          "already_prepared": {"type":"boolean"},
+          "staged": {"const":true},
+          "daemon_outbound_network": {"const":false}
+        }
+      },
+      {
+        "type": "object",
+        "required": ["daemon_outbound_network","receipt_count","receipts"],
+        "properties": {
+          "daemon_outbound_network": {"const":false},
+          "receipt_count": {"type":"integer","minimum":0},
+          "receipts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["cell_src_seq"],
+              "properties": {"cell_src_seq":{"type":"integer","minimum":0}}
+            }
+          }
+        }
+      }
+    ]
+  },
+  "survey.source.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.source.list:output:1",
+    "type": "object",
+    "required": ["catalog_epoch","catalog_digest","count","sources"],
+    "properties": {
+      "catalog_epoch": {"type":"integer","minimum":0},
+      "catalog_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "count": {"type":"integer","minimum":0},
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "source_key",
+            "publisher",
+            "url_template",
+            "content",
+            "granularity",
+            "format",
+            "access",
+            "access_terms",
+            "licence_class",
+            "access_method",
+            "tag",
+            "last_verified",
+            "latency",
+            "terms_valid",
+            "terms_digest",
+            "feeds",
+            "parser_ids"
+          ],
+          "properties": {
+            "source_key": {"type":"string"},
+            "publisher": {"type":"string"},
+            "url_template": {"type":"string"},
+            "content": {"type":"string"},
+            "granularity": {"type":"string"},
+            "format": {"type":"string"},
+            "access": {"type":"string"},
+            "access_terms": {"type":"string"},
+            "licence_class": {"type":"string"},
+            "access_method": {"type":"string"},
+            "tag": {"type":"string"},
+            "last_verified": {"type":"string"},
+            "latency": {
+              "type": "object",
+              "required": ["expected_seconds","tolerance_seconds"],
+              "properties": {
+                "expected_seconds": {"type":"integer","minimum":0},
+                "tolerance_seconds": {"type":"integer","minimum":0}
+              }
+            },
+            "terms_valid": {"type":"boolean"},
+            "terms_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "feeds": {"type":"array","items":{"type":"string"}},
+            "parser_ids": {"type":"array","items":{"type":"string"}}
+          }
+        }
+      }
+    }
+  },
+  "survey.source.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.source.show:output:1",
+    "type": "object",
+    "required": [
+      "catalog_epoch",
+      "catalog_digest",
+      "source_key",
+      "publisher",
+      "url_template",
+      "content",
+      "granularity",
+      "format",
+      "access",
+      "access_terms",
+      "licence_class",
+      "access_method",
+      "tag",
+      "last_verified",
+      "latency",
+      "terms_valid",
+      "terms_digest",
+      "feeds",
+      "parser_ids"
+    ],
+    "properties": {
+      "catalog_epoch": {"type":"integer","minimum":0},
+      "catalog_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "source_key": {"type":"string"},
+      "publisher": {"type":"string"},
+      "url_template": {"type":"string"},
+      "content": {"type":"string"},
+      "granularity": {"type":"string"},
+      "format": {"type":"string"},
+      "access": {"type":"string"},
+      "access_terms": {"type":"string"},
+      "licence_class": {"type":"string"},
+      "access_method": {"type":"string"},
+      "tag": {"type":"string"},
+      "last_verified": {"type":"string"},
+      "latency": {
+        "type": "object",
+        "required": ["expected_seconds","tolerance_seconds"],
+        "properties": {"expected_seconds":{"type":"integer","minimum":0},"tolerance_seconds":{"type":"integer","minimum":0}}
+      },
+      "terms_valid": {"type":"boolean"},
+      "terms_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "feeds": {"type":"array","items":{"type":"string"}},
+      "parser_ids": {"type":"array","items":{"type":"string"}}
+    }
+  },
+  "survey.terms.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.terms.show:output:1",
+    "type": "object",
+    "required": [
+      "source_key",
+      "terms_id",
+      "attribution",
+      "licence_class",
+      "artifact_scope",
+      "rights_holder",
+      "terms_url",
+      "access_method",
+      "automated_access",
+      "key_requirement",
+      "robots_agent",
+      "robots_fetched_at",
+      "publication",
+      "catalog_epoch",
+      "catalog_digest",
+      "terms_digest",
+      "terms_sha256",
+      "licence_sha256",
+      "robots_sha256",
+      "robots_disallow",
+      "grants_count",
+      "permission_refs",
+      "owner_ruling_refs",
+      "valid"
+    ],
+    "properties": {
+      "source_key": {"type":"string"},
+      "terms_id": {"type":"string"},
+      "attribution": {"type":"string"},
+      "licence_class": {"type":"string"},
+      "artifact_scope": {"type":"string"},
+      "rights_holder": {"type":"string"},
+      "terms_url": {"type":"string"},
+      "access_method": {"type":"string"},
+      "automated_access": {"type":"string"},
+      "key_requirement": {"type":"string"},
+      "robots_agent": {"type":"string"},
+      "robots_fetched_at": {"type":"string"},
+      "publication": {"type":"string"},
+      "catalog_epoch": {"type":"integer","minimum":0},
+      "catalog_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "terms_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "terms_sha256": {"type":"string"},
+      "licence_sha256": {"type":"string"},
+      "robots_sha256": {"type":"string"},
+      "robots_disallow": {"type":"array","items":{"type":"string"}},
+      "grants_count": {"type":"integer","minimum":0},
+      "permission_refs": {"type":"array","items":{"type":"string"}},
+      "owner_ruling_refs": {"type":"array","items":{"type":"string"}},
+      "valid": {"type":"boolean"}
+    }
+  },
+  "survey.vintage.diff": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.vintage.diff:output:1",
+    "type": "object",
+    "required": ["source_key","respondent_id","from_vintage","to_vintage","diff_count","diffs","canonical_chain_digest"],
+    "properties": {
+      "source_key": {"type":"string"},
+      "respondent_id": {"type":"string"},
+      "from_vintage": {"type":"string"},
+      "to_vintage": {"type":"string"},
+      "diff_count": {"type":"integer","minimum":0},
+      "diffs": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["schedule","concept_or_line","period_key","from_disposition","to_disposition"],
+          "properties": {
+            "schedule": {"type":"string"},
+            "concept_or_line": {"type":"string"},
+            "period_key": {"type":"string"},
+            "from_disposition": {"type":["object","null"],"required":["kind"],"properties":{"kind":{"type":"string"}}},
+            "to_disposition": {"type":["object","null"],"required":["kind"],"properties":{"kind":{"type":"string"}}}
+          }
+        }
+      },
+      "canonical_chain_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "survey.vintage.get": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.vintage.get:output:1",
+    "type": "object",
+    "required": ["series_key","read_label","as_of_unix_secs","cut_seq","canonical_chain_digest","resolution"],
+    "properties": {
+      "series_key": {"type":"string"},
+      "read_label": {"type":"string"},
+      "as_of_unix_secs": {"type":"integer"},
+      "cut_seq": {"type":["integer","null"]},
+      "canonical_chain_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "resolution": {"enum":["resolved","conflicted","unknown_availability","empty"]},
+      "fact": {
+        "type": "object",
+        "required": [
+          "series_key",
+          "source_key",
+          "respondent_id",
+          "schedule",
+          "concept_or_line",
+          "period_key",
+          "vintage_id",
+          "is_original",
+          "reporting_interval"
+        ],
+        "properties": {
+          "series_key": {"type":"string"},
+          "source_key": {"type":"string"},
+          "respondent_id": {"type":"string"},
+          "schedule": {"type":"string"},
+          "concept_or_line": {"type":"string"},
+          "period_key": {"type":"string"},
+          "vintage_id": {"type":"string"},
+          "is_original": {"type":"boolean"},
+          "reporting_interval": {
+            "type": "object",
+            "required": ["start_unix_secs","end_unix_secs"],
+            "properties": {"start_unix_secs":{"type":"integer"},"end_unix_secs":{"type":"integer"}}
+          }
+        }
+      },
+      "conflicted_series_key": {"type":"string"},
+      "conflicted_vintages": {"type":"array","items":{"type":"string"}}
+    },
+    "allOf": [
+      {
+        "if": {"required":["resolution"],"properties":{"resolution":{"const":"resolved"}}},
+        "then": {"required":["fact"]},
+        "else": {"not":{"required":["fact"]}}
+      },
+      {
+        "if": {"required":["resolution"],"properties":{"resolution":{"const":"conflicted"}}},
+        "then": {"required":["conflicted_series_key","conflicted_vintages"]}
+      }
+    ]
+  },
+  "survey.vintage.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:survey.vintage.list:output:1",
+    "type": "object",
+    "required": [
+      "series_key",
+      "source_key",
+      "vintages",
+      "vintage_count",
+      "ingested_fact_count",
+      "quarantined_fact_count",
+      "delta_count",
+      "canonical_chain_digest",
+      "cell_src_raw_matches"
+    ],
+    "properties": {
+      "series_key": {"type":"string"},
+      "source_key": {"type":"string"},
+      "vintages": {"type":"array","items":{"type":"string"}},
+      "vintage_count": {"type":"integer","minimum":0},
+      "ingested_fact_count": {"type":"integer","minimum":0},
+      "quarantined_fact_count": {"type":"integer","minimum":0},
+      "delta_count": {"type":"integer","minimum":0},
+      "canonical_chain_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "cell_src_raw_matches": {"type":"integer","minimum":0},
+      "transport_health": {
+        "type": "object",
+        "required": ["last_http_200_unix_secs","last_http_304_unix_secs","unchanged_payload_count"],
+        "properties": {
+          "last_http_200_unix_secs": {"type":["integer","null"]},
+          "last_http_304_unix_secs": {"type":["integer","null"]},
+          "unchanged_payload_count": {"type":"integer","minimum":0}
+        }
+      },
+      "dataset_coverage": {
+        "type": "object",
+        "required": ["last_complete_validated_unix_secs","missing_windows"],
+        "properties": {
+          "last_complete_validated_unix_secs": {"type":["integer","null"]},
+          "missing_windows": {"type":"array","items":{"type":"string"}}
+        }
+      }
+    }
+  },
+  "tariff.bill.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:tariff.bill.prepare:output:1",
+    "type": "object",
+    "required": [
+      "slot",
+      "system",
+      "production_month",
+      "world",
+      "reference",
+      "agreement",
+      "shipper",
+      "point",
+      "effect_id",
+      "effect_digest",
+      "plan_digest",
+      "request_digest",
+      "evidence_class",
+      "issued",
+      "posted",
+      "status",
+      "seq",
+      "cas_root",
+      "meter_cut",
+      "tickets_digest",
+      "close_root",
+      "close_seq",
+      "refund_exposures",
+      "lines",
+      "cumulative",
+      "money_summary"
+    ],
+    "properties": {
+      "slot": {"type":"string"},
+      "system": {"type":"string"},
+      "production_month": {"type":"string"},
+      "world": {"type":"string"},
+      "reference": {"type":"string"},
+      "agreement": {"type":"string"},
+      "shipper": {"type":"string"},
+      "point": {"type":"string"},
+      "effect_id": {"type":"string"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "request_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "issued": {"const":false},
+      "posted": {"const":false},
+      "status": {"enum":["prepared","already_prepared"]},
+      "seq": {"type":"integer","minimum":0},
+      "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "meter_cut": {"type":"integer","minimum":0},
+      "tickets_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "close_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "close_seq": {"type":"integer","minimum":0},
+      "refund_exposures": {"type":"array","items":{"type":"string"}},
+      "lines": {"$ref":"#/$defs/lines"},
+      "cumulative": {"$ref":"#/$defs/lines"},
+      "money_summary": {
+        "type": "object",
+        "required": ["currency","minor","component","rule","determinant","vintage"],
+        "properties": {
+          "currency": {"const":"USD"},
+          "minor": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "component": {"enum":["transport","adjustment"]},
+          "rule": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "determinant": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "vintage": {"type":"integer","minimum":0}
+        }
+      }
+    },
+    "$defs": {
+      "lines": {
+        "type": "object",
+        "required": [
+          "reservation_cents",
+          "usage_cents",
+          "overrun_cents",
+          "surcharge_cents",
+          "cash_fuel_cents",
+          "release_cents",
+          "service_cents",
+          "revenue_cents",
+          "measured_dth",
+          "fuel_dth",
+          "lauf_dth"
+        ],
+        "properties": {
+          "reservation_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "usage_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "overrun_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "surcharge_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "cash_fuel_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "release_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "service_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "revenue_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+          "measured_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+          "fuel_dth": {"type":"string"},
+          "lauf_dth": {"type":"string"}
+        }
+      }
+    }
+  },
+  "tariff.capture.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:tariff.capture.show:output:1",
+    "type": "object",
+    "required": ["term","review_sha256","cat_id","disposition"],
+    "properties": {
+      "term": {"type":"string"},
+      "review_sha256": {"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+      "cat_id": {"type":["string","null"]},
+      "disposition": {"enum":["attributed","segmented","system_value"]},
+      "segments": {
+        "type": "array",
+        "items": {"type":"object","required":["cat_id"],"properties":{"cat_id":{"type":"string"}}}
+      },
+      "unknown_reason": {"type":"string"}
+    },
+    "allOf": [
+      {
+        "if": {"required":["disposition"],"properties":{"disposition":{"const":"segmented"}}},
+        "then": {"required":["segments","annual_allocation"]}
+      },
+      {
+        "if": {"required":["disposition"],"properties":{"disposition":{"const":"system_value"}}},
+        "then": {"required":["unknown_reason"]}
+      }
+    ]
+  },
+  "tariff.hazard.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:tariff.hazard.run:output:1",
+    "type": "object",
+    "required": [
+      "claim_id",
+      "pipeline_cid",
+      "system_key",
+      "anchor_id",
+      "horizon",
+      "evidence_class",
+      "model_version",
+      "gate_trf_02_status",
+      "lambda_total_low",
+      "lambda_total_high",
+      "reset_prob_horizon_low",
+      "reset_prob_horizon_high",
+      "x_excess_status",
+      "screen_only",
+      "synthetic_params",
+      "distinct_lineage_count",
+      "by_cause",
+      "drivers",
+      "inv_trf_04_verified",
+      "calendar_digest",
+      "digest"
+    ],
+    "properties": {
+      "claim_id": {"type":"string"},
+      "pipeline_cid": {"type":"string"},
+      "system_key": {"type":"string"},
+      "anchor_id": {"type":"string"},
+      "horizon": {"type":"string"},
+      "evidence_class": {"type":"string"},
+      "model_version": {"type":"string"},
+      "gate_trf_02_status": {"type":"string"},
+      "lambda_total_low": {"type":"string"},
+      "lambda_total_high": {"type":"string"},
+      "reset_prob_horizon_low": {"type":"string"},
+      "reset_prob_horizon_high": {"type":"string"},
+      "x_excess_status": {"type":"string"},
+      "screen_only": {"type":"boolean"},
+      "synthetic_params": {"type":"boolean"},
+      "distinct_lineage_count": {"type":"integer","minimum":0},
+      "by_cause": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": [
+            "lambda_low",
+            "lambda_high",
+            "moratorium_status",
+            "reset_prob_low",
+            "reset_prob_high",
+            "moratorium_mask_m"
+          ],
+          "properties": {
+            "lambda_low": {"type":"string"},
+            "lambda_high": {"type":"string"},
+            "moratorium_status": {"type":"string"},
+            "reset_prob_low": {"type":"string"},
+            "reset_prob_high": {"type":"string"},
+            "moratorium_mask_m": {"type":"integer","minimum":0}
+          }
+        }
+      },
+      "drivers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name","status","detail"],
+          "properties": {"name":{"type":"string"},"status":{"type":"string"},"detail":{"type":"string"}}
+        }
+      },
+      "inv_trf_04_verified": {"type":"boolean"},
+      "calendar_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "tariff.true-up.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:tariff.true-up.prepare:output:1",
+    "type": "object",
+    "required": [
+      "slot",
+      "system",
+      "production_month",
+      "world",
+      "reference",
+      "clause",
+      "tracker",
+      "effect_id",
+      "effect_digest",
+      "plan_digest",
+      "request_digest",
+      "evidence_class",
+      "issued",
+      "posted",
+      "status",
+      "seq",
+      "cas_root",
+      "actual_basis_dth",
+      "opening_dth",
+      "recovery_dth",
+      "eligible_cost_dth",
+      "settled_dth",
+      "closing_dth"
+    ],
+    "properties": {
+      "slot": {"type":"string"},
+      "system": {"type":"string"},
+      "production_month": {"type":"string"},
+      "world": {"type":"string"},
+      "reference": {"type":"string"},
+      "clause": {"type":"string"},
+      "tracker": {"type":"string"},
+      "effect_id": {"type":"string"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "request_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "issued": {"const":false},
+      "posted": {"const":false},
+      "status": {"enum":["prepared","already_prepared"]},
+      "seq": {"type":"integer","minimum":0},
+      "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "actual_basis_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "opening_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "recovery_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "eligible_cost_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "settled_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},
+      "closing_dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"}
+    }
+  },
+  "time.gasday.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:time.gasday.show:output:1",
+    "type": "object",
+    "required": [
+      "date",
+      "zone",
+      "calendar_id",
+      "local_start",
+      "tz_version",
+      "evidence_origin",
+      "tz_snapshot_digest",
+      "start_unix_secs",
+      "end_unix_secs",
+      "duration_seconds",
+      "hours",
+      "is_offset_transition",
+      "is_dst_transition",
+      "qualified_tariff"
+    ],
+    "properties": {
+      "date": {"type":"string"},
+      "zone": {"type":"string"},
+      "calendar_id": {"type":"string"},
+      "local_start": {"type":"string"},
+      "tz_version": {"type":"string"},
+      "evidence_origin": {"type":"string"},
+      "tz_snapshot_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "start_unix_secs": {"type":"integer"},
+      "end_unix_secs": {"type":"integer"},
+      "duration_seconds": {"type":"integer","minimum":0},
+      "hours": {"type":["integer","null"]},
+      "is_offset_transition": {"type":"boolean"},
+      "is_dst_transition": {"type":"boolean"},
+      "qualified_tariff": {"type":"boolean"},
+      "cycle_schedule": {
+        "type": "object",
+        "required": ["cycle","bumping","source","table_digest"],
+        "properties": {
+          "cycle": {"type":"string"},
+          "bumping": {"type":"string"},
+          "source": {"type":"string"},
+          "table_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      },
+      "oac_schedule": {
+        "type": "object",
+        "required": ["vintage_key","calendar_id","resolved","gas_day_duration_seconds"],
+        "properties": {
+          "vintage_key": {"type":"string"},
+          "calendar_id": {"type":"string"},
+          "resolved": {"type":"string"},
+          "gas_day_duration_seconds": {"type":"integer","minimum":0}
+        }
+      },
+      "nonotice_timeliness": {
+        "type": "object",
+        "required": ["timely","published_at_unix","cutoff_exclusive_unix","availability_time_unix"],
+        "properties": {
+          "timely": {"type":"boolean"},
+          "published_at_unix": {"type":"integer"},
+          "cutoff_exclusive_unix": {"type":"integer"},
+          "availability_time_unix": {"type":"integer"}
+        }
+      }
+    }
+  },
+  "units.basis.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:units.basis.list:output:1",
+    "type": "object",
+    "oneOf": [
+      {
+        "type": "object",
+        "required": ["registered","bases"],
+        "properties": {
+          "registered": {"const":true},
+          "bases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["basis","unit","kind","target_scale","source"],
+              "properties": {
+                "basis": {"type":"string"},
+                "unit": {"type":"string"},
+                "kind": {"type":"string"},
+                "target_scale": {"type":"integer","minimum":0},
+                "source": {
+                  "type": "object",
+                  "required": ["reference","digest"],
+                  "properties": {
+                    "reference": {"type":"string"},
+                    "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "locator": {"type":"string"},
+                    "algorithm": {"type":"string"},
+                    "origin": {"type":"string"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "required": ["units","constants","tariff_gas_and_liquid_bases_require_cited_rows","heating_value_requires_claim"],
+        "properties": {
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["symbol","kind","default_basis","target_scale","requires_cited_tariff_row"],
+              "properties": {
+                "symbol": {"type":"string"},
+                "kind": {"type":"string"},
+                "default_basis": {"type":["string","null"]},
+                "target_scale": {"type":"integer","minimum":0},
+                "requires_cited_tariff_row": {"type":"boolean"}
+              }
+            }
+          },
+          "constants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id","source","numerator","denominator"],
+              "properties": {
+                "id": {"type":"string"},
+                "source": {"type":"string"},
+                "numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+                "denominator": {"type":"string","pattern":"^[1-9][0-9]*$"}
+              }
+            }
+          },
+          "tariff_gas_and_liquid_bases_require_cited_rows": {"type":"boolean"},
+          "heating_value_requires_claim": {"type":"boolean"}
+        }
+      }
+    ]
+  },
+  "units.conversion.run": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:units.conversion.run:output:1",
+    "type": "object",
+    "required": [
+      "from",
+      "to",
+      "kind",
+      "value",
+      "evidence_cap",
+      "source_scale",
+      "factor_numerator",
+      "factor_denominator",
+      "result_numerator",
+      "result_denominator",
+      "exact_decimal",
+      "same_base_assumed",
+      "ideal",
+      "determinism",
+      "rounding_rule",
+      "factors"
+    ],
+    "properties": {
+      "from": {"type":"string"},
+      "to": {"type":"string"},
+      "kind": {"type":"string"},
+      "value": {"type":"string"},
+      "evidence_cap": {"type":"string"},
+      "source_scale": {"type":"integer","minimum":0},
+      "factor_numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "factor_denominator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "result_numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "result_denominator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+      "exact_decimal": {"type":["string","null"]},
+      "same_base_assumed": {"type":"boolean"},
+      "ideal": {"type":"boolean"},
+      "determinism": {"const":"Exact"},
+      "rounding_rule": {"type":"null"},
+      "factors": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name","numerator","denominator","source"],
+          "properties": {
+            "name": {"type":"string"},
+            "numerator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "denominator": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "source": {
+              "anyOf": [
+                {"type":"string"},
+                {
+                  "type": "object",
+                  "required": ["reference","digest"],
+                  "properties": {
+                    "reference": {"type":"string"},
+                    "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "locator": {"type":"string"},
+                    "algorithm": {"type":"string"},
+                    "origin": {"type":"string"}
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["id","reference"],
+                  "properties": {"id":{"type":"string"},"reference":{"type":"string"}}
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "world.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:world.show:output:1",
+    "type": "object",
+    "required": [
+      "world",
+      "principal",
+      "mode",
+      "roles",
+      "latest_anchor",
+      "health",
+      "open_obligations",
+      "conservation_verified",
+      "questions_registry_digest",
+      "since_last_anchor",
+      "context_heads",
+      "next_actions"
+    ],
+    "properties": {
+      "world": {"type":"string"},
+      "principal": {"type":"string"},
+      "mode": {"enum":["G","S","L"]},
+      "roles": {"type":"array","items":{"type":"string"}},
+      "latest_anchor": {"type":["string","null"]},
+      "health": {"enum":["healthy","degraded"]},
+      "open_obligations": {"type":"integer","minimum":0},
+      "conservation_verified": {"type":"boolean"},
+      "questions_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "since_last_anchor": {"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+      "context_heads": {"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+      "next_actions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["question_id","question","cli","verb","args"],
+          "properties": {
+            "question_id": {"type":"string"},
+            "question": {"type":"string"},
+            "cli": {"type":"string"},
+            "verb": {"const":"question.run"},
+            "args": {
+              "type": "object",
+              "required": ["question_id"],
+              "properties": {"question_id":{"type":"string"},"as_of":{"type":"string"}}
+            }
+          }
+        },
+        "maxItems": 3
+      }
+    }
+  }
+}

@@ -165,16 +165,93 @@ fn number_arg(name: &str, description: &str) -> Argument {
     }
 }
 
-fn daemon_output_schema(id: &str, title: &str) -> OutputSchema {
-    OutputSchema {
-        id: id.into(),
-        document: JsonValue::Object(BTreeMap::from([
-            ("$schema".into(), JsonValue::string("https://json-schema.org/draft/2020-12/schema")),
-            ("$id".into(), JsonValue::string(id)),
-            ("title".into(), JsonValue::string(title)),
-            ("type".into(), JsonValue::string("object")),
-        ])),
+// Resolve contracts from the installed registry. No command gets a default
+// success shape. The service alias and check twins share reviewed wire formats.
+fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
+    -> Result<Vec<OutputSchema>, Box<dyn std::error::Error>>
+{
+    use fpline_verbs::{Rows, SurfaceError};
+    let Rows::Verbs(rows) = verbs.rows() else { return Err(SurfaceError::WrongRegistry.into()) };
+    let JsonValue::Object(mut documents) = json::parse(include_bytes!("../catalog/outputs.json"))?
+        else { return Err(SurfaceError::InvalidBinding.into()) };
+    let specialized: &[(&str, &[u8])] = &[
+        ("stack.show", SCHEMA),
+        ("forecast.show", FORECAST_SHOW_SCHEMA),
+        ("explain.id", include_bytes!("../catalog/explain.schema.json")),
+        ("tariff.ceiling.run", include_bytes!("../catalog/tariff-ceiling.schema.json")),
+        ("ratebase.screen.run", include_bytes!("../catalog/ratebase-screen.schema.json")),
+        ("legal.exposure.show", include_bytes!("../catalog/legal-exposure.schema.json")),
+        ("packet.check", include_bytes!("../catalog/packet-check.schema.json")),
+        ("packet.prepare", include_bytes!("../catalog/packet-prepare.schema.json")),
+        ("filing.query", include_bytes!("../catalog/filing-query.schema.json")),
+        ("filing.get", include_bytes!("../catalog/filing-get.schema.json")),
+        ("replay.verify", include_bytes!("../catalog/replay-verify.schema.json")),
+        ("survey.coverage.show", include_bytes!("../catalog/survey-coverage.schema.json")),
+        ("anchor.diff", include_bytes!("../catalog/anchor-diff.schema.json")),
+        ("log.show", include_bytes!("../catalog/log-show.schema.json")),
+        ("tariff.cos.run", include_bytes!("../catalog/tariff-cos.schema.json")),
+    ];
+    for &(verb, bytes) in specialized {
+        if documents.insert(verb.into(), json::parse(bytes)?).is_some() {
+            return Err(SurfaceError::DuplicateBinding.into());
+        }
     }
+    let twin = json::parse(include_bytes!("../catalog/check.schema.json"))?;
+    let explain = documents["explain.id"].clone();
+    let mut outputs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let verb = row.id.as_str();
+        if row.output_schema != format!("urn:fpline:{verb}:output:1") {
+            return Err(SurfaceError::InvalidBinding.into());
+        }
+        let mut document = match verb {
+            "world.explain" => {
+                let JsonValue::Object(mut fields) = explain.clone() else {
+                    return Err(SurfaceError::InvalidBinding.into());
+                };
+                fields.insert("$id".into(), JsonValue::string(&row.output_schema));
+                JsonValue::Object(fields)
+            }
+            "repair.check" | "stamp.draft.check" | "replay.bundle.check" | "effect.check"
+            | "tariff.bill.check" | "tariff.true-up.check" | "prover.ppa.check" => {
+                let JsonValue::Object(mut fields) = twin.clone() else {
+                    return Err(SurfaceError::InvalidBinding.into());
+                };
+                let Some(JsonValue::Object(properties)) = fields.get_mut("properties") else {
+                    return Err(SurfaceError::InvalidBinding.into());
+                };
+                let wire = verb.replace('-', "_");
+                let owner = format!("{}.prepare", wire.trim_end_matches(".check"));
+                let constant = |value| JsonValue::Object(BTreeMap::from([
+                    ("const".into(), JsonValue::string(value)),
+                ]));
+                properties.insert("verb".into(), constant(wire));
+                // effect.check also dispatches to concrete M1 family checks.
+                let owning_prepare = if verb == "effect.check" {
+                    JsonValue::Object(BTreeMap::from([("enum".into(), JsonValue::Array([
+                        "effect.prepare", "effect.withdraw", "prover.ppa.prepare",
+                        "tariff.bill.prepare", "tariff.true_up.prepare",
+                    ].into_iter().map(JsonValue::string).collect()))]))
+                } else {
+                    constant(owner)
+                };
+                properties.insert("owning_prepare".into(), owning_prepare);
+                fields.insert("$id".into(), JsonValue::string(&row.output_schema));
+                JsonValue::Object(fields)
+            }
+            _ => documents.remove(verb).ok_or(SurfaceError::MissingSchema)?,
+        };
+        if verb != "stack.show" && let JsonValue::Object(fields) = &mut document
+            && !fields.contains_key("title")
+        {
+            let binding = bindings.iter().find(|binding| binding.verb_id == verb)
+                .ok_or(SurfaceError::MissingBinding)?;
+            fields.insert("title".into(), JsonValue::string(&binding.description));
+        }
+        outputs.push(OutputSchema { id: row.output_schema.clone(), document });
+    }
+    if !documents.is_empty() { return Err(SurfaceError::InvalidBinding.into()); }
+    Ok(outputs)
 }
 
 pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std::error::Error>> {
@@ -201,10 +278,6 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         workflow_ref: false,
         prepare_stage: None,
     }];
-    let mut outputs = vec![OutputSchema {
-        id: "urn:fpline:stack.show:output:1".into(),
-        document: json::parse(SCHEMA)?,
-    }];
     let mut handlers = BTreeMap::from([(
         "stack_show".into(),
         Handler::OfflineStackShow(Snapshot::show),
@@ -216,7 +289,6 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                           arguments: Vec<Argument>,
                           prepare_stage: Option<&str>| {
         let input_id = format!("urn:fpline:{verb_id}:input:1");
-        let output_id = format!("urn:fpline:{verb_id}:output:1");
         bindings.push(CommandBinding {
             verb_id: verb_id.into(),
             handler_id: handler_id.into(),
@@ -228,7 +300,6 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             workflow_ref: false,
             prepare_stage: prepare_stage.map(ToOwned::to_owned),
         });
-        outputs.push(daemon_output_schema(&output_id, description));
         handlers.insert(handler_id.into(), Handler::Daemon);
     };
 
@@ -1578,37 +1649,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
 
-    for output in &mut outputs {
-        if output.id == "urn:fpline:explain.id:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
-        } else if output.id == "urn:fpline:tariff.ceiling.run:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/tariff-ceiling.schema.json"))?;
-        } else if output.id == "urn:fpline:ratebase.screen.run:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/ratebase-screen.schema.json"))?;
-        } else if output.id == "urn:fpline:legal.exposure.show:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/legal-exposure.schema.json"))?;
-        } else if output.id == "urn:fpline:packet.check:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/packet-check.schema.json"))?;
-        } else if output.id == "urn:fpline:packet.prepare:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/packet-prepare.schema.json"))?;
-        } else if output.id == "urn:fpline:forecast.show:output:1" {
-            output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
-        } else if output.id == "urn:fpline:filing.query:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
-        } else if output.id == "urn:fpline:filing.get:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
-        } else if output.id == "urn:fpline:replay.verify:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/replay-verify.schema.json"))?;
-        } else if output.id == "urn:fpline:survey.coverage.show:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/survey-coverage.schema.json"))?;
-        } else if output.id == "urn:fpline:anchor.diff:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
-        } else if output.id == "urn:fpline:log.show:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/log-show.schema.json"))?;
-        } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
-            output.document = json::parse(include_bytes!("../catalog/tariff-cos.schema.json"))?;
-        }
-    }
+    let outputs = output_contracts(&verbs, &bindings)?;
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }
 

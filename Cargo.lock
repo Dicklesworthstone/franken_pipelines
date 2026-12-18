@@ -691,6 +691,8 @@ dependencies = [
 name = "fpline-cli"
 version = "0.0.1"
 dependencies = [
+ "fpline-coupon",
+ "fpline-object",
  "fpline-runtime",
  "fpline-verbs",
 ]

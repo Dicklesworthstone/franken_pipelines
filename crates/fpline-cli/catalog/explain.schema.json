@@ -17,6 +17,7 @@
     {
       "required": ["id", "kind", "found_live", "cell_fil_seq", "source_cas_digest"],
       "properties": {
+        "id": {"type": "string"},
         "kind": {"const": "filing_fact"},
         "found_live": {"const": true},
         "cell_fil_seq": {"type": "integer", "minimum": 1},
@@ -32,6 +33,7 @@
     {
       "required": ["id", "kind", "found_live", "cell_scr_seq", "batch_digest", "cas_blake3"],
       "properties": {
+        "id": {"type": "string"},
         "kind": {"enum": ["evidence_packet", "ratebase_screen"]},
         "found_live": {"const": true},
         "cell_scr_seq": {"type": "integer", "minimum": 1},

@@ -90,7 +90,7 @@ fn handles(rows: &[Row<'_>]) -> BTreeMap<String, Handle> {
 fn outputs() -> Vec<OutputSchema> {
     vec![OutputSchema {
         id: "https://example.invalid/fpline/result/1".into(),
-        document: json::parse(br#"{"$id":"https://example.invalid/fpline/result/1","type":"object","properties":{}}"#).unwrap(),
+        document: json::parse(br#"{"$id":"https://example.invalid/fpline/result/1","type":"object","required":["id"],"properties":{"id":{"type":"string"}}}"#).unwrap(),
     }]
 }
 fn catalog_with(rows: &[Row<'_>], bindings: Vec<CommandBinding>) -> Result<Catalog, SurfaceError> {
@@ -405,4 +405,39 @@ tui_view = "tariff"
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].get("title"), Some(&JsonValue::string(&canon_221.name)));
     assert_eq!(refs[0].get("why"), Some(&JsonValue::string(&canon_221.meaning)));
+}
+
+#[test]
+fn output_contracts_are_bound_substantive_and_locally_resolvable() {
+    let rows = [read_row("claim.show")];
+    let build = |body: &str| {
+        let mut docs = outputs();
+        let text = format!(r#"{{"$id":"{}","type":"object",{body}}}"#, docs[0].id);
+        docs[0].document = json::parse(text.as_bytes()).unwrap();
+        Catalog::new(&verbs(&rows), &refusals(), bindings(&rows), handles(&rows), docs)
+    };
+    for invalid in [
+        r#""properties":{}"#,
+        r#""required":["decision"],"properties":{"decision":{}}"#,
+        r#""required":["decision"],"properties":{"decision":{"description":"empty"}} "#,
+        r#""required":["decision"],"properties":{"decision":{"anyOf":[{"type":"string"},{}]}}"#,
+        r##""$ref":"#/$defs/missing""##,
+        r#""$ref":"https://example.invalid/other""#,
+        r##""$ref":"#/$defs/a","$defs":{"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"}}"##,
+        r#""oneOf":[{"required":["x"],"properties":{"x":{"type":"boolean"}}},{}]"#,
+    ] {
+        assert!(build(invalid).is_err(), "accepted {invalid}");
+    }
+    let a = build(r##""$defs":{"a":{"type":"string"},"b":{"$ref":"#/$defs/a"}},"required":["id"],"properties":{"id":{"$ref":"#/$defs/b"}}"##).unwrap();
+    let b = build(r##""required":["id"],"properties":{"id":{"$ref":"#/$defs/b"}},"$defs":{"b":{"$ref":"#/$defs/a"},"a":{"type":"string"}}"##).unwrap();
+    assert_eq!(a.digest(), b.digest());
+    assert_eq!(a.output_schema("uninstalled.show"), Err(SurfaceError::UnknownVerb));
+    let mut mismatch = outputs();
+    mismatch[0].id.push_str("-different");
+    assert!(matches!(Catalog::new(&verbs(&rows), &refusals(), bindings(&rows), handles(&rows), mismatch),
+        Err(SurfaceError::InvalidBinding)));
+    let mut duplicate = outputs();
+    duplicate.extend(outputs());
+    assert!(matches!(Catalog::new(&verbs(&rows), &refusals(), bindings(&rows), handles(&rows), duplicate),
+        Err(SurfaceError::DuplicateBinding)));
 }

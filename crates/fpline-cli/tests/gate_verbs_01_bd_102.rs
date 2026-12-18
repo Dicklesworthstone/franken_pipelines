@@ -364,6 +364,9 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
                 ),
                 ("$id".into(), JsonValue::string(&row.output_schema)),
                 ("type".into(), JsonValue::string("object")),
+                ("required".into(), JsonValue::Array(vec![JsonValue::string("sample")])),
+                ("properties".into(), fpline_verbs::wire::json::parse(
+                    br#"{"sample":{"type":"string"}}"#).unwrap()),
             ])),
         });
     }

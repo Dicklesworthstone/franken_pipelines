@@ -93,12 +93,81 @@ pub struct CommandBinding {
     pub prepare_stage: Option<String>,
 }
 
-/// A supplied output schema document. The generator requires a matching $id and
-/// object root; full output validation remains with the registered schema owner.
+/// An offline output contract with its own ID and local, acyclic definitions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutputSchema {
     pub id: String,
     pub document: JsonValue,
+}
+
+// Admission checks for the catalog's Draft 2020-12 subset. Walk even unused
+// definitions. Never resolve a reference through the filesystem or network.
+fn validate_output(root: &JsonValue) -> Result<(), SurfaceError> {
+    fn target(reference: &JsonValue) -> Result<&str, SurfaceError> {
+        reference.as_str().and_then(|s| s.strip_prefix("#/$defs/"))
+            .filter(|s| !s.is_empty() && !s.contains(['/', '~', '%']))
+            .ok_or(SurfaceError::InvalidBinding)
+    }
+    fn visit<'a>(node: &'a JsonValue, root: &'a JsonValue, depth: usize,
+        active: &mut BTreeSet<&'a str>, done: &mut BTreeSet<&'a str>) -> Result<(), SurfaceError>
+    {
+        if depth > json::MAX_DEPTH { return Err(SurfaceError::Limit); }
+        match node {
+            JsonValue::Object(fields) => {
+                if fields.contains_key("$dynamicRef")
+                    || (depth != 0 && (fields.contains_key("$id") || fields.contains_key("$defs")))
+                { return Err(SurfaceError::InvalidBinding); }
+                if let Some(reference) = fields.get("$ref") {
+                    let name = target(reference)?;
+                    if !done.contains(name) {
+                        let def = root.get("$defs").and_then(|defs| defs.get(name))
+                            .ok_or(SurfaceError::MissingSchema)?;
+                        if !active.insert(name) { return Err(SurfaceError::InvalidBinding); }
+                        visit(def, root, depth + 1, active, done)?;
+                        active.remove(name);
+                        done.insert(name);
+                    }
+                }
+                for child in fields.values() { visit(child, root, depth + 1, active, done)?; }
+            }
+            JsonValue::Array(items) => {
+                for item in items { visit(item, root, depth + 1, active, done)?; }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    // Every success alternative must demand actual data. Required properties
+    // must constrain values even through a local reference or nullable union.
+    fn substantive(node: &JsonValue, root: &JsonValue, payload: bool, budget: &mut usize) -> bool {
+        if *budget == 0 { return false; }
+        *budget -= 1;
+        if let Some(name) = node.get("$ref").and_then(|r| target(r).ok()) {
+            return root.get("$defs").and_then(|defs| defs.get(name))
+                .is_some_and(|def| substantive(def, root, payload, budget));
+        }
+        if !payload && (node.get("type").is_some() || node.get("const").is_some()
+            || matches!(node.get("enum"), Some(JsonValue::Array(values)) if !values.is_empty()))
+        { return true; }
+        if payload && let Some(JsonValue::Array(names)) = node.get("required")
+            && let Some(JsonValue::Object(properties)) = node.get("properties")
+        {
+            return !names.is_empty() && names.iter().all(|name| name.as_str()
+                .and_then(|key| properties.get(key))
+                .is_some_and(|schema| substantive(schema, root, false, budget)));
+        }
+        ["oneOf", "anyOf"].iter().any(|key| matches!(node.get(key),
+            Some(JsonValue::Array(arms)) if !arms.is_empty()
+                && arms.iter().all(|arm| substantive(arm, root, payload, budget))))
+    }
+    if let Some(defs) = root.get("$defs")
+        && !matches!(defs, JsonValue::Object(entries) if entries.values()
+            .all(|def| matches!(def, JsonValue::Object(obj) if !obj.is_empty())))
+    { return Err(SurfaceError::InvalidBinding); }
+    visit(root, root, 0, &mut BTreeSet::new(), &mut BTreeSet::new())?;
+    let mut budget = 4096;
+    if !substantive(root, root, true, &mut budget) { return Err(SurfaceError::InvalidBinding); }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +240,7 @@ impl<H> SurfaceCatalog<H> {
                 || output.document.get("$id").and_then(JsonValue::as_str) != Some(output.id.as_str())
                 || output.document.get("type").and_then(JsonValue::as_str) != Some("object")
             { return Err(SurfaceError::InvalidBinding); }
+            validate_output(&output.document)?;
             if output_docs.insert(output.id, output.document).is_some() {
                 return Err(SurfaceError::DuplicateBinding);
             }
@@ -264,6 +334,9 @@ impl<H> SurfaceCatalog<H> {
             commands.insert(row.id.clone(), Command { row: row.clone(), binding, words, route });
         }
         if !by_binding.is_empty() { return Err(SurfaceError::UnknownVerb); }
+        if output_docs.keys().any(|id| !rows.iter().any(|row| row.output_schema == *id)) {
+            return Err(SurfaceError::InvalidBinding);
+        }
         let mut paths: Vec<_> = commands.values().map(|c| &c.words).collect();
         paths.sort();
         if paths.windows(2).any(|pair| pair[1].starts_with(pair[0])) {

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["verb","owning_prepare","anchor","ready","policy_epoch","witnesses","preconditions","budget_assumptions"],
+  "properties": {
+    "verb": {"type":"string"},
+    "owning_prepare": {"type":"string"},
+    "anchor": {"type":"string"},
+    "ready": {"type":"boolean"},
+    "policy_epoch": {"type":"integer","minimum":0},
+    "witnesses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id","kind","digest"],
+        "properties": {
+          "id": {"type":"string"},
+          "kind": {"const":"anchor"},
+          "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+        }
+      },
+      "minItems": 1
+    },
+    "preconditions": {"type":"array","items":{"$ref":"#/$defs/precondition"},"minItems":1},
+    "budget_assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind","limit","observed"],
+        "properties": {
+          "kind": {"const":"attention_units"},
+          "limit": {"const":"bounded_compute"},
+          "observed": {"const":"0_domain_writes"}
+        }
+      },
+      "minItems": 1
+    }
+  },
+  "if": {"required":["ready"],"properties":{"ready":{"const":true}}},
+  "then": {"properties":{"preconditions":{"items":{"properties":{"status":{"const":"pass"}}}}}},
+  "else": {"properties":{"preconditions":{"contains":{"properties":{"status":{"enum":["fail","indeterminate"]}}}}}},
+  "$defs": {
+    "action": {
+      "type": "object",
+      "required": ["disposition","why","verb_id","schema_version","class","anchor","mcp_cluster","mcp_tool","args"],
+      "properties": {
+        "disposition": {"type":"string"},
+        "why": {"type":"string"},
+        "verb_id": {"type":["string","null"]},
+        "schema_version": {"type":["integer","null"]},
+        "class": {"type":["string","null"]},
+        "anchor": {"type":["string","null"]},
+        "mcp_cluster": {"type":["string","null"]},
+        "mcp_tool": {"type":["string","null"]},
+        "args": {"type":"object"}
+      }
+    },
+    "precondition": {
+      "type": "object",
+      "required": ["guard","reason","status","code","fix"],
+      "properties": {
+        "guard": {"type":"string"},
+        "reason": {"type":"string"},
+        "status": {"enum":["pass","fail","indeterminate"]},
+        "code": {"type":["string","null"]},
+        "fix": {"type":"array","items":{"$ref":"#/$defs/action"}}
+      }
+    }
+  }
+}
