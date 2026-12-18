@@ -348,22 +348,38 @@ impl Summary {
     }
 }
 
-/// Rebuild each operating entry for the selected signed day. A matching
+/// Rebuild each operating entry for the selected station series. A matching
 /// account balance alone cannot establish which invoices produced it.
-pub(crate) fn verify_station_day(
+pub(crate) fn verify_station_series(
     verified: &fpline_fa_bridge::month::Verified,
     expected: &fpline_fa_bridge::month::Expected<'_>,
     paper: &J,
-    window: &J,
-    day: CivilDate,
+    detail: &J,
+) -> Checked<()> {
+    let end = verified.approvals.last().ok_or(MISMATCH)?.effective_date;
+    let period = Month::new(end.year(), end.month()).map_err(|_| MISMATCH)?;
+    let mut sources = Sources::default();
+    let charges = station::replay_report(
+        paper.get("station_windows").ok_or(MISMATCH)?,
+        detail,
+        period,
+        &mut sources,
+    )?;
+    verify_entries(verified, expected, paper, &charges, period, &mut sources)
+        .map_err(|_| "station invoices do not match signed postings")
+}
+
+fn verify_entries(
+    verified: &fpline_fa_bridge::month::Verified,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    paper: &J,
+    charges: &[J],
+    period: Month,
+    sources: &mut Sources,
 ) -> Checked<()> {
     let operating = paper.get("operating_accruals").ok_or(MISMATCH)?;
     let items = array(operating.get("items").ok_or(MISMATCH)?)?;
-    let charges =
-        station::comparison_documents(paper.get("station_windows").ok_or(MISMATCH)?, window)?;
-    let period = Month::new(day.year(), day.month()).map_err(|_| MISMATCH)?;
-    let mut schedule =
-        Schedule::read(items, Some(&charges), period, &mut Sources::default(), None)?;
+    let mut schedule = Schedule::read(items, Some(charges), period, sources, None)?;
     let controls = operating.get("controls").ok_or(MISMATCH)?;
     let binding = format!("blake3:{}", expected.workpaper);
     for doc in &verified.documents {

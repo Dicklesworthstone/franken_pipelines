@@ -528,12 +528,27 @@ def cases():
         yield name, packet, dict(refused=denied[name]) if name in denied else expected
     yield from capture_cases()
 
+    # Two metered stations share a single commercial tracker. West buys
+    # half a Dth on day one. Its quarter cent remains outstanding on day two.
+    packet, root, writes = package("spring")
+    packet["name"] = "shared_boundary"
+    for route in root["fleet"]:
+        route.update(boundary="boundary_joint", tracker="tracker_joint")
+    root["windows"][2]["purchased_gas"] = "1/2"
+    root["windows"].reverse()
+    readings = {r["claim_id"]: F(r["qty_mantissa"]) for r in writes}
+    expected, control = oracle(root, readings)
+    packet["revisions"] = [approval(packet["period"], root, writes, 0, expected, control)]
+    packet["plan"] = meter_plan(packet, ["east", "west"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    yield packet["name"], packet, dict(expected, cuts=1)
+
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
      zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent,
-     reaffirmed, rebased) = positive
+     reaffirmed, rebased, shared) = positive
     def first(r):
         return r["station"]["windows"][0]
 
@@ -550,6 +565,16 @@ def check_relations(positive):
         return result
 
     expected = next(c["expected"] for c in REFERENCE["cases"] if c["id"] == "fixed")
+    joint = shared["station"]["boundaries"]["boundary_joint"]
+    windows = shared["station"]["windows"]
+    if not (joint == {"tracker": "tracker_joint", "receipts": "4402", "deliveries": "4000", "fuel": "400",
+                      "inventory_change": "-8", "loss": "4", "unallocated": "6", "retained": "795/2",
+                      "purchased": "5/2", "balance_variance": "4"}
+            and [w["gas_cents"] for w in windows] == ["400", "401", "200", "0"]
+            and [w["gas_carry"] for w in windows] == ["1/2", "0", "1/4", "1/4"]
+            and sum(F(w["retained_value_cents"]) for w in windows) == F(795 * 801, 4)
+            and shared["trial"]["854"] == "1001" and shared["trial"]["855"] == "6"):
+        raise ValueError("shared boundary or terminal carry mismatch")
     if not (first(base)["deliveries"] == first(save)["deliveries"] == "1000"
             and F(first(base)["fuel"]) - F(first(save)["fuel"]) == F(expected["saved_dth"]) == 10
             and int(first(save)["maintenance_cents"]) - int(first(base)["maintenance_cents"]) == 1500

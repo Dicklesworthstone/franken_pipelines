@@ -6,13 +6,13 @@ use fpline_envelope::json::{Value as J, encode};
 use fpline_fa_bridge::{ChartOfAccounts, month};
 use fpline_formats::{QtyParts, qty, trench_m1::MAX_ID_LEN};
 use fpline_object::merkle::build_merkle_layout;
-use fpline_prover::meters::AXES;
 use fpline_tariff::capture::compressor::{Clause, Effects, GasDay, Terms, compare};
 use fpline_time::CivilDate;
 use fpline_units::{
     Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
 };
+use std::collections::BTreeMap;
 
 type Checked<T> = Result<T, &'static str>;
 const INPUT: &str = "invalid station comparison input";
@@ -195,7 +195,7 @@ fn check_bill(quantity: Q, rate: Q, booked: i128, carry: Q) -> Checked<()> {
 // Reports preserve the rational reading, while the CELL-MEAS evidence
 // includes the original decimal precision. Try only exact representations
 // allowed by FMT-QTY-1. Even zero may have significant trailing zeroes.
-fn verify_reading(meter: &J, day: &str, basis: &str, reading: Q) -> Checked<()> {
+pub(crate) fn verify_reading(meter: &J, day: &str, basis: &str, reading: Q) -> Checked<()> {
     let claim = text(meter, "claim")?;
     let point = text(meter, "point")?;
     let J::Number(raw) = get(meter, "vintage")? else {
@@ -232,81 +232,118 @@ fn verify_reading(meter: &J, day: &str, basis: &str, reading: Q) -> Checked<()> 
     Err(METER)
 }
 
-// The service signs a fingerprint over the approved dated row and the
-// actual CELL-MEAS references together. Check the roles as well as the hash.
-fn meter_points(route: &J, row: &J, detail: &J, window: &J, day: CivilDate) -> Checked<Digest> {
-    let points = get(route, "points")?;
-    let meters = get(window, "meters")?;
-    let requested = get(row, "meters")?;
-    let mut readings = [Q::ZERO; 4];
-    let mut sigma = [Q::ZERO; 4];
-    for (i, axis) in AXES.into_iter().enumerate() {
-        let observed = get(meters, axis)?;
-        let spec = get(requested, axis)?;
-        if text(points, axis)? != text(observed, "point")?
-            || text(spec, "claim")? != text(observed, "claim")?
-        {
-            return Err(METER);
-        }
-        pin(observed, "frame")?;
-        readings[i] = quantity(window, axis)?;
-        sigma[i] = quantity(spec, "sigma")?;
-        verify_reading(
-            observed,
-            text(window, "day")?,
-            text(detail, "basis")?,
-            readings[i],
-        )?;
-    }
-    let source = J::Object(
-        [
-            ("row", row),
-            ("meters", meters),
-            ("service", get(detail, "service")?),
-            ("basis", get(detail, "basis")?),
-            ("boundary", get(window, "boundary")?),
-            ("tracker", get(window, "tracker")?),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v.clone()))
-        .collect(),
-    );
-    if fingerprint(&source)? != pin(window, "source")? {
-        return Err(METER);
-    }
-    crate::books::verify_single_boundary(row, detail, window, day, readings, sigma)?;
-    fingerprint(points)
+/// One approved station series, including retained gas and unresolved
+/// balances. A fleet balance is not a tariff comparison or a cash saving.
+pub struct StationSeries {
+    pub digest: Digest,
+    pub meter_plan_digest: Digest,
+    pub month: month::Verified,
+    pub boundaries: BTreeMap<String, BoundaryBalance>,
 }
 
-impl StationDay {
-    /// Read one complete FMT-ENV-1 line from `books slot show` with
-    /// `--station-detail`. Keep the approved paper, expected pins and
-    /// local signing key independent of the service reply.
+/// Quantities and charges across all stations on one tracker. Carry values
+/// sum the final outstanding remainder of each station, never daily balances.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BoundaryBalance {
+    pub tracker: String,
+    pub receipts_dth: Q,
+    pub deliveries_dth: Q,
+    pub fuel_dth: Q,
+    pub inventory_change_dth: Q,
+    pub loss_dth: Q,
+    pub unallocated_dth: Q,
+    pub variance_dth_squared: Q,
+    pub purchased_dth: Q,
+    pub retained_dth: Q,
+    pub retained_value_cents: Q,
+    pub gas_cents: i128,
+    pub gas_carry_cents: Q,
+    pub costs: OperatingCosts,
+}
+
+fn boundary_balances(detail: &J, last: &str) -> Checked<BTreeMap<String, BoundaryBalance>> {
+    let J::Object(totals) = get(detail, "boundaries")? else {
+        return Err(INPUT);
+    };
+    let mut out = BTreeMap::new();
+    for (name, row) in totals {
+        out.insert(
+            name.clone(),
+            BoundaryBalance {
+                tracker: text(row, "tracker")?.into(),
+                receipts_dth: quantity(row, "receipts")?,
+                deliveries_dth: quantity(row, "deliveries")?,
+                fuel_dth: quantity(row, "fuel")?,
+                inventory_change_dth: quantity(row, "inventory_change")?,
+                loss_dth: quantity(row, "loss")?,
+                unallocated_dth: quantity(row, "unallocated")?,
+                variance_dth_squared: quantity(row, "balance_variance")?,
+                purchased_dth: quantity(row, "purchased")?,
+                retained_dth: quantity(row, "retained")?,
+                retained_value_cents: Q::ZERO,
+                gas_cents: 0,
+                gas_carry_cents: Q::ZERO,
+                costs: OperatingCosts {
+                    labor_cents: 0,
+                    power_cents: 0,
+                    maintenance_cents: 0,
+                    power_carry_cents: Q::ZERO,
+                },
+            },
+        );
+    }
+    let J::Array(windows) = get(detail, "windows")? else {
+        return Err(INPUT);
+    };
+    for row in windows {
+        let b = out.get_mut(text(row, "boundary")?).ok_or(INPUT)?;
+        let post = |old: i128, key| old.checked_add(cents(row, key)?).ok_or(RANGE);
+        let add = |old: Q, key| old.checked_add(quantity(row, key)?).map_err(|_| RANGE);
+        b.gas_cents = post(b.gas_cents, "gas_cents")?;
+        b.costs.power_cents = post(b.costs.power_cents, "power_cents")?;
+        b.costs.labor_cents = post(b.costs.labor_cents, "labor_cents")?;
+        b.costs.maintenance_cents = post(b.costs.maintenance_cents, "maintenance_cents")?;
+        b.retained_value_cents = add(b.retained_value_cents, "retained_value_cents")?;
+        if text(row, "day")? == last {
+            b.gas_carry_cents = add(b.gas_carry_cents, "gas_carry")?;
+            b.costs.power_carry_cents = add(b.costs.power_carry_cents, "power_carry")?;
+        }
+    }
+    Ok(out)
+}
+
+fn export(line: &[u8], expected: &month::Expected<'_>) -> Checked<(Vec<u8>, J)> {
+    let reply = fpline_envelope::Envelope::decode_line(line).map_err(|_| INPUT)?;
+    reply
+        .check_rpc_terminal(
+            "books.slot.show",
+            Some(expected.recorded),
+            fpline_envelope::ExitCode::Ok,
+        )
+        .map_err(|_| INPUT)?;
+    let mut data = reply.into_spec().data;
+    if data.get("synthetic") != Some(&J::Bool(true))
+        || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
+        || data.get("world") != Some(&J::string(expected.world.to_string()))
+        || data.get("outbox_digest") != Some(&J::string(expected.digest.to_hex()))
+    {
+        return Err("station approval mismatch");
+    }
+    let signed = encode(data.get("outbox").ok_or(INPUT)?).map_err(|_| INPUT)?;
+    let detail = data.remove("station_detail").ok_or(INPUT)?;
+    Ok((signed, detail))
+}
+
+impl StationSeries {
+    /// Read a complete station report at the requested historical cut.
     pub fn read_export(
         line: &[u8],
         expected: &month::Expected<'_>,
         key: &month::SigningKey,
         paper: &J,
     ) -> Checked<Self> {
-        let reply = fpline_envelope::Envelope::decode_line(line).map_err(|_| INPUT)?;
-        reply
-            .check_rpc_terminal(
-                "books.slot.show",
-                Some(expected.recorded),
-                fpline_envelope::ExitCode::Ok,
-            )
-            .map_err(|_| INPUT)?;
-        let data = reply.data();
-        if data.get("synthetic") != Some(&J::Bool(true))
-            || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
-            || data.get("world") != Some(&J::string(expected.world.to_string()))
-            || data.get("outbox_digest") != Some(&J::string(expected.digest.to_hex()))
-        {
-            return Err("station approval mismatch");
-        }
-        let signed = encode(data.get("outbox").ok_or(INPUT)?).map_err(|_| INPUT)?;
-        let detail = data.get("station_detail").ok_or(INPUT)?;
-        Self::read(&signed, expected, key, paper, detail)
+        let (signed, detail) = export(line, expected)?;
+        Self::read(&signed, expected, key, paper, &detail)
     }
 
     /// Read one signed outbox, the workpaper object hashed at approval and
@@ -341,6 +378,46 @@ impl StationDay {
         {
             return Err("station approval mismatch");
         }
+        let meter_plan_digest = pin(detail, "meter_plan_digest")?;
+        if meter_plan_digest.as_bytes() == &[0; 32] {
+            return Err(INPUT);
+        }
+        crate::books::accruals::verify_station_series(&verified, expected, paper, detail)?;
+        Ok(Self {
+            digest: expected.digest,
+            meter_plan_digest,
+            month: verified,
+            boundaries: boundary_balances(detail, text(source, "last")?)?,
+        })
+    }
+}
+
+impl StationDay {
+    /// Read one complete FMT-ENV-1 line from `books slot show` with
+    /// `--station-detail`. Keep the approved paper, expected pins and
+    /// local signing key independent of the service reply.
+    pub fn read_export(
+        line: &[u8],
+        expected: &month::Expected<'_>,
+        key: &month::SigningKey,
+        paper: &J,
+    ) -> Checked<Self> {
+        let (signed, detail) = export(line, expected)?;
+        Self::read(&signed, expected, key, paper, &detail)
+    }
+
+    /// Read one signed outbox, the workpaper object hashed at approval and
+    /// the unmodified operating_accruals.stations from that same cut.
+    /// Obtain the expected scope and signing key independently of these bytes.
+    pub fn read(
+        signed: &[u8],
+        expected: &month::Expected<'_>,
+        key: &month::SigningKey,
+        paper: &J,
+        detail: &J,
+    ) -> Checked<Self> {
+        let series = StationSeries::read(signed, expected, key, paper, detail)?;
+        let source = get(paper, "station_windows")?;
         let route = one(source, "fleet")?;
         let row = one(source, "windows")?;
         let window = one(detail, "windows")?;
@@ -398,16 +475,14 @@ impl StationDay {
             return Err(MONEY);
         }
         let day: CivilDate = day.parse().map_err(|_| INPUT)?;
-        let points = meter_points(route, row, detail, window, day)?;
+        let points = fingerprint(get(route, "points")?)?;
         let (source, record) = crate::books::station_record(row)?;
-        crate::books::accruals::verify_station_day(&verified, expected, paper, window, day)
-            .map_err(|_| MONEY)?;
         let arm = Self {
             digest: expected.digest,
             scope: Scope {
                 world: expected.world.clone(),
                 entity: expected.entity.into(),
-                plan: pin(detail, "meter_plan_digest")?,
+                plan: series.meter_plan_digest,
                 station: station.into(),
                 points,
                 boundary: text(window, "boundary")?.into(),
@@ -557,6 +632,73 @@ mod tests {
     const BASIS: &str = "dry_60F_14.73psia";
     const CLAIM: &str = "clm_east202602010";
     const POINT: &str = "pt_syn_PT-100";
+
+    #[test]
+    fn outstanding_remainders_count_once_per_station() {
+        let field = |key: &str, value: &str| (key.to_owned(), J::string(value));
+        let joint = J::Object(BTreeMap::from([
+            field("tracker", "tracker_joint"),
+            field("receipts", "4402"),
+            field("deliveries", "4000"),
+            field("fuel", "400"),
+            field("inventory_change", "-8"),
+            field("loss", "4"),
+            field("unallocated", "6"),
+            field("balance_variance", "4"),
+            field("purchased", "5/2"),
+            field("retained", "795/2"),
+        ]));
+        let last = "2026-03-08";
+        let row = |station, day, gas, carry, retained| {
+            let (power, remainder) = if day == last {
+                ("1", "0")
+            } else {
+                ("2", "-1/2")
+            };
+            J::Object(BTreeMap::from([
+                field("station", station),
+                field("day", day),
+                field("boundary", "joint"),
+                field("gas_cents", gas),
+                field("gas_carry", carry),
+                field("retained_value_cents", retained),
+                field("power_cents", power),
+                field("power_carry", remainder),
+                field("labor_cents", "1000"),
+                field("maintenance_cents", "500"),
+            ]))
+        };
+        let mut windows = vec![
+            row("east", "2026-03-07", "400", "1/2", "79299/2"),
+            row("east", last, "401", "0", "79299/2"),
+            row("west", "2026-03-07", "200", "1/4", "159399/4"),
+            row("west", last, "0", "1/4", "40050"),
+        ];
+        let report = |rows| {
+            J::Object(BTreeMap::from([
+                (
+                    "boundaries".into(),
+                    J::Object(BTreeMap::from([("joint".into(), joint.clone())])),
+                ),
+                ("windows".into(), J::Array(rows)),
+            ]))
+        };
+        for _ in 0..4 {
+            let totals = boundary_balances(&report(windows.clone()), last).unwrap();
+            let b = &totals["joint"];
+            assert_eq!(b.gas_cents, 1001);
+            assert_eq!(b.gas_carry_cents, Q::new(1, 4).unwrap());
+            assert_eq!(b.retained_value_cents, Q::new(795 * 801, 4).unwrap());
+            assert_eq!(b.costs.power_cents, 6);
+            assert_eq!(b.costs.power_carry_cents, Q::ZERO);
+            windows.rotate_left(1);
+        }
+        let J::Object(first) = &mut windows[0] else {
+            panic!()
+        };
+        first.insert("gas_cents".into(), J::string(i128::MAX.to_string()));
+        assert_eq!(boundary_balances(&report(windows), last), Err(RANGE));
+    }
 
     #[test]
     fn account_changes_conserve_exact_power_across_both_tie_directions() {

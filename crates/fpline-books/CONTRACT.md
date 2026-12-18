@@ -448,6 +448,36 @@ The service requires the same operator and measurement permissions and
 checks the retained inputs through that approval. Losing a later
 correction's evidence does not invalidate an intact earlier prefix.
 
+### Reconcile an approved fleet
+
+Use `StationSeries` from `fpline_service::station_capture` with the `m1`
+feature. Supply the complete station export line, the independently pinned
+`month::Expected`, the local signing key and the approved workpaper object.
+
+```rust
+use fpline_service::station_capture::StationSeries;
+
+let series = StationSeries::read_export(&line, &scope, &key, &paper)?;
+let joint = series.boundaries.get("boundary_joint").ok_or("missing boundary")?;
+let gas = series.month.fold.balance("GasCo", "854", "USD");
+```
+
+Each boundary reports the signed inventory change, losses, unallocated
+Dth, variance and split between purchased and retained gas. It also
+reports gas, power, labor and maintenance charges. The reader rebuilds
+each station's dated invoices and checks their posting lines and source
+roots against the active journal. For a historical export, it uses only
+that approval's report and journal prefix. Offline checks cover the
+supplied evidence. Checking whether a later reading has superseded it
+requires the service.
+
+In the `shared_boundary` example, two stations burn 400 Dth over two
+days. They retain 397½ Dth and purchase 2½ Dth at 400½ cents per Dth.
+Account 854 receives 1,001 cents. The outstanding quarter cent is the
+sum of each station's **last** gas carry. Adding every day's carry
+would count outstanding balances twice. The unexplained 6 Dth remain
+outside both purchases and retained fuel.
+
 ### Compare a compressor action with its baseline
 
 With the `m1` feature, use `fpline_service::station_capture` on two

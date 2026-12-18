@@ -26,7 +26,7 @@ mod station;
 pub(crate) mod transport;
 pub(crate) mod windows;
 pub(crate) use refund::RefundQuote;
-pub(crate) use station::{station_record, verify_single_boundary};
+pub(crate) use station::station_record;
 type Checked<T> = Result<T, &'static str>;
 type Map = BTreeMap<String, J>;
 

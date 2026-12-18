@@ -214,6 +214,7 @@ fn balance(observed: [Q; 4], loss: Q, sigma: [Q; 4]) -> Checked<(Q, Q)> {
     Ok((sub(measured.residual, loss)?, variance))
 }
 
+#[derive(Clone)]
 struct Boundary {
     tracker: String,
     totals: [Q; 9],
@@ -280,58 +281,6 @@ fn gas_day_seconds(day: CivilDate, runtime: u16, fuel: Q, kwh: Q) -> Checked<i64
         return Err("invalid gas-day runtime");
     }
     Ok(seconds)
-}
-
-// A single-day comparison has no other windows to absorb a discrepancy.
-// Rebuild the physical report from the cited readings and approved inputs.
-pub(crate) fn verify_single_boundary(
-    row: &J,
-    detail: &J,
-    window: &J,
-    day: CivilDate,
-    observed: [Q; 4],
-    sigma: [Q; 4],
-) -> Checked<()> {
-    let field = |name| row.get(name).ok_or(SOURCE);
-    let loss = qty(field("loss")?)?;
-    let purchased = qty(field("purchased_gas")?)?;
-    let totals = physical_totals(observed, loss, balance(observed, loss, sigma)?, purchased)?;
-    let name = text(window.get("boundary").ok_or(SOURCE)?)?;
-    let boundary = Boundary {
-        tracker: text(window.get("tracker").ok_or(SOURCE)?)?.into(),
-        totals,
-    };
-    let expected = J::Object(Map::from([(name.into(), boundary.finish()?)]));
-    let runtime = number(field("runtime_minutes")?)?;
-    let [_, _, fuel, change] = observed;
-    let seconds = gas_day_seconds(day, runtime, fuel, qty(field("power_kwh")?)?)?;
-    let opening = qty(field("opening")?)?;
-    if sub(qty(field("closing")?)?, opening)? != change {
-        return Err("station linepack discontinuity");
-    }
-    if let Some(carry) = detail.get("opening_inventory") {
-        let station = text(field("station")?)?;
-        let prior = &fields(carry, &[station])?[station];
-        let yesterday = day.checked_add_days(-1).map_err(|_| COVERAGE)?;
-        if prior.get("closing") != Some(&rational(opening))
-            || prior.get("day") != Some(&J::string(yesterday.to_string()))
-        {
-            return Err("station linepack discontinuity");
-        }
-    }
-    if detail.get("boundaries") != Some(&expected)
-        || detail.get("rounding").and_then(J::as_str) != Some(ROUNDING)
-        || COLUMNS
-            .into_iter()
-            .zip(totals)
-            .any(|(key, q)| window.get(key) != Some(&rational(q)))
-        || window.get("retained_value_cents") != Some(&rational(Q::ZERO))
-        || window.get("seconds") != Some(&J::unsigned(seconds as u64))
-        || window.get("runtime_minutes") != Some(&J::unsigned(u64::from(runtime)))
-    {
-        return Err("station boundary mismatch");
-    }
-    Ok(())
 }
 
 struct Charges {
@@ -424,46 +373,117 @@ impl Charges {
     }
 }
 
-// The offline reader has checked the separately retained station detail
-// against the signed cut. Rebuild the very same dated documents, including
-// the per-account source digests used in the two posting legs.
-pub(super) fn comparison_documents(series: &J, window: &J) -> Checked<Vec<J>> {
-    let [row] = array(series.get("windows").ok_or(COVERAGE)?)? else {
+// Reconstruct the complete population, never a subset chosen by the report.
+// The ledger reader has already checked the plan. Offline we can check the
+// approved point roles, dated writer commitments, and pinned report, but
+// cannot certify current ledger freshness or recover an omitted prior month.
+pub(super) fn replay_report(
+    series: &J,
+    detail: &J,
+    period: fpline_time::Month,
+    sources: &mut accruals::Sources,
+) -> Checked<Vec<J>> {
+    let layout = layout(series, period)?;
+    let root = layout.root;
+    let mismatch = "station boundary mismatch";
+    if ["basis", "quality", "composition", "service", "anchor"]
+        .iter()
+        .any(|k| root.get(*k) != detail.get(k))
+        || detail.get("rounding").and_then(J::as_str) != Some(ROUNDING)
+    {
+        return Err(mismatch);
+    }
+    let windows = array(detail.get("windows").ok_or(COVERAGE)?)?;
+    if windows.len() != layout.ordered.len() {
         return Err(COVERAGE);
-    };
-    let mut charges = Charges {
-        due: text(series.get("due").ok_or(SOURCE)?)?.into(),
-        ids: BTreeSet::new(),
-        documents: vec![],
-    };
-    let amount = |name| cents(window.get(name).ok_or(SOURCE)?).map(|m| m.minor());
-    let price = row.get("prices").ok_or(PRICE)?;
-    charges.window(
-        digest(window.get("source").ok_or(SOURCE)?)?,
-        text(window.get("station").ok_or(SOURCE)?)?,
-        text(window.get("day").ok_or(SOURCE)?)?,
-        [
-            amount("gas_cents")?,
-            amount("power_cents")?,
-            amount("maintenance_cents")?,
-            amount("labor_cents")?,
-        ],
-        (
-            cents(price.get("hourly_cents").ok_or(PRICE)?)?.minor(),
-            number(row.get("labor_minutes").ok_or(SOURCE)?)?,
-        ),
-    )?;
-    Ok(charges.documents)
+    }
+    let basis = text(&root["basis"])?;
+    // The approved input can be permuted. The report must be in canonical
+    // station/day order. Consume each of its four measurements exactly once.
+    let mut tickets = windows.iter().flat_map(|w| AXES.map(|axis| (w, axis)));
+    let calculated = calculate(&layout, None, sources, |point, day, axis, claim| {
+        let (row, role) = tickets.next().ok_or(COVERAGE)?;
+        let ticket = row.get("meters").and_then(|m| m.get(role)).ok_or(METER)?;
+        let refs = fields(ticket, &["point", "claim", "vintage", "frame", "cas"])?;
+        if text(row.get("day").ok_or(COVERAGE)?)? != day || text(&refs["point"])? != point {
+            return Err(COVERAGE);
+        }
+        if role != axis || text(&refs["claim"])? != claim {
+            return Err(METER);
+        }
+        digest(&refs["frame"])?;
+        let raw = text(row.get(axis).ok_or(METER)?)?;
+        let reading = parse_rational_str(raw).map_err(|_| METER)?;
+        crate::station_capture::verify_reading(ticket, day, basis, reading)?;
+        Ok((reading, ticket.clone()))
+    })?;
+    if tickets.next().is_some()
+        || calculated.results != windows
+        || detail.get("boundaries") != Some(&J::Object(calculated.totals))
+    {
+        return Err(mismatch);
+    }
+    if let Some(carry) = detail.get("opening_inventory") {
+        let J::Object(links) = carry else {
+            return Err(COVERAGE);
+        };
+        let yesterday = layout.first.checked_add_days(-1).map_err(|_| COVERAGE)?;
+        let mut used = BTreeSet::new();
+        let mut claims = BTreeSet::new();
+        let mut cut = None;
+        let counter = |v: &J| text(v).ok().and_then(fpline_ledger::anchor::anchor_number);
+        let selected = counter(&root["anchor"]).ok_or(COVERAGE)?;
+        let selected_digest = digest(detail.get("anchor_digest").ok_or(COVERAGE)?)?;
+        if links.is_empty() || yesterday.month() == layout.first.month() {
+            return Err(COVERAGE);
+        }
+        for (station, prior) in links {
+            let (opening, _) = calculated.linepack.get(station).ok_or(COVERAGE)?;
+            let p = fields(
+                prior,
+                &[
+                    "closing",
+                    "day",
+                    "point",
+                    "claim",
+                    "cas",
+                    "anchor",
+                    "anchor_digest",
+                ],
+            )?;
+            let anchor = (
+                counter(&p["anchor"]).ok_or(COVERAGE)?,
+                digest(&p["anchor_digest"])?,
+            );
+            digest(&p["cas"])?;
+            if p["closing"] != rational(*opening)
+                || p["day"] != J::string(yesterday.to_string())
+                || !used.insert(id(&p["point"])?)
+                || !claims.insert(id(&p["claim"])?)
+                || anchor.0 > selected
+                || (anchor.0 == selected) != (anchor.1 == selected_digest)
+                || cut.replace(anchor).is_some_and(|other| other != anchor)
+            {
+                return Err("station linepack discontinuity");
+            }
+        }
+    }
+    Ok(calculated.charges.documents)
 }
 
-pub(super) fn derive(
-    node: &ServiceNode,
-    sources: &mut accruals::Sources,
-    p: &Workpaper,
-    value: &J,
-    prior: Option<&Evidence>,
-    previous_month: Option<&export::Archive>,
-) -> Checked<Evidence> {
+// Live approvals and exported months must use exactly the same set of
+// station-day inputs, irrespective of the order in the submitted paper.
+struct Layout<'a> {
+    root: &'a Map,
+    first: CivilDate,
+    last: CivilDate,
+    routing: Routing,
+    points: BTreeSet<PointDay>,
+    ordered: BTreeMap<(String, CivilDate), &'a J>,
+    boundaries: BTreeMap<String, Boundary>,
+}
+
+fn layout(value: &J, period: fpline_time::Month) -> Checked<Layout<'_>> {
     let root = fields(
         value,
         &[
@@ -479,17 +499,7 @@ pub(super) fn derive(
             "windows",
         ],
     )?;
-    let anchor = node
-        .anchor_at(text(&root["anchor"])?)
-        .ok_or("unknown station cut")?;
-    let cap = anchor.contexts.get(&ContextId::CellMeas).ok_or(METER)?.seq;
-    let number = fpline_ledger::anchor::anchor_number(&anchor.anchor_id).ok_or(METER)?;
-    let plan = node.meter_plan.as_ref();
-    if plan.is_none() && matches!(node.sessions().active_world(), WorldId::Sim { .. }) {
-        return Err("missing station meter plan");
-    }
-    let meter_plan = plan.map(|p| p.digest());
-    let basis = id(&root["basis"])?;
+    id(&root["basis"])?;
     id(&root["quality"])?;
     id(&root["service"])?;
     digest(&root["composition"])?;
@@ -499,9 +509,9 @@ pub(super) fn derive(
     let days = last.unix_days() - first.unix_days() + 1;
     let fleet = array(&root["fleet"])?;
     let rows = array(&root["windows"])?;
-    if first.year() != p.period.year()
-        || first.month() != p.period.month()
-        || last > p.period.end_inclusive()
+    if first.year() != period.year()
+        || first.month() != period.month()
+        || last > period.end_inclusive()
         || days <= 0
         || fleet.is_empty()
         || fleet.len() > 8
@@ -511,7 +521,7 @@ pub(super) fn derive(
         return Err(COVERAGE);
     }
     let mut routing = Routing::new();
-    let mut points = BTreeMap::new();
+    let mut points = BTreeSet::new();
     let mut boundaries = BTreeMap::new();
     let mut trackers = BTreeMap::new();
     for r in fleet {
@@ -525,10 +535,7 @@ pub(super) fn derive(
             ids[i] = id(&loc[*axis])?.to_string();
             for offset in 0..days {
                 let day = first.checked_add_days(offset).map_err(|_| COVERAGE)?;
-                if points
-                    .insert((ids[i].clone(), day.to_string()), cap)
-                    .is_some()
-                {
+                if !points.insert((ids[i].clone(), day.to_string())) {
                     return Err(COVERAGE);
                 }
             }
@@ -550,48 +557,6 @@ pub(super) fn derive(
             return Err(COVERAGE);
         }
     }
-    if prior.is_some_and(|old| {
-        old.snapshot.cap > cap
-            || old.snapshot.number > number
-            || old.routing != routing
-            || old.first != first
-            || old.snapshot.last != last
-            || ["basis", "service", "quality", "composition"]
-                .iter()
-                .any(|k| old.detail.get(k) != root.get(*k))
-    }) {
-        return Err("station correction changed scope or regressed");
-    }
-    // Read adjoining closing meters at this approval's ledger cut too.
-    // A prior paper could already be obsolete when the new month opens.
-    let previous = previous_month
-        .and_then(|archive| archive.station_at(number))
-        .filter(|old| first.unix_days() - old.last.unix_days() == 1);
-    let openings = if let Some(old) = previous {
-        let links = link_inventory(&routing, &old.closing)?;
-        if !links.is_empty() && (old.number > number || old.cap > cap) {
-            return Err("station opening depends on future evidence");
-        }
-        for (_, inventory) in links.values().copied() {
-            points.insert((inventory.clone(), old.last.to_string()), old.cap);
-        }
-        links
-    } else {
-        BTreeMap::new()
-    };
-    // The meter reports a change, not the absolute stock. A later approved
-    // workpaper can move both endpoints without changing that ticket. The
-    // preceding archive is complete and immutable for this replay. Compare
-    // only linked balances, keeping the cut above for historical exports.
-    let opening_current = if openings.is_empty() {
-        true
-    } else {
-        let latest = previous_month
-            .and_then(|archive| archive.station_at(u64::MAX))
-            .ok_or(COVERAGE)?;
-        latest.number <= number || link_inventory(&routing, &latest.closing)? == openings
-    };
-    let mut live = tickets(node, cap, &points)?;
     let mut ordered = BTreeMap::new();
     for input in rows {
         let station = id(input.get("station").ok_or(COVERAGE)?)?.to_string();
@@ -604,17 +569,47 @@ pub(super) fn derive(
             return Err(COVERAGE);
         }
     }
+    Ok(Layout {
+        root,
+        first,
+        last,
+        routing,
+        points,
+        ordered,
+        boundaries,
+    })
+}
+
+struct Calculation {
+    charges: Charges,
+    linepack: BTreeMap<String, (Q, Q)>,
+    results: Vec<J>,
+    totals: Map,
+}
+
+// Only the source of a reading differs. Live reads use the ledger at the
+// pinned anchor. Offline reads check the cited writer bytes against CAS.
+fn calculate(
+    layout: &Layout<'_>,
+    plan: Option<&crate::meters::Plan>,
+    sources: &mut accruals::Sources,
+    mut read: impl FnMut(&str, &str, &str, &str) -> Checked<(Q, J)>,
+) -> Checked<Calculation> {
+    let root = layout.root;
+    let routing = &layout.routing;
+    let basis = text(&root["basis"])?;
+    let mut boundaries = layout.boundaries.clone();
     let mut charges = Charges {
         due: text(&root["due"])?.into(),
         ids: BTreeSet::new(),
         documents: vec![],
     };
     let mut claims = BTreeSet::new();
-    let mut readings = BTreeMap::new();
     let mut linepack = BTreeMap::new();
     let mut carries = BTreeMap::new();
     let mut results = vec![];
-    for ((name, day), input) in ordered {
+    for ((name, day), &input) in &layout.ordered {
+        let day = *day;
         let row = fields(
             input,
             &[
@@ -636,7 +631,7 @@ pub(super) fn derive(
             ],
         )?;
         let stamp = day.to_string();
-        let (boundary, tracker, ids) = &routing[&name];
+        let (boundary, tracker, ids) = &routing[name];
         let meter = fields(&row["meters"], &AXES)?;
         if row["quality"] != root["quality"] || row["composition"] != root["composition"] {
             return Err(BASIS_MISMATCH);
@@ -646,35 +641,14 @@ pub(super) fn derive(
         let mut evidence = Map::new();
         for (i, (axis, point)) in AXES.iter().zip(ids).enumerate() {
             let spec = fields(&meter[*axis], &["claim", "sigma"])?;
-            let (key, (v, payload)) = live
-                .remove_entry(&(point.clone(), stamp.clone()))
-                .ok_or(METER)?;
-            if v.quantity.basis != basis.as_str()
-                || v.quantity.kind != "Dth"
-                || v.quantity.currency.is_some()
-            {
-                return Err(BASIS_MISMATCH);
-            }
-            if text(&spec["claim"])? != v.claim_id
-                || !claims.insert(v.claim_id.clone())
-                || !node.has_verified_meter_source(&v)
-            {
+            let claim = text(&spec["claim"])?;
+            if !claims.insert(claim) {
                 return Err(METER);
             }
-            observed[i] =
-                Q::from_decimal(v.quantity.mantissa, v.quantity.scale).map_err(|_| RANGE)?;
+            let (value, ticket) = read(point, &stamp, axis, claim)?;
+            observed[i] = value;
             sigma[i] = rate(&spec["sigma"]).map_err(|_| METER)?;
-            evidence.insert(
-                (*axis).into(),
-                obj([
-                    ("point", J::string(point)),
-                    ("claim", J::string(&v.claim_id)),
-                    ("vintage", J::unsigned(u64::from(v.vintage))),
-                    ("frame", J::string(payload.to_hex())),
-                    ("cas", J::string(v.source_cas_digest.to_hex())),
-                ]),
-            );
-            readings.insert(key, v);
+            evidence.insert((*axis).into(), ticket);
         }
         let [_, _, fuel, change] = observed;
         let opening = qty(&row["opening"])?;
@@ -686,7 +660,7 @@ pub(super) fn derive(
         *previous = closing;
         let loss = qty(&row["loss"])?;
         let measured = balance(observed, loss, sigma)?;
-        if plan.is_some_and(|p| !p.covers_station(&stamp, basis.as_str(), ids)) {
+        if plan.is_some_and(|p| !p.covers_station(&stamp, basis, ids)) {
             return Err("station meter boundary mismatch");
         }
         let purchased = qty(&row["purchased_gas"])?;
@@ -734,13 +708,13 @@ pub(super) fn derive(
         ]))?;
         charges.window(
             source,
-            &name,
+            name,
             &stamp,
             [gas_bill, power_bill, maintenance, labor],
             (hourly.minor(), minutes),
         )?;
         let mut report = Map::from([
-            ("station".into(), J::string(&name)),
+            ("station".into(), J::string(name)),
             ("day".into(), J::string(&stamp)),
             ("boundary".into(), J::string(boundary)),
             ("tracker".into(), J::string(tracker)),
@@ -775,6 +749,111 @@ pub(super) fn derive(
         .into_iter()
         .map(|(k, v)| Ok((k, v.finish()?)))
         .collect::<Checked<Map>>()?;
+    Ok(Calculation {
+        charges,
+        linepack,
+        results,
+        totals,
+    })
+}
+
+pub(super) fn derive(
+    node: &ServiceNode,
+    sources: &mut accruals::Sources,
+    p: &Workpaper,
+    value: &J,
+    prior: Option<&Evidence>,
+    previous_month: Option<&export::Archive>,
+) -> Checked<Evidence> {
+    let layout = layout(value, p.period)?;
+    let root = layout.root;
+    let first = layout.first;
+    let last = layout.last;
+    let routing = &layout.routing;
+    let anchor = node
+        .anchor_at(text(&root["anchor"])?)
+        .ok_or("unknown station cut")?;
+    let cap = anchor.contexts.get(&ContextId::CellMeas).ok_or(METER)?.seq;
+    let anchor_number = fpline_ledger::anchor::anchor_number(&anchor.anchor_id).ok_or(METER)?;
+    let plan = node.meter_plan.as_ref();
+    if plan.is_none() && matches!(node.sessions().active_world(), WorldId::Sim { .. }) {
+        return Err("missing station meter plan");
+    }
+    let meter_plan = plan.map(|p| p.digest());
+    let basis = id(&root["basis"])?;
+    let mut points: BTreeMap<_, _> = layout.points.iter().cloned().map(|p| (p, cap)).collect();
+    if prior.is_some_and(|old| {
+        old.snapshot.cap > cap
+            || old.snapshot.number > anchor_number
+            || &old.routing != routing
+            || old.first != first
+            || old.snapshot.last != last
+            || ["basis", "service", "quality", "composition"]
+                .iter()
+                .any(|k| old.detail.get(k) != root.get(*k))
+    }) {
+        return Err("station correction changed scope or regressed");
+    }
+    // Read adjoining closing meters at this approval's ledger cut too.
+    // A prior paper could already be obsolete when the new month opens.
+    let previous = previous_month
+        .and_then(|archive| archive.station_at(anchor_number))
+        .filter(|old| first.unix_days() - old.last.unix_days() == 1);
+    let openings = if let Some(old) = previous {
+        let links = link_inventory(routing, &old.closing)?;
+        if !links.is_empty() && (old.number > anchor_number || old.cap > cap) {
+            return Err("station opening depends on future evidence");
+        }
+        for (_, inventory) in links.values().copied() {
+            points.insert((inventory.clone(), old.last.to_string()), old.cap);
+        }
+        links
+    } else {
+        BTreeMap::new()
+    };
+    // The meter reports a change, not the absolute stock. A later approved
+    // workpaper can move both endpoints without changing that ticket. The
+    // preceding archive is complete and immutable for this replay. Compare
+    // only linked balances, keeping the cut above for historical exports.
+    let opening_current = if openings.is_empty() {
+        true
+    } else {
+        let latest = previous_month
+            .and_then(|archive| archive.station_at(u64::MAX))
+            .ok_or(COVERAGE)?;
+        latest.number <= anchor_number || link_inventory(routing, &latest.closing)? == openings
+    };
+    let mut live = tickets(node, cap, &points)?;
+    let mut readings = BTreeMap::new();
+    let Calculation {
+        charges,
+        linepack,
+        results,
+        totals,
+    } = calculate(&layout, plan, sources, |point, stamp, _axis, claim| {
+        let (key, (v, payload)) = live
+            .remove_entry(&(point.to_owned(), stamp.to_owned()))
+            .ok_or(METER)?;
+        if v.quantity.basis != basis.as_str()
+            || v.quantity.kind != "Dth"
+            || v.quantity.currency.is_some()
+        {
+            return Err(BASIS_MISMATCH);
+        }
+        if claim != v.claim_id || !node.has_verified_meter_source(&v) {
+            return Err(METER);
+        }
+        let value = Q::from_decimal(v.quantity.mantissa, v.quantity.scale).map_err(|_| RANGE)?;
+        let evidence = obj([
+            ("point", J::string(point)),
+            ("claim", J::string(&v.claim_id)),
+            ("vintage", J::unsigned(u64::from(v.vintage))),
+            ("frame", J::string(payload.to_hex())),
+            ("cas", J::string(v.source_cas_digest.to_hex())),
+        ]);
+        readings.insert(key, v);
+        Ok((value, evidence))
+    })?;
     // Link before the approval is signed. Only the previous closing
     // inventory, not unrelated receipts or later approvals, feeds this cut.
     let mut closing = BTreeMap::new();
@@ -846,12 +925,12 @@ pub(super) fn derive(
         ids: charges.ids,
         opening_current,
         points,
-        routing,
+        routing: layout.routing,
         first,
         snapshot: Arc::new(Snapshot {
             anchor: anchor.anchor_id.clone(),
             anchor_digest: anchor.digest(),
-            number,
+            number: anchor_number,
             meter_plan,
             cap,
             last,

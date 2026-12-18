@@ -11,7 +11,7 @@ use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
 use fpline_ledger::ContextId;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
-    station_capture::{Alternatives, StationDay},
+    station_capture::{Alternatives, StationDay, StationSeries},
 };
 use fpline_tariff::capture::compressor::{Clause, GasDay, Terms, compare};
 use fpline_units::{
@@ -113,9 +113,102 @@ fn reject_reissued_report(
     let chart = fpline_fa_bridge::ChartOfAccounts::part201_accruals().unwrap();
     assert!(fpline_fa_bridge::month::verify(&raw, &expected, &chart, signer.as_bytes()).is_ok());
     assert_eq!(
+        StationSeries::read(&raw, &expected, signer.as_bytes(), paper, &detail).err(),
+        Some(reason)
+    );
+    assert_eq!(
         StationDay::read(&raw, &expected, signer.as_bytes(), paper, &detail).unwrap_err(),
         reason
     );
+}
+
+fn check_shared_boundary(
+    series: &StationSeries,
+    export: &J,
+    report: &J,
+    paper: &J,
+    expected: &fpline_fa_bridge::month::Expected<'_>,
+    signer: Digest,
+) {
+    // Four windows share one tracker but each station rounds separately.
+    assert_eq!(series.boundaries.len(), 1);
+    let b = &series.boundaries["boundary_joint"];
+    assert_eq!(b.tracker, "tracker_joint");
+    assert_eq!(b.receipts_dth, Q::from_integer(4402));
+    assert_eq!(b.deliveries_dth, Q::from_integer(4000));
+    assert_eq!(b.fuel_dth, Q::from_integer(400));
+    assert_eq!(b.inventory_change_dth, Q::from_integer(-8));
+    assert_eq!(b.loss_dth, Q::from_integer(4));
+    assert_eq!(b.unallocated_dth, Q::from_integer(6));
+    assert_eq!(b.variance_dth_squared, Q::from_integer(4));
+    assert_eq!(b.purchased_dth, Q::new(5, 2).unwrap());
+    assert_eq!(b.retained_dth, Q::new(795, 2).unwrap());
+    assert_eq!(b.retained_value_cents, Q::new(795 * 801, 4).unwrap());
+    assert_eq!(b.gas_cents, 1001);
+    assert_eq!(b.gas_carry_cents, Q::new(1, 4).unwrap());
+    assert_eq!(b.costs.power_carry_cents, Q::ZERO);
+    assert_eq!(b.costs.power_cents, 6);
+    assert_eq!(b.costs.labor_cents, 4000);
+    assert_eq!(b.costs.maintenance_cents, 2000);
+    for (account, posted) in [
+        ("854", b.gas_cents),
+        ("855", b.costs.power_cents),
+        ("853", b.costs.labor_cents),
+        ("864", b.costs.maintenance_cents),
+    ] {
+        let leg = series.month.fold.balance("GasCo", account, "USD");
+        assert_eq!((leg.debit_minor, leg.credit_minor), (posted, 0));
+    }
+    for fault in [
+        "move_cent",
+        "in_kind",
+        "duplicate",
+        "omission",
+        "meter",
+        "residual",
+    ] {
+        let mut altered = report.clone();
+        let Some(J::Array(w)) = map(&mut altered).get_mut("windows") else {
+            panic!()
+        };
+        let reason = match fault {
+            "move_cent" => {
+                // Preserve the monthly invoice and each exact daily cost.
+                // Moving the half-even cent still invalidates both postings.
+                map(&mut w[0]).insert("gas_cents".into(), J::string("401"));
+                map(&mut w[0]).insert("gas_carry".into(), J::string("-1/2"));
+                map(&mut w[1]).insert("gas_cents".into(), J::string("400"));
+                "station boundary mismatch"
+            }
+            "in_kind" => {
+                map(&mut w[3]).insert("retained_value_cents".into(), J::string("0"));
+                "station boundary mismatch"
+            }
+            "duplicate" => {
+                w[3] = w[2].clone();
+                "incomplete or duplicate station interval"
+            }
+            "omission" => {
+                w.pop();
+                "incomplete or duplicate station interval"
+            }
+            "meter" => {
+                // Preserve both residuals and the joint receipts total.
+                for (i, r, d) in [(0, "1100", "1001"), (2, "1101", "999")] {
+                    map(&mut w[i]).insert("receipts".into(), J::string(r));
+                    map(&mut w[i]).insert("deliveries".into(), J::string(d));
+                }
+                "station measurement mismatch"
+            }
+            "residual" => {
+                map(&mut w[0]).insert("unallocated".into(), J::string("3"));
+                map(&mut w[2]).insert("unallocated".into(), J::string("0"));
+                "station boundary mismatch"
+            }
+            _ => unreachable!(),
+        };
+        reject_reissued_report(export.clone(), altered, paper, expected, signer, reason);
+    }
 }
 
 fn reject_changed_readings(
@@ -703,6 +796,15 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         let last = index + 1 == cuts.len();
         let paper = field(approved, "workpaper");
         check_report(&node, &report, paper);
+        let series =
+            StationSeries::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
+        assert_eq!(series.digest, expected.digest);
+        assert_eq!(series.meter_plan_digest, pin);
+        assert_eq!(series.month.approvals, verified.approvals);
+        assert_eq!(series.month.fold, verified.fold);
+        if word(input, "name") == "shared_boundary" {
+            check_shared_boundary(&series, out, &report, paper, &expected, signer);
+        }
         let read = |source: &J, detail: &J| {
             StationDay::read(&raw, &expected, signer.as_bytes(), source, detail)
         };
@@ -752,7 +854,12 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
                 let opening = field(inventory, word(original, "station"));
                 assert_eq!(word(opening, "closing"), "50");
                 assert_eq!(word(opening, "claim"), "clm_east202601313");
-                for (key, wrong) in [("closing", "51"), ("day", "2026-01-30")] {
+                for (key, wrong) in [
+                    ("closing", "51"),
+                    ("day", "2026-01-30"),
+                    ("anchor", "anc_9999999999999999"),
+                    ("anchor_digest", word(&report, "anchor_digest")),
+                ] {
                     let mut altered = report.clone();
                     let prior = map(&mut altered).get_mut("opening_inventory").unwrap();
                     let stock = map(prior).get_mut(word(original, "station")).unwrap();
@@ -1318,7 +1425,7 @@ fn replay_station_windows() {
     assert_eq!(steps[75], "capture_precise");
     assert_eq!(&denied[38..47], unmatched);
     assert_eq!(
-        &steps[76..],
+        &steps[76..88],
         [
             "capture_source",
             "operating_power",
@@ -1405,6 +1512,7 @@ fn replay_station_windows() {
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 88);
+    assert_eq!(steps[88], "shared_boundary");
+    assert_eq!(steps.len(), 89);
     assert_eq!(entries.len(), steps.len() + 2);
 }
