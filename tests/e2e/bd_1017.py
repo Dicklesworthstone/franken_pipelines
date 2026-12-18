@@ -67,7 +67,7 @@ def package(name, first_day=None):
     length = 2 if spring else 1
     period = first.isoformat()[:7]
     due = "2026-12-01"
-    source = ARMS["save" if name == "save" else "baseline"]
+    source = ARMS[name] if name in ("save", "worse") else ARMS["baseline"]
     root = dict(first=str(first), last=str(first+timedelta(days=length-1)), basis=BASIS,
                 quality=source["quality"], service=source["service"], composition=h("composition dry-1"),
                 due=due, fleet=[], windows=[])
@@ -106,7 +106,7 @@ def package(name, first_day=None):
             if name == "quote_conflict" and station == "west" and j == 0:
                 prices["gas"] = "800"
             maintenance = 700 if name == "maintenance" else 500
-            if name == "save":
+            if name in ("save", "no_saving", "worse"):
                 maintenance += int(REFERENCE["scope"]["owner_cost_cents"])
             root["windows"].append(dict(station=station, day=day, quality=root["quality"],
                 composition=root["composition"], meters=meters, opening=str(opening), closing=str(closing),
@@ -181,11 +181,22 @@ def approval(period, root, batch, gen, expected, control):
 def capture_cases():
     """Use the frozen tariff answers to check two independently signed station folds."""
     reference = {row["id"]: row for row in REFERENCE["cases"]}
-    for case in ("fixed", "price_low", "price_tie", "price_high", "residual"):
-        term = reference["fixed" if case == "residual" else case]
-        price = term["approved_cents_per_dth"]
+    # 150 +/- 1/190 cents/Dth leaves the 90 Dth invoice on its original
+    # cent and moves the 100 Dth invoice by one. The exact change in
+    # benefit is only +/- 1/19 cent. Both still round to the tie answer.
+    fractional = {"carry_low": ("28499/190", "-1", "18/19"),
+                  "carry_high": ("28501/190", "1", "-18/19")}
+    for case in ("fixed", "price_low", "price_tie", "price_high", "no_saving", "negative",
+                 *fractional, "residual"):
+        if case in fractional:
+            term = reference["price_tie"]
+            price, booked, carry = fractional[case]
+        else:
+            term = reference["fixed" if case == "residual" else case]
+            price, booked, carry = term["approved_cents_per_dth"], term["expected"]["owner_net_cents"], "0"
+        intervention = "no_saving" if case == "no_saving" else term["arm"]
         arms = []
-        for name in ("baseline", "save"):
+        for name in ("baseline", intervention):
             packet, root, writes = package(name)
             window = root["windows"][0]
             window["prices"].update(gas=price, quote=h(window["day"] + price))
@@ -203,9 +214,12 @@ def capture_cases():
             end_exclusive=REFERENCE["scope"]["end_exclusive"], owner_share=term["parameter"],
             provisional=reference["tracker"]["parameter"], price=price)
         control = reference["tracker"]["expected"]
-        expected = dict(saved_dth=term["expected"]["saved_dth"], fixed_owner=term["expected"]["owner_net_cents"],
+        saved = F(term["expected"]["saved_dth"])
+        expected = dict(saved_dth=str(saved), fixed_owner=term["expected"]["owner_net_cents"],
+                        booked_owner=booked, carry_delta=carry,
                         owner_cost=REFERENCE["scope"]["owner_cost_cents"], tracker_owner=control["owner_net_cents"],
-                        returned_dth=control["credit_dth"], shipper_value=str(round(F(price)*F(control["credit_dth"]))))
+                        billed_dth=str(max(0, -saved)), returned_dth=control["credit_dth"] if saved > 0 else "0",
+                        shipper_value=str(round(F(price)*saved)))
         if case == "residual":
             expected = dict(refused="unbalanced capture", unallocated_dth="1")
         yield "capture_" + case, action, expected

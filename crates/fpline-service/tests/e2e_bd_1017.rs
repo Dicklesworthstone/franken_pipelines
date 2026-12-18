@@ -14,7 +14,7 @@ use fpline_service::{
 };
 use fpline_tariff::capture::compressor::{Clause, GasDay, Terms, compare};
 use fpline_units::{
-    Rational as Q,
+    Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
 };
 use std::{
@@ -522,7 +522,7 @@ fn quantity(row: &J, key: &str) -> Q {
 
 // Meter quantities come from the service's authenticated station detail.
 // The approved input supplies the absolute inventory and the dated quote.
-fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> GasDay<'a> {
+fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q) {
     let station = field(field(result, "observed"), "station");
     let [window] = rows(field(station, "windows")) else {
         panic!("one gas day")
@@ -550,7 +550,16 @@ fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> GasDay<'a> {
         closing: quantity(row, "closing"),
     };
     assert_eq!(arm.residual().unwrap(), quantity(window, "unallocated"));
-    arm
+    let billed = quantity(field(field(result, "observed"), "trial"), "854");
+    let carry = quantity(window, "gas_carry");
+    let exact = arm.fuel.checked_mul(price).unwrap();
+    assert_eq!(billed, quantity(window, "gas_cents"));
+    assert_eq!(billed.checked_add(carry).unwrap(), exact);
+    assert_eq!(
+        billed,
+        Q::from_integer(exact.round(RoundingMode::HalfEven).unwrap().value)
+    );
+    (arm, carry)
 }
 
 // The fixed bill exposes the full change in expense. The tracker allocates
@@ -560,8 +569,8 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let base = run_case(baseline)?;
     let action = run_case(input)?;
     let price = quantity(terms, "price");
-    let before = capture_arm(baseline, &base, price);
-    let after = capture_arm(input, &action, price);
+    let (before, before_carry) = capture_arm(baseline, &base, price);
+    let (after, after_carry) = capture_arm(input, &action, price);
     let delta = |account: &str| {
         let amount = |r: &J| {
             word(field(field(r, "observed"), "trial"), account)
@@ -604,8 +613,36 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     }
     let (owner, shared) = (owner.unwrap(), shared.unwrap());
     assert_eq!(owner.saved_dth, shared.saved_dth);
-    assert_eq!(owner.owner_net_cents, -delta("854") - cost);
-    assert_eq!((delta("232"), delta("242")), (owner.owner_net_cents, 0));
+    assert_eq!(shared.tracker_due_dth, shared.saved_dth);
+    assert_eq!(
+        shared
+            .credit_dth
+            .checked_sub(shared.recovery_delta_dth)
+            .unwrap(),
+        shared.tracker_due_dth
+    );
+    // The signed trial contains individually rounded invoices. Restore
+    // each remainder before rounding the change in owner's benefit once.
+    let booked = -delta("854") - cost;
+    assert_eq!((delta("232"), delta("242")), (booked, 0));
+    let carry = before_carry.checked_sub(after_carry).unwrap();
+    let exact = Q::from_integer(booked).checked_add(carry).unwrap();
+    assert_eq!(
+        exact,
+        owner
+            .saved_dth
+            .checked_mul(price)
+            .unwrap()
+            .checked_sub(fixed.owner_cost_cents)
+            .unwrap()
+    );
+    assert_eq!(
+        owner.owner_net_cents,
+        exact.round(RoundingMode::HalfEven).unwrap().value
+    );
+    if carry == Q::ZERO {
+        assert_eq!(owner.owner_net_cents, booked);
+    }
     assert_eq!(
         owner.owner_net_cents,
         shared.owner_net_cents + shared.shipper_value_cents
@@ -613,10 +650,16 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let observed = obj([
         ("saved_dth", J::string(format_rational(owner.saved_dth))),
         ("fixed_owner", J::string(owner.owner_net_cents.to_string())),
+        ("booked_owner", J::string(booked.to_string())),
+        ("carry_delta", J::string(format_rational(carry))),
         ("owner_cost", J::string(cost.to_string())),
         (
             "tracker_owner",
             J::string(shared.owner_net_cents.to_string()),
+        ),
+        (
+            "billed_dth",
+            J::string(format_rational(shared.recovery_delta_dth)),
         ),
         (
             "returned_dth",
@@ -728,6 +771,10 @@ fn replay_station_windows() {
             "capture_price_low",
             "capture_price_tie",
             "capture_price_high",
+            "capture_no_saving",
+            "capture_negative",
+            "capture_carry_low",
+            "capture_carry_high",
             "capture_residual"
         ]
     );
@@ -787,6 +834,6 @@ fn replay_station_windows() {
             "capture_residual",
         ]
     );
-    assert_eq!(steps.len(), 57);
+    assert_eq!(steps.len(), 61);
     assert_eq!(entries.len(), steps.len() + 2);
 }
