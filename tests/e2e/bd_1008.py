@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import cargo_parent
 import testlog_v1 as tl
 
 root = Path.cwd()
@@ -28,10 +29,7 @@ def compiled_reader():
     if "BD1008_PROBE" not in os.environ:
         require(os.environ.get("XTASK_BIN") == "/usr/bin/false", "run through Cargo")
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
-    # The shell uses exec, so on a Linux worker the parent is the running
-    # Cargo test. The environment can confirm its identity, never choose it.
-    running = Path(f"/proc/{os.getppid()}/exe")
-    path = running.resolve(strict=True)
+    path = cargo_parent.executable()
     require(path == Path(os.environ["BD1008_PROBE"]) and path.is_file()
             and path.name.startswith("e2e_bd_1008-") and path.parent.name == "deps",
             "expected the Cargo integration test binary")
@@ -163,6 +161,7 @@ probe, probe_digest = compiled_reader()
 pins = dict(registry=tl.blake3_file(str(root / "registries/gates.toml")),
             stack_lock=tl.blake3_file(str(root / "franken-stack.lock")),
             fixtures=tl.blake3_bytes(raw), oracle=tl.blake3_file(__file__), wrapper=tl.blake3_file(str(script)))
+pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
 pins["bin:tariff"] = probe_digest
 label, pins["commit"] = tl.commit_digest(str(root), list(pins.values()))
 log = tl.TestlogWriter("BD-1008", str(root), str(script), "integration", pins, label,

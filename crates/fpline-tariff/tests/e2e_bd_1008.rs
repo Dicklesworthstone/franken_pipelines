@@ -167,6 +167,37 @@ fn read_compressor_case() {
 }
 
 #[test]
+fn reader_rejects_parent_path_and_digest_substitution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let probe = std::env::current_exe().unwrap();
+    let digest = hash(&fs::read(&probe).unwrap()).to_hex();
+    for (path, pin, reason) in [
+        (
+            Path::new("/usr/bin/false"),
+            format!("blake3:{digest}"),
+            "expected the Cargo integration test binary",
+        ),
+        (
+            probe.as_path(),
+            format!("blake3:{}", hash(b"wrong reader").to_hex()),
+            "unexpected reader executable",
+        ),
+    ] {
+        let run = Command::new("bash")
+            .current_dir(&root)
+            .arg("tests/e2e/bd_1008.sh")
+            .env("BD1008_PROBE", path)
+            .env("BD1008_PROBE_DIGEST", pin)
+            .env_remove("FPLINE_TESTLOG_OUT")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && run.stdout.is_empty());
+        assert!(stderr.trim_end().ends_with(reason), "{stderr}");
+    }
+}
+
+#[test]
 fn gas_day_compressor_contracts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let probe = std::env::current_exe().unwrap();
