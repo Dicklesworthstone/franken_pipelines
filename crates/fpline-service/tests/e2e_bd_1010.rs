@@ -226,53 +226,142 @@ fn change_empty_cut(out: &mut J, fault: &str) {
     }
 }
 
-// Start with a real one-document export. Rebuild its signed chain, active
-// inventory and fold after moving the same balanced cents to a different
-// slot. None of the ordinary outbox checks can identify a Books-only error.
-fn move_slot(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
-    let [frame] = rows(out, "documents").as_mut_slice() else {
-        panic!()
-    };
-    let mut body = OutboxDocument::decode_and_verify(word(frame, "document").as_bytes(), secret)
-        .unwrap()
-        .body;
-    let (from, to) = match fault {
-        "gas_system" => ("GasCo.gas:", "GasCo.oil:"),
-        "oil_system" => ("OilCo.oil:", "OilCo.gas:"),
-        "unknown_slot" => ("fa.close-adit:", "fa.unsupported:"),
-        "oil_capex" => ("fa.close-adit:", "fa.capex:"),
-        _ => unreachable!(),
-    };
-    let changed = body.key.as_str().replace(from, to);
-    assert_ne!(body.key.as_str(), changed);
-    body.key = OutboxKey::parse(&changed).unwrap();
-    let doc = OutboxDocument::seal(body, secret).unwrap();
-    let raw = doc.encode_json().unwrap();
-    map(frame).extend(Map::from([
-        ("key".into(), J::string(&changed)),
-        ("body_digest".into(), J::string(&doc.body_digest)),
-        ("digest".into(), J::string(hash(&raw).to_hex())),
-        (
-            "document".into(),
-            J::string(String::from_utf8(raw).unwrap()),
-        ),
-    ]));
-    let [cut] = rows(out, "vintages").as_mut_slice() else {
-        panic!()
-    };
+// Each input approval originally issued a single deferred tax entry. Replay
+// the changed journal through the generic outbox and shadow fold so every
+// prefix still balances and agrees with its reported inventory and totals.
+fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
+    let frames = std::mem::take(rows(out, "documents"));
+    let cuts = rows(out, "vintages");
+    assert_eq!(frames.len(), cuts.len());
+    let mut changed = vec![];
     let mut log = OutboxLog::new(secret)
         .unwrap()
         .with_compat_version("fpline.books-replay/1");
-    let head = log.head_digest().to_owned();
-    log.append_bound(doc, &format!("blake3:{}", word(cut, "digest")), &head)
-        .unwrap();
-    let fold = ShadowExecutor::new(chart, BTreeMap::new())
-        .fold(log.documents(), secret)
-        .unwrap();
-    assert_eq!(fold.active_keys, BTreeSet::from([changed.clone()]));
-    map(cut).insert("active_keys".into(), J::Array(vec![J::string(changed)]));
-    map(cut).insert("head".into(), J::string(log.head_digest()));
-    map(out).insert("fold_digest".into(), J::string(fold.fold_digest));
+    let executor = ShadowExecutor::new(chart, BTreeMap::new());
+    for (i, (cut, mut frame)) in cuts.iter_mut().zip(frames).enumerate() {
+        let mut body =
+            OutboxDocument::decode_and_verify(word(&frame, "document").as_bytes(), secret)
+                .unwrap()
+                .body;
+        assert_eq!(body.key.slot_kind(), "close-adit");
+        let omit = matches!(
+            (fault, i),
+            ("tax_carried", 1) | ("tax_late" | "oil_omitted", 0)
+        );
+        if !omit {
+            let head = log.head_digest().to_owned();
+            match fault {
+                "tax_carried" | "tax_withdrawn" if i == 0 => {}
+                "tax_withdrawn" => {
+                    body.entry_class = EntryClass::Withdrawal {
+                        target_key: log.documents()[0].body.key.as_str().into(),
+                        reason: "Tax removed".into(),
+                    };
+                    body.entry = None;
+                }
+                "tax_late" => {
+                    body.entry_class = EntryClass::Original;
+                    body.key = OutboxKey::parse(&body.key.as_str().replace(":g1", ":g0")).unwrap();
+                    body.workpaper.as_mut().unwrap().expected_predecessor = head.clone();
+                }
+                "tax_adjusting" => {
+                    body.entry_class = EntryClass::Adjusting {
+                        approvals: vec![word(cut, "approval").into()],
+                    };
+                }
+                "tax_accounts" => {
+                    for line in &mut body.entry.as_mut().unwrap().lines {
+                        let code = if line.account == "282" {
+                            "131"
+                        } else {
+                            "489.2"
+                        };
+                        line.account = code.into();
+                        line.ecfr_citation = Some(format!("18 CFR Part 201 Account {code}"));
+                    }
+                }
+                "oil_witness" => {
+                    body.entry.as_mut().unwrap().lines[0].ecfr_citation =
+                        Some("18 CFR Part 201, account 282, paragraph A".into());
+                }
+                _ => {
+                    let (from, to) = match fault {
+                        "gas_system" => ("GasCo.gas:", "GasCo.oil:"),
+                        "oil_system" => ("OilCo.oil:", "OilCo.gas:"),
+                        "unknown_slot" => ("fa.close-adit:", "fa.unsupported:"),
+                        "oil_capex" => ("fa.close-adit:", "fa.capex:"),
+                        _ => unreachable!(),
+                    };
+                    let moved = body.key.as_str().replace(from, to);
+                    assert_ne!(body.key.as_str(), moved);
+                    body.key = OutboxKey::parse(&moved).unwrap();
+                }
+            }
+            let doc = OutboxDocument::seal(body, secret).unwrap();
+            let raw = doc.encode_json().unwrap();
+            map(&mut frame).extend(Map::from([
+                ("key".into(), J::string(doc.body.key.as_str())),
+                (
+                    "generation".into(),
+                    J::string(doc.body.key.generation().to_string()),
+                ),
+                ("predecessor".into(), J::string(&head)),
+                ("body_digest".into(), J::string(&doc.body_digest)),
+                ("digest".into(), J::string(hash(&raw).to_hex())),
+                (
+                    "document".into(),
+                    J::string(String::from_utf8(raw).unwrap()),
+                ),
+            ]));
+            log.append_bound(doc, &format!("blake3:{}", word(cut, "digest")), &head)
+                .unwrap();
+            changed.push(frame);
+        }
+        let fold = executor.fold(log.documents(), secret).unwrap();
+        let expected_active = log
+            .documents()
+            .last()
+            .filter(|doc| doc.body.entry.is_some())
+            .map(|doc| doc.body.key.as_str().to_owned())
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(fold.active_keys, expected_active);
+        map(cut).extend(Map::from([
+            (
+                "active_keys".into(),
+                J::Array(fold.active_keys.iter().map(J::string).collect()),
+            ),
+            ("head".into(), J::string(log.head_digest())),
+            ("end".into(), J::string(changed.len().to_string())),
+        ]));
+    }
+    let fold = executor.fold(log.documents(), secret).unwrap();
+    let trial = fold
+        .trial_balance
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.account.clone(),
+                obj([
+                    ("debit", J::string(v.debit_minor.to_string())),
+                    ("credit", J::string(v.credit_minor.to_string())),
+                ]),
+            )
+        })
+        .collect();
+    map(out).extend(Map::from([
+        ("documents".into(), J::Array(changed)),
+        ("fold_digest".into(), J::string(fold.fold_digest)),
+        (
+            "active_count".into(),
+            J::string(fold.active_keys.len().to_string()),
+        ),
+        (
+            "register_count".into(),
+            J::string(fold.register.len().to_string()),
+        ),
+        ("trial_cents".into(), J::Object(trial)),
+    ]));
 }
 
 fn exercise(input: &J) -> Result<J, &'static str> {
@@ -315,13 +404,15 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     // Re-pin hostile inputs so these cases exercise the semantic checks,
     // even if an attacker supplies a matching outer checksum.
     match fault {
-        "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "empty_owner" => {
+        "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "empty_owner"
+        | "tax_carried" | "tax_late" | "tax_withdrawn" | "tax_adjusting" | "tax_accounts"
+        | "oil_omitted" | "oil_witness" => {
             if fault == "empty_owner" {
                 assert!(list(out.get("documents").unwrap()).is_empty());
                 entity = "OilCo";
                 map(&mut out).insert("entity".into(), J::string(entity));
             } else {
-                move_slot(&mut out, fault, &chart, &key.to_hex());
+                change_tax_journal(&mut out, fault, &chart, &key.to_hex());
             }
             map(&mut out).remove("manifest_mac");
             let tag = month::sign_manifest(&encode(&out).unwrap(), &key.to_hex()).unwrap();
@@ -601,7 +692,7 @@ fn signed_month() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..9],
+        &steps[..10],
         [
             "original",
             "correction",
@@ -611,10 +702,11 @@ fn signed_month() {
             "empty_original",
             "empty_reapproved",
             "gas_pair",
-            "oil_pair"
+            "oil_pair",
+            "oil_decrease"
         ]
     );
-    assert_eq!(refused, steps[9..]);
+    assert_eq!(refused, steps[10..]);
     assert_eq!(registered, ["public", "stale", "other_book"]);
     assert_eq!(
         refused,
@@ -655,8 +747,15 @@ fn signed_month() {
             "oil_capex",
             "empty_owner",
             "empty_chart",
+            "tax_carried",
+            "tax_late",
+            "tax_withdrawn",
+            "tax_adjusting",
+            "tax_accounts",
+            "oil_omitted",
+            "oil_witness",
         ]
     );
-    assert_eq!(steps.len(), 45);
+    assert_eq!(steps.len(), 53);
     assert_eq!(rows.len(), steps.len() + 2);
 }

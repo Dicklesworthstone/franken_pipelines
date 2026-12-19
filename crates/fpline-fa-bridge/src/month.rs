@@ -234,6 +234,88 @@ fn check_slot(key: &crate::OutboxKey, system: &str) -> Checked<()> {
     }
 }
 
+const TAX: &str = "inconsistent deferred tax approval";
+
+fn verify_tax(
+    book: &str,
+    approvals: &[VerifiedApproval],
+    documents: &[OutboxDocument],
+) -> Checked<()> {
+    // Oil always recognizes tax. Gas can have release-only or rate-base
+    // months. The first approval fixes the mode for all corrections.
+    let mut required = (book == "bk_oil").then_some(true);
+    for cut in approvals {
+        let added = documents.get(cut.document_range.clone()).ok_or(TAX)?;
+        let posted = tax_posted(book, cut.generation, added)?;
+        if *required.get_or_insert(posted) != posted {
+            return Err(TAX);
+        }
+    }
+    Ok(())
+}
+
+// The service posts tax first, once per workpaper. The outbox already
+// checked the supersession target, but permits withdrawals and adjusting
+// entries that cannot represent an approved tax correction.
+fn tax_posted(book: &str, generation: usize, added: &[OutboxDocument]) -> Checked<bool> {
+    let mut tax = added
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.body.key.slot_kind() == "close-adit");
+    let Some((position, doc)) = tax.next() else {
+        return Ok(false);
+    };
+    if position != 0
+        || tax.next().is_some()
+        || usize::try_from(doc.body.key.generation()).ok() != Some(generation)
+        || !matches!(
+            (generation, &doc.body.entry_class),
+            (0, crate::EntryClass::Original) | (1.., crate::EntryClass::Supersession { .. })
+        )
+    {
+        return Err(TAX);
+    }
+    check_tax_posting(book, doc.body.entry.as_ref().ok_or(TAX)?)?;
+    Ok(true)
+}
+
+// Books reclassifies deferred tax between exactly two accounts. A decrease
+// reverses the sides, keeping the legal witness with its account.
+fn check_tax_posting(book: &str, entry: &PostEntry) -> Checked<()> {
+    let [a, b] = entry.lines.as_slice() else {
+        return Err(TAX);
+    };
+    if entry.source_workflow.as_deref() != Some("Reclass")
+        || a.side == b.side
+        || a.amount != b.amount
+        || a.amount.minor() <= 0
+        || a.amount.ccy() != fpline_money::Ccy::Usd
+    {
+        return Err(TAX);
+    }
+    let accounts = match book {
+        "bk_gas" => [
+            ("282", "18 CFR Part 201, account 282, paragraph A"),
+            ("254", "18 CFR Part 201, account 254, paragraph A"),
+        ],
+        "bk_oil" => [
+            ("671", "18 CFR Part 352, account 671(a)"),
+            ("64", "18 CFR Part 352, account 64(a)"),
+        ],
+        _ => return Err(TAX),
+    };
+    for (code, citation) in accounts {
+        if !entry.lines.iter().any(|line| {
+            line.account == code
+                && line.dimensions.is_empty()
+                && line.ecfr_citation.as_deref() == Some(citation)
+        }) {
+            return Err(TAX);
+        }
+    }
+    Ok(())
+}
+
 // Only public fields enter these comparisons. decode_and_verify checks
 // the MAC before we use any of the document's identity or evidence.
 fn verify_receipt(
@@ -997,6 +1079,7 @@ pub fn verify(
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
+    verify_tax(expected.book, &approvals, log.documents())?;
     let transport = verify_transport(
         rows(&authenticated, "vintages")?,
         log.documents(),
@@ -1281,6 +1364,71 @@ mod tests {
             description: "Synthetic compressor fuel deferral".into(),
             source_workflow: Some("Accrue".into()),
             lines: vec![line(Side::Credit, credit), line(Side::Debit, debit)],
+        }
+    }
+
+    #[test]
+    fn deferred_tax_preserves_account_witnesses_in_both_directions() {
+        for (book, entity, debit, credit, dr, cr) in [
+            (
+                "bk_gas",
+                "GasCo",
+                "282",
+                "254",
+                "18 CFR Part 201, account 282, paragraph A",
+                "18 CFR Part 201, account 254, paragraph A",
+            ),
+            (
+                "bk_oil",
+                "OilCo",
+                "671",
+                "64",
+                "18 CFR Part 352, account 671(a)",
+                "18 CFR Part 352, account 64(a)",
+            ),
+        ] {
+            for gross in [1, 4_200, 4_200_000_000] {
+                let mut entry = posting(debit, credit, gross);
+                entry.source_workflow = Some("Reclass".into());
+                for line in &mut entry.lines {
+                    line.entity = entity.into();
+                    line.ecfr_citation =
+                        Some(if line.side == Side::Debit { dr } else { cr }.into());
+                }
+                assert_eq!(check_tax_posting(book, &entry), Ok(()));
+                entry.lines[0].side = Side::Debit;
+                entry.lines[1].side = Side::Credit;
+                assert_eq!(check_tax_posting(book, &entry), Ok(()));
+                entry.lines.reverse();
+                assert_eq!(check_tax_posting(book, &entry), Ok(()));
+                for fault in 0..8 {
+                    let mut bad = entry.clone();
+                    match fault {
+                        0 => bad.lines[0].ecfr_citation = Some(cr.into()),
+                        1 => bad.lines[0].side = Side::Debit,
+                        2 => bad.lines[0].amount = UsdMoney::new(gross + 1).as_money(),
+                        3 => {
+                            bad.lines[0].dimensions =
+                                BTreeMap::from([("party".into(), "ship_one".into())])
+                        }
+                        4 => bad.source_workflow = Some("Accrue".into()),
+                        5 => bad.lines.extend(entry.lines.clone()),
+                        6 => bad
+                            .lines
+                            .iter_mut()
+                            .for_each(|l| l.amount = UsdMoney::new(0).as_money()),
+                        _ => bad
+                            .lines
+                            .iter_mut()
+                            .for_each(|l| l.amount = fpline_money::CadMoney::new(gross).as_money()),
+                    }
+                    assert_eq!(
+                        check_tax_posting(book, &bad),
+                        Err(TAX),
+                        "{book} {gross} {fault}"
+                    );
+                }
+            }
         }
     }
 

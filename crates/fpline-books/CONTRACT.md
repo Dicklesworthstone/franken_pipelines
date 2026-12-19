@@ -261,11 +261,15 @@ deferrals use the measured boundary instead. A February gas approval
 cannot select the oil export for the same month. Each book retains its
 own chart, posting history and balances.
 
-For every selected export the CLI checks the returned book, period,
-recorded cut, approved digest and checksum. A station or billing anchor
-must also match the reply envelope. A ledger-only selection carries no
-envelope anchor. These checks correlate the response with the request.
-The local reader verifies the signatures.
+On discovery the CLI checks the requested book and period, the registered
+entity and the synthetic world's compatibility with the reply mode. Each advertised
+cut needs a distinct approved digest and the last must identify the
+current workpaper. Repricing can reuse an anchor. For a selected export
+the CLI checks the same scope, recorded cut, approved digest, checksum
+and signature format. A station or billing anchor must match the reply
+envelope. When both sources are present they must agree on the snapshot
+digest. A ledger-only selection carries no envelope anchor. The local
+reader verifies the signatures with the independent books key.
 
 `Verified::approvals` retains every workpaper in signed order. Each row
 identifies the approval, policy, ledger, month-end date, predecessor,
@@ -281,6 +285,16 @@ the withdrawal. In May the scheduled amount is already zero. Approving
 it twice adds two workpapers and no receipts. Both months finish with
 no live keys. The reader checks the approval chain and civil month-end
 even when the document range is empty.
+
+Oil approvals always recognize deferred tax. A gas month can omit tax
+throughout, for example when it only releases a regulatory liability.
+Once the first workpaper recognizes tax, each correction must start
+with a new `close-adit` receipt that supersedes the prior one, even if
+the cents stay unchanged. Carrying the prior key forward would leave
+the correction without its own tax evidence. The reader checks a
+balanced USD reclassification between gas accounts 282 and 254 or oil
+accounts 671 and 64. A decrease reverses the sides and keeps each
+citation with its account.
 
 In `fpline.signed-month/2`, `manifest_mac` covers the canonical export
 with that field omitted. It uses the outbox signing routine with preparer

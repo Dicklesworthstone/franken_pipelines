@@ -2691,6 +2691,57 @@ fn oracle_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn books_pin(text: &str) -> bool {
+    oracle_digest(text) && text.bytes().any(|b| b != b'0')
+}
+
+// Correlate the operator's discovery and export replies without linking
+// the CLI to Books or giving it the operator's signing key.
+fn books_reply_entity(envelope: &Envelope, book: &str) -> Option<&'static str> {
+    use fpline_verbs::WorldId;
+    let data = envelope.data();
+    let world = WorldId::parse(data.get("world")?.as_str()?).ok()?;
+    if !matches!((envelope.mode(), world),
+        (Mode::Gym, WorldId::Sim { .. }) | (Mode::Shadow, WorldId::ShadowOperator { .. }))
+        || data.get("synthetic")? != &JsonValue::Bool(true)
+        || data.get("basis_state")?.as_str()? != "ShadowUncertified"
+        || !oracle_digest(data.get("package_digest")?.as_str()?)
+    {
+        return None;
+    }
+    let mut matches = include_str!("../../../registries/books.toml").lines()
+        .filter_map(|line| line.trim().split_once(" = "))
+        .filter_map(|(id, row)| (id == book).then_some(row));
+    let row = matches.next()?.strip_prefix('"')?.strip_suffix('"')?;
+    let entity = row.split('|').nth(1)?;
+    (matches.next().is_none() && !entity.is_empty()).then_some(entity)
+}
+
+fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Option<()> {
+    let data = envelope.data();
+    let scope = data.get("scope")?;
+    if scope.get("book")?.as_str()? != book
+        || scope.get("entity")?.as_str()? != books_reply_entity(envelope, book)?
+        || data.get("period")?.as_str()? != period
+        || ["outbox", "outbox_digest", "station_detail"].iter().any(|k| data.contains_key(*k))
+    {
+        return None;
+    }
+    let JsonValue::Array(cuts) = data.get("outbox_cuts")? else { return None };
+    let mut approvals = std::collections::BTreeSet::new();
+    for cut in cuts {
+        let at = cut.get("outbox_at")?.as_str()?;
+        let pin = cut.get("approved_digest")?.as_str()?;
+        // A new price can reuse the same anchor, but it needs its own paper.
+        if !(canonical_anchor_id(at) || books_pin(at)) || !books_pin(pin)
+            || !approvals.insert(pin)
+        {
+            return None;
+        }
+    }
+    (cuts.last()?.get("approved_digest")? == data.get("workpaper_digest")?).then_some(())
+}
+
 // Each fplined connection carries exactly one request and one LF-terminated
 // reply. Check EOF, including when a second frame arrives in another read.
 fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<DaemonOutcome> {
@@ -2717,7 +2768,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     if !fields.is_empty() { return None; }
 
     // These are the two refusal routes that precede handler dispatch.
-    let verb = match (envelope.verb(), envelope.refusal().map(Refusal::code), exit) {
+    let terminal_verb = match (envelope.verb(), envelope.refusal().map(Refusal::code), exit) {
         ("service.wire", Some(201), ExitCode::Usage)
         | ("service.wire", Some(305), ExitCode::Authorization) => "service.wire",
         ("service.dispatch", Some(201), ExitCode::Usage) => "service.dispatch",
@@ -2733,7 +2784,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
     };
-    envelope.check_rpc_terminal(verb, result_anchor, exit).ok()?;
+    envelope.check_rpc_terminal(terminal_verb, result_anchor, exit).ok()?;
     if inv.verb == "survey.coverage.show"
         && (exit == ExitCode::Ok || envelope.refusal().is_some_and(|r| r.code() == 254))
     {
@@ -2769,15 +2820,16 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                 let digest = |value: &JsonValue| {
                     Some(fpline_verbs::wire::snapshot_digest(&json::encode(value).ok()?).to_hex())
                 };
-                if data.get("synthetic")? != &JsonValue::Bool(true)
-                    || data.get("basis_state")?.as_str()? != "ShadowUncertified"
+                let owner = books_reply_entity(&envelope, requested("book")?)?;
+                let tag = outbox.get("manifest_mac")?.as_str()?.strip_prefix("blake3-mac-v1:")?;
+                if !oracle_digest(tag) || outbox.get("entity")?.as_str()? != owner
                     || outbox.get("schema")?.as_str()? != "fpline.signed-month/2"
                     || outbox.get("basis_state")? != data.get("basis_state")?
                     || outbox.get("book")?.as_str()? != requested("book")?
                     || outbox.get("period")?.as_str()? != requested("period")?
                     || outbox.get("world")?.as_str()? != data.get("world")?.as_str()?
                     || data.get("outbox_digest")?.as_str()? != digest(outbox)?
-                    || !oracle_digest(approved) || cut.get("digest")?.as_str()? != approved
+                    || !books_pin(approved) || cut.get("digest")?.as_str()? != approved
                     || cut.get("recorded")?.as_str()? != recorded
                     || data.contains_key("station_detail") != station_detail
                 {
@@ -2791,10 +2843,16 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                 let station = cut.get("stations");
                 if station.is_some() || billing.is_some() {
                     if !canonical_anchor_id(recorded) { return None; }
+                    let mut snapshot = None;
                     for source in [station, billing].into_iter().flatten() {
-                        if source.get("anchor")?.as_str()? != recorded { return None; }
+                        let pin = source.get("anchor_digest")?.as_str()?;
+                        if source.get("anchor")?.as_str()? != recorded || !books_pin(pin)
+                            || snapshot.replace(pin).is_some_and(|other| other != pin)
+                        {
+                            return None;
+                        }
                     }
-                } else if envelope.anchor().is_some() || !oracle_digest(recorded)
+                } else if envelope.anchor().is_some() || !books_pin(recorded)
                     || cut.get("ledger")?.as_str()? != recorded
                 {
                     return None;
@@ -2810,8 +2868,8 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                     }
                 }
             }
-            "books.slot.show" if data.contains_key("outbox") || data.contains_key("station_detail") => {
-                return None;
+            "books.slot.show" => {
+                check_books_discovery(&envelope, requested("book")?, requested("period")?)?;
             }
             "oracle.verify" => {
                 let version = oracle_version(data.get("oracle_version")?)?;
@@ -3278,7 +3336,12 @@ mod tests {
         let ledger = "e".repeat(64);
         let month_wire = |kind: &str, fault: &str| {
             let digest = |v: &JsonValue| fpline_verbs::wire::snapshot_digest(&json::encode(v).unwrap()).to_hex();
-            let world = JsonValue::string("sim.w7kq2ma.3e81c0d9");
+            let world = JsonValue::string(match fault {
+                "public" => "shp.deplocal",
+                "live" => "live.deplocal.1",
+                "operator" => "sho.deplocal.1",
+                _ => "sim.w7kq2ma.3e81c0d9",
+            });
             let basis = JsonValue::string("ShadowUncertified");
             let mut report = BTreeMap::from([
                 ("anchor".into(), JsonValue::string(anchor)),
@@ -3294,26 +3357,35 @@ mod tests {
                 ("ledger".into(), JsonValue::string(if fault == "ledger" { pin.clone() } else { ledger.clone() })),
                 ("billing".into(), JsonValue::Null),
             ]);
-            if kind == "billing" {
+            if kind == "billing" || kind == "combined" {
                 let at = if fault == "source" { "anc_0000000000000008" } else { anchor };
                 cut.insert("billing".into(), JsonValue::Object(BTreeMap::from([
                     ("anchor".into(), JsonValue::string(at)),
+                    ("anchor_digest".into(), JsonValue::string(if fault == "mixed" { "f" } else { "b" }.repeat(64))),
                 ])));
-            } else if kind != "ledger" {
+            }
+            if kind != "billing" && kind != "ledger" {
                 cut.insert("stations".into(), JsonValue::Object(station));
             }
-            let outbox = JsonValue::Object(BTreeMap::from([
+            let mut month = BTreeMap::from([
                 ("schema".into(), JsonValue::string("fpline.signed-month/2")),
                 ("world".into(), world.clone()),
                 ("basis_state".into(), basis.clone()),
                 ("book".into(), JsonValue::string("bk_gas")),
+                ("entity".into(), JsonValue::string(if fault == "owner" { "OilCo" } else { "GasCo" })),
                 ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
                 ("vintages".into(), JsonValue::Array(vec![JsonValue::Object(cut)])),
-            ]));
+            ]);
+            if fault != "unsigned" {
+                let tag = if fault == "bad_tag" { "short".into() } else { "a".repeat(64) };
+                month.insert("manifest_mac".into(), JsonValue::string(format!("blake3-mac-v1:{tag}")));
+            }
+            let outbox = JsonValue::Object(month);
             let checksum = if fault == "outbox" { "d".repeat(64) } else { digest(&outbox) };
             let mut fields = BTreeMap::from([
                 ("outbox".into(), outbox),
                 ("outbox_digest".into(), JsonValue::string(checksum)),
+                ("package_digest".into(), JsonValue::string("f".repeat(64))),
                 ("basis_state".into(), basis),
                 ("world".into(), world),
                 ("synthetic".into(), JsonValue::Bool(true)),
@@ -3326,7 +3398,12 @@ mod tests {
             }
             let at = if fault == "anchor" { Some("anc_0000000000000008".into()) }
                 else if kind == "ledger" { None } else { Some(anchor.into()) };
-            wire(&Envelope::result(books.verb, at, Mode::Gym, fields).unwrap(), 0)
+            let mode = match fault {
+                "operator" | "public" | "mode" => Mode::Shadow,
+                "live" => Mode::LiveAdvisory,
+                _ => Mode::Gym,
+            };
+            wire(&Envelope::result(books.verb, at, mode, fields).unwrap(), 0)
         };
         assert!(exchange(&books, month_wire("detail", "matching")).is_some());
         for fault in ["approval", "period", "outbox", "report", "missing", "anchor"] {
@@ -3334,14 +3411,58 @@ mod tests {
         }
         let discovery = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
             "--period", "2026-02"]).unwrap().unwrap();
-        for kind in ["station", "billing", "ledger"] {
+        let discovery_wire = |fault: &str| {
+            let selection = |at: &str, approved: &str| JsonValue::Object(BTreeMap::from([
+                ("outbox_at".into(), JsonValue::string(at)),
+                ("approved_digest".into(), JsonValue::string(approved)),
+            ]));
+            let mut cuts = vec![selection(anchor, &ledger), selection(anchor, &pin)];
+            match fault {
+                "empty" => cuts.clear(),
+                "duplicate" => cuts[0] = selection(&ledger, &pin),
+                "stale" => cuts.reverse(),
+                "bad_anchor" => cuts[0] = selection("anc_1", &ledger),
+                "bad_pin" => cuts[0] = selection(anchor, "not-a-digest"),
+                "zero" => cuts[0] = selection(anchor, &"0".repeat(64)),
+                "ledger" => cuts[0] = selection(&ledger, &ledger),
+                _ => {}
+            }
+            let scope = JsonValue::Object(BTreeMap::from([
+                ("book".into(), JsonValue::string(if fault == "book" { "bk_oil" } else { "bk_gas" })),
+                ("entity".into(), JsonValue::string(if fault == "owner" { "OilCo" } else { "GasCo" })),
+            ]));
+            let mut fields = BTreeMap::from([
+                ("world".into(), JsonValue::string("sim.w7kq2ma.3e81c0d9")),
+                ("synthetic".into(), JsonValue::Bool(true)),
+                ("basis_state".into(), JsonValue::string("ShadowUncertified")),
+                ("package_digest".into(), JsonValue::string("f".repeat(64))),
+                ("scope".into(), scope),
+                ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
+                ("workpaper_digest".into(), JsonValue::string(&pin)),
+                ("outbox_cuts".into(), JsonValue::Array(cuts)),
+            ]);
+            if fault == "stray" { fields.insert("outbox_digest".into(), JsonValue::string(&pin)); }
+            wire(&Envelope::result(discovery.verb, None, Mode::Gym, fields).unwrap(), 0)
+        };
+        for valid in ["reprice", "ledger"] {
+            assert!(exchange(&discovery, discovery_wire(valid)).is_some(), "{valid}");
+        }
+        for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner", "period", "stray"] {
+            assert!(exchange(&discovery, discovery_wire(fault)).is_none(), "{fault}");
+        }
+        for kind in ["station", "billing", "ledger", "combined"] {
             let recorded = if kind == "ledger" { ledger.as_str() } else { anchor };
             let request = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
                 "--period", "2026-02", "--outbox-at", recorded, "--approved-digest", &pin]).unwrap().unwrap();
             assert!(exchange(&request, month_wire(kind, "matching")).is_some(), "{kind}");
+            assert!(exchange(&request, month_wire(kind, "operator")).is_some(), "{kind}");
             assert!(exchange(&discovery, month_wire(kind, "matching")).is_none());
-            for fault in ["approval", "recorded", "period", "outbox", "anchor", "unexpected"] {
+            for fault in ["approval", "recorded", "period", "outbox", "anchor", "unexpected",
+                "owner", "unsigned", "bad_tag", "public", "live", "mode"] {
                 assert!(exchange(&request, month_wire(kind, fault)).is_none(), "{kind} {fault}");
+            }
+            if kind == "combined" {
+                assert!(exchange(&request, month_wire(kind, "mixed")).is_none());
             }
             if kind == "billing" {
                 assert!(exchange(&request, month_wire(kind, "source")).is_none());

@@ -46,6 +46,7 @@ def cases():
     tax = package(hand)
     both = dict(tax, months=[m for m in tax["months"] if m["period"] == "2024-02"])
     assert {m["book"] for m in both["months"]} == {"bk_gas", "bk_oil"}
+    decrease = dict(tax, months=[m for m in tax["months"] if m["book"] == "bk_oil" and m["period"] == "2024-04"])
     tax["months"] = [m for m in tax["months"] if m["period"] == "2024-02" and m["book"] == "bk_gas"]
     cap = capital_package(hand)
     shuffled = deepcopy(cap)
@@ -64,8 +65,9 @@ def cases():
         ("withdrawal", reg, "2025-04", 2), ("empty_original", reg, "2025-05", 1),
         ("empty_reapproved", reg, "2025-05", 2),
         ("gas_pair", both, "2024-02", 1), ("oil_pair", both, "2024-02", 1),
+        ("oil_decrease", decrease, "2024-04", 1),
     ]:
-        book = "bk_oil" if name == "oil_pair" else "bk_gas"
+        book = "bk_oil" if name in ("oil_pair", "oil_decrease") else "bk_gas"
         month = next(m for m in payload["months"] if m["period"] == period and m["book"] == book)
         vintages = month["vintages"][:end]
         cut = vintages[-1]
@@ -139,6 +141,11 @@ def cases():
         yield name, dict(source, fault=name), {"refused": "month slot scope"}
     for name in ("empty_owner", "empty_chart"):
         yield name, dict(empty, fault=name), {"refused": "month book scope"}
+    for name, source in (
+        ("tax_carried", corrected), ("tax_late", corrected), ("tax_withdrawn", corrected),
+        ("tax_adjusting", gas), ("tax_accounts", gas), ("oil_omitted", oil), ("oil_witness", oil),
+    ):
+        yield name, dict(source, fault=name), {"refused": "inconsistent deferred tax approval"}
 
 
 def main():
