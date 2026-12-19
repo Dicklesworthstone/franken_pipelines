@@ -6,6 +6,7 @@
 //! edge must be an exact multiple of its own meter's settlement quantum.
 //! All views, including reverse lookups, retain the joined disclosure label.
 //! These internal values are not cleared for export.
+use crate::station_capture::{FuelInvoice, StationDay, StationSeries};
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue as J};
@@ -244,6 +245,10 @@ pub struct Explanation {
     world: WorldId,
     book: String,
     period: Month,
+    day: GasDay,
+    asset: String,
+    boundary: String,
+    basis: String,
     // Only this revision's prefix, including any earlier cuts independently
     // pinned by the caller. An earlier approval can still have a live slot.
     publications: Vec<(u64, Digest)>,
@@ -270,6 +275,13 @@ pub struct DecisionMonth<'a> {
     pub awaiting_outbox: Vec<&'a Allocation>,
 }
 
+/// One reconciled fuel invoice and its contributing agreements. The
+/// journal request can include other stations, days and expense accounts.
+pub struct DecisionFuel<'a> {
+    pub day: StationDay,
+    pub month: DecisionMonth<'a>,
+}
+
 /// An already authorized decision, tied to the service retaining its meters.
 /// Books access still requires the reader's ordinary operator session.
 pub struct RetainedDecision<'node> {
@@ -292,6 +304,35 @@ impl RetainedDecision<'_> {
         chart: &ChartOfAccounts,
         key: &SigningKey,
     ) -> Checked<DecisionMonth<'_>> {
+        let (raw, _) = self.read_month(request, expected, false)?;
+        self.decision.trace_signed_month(&raw, expected, chart, key)
+    }
+
+    /// As for trace_month, with station_detail requested explicitly. The
+    /// approved workpaper must come from outside the Books response.
+    pub fn trace_station_fuel(
+        &mut self,
+        request: crate::ServiceRequest,
+        expected: &month::Expected<'_>,
+        key: &SigningKey,
+        paper: &J,
+    ) -> Checked<DecisionFuel<'_>> {
+        let (raw, detail) = self.read_month(request, expected, true)?;
+        self.decision.trace_station_fuel(
+            &raw,
+            expected,
+            key,
+            paper,
+            &detail.ok_or("station detail")?,
+        )
+    }
+
+    fn read_month(
+        &mut self,
+        request: crate::ServiceRequest,
+        expected: &month::Expected<'_>,
+        station: bool,
+    ) -> Checked<(Vec<u8>, Option<J>)> {
         self.decision.check_month_scope(expected)?;
         let paper = expected.workpaper.to_hex();
         let selection = [
@@ -302,7 +343,8 @@ impl RetainedDecision<'_> {
         ];
         if request.verb != "books.slot.show"
             || request.idempotency_key.is_some()
-            || request.args.len() != selection.len()
+            || request.args.len() != selection.len() + usize::from(station)
+            || (station && request.args.get("station_detail") != Some(&J::Bool(true)))
             || selection
                 .iter()
                 .any(|(k, v)| request.args.get(*k).and_then(J::as_str) != Some(*v))
@@ -316,7 +358,7 @@ impl RetainedDecision<'_> {
             ExitCode::Conflict => return Err("stale"),
             _ => return Err("books"),
         }
-        let data = reply.envelope.data();
+        let mut data = reply.envelope.into_spec().data;
         if data.get("synthetic") != Some(&J::Bool(true))
             || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
             || data.get("outbox_digest").and_then(J::as_str)
@@ -326,7 +368,7 @@ impl RetainedDecision<'_> {
         }
         let raw = fpline_envelope::json::encode(data.get("outbox").ok_or("books")?)
             .map_err(|_| "month encoding")?;
-        self.decision.trace_signed_month(&raw, expected, chart, key)
+        Ok((raw, data.remove("station_detail")))
     }
 }
 
@@ -388,6 +430,51 @@ impl Explanation {
     ) -> Checked<DecisionMonth<'_>> {
         self.check_month_scope(expected)?;
         let verified = month::verify(raw, expected, chart, key)?;
+        self.trace_verified_month(expected.digest, &verified)
+    }
+
+    /// Follow a fully allocated compressor fuel purchase. A generic
+    /// document link is insufficient here because om-transmission covers
+    /// the whole fleet. Replay its complete approved schedule before
+    /// selecting the decision's station and exact Chicago gas day.
+    pub fn trace_station_fuel(
+        &self,
+        raw: &[u8],
+        expected: &month::Expected<'_>,
+        key: &SigningKey,
+        paper: &J,
+        detail: &J,
+    ) -> Checked<DecisionFuel<'_>> {
+        self.check_month_scope(expected)?;
+        let (_, day) = fpline_time::chicago::resolve_chicago_gas_day(self.day.date())
+            .map_err(|_| "gas_day")?;
+        if day != self.day {
+            return Err("gas_day");
+        }
+        let series = StationSeries::read(raw, expected, key, paper, detail)?;
+        let month = self.trace_verified_month(expected.digest, &series.month)?;
+        let [posting] = month.postings.as_slice() else {
+            return Err("station posting");
+        };
+        if !month.awaiting_outbox.is_empty() || posting.key.slot_kind() != "om-transmission" {
+            return Err("station posting");
+        }
+        let day = series.station_day(&self.asset, self.day.date())?;
+        day.check_fuel_scope(&self.boundary, &self.basis)?;
+        check_fuel_allocation(day.fuel_invoice(), &self.rows)?;
+        Ok(DecisionFuel {
+            day: day.clone(),
+            month,
+        })
+    }
+
+    // Both callers authenticated the signed export and its scope here.
+    // Keep this private: a caller-supplied Verified has editable fields.
+    fn trace_verified_month(
+        &self,
+        digest: Digest,
+        verified: &month::Verified,
+    ) -> Checked<DecisionMonth<'_>> {
         let mut pending = BTreeMap::<Digest, Vec<&Allocation>>::new();
         let mut awaiting_outbox = Vec::new();
         for row in &self.rows {
@@ -429,7 +516,7 @@ impl Explanation {
             return Err("outbox");
         }
         Ok(DecisionMonth {
-            digest: expected.digest,
+            digest,
             label: &self.label,
             ceiling: self.ceiling,
             postings,
@@ -495,6 +582,25 @@ impl Explanation {
         check_authority(&edges, paper, approval)?;
         Ok(edges)
     }
+}
+
+fn check_fuel_allocation(invoice: FuelInvoice<'_>, edges: &[Allocation]) -> Checked<()> {
+    let mut allocated = Rational::ZERO;
+    for edge in edges {
+        // The retained frame binds point, claim, date, vintage and decimal
+        // precision. Two stations can share both the quote and the tracker.
+        if edge.source_digest != invoice.frame || edge.source_cas != invoice.cas {
+            return Err("station fuel meter");
+        }
+        if edge.tracker != invoice.tracker || edge.price != invoice.quote {
+            return Err("station fuel terms");
+        }
+        allocated = allocated.checked_add(edge.dth).map_err(|_| "overflow")?;
+    }
+    if allocated != invoice.dth {
+        return Err("station fuel allocation");
+    }
+    Ok(())
 }
 
 fn check_publication(publications: &[(u64, Digest)], recorded: &str, pin: Digest) -> Checked<()> {
@@ -939,6 +1045,10 @@ impl Scope<'_> {
                 world: self.world.clone(),
                 book: self.book.into(),
                 period,
+                day: self.day.clone(),
+                asset: text(header, "asset")?.into(),
+                boundary: text(header, "boundary")?.into(),
+                basis: self.basis.into(),
                 publications: publications.clone(),
                 rows: allocations,
             });
@@ -1152,6 +1262,71 @@ impl Scope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_fuel_share_needs_the_same_ticket_and_authorized_quote() {
+        let invoice = FuelInvoice {
+            dth: Rational::ONE,
+            cents_per_dth: Rational::new(801, 2).unwrap(),
+            booked_cents: 400,
+            carry_delta_cents: Rational::new(1, 2).unwrap(),
+            frame: hash(b"fuel frame"),
+            cas: hash(b"fuel ticket"),
+            quote: hash(b"dated quote"),
+            tracker: "joint",
+        };
+        let share = |id: &str, ticks| Allocation {
+            source: "east".into(),
+            source_digest: invoice.frame,
+            source_cas: invoice.cas,
+            source_revision: 1,
+            origin: Origin::Observed,
+            uncertainty: "meter".into(),
+            destination: id.into(),
+            agreement: id.into(),
+            tracker: invoice.tracker.into(),
+            dth: Rational::new(ticks, 100).unwrap(),
+            meter_scale: 2,
+            clause: hash(id.as_bytes()),
+            price: invoice.quote,
+            approval: hash(b"approval"),
+            workpaper: hash(b"paper"),
+            outbox: Some(hash(b"expense")),
+            entry: None,
+            certificate: None,
+            stop: Some(Stop {
+                at: Stage::Entry,
+                reason: "pending".into(),
+            }),
+        };
+        for ticks in 1..100 {
+            let mut edges = [share("A", ticks), share("B", 100 - ticks)];
+            assert_eq!(check_fuel_allocation(invoice, &edges), Ok(()));
+            edges.reverse();
+            assert_eq!(check_fuel_allocation(invoice, &edges), Ok(()));
+            assert_eq!(
+                check_fuel_allocation(invoice, &edges[..1]),
+                Err("station fuel allocation")
+            );
+            edges[1].source_cas = hash(b"different ticket");
+            assert_eq!(
+                check_fuel_allocation(invoice, &edges),
+                Err("station fuel meter")
+            );
+            edges[1].source_cas = invoice.cas;
+            edges[1].source_digest = hash(b"different frame");
+            assert_eq!(
+                check_fuel_allocation(invoice, &edges),
+                Err("station fuel meter")
+            );
+            edges[1].source_digest = invoice.frame;
+            edges[1].price = hash(b"same rate, other approval");
+            assert_eq!(
+                check_fuel_allocation(invoice, &edges),
+                Err("station fuel terms")
+            );
+        }
+    }
 
     #[test]
     fn month_evidence_cannot_postdate_or_rebind_the_decision_cut() {

@@ -2,15 +2,17 @@
 //! the same approved workpaper reader and shadow fold as the daemon.
 #![cfg(all(unix, feature = "m1"))]
 #![forbid(unsafe_code)]
+use fpline_claim::{Ceiling, Label, Restriction};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{
     ExitCode, JsonValue as J,
     json::{encode, parse},
 };
 use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
-use fpline_ledger::ContextId;
+use fpline_ledger::{Anchor, ContextId};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
+    decision_evidence::{Admission, EvidenceRef, Measurement, Scope, Stage},
     station_capture::{Alternatives, StationDay, StationExpenses, StationSeries},
 };
 use fpline_tariff::capture::compressor::{
@@ -710,6 +712,208 @@ fn prior_export(
     )
 }
 
+// The decision follows the two-day approval. Complete the rest of the
+// metering period so CELL-POST has a real provisional close at this cut.
+fn decision_cut(node: &mut ServiceNode, req: &ServiceRequest, remaining: &J, dir: &Path) -> Anchor {
+    write(node, req, remaining, false);
+    let reply = node.dispatch(ServiceRequest {
+        verb: "meas.close.commit".into(),
+        args: Map::from([
+            ("system".into(), J::string("sys_east")),
+            ("period".into(), J::string("2026-02")),
+            ("title_status".into(), J::string("closed")),
+            ("imbalance_mantissa".into(), J::string("0")),
+        ]),
+        ..req.clone()
+    });
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert_eq!(reply.envelope.data()["ob_close_recorded"], J::Bool(true));
+    let id = reply.envelope.anchor().unwrap();
+    let archive = fs::read(dir.join("ops").join(format!("{id}.json"))).unwrap();
+    let world = node.sessions().active_world().to_string();
+    let (_, cut) = fpline_ledger::anchor::decode_stored_anchor_json(&archive, id, &world).unwrap();
+    assert_eq!(cut.contexts[&ContextId::CellPost].seq, 1);
+    cut
+}
+
+struct DecisionCut<'a> {
+    anchor: &'a Anchor,
+    receipts: &'a J,
+    expected: &'a fpline_fa_bridge::month::Expected<'a>,
+    signer: Digest,
+    paper: &'a J,
+}
+
+fn trace_fuel(
+    node: &mut ServiceNode,
+    get: &ServiceRequest,
+    templates: &J,
+    cut: DecisionCut<'_>,
+) -> (J, J) {
+    let day = fpline_time::chicago::resolve_chicago_gas_day("2026-02-02".parse().unwrap())
+        .unwrap()
+        .1;
+    let scope = Scope {
+        world: cut.expected.world,
+        book: cut.expected.book,
+        fork: "fork1",
+        day: &day,
+        basis: word(field(cut.paper, "station_windows"), "basis"),
+    };
+    let chart = fpline_fa_bridge::ChartOfAccounts::part201_accruals().unwrap();
+    let key = cut.signer.as_bytes();
+    let mut observed = Map::new();
+    let mut pins = Map::from([
+        ("anchor".into(), J::string(cut.anchor.digest().to_hex())),
+        ("recorded".into(), J::string(cut.expected.recorded)),
+        ("tz".into(), J::string(day.snapshot().digest().to_hex())),
+        ("paper".into(), J::string(cut.expected.workpaper.to_hex())),
+    ]);
+    let J::Object(templates) = templates else {
+        panic!()
+    };
+    for (case, template) in templates {
+        let mut packet = template.clone();
+        map(&mut packet).insert("anchor".into(), pins["anchor"].clone());
+        map(map(&mut packet).get_mut("scope").unwrap()).insert("tz".into(), pins["tz"].clone());
+        let J::Array(sources) = map(&mut packet).get_mut("sources").unwrap() else {
+            panic!()
+        };
+        let [source] = sources.as_mut_slice() else {
+            panic!()
+        };
+        let recorded = word(source, "recorded").parse().unwrap();
+        let batch = node
+            .ledger()
+            .batches_for(ContextId::CellMeas)
+            .iter()
+            .find(|b| b.seq == recorded)
+            .unwrap();
+        let frame = batch
+            .deltas
+            .iter()
+            .find(|d| d.kind == "meas.vintage.v2")
+            .unwrap()
+            .payload
+            .clone();
+        let content = hash(&frame);
+        map(source).insert("content".into(), J::string(content.to_hex()));
+        let slot = if case == "payroll" {
+            "payroll-accrual"
+        } else {
+            "om-transmission"
+        };
+        let receipt = rows(cut.receipts)
+            .iter()
+            .find(|r| word(r, "slot") == slot)
+            .unwrap();
+        let body = word(receipt, "body_digest")
+            .strip_prefix("blake3:")
+            .unwrap();
+        pins.insert(slot.into(), J::string(body));
+        let J::Array(destinations) = map(&mut packet).get_mut("destinations").unwrap() else {
+            panic!()
+        };
+        for dest in destinations {
+            if field(dest, "workpaper") == &J::Null {
+                map(dest).insert("workpaper".into(), pins["paper"].clone());
+                map(dest).insert("outbox".into(), J::string(body));
+            }
+        }
+        let bytes = encode(&packet).unwrap();
+        let revision_digest = hash(&bytes);
+        pins.insert(case.clone(), J::string(revision_digest.to_hex()));
+        let source = Measurement {
+            frame,
+            recorded,
+            label: Label::new([Restriction::Internal]).unwrap(),
+            ceiling: Ceiling::Measured,
+        };
+        let admission = Admission {
+            anchor: cut.anchor,
+            revision_digest,
+            sources: BTreeMap::from([(content, source)]),
+        };
+        let mut decision = node
+            .retained_decision(&scope, &[&bytes], &[admission])
+            .unwrap();
+        assert_eq!(
+            decision
+                .explanation()
+                .trace(EvidenceRef::Measurement(content))
+                .count(),
+            2
+        );
+        // Even the wrong meter and payroll document are authentic. The
+        // generic read must succeed before the stricter purchase check.
+        let mut generic = get.clone();
+        generic.args.remove("station_detail");
+        let linked = decision
+            .trace_month(generic.clone(), cut.expected, &chart, key)
+            .unwrap();
+        assert_eq!(linked.postings.len(), 1);
+        assert_eq!(linked.awaiting_outbox.len(), usize::from(case == "partial"));
+        assert_eq!(
+            decision
+                .trace_station_fuel(generic, cut.expected, key, cut.paper)
+                .err(),
+            Some("selection")
+        );
+        let result = match decision.trace_station_fuel(get.clone(), cut.expected, key, cut.paper) {
+            Err(reason) => J::string(reason),
+            Ok(trace) => {
+                let [posting] = trace.month.postings.as_slice() else {
+                    panic!()
+                };
+                assert_eq!(posting.body_digest.to_hex(), body);
+                assert_eq!(trace.month.digest, cut.expected.digest);
+                assert!(!trace.month.label.is_public());
+                assert_eq!(trace.month.ceiling, Ceiling::Measured);
+                assert!(trace.month.awaiting_outbox.is_empty());
+                let shares = posting
+                    .allocations
+                    .iter()
+                    .map(|edge| {
+                        assert_eq!(edge.stop.as_ref().unwrap().at, Stage::Entry);
+                        J::string(format_rational(edge.dth))
+                    })
+                    .collect();
+                let total = posting
+                    .request
+                    .lines
+                    .iter()
+                    .filter(|leg| leg.account == "854")
+                    .map(|leg| leg.amount.minor())
+                    .sum::<i128>();
+                let invoice = trace.day.fuel_invoice();
+                assert_eq!(invoice.frame, content);
+                assert_eq!(
+                    invoice.dth.checked_mul(invoice.cents_per_dth).unwrap(),
+                    Q::from_integer(invoice.booked_cents)
+                        .checked_add(invoice.carry_delta_cents)
+                        .unwrap()
+                );
+                pins.insert(
+                    "window".into(),
+                    J::string(trace.day.window_digest().to_hex()),
+                );
+                obj([
+                    ("dth", J::string(format_rational(invoice.dth))),
+                    ("shares", J::Array(shares)),
+                    ("posted", J::string(invoice.booked_cents.to_string())),
+                    (
+                        "carry",
+                        J::string(format_rational(invoice.carry_delta_cents)),
+                    ),
+                    ("fleet", J::string(total.to_string())),
+                ])
+            }
+        };
+        observed.insert(case.clone(), result);
+    }
+    (J::Object(observed), J::Object(pins))
+}
+
 fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'static str> {
     let world = WorldId::parse(word(input, "world")).unwrap();
     let dir = std::env::temp_dir().join(format!(
@@ -951,6 +1155,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     let mut residuals = None;
     let mut station_expenses = None;
     let mut day = None;
+    let mut decision = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
         let J::Object(selection) = cut else { panic!() };
@@ -1015,6 +1220,21 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         assert_eq!(series.month.fold, verified.fold);
         let summary = residual_summary(&series, &report);
         let expenses = expense_summary(&series);
+        if let Some(templates) = input.get("decisions") {
+            let anchor = decision_cut(&mut node, &req, field(input, "remaining"), &dir);
+            decision = Some(trace_fuel(
+                &mut node,
+                &get,
+                templates,
+                DecisionCut {
+                    anchor: &anchor,
+                    signer,
+                    paper,
+                    expected: &expected,
+                    receipts: &view["receipts"],
+                },
+            ));
+        }
         if last {
             residuals = Some(summary);
             station_expenses = Some(expenses);
@@ -1331,6 +1551,10 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         ("withheld_cas", withheld),
     ]);
     map(&mut result).extend(carry_pins);
+    if let Some((outcome, proof)) = decision {
+        map(map(&mut result).get_mut("observed").unwrap()).insert("decision".into(), outcome);
+        map(&mut result).insert("decision_pins".into(), proof);
+    }
     if let Some(ending) = view.get("ending_rate_base") {
         assert_eq!(word(ending, "net_plant_cents"), "49850000000");
         assert_eq!(word(ending, "closing_adit_cents"), "8400000000");
@@ -2105,7 +2329,7 @@ fn replay_station_windows() {
     );
     assert_eq!(&denied[51..55], &steps[96..100]);
     assert_eq!(
-        &steps[107..],
+        &steps[107..116],
         [
             "fleet_fixed",
             "fleet_wrong_station",
@@ -2119,6 +2343,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(&denied[55..], &steps[108..112]);
-    assert_eq!(steps.len(), 116);
+    assert_eq!(&steps[116..], ["decision_fuel"]);
+    assert_eq!(steps.len(), 117);
     assert_eq!(entries.len(), steps.len() + 2);
 }

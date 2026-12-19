@@ -130,6 +130,9 @@ struct Scope {
 pub struct StationDay {
     digest: Digest,
     window_digest: Digest,
+    fuel_frame: Digest,
+    fuel_cas: Digest,
+    quote: Digest,
     scope: Scope,
     day: CivilDate,
     service: String,
@@ -739,7 +742,44 @@ impl StationSeries {
     }
 }
 
+/// One gas day's contribution to account 854, before tracker adjustments.
+/// Add the change in the invoice remainder to restore the exact energy cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FuelInvoice<'a> {
+    pub dth: Q,
+    pub cents_per_dth: Q,
+    pub booked_cents: i128,
+    pub carry_delta_cents: Q,
+    pub frame: Digest,
+    pub cas: Digest,
+    pub quote: Digest,
+    pub tracker: &'a str,
+}
+
 impl StationDay {
+    pub fn fuel_invoice(&self) -> FuelInvoice<'_> {
+        FuelInvoice {
+            dth: self.fuel,
+            cents_per_dth: self.scope.price,
+            booked_cents: self.gas,
+            carry_delta_cents: self.carry,
+            frame: self.fuel_frame,
+            cas: self.fuel_cas,
+            quote: self.quote,
+            tracker: &self.scope.tracker,
+        }
+    }
+
+    pub(crate) fn check_fuel_scope(&self, boundary: &str, basis: &str) -> Checked<()> {
+        if self.scope.boundary != boundary || self.scope.basis != basis {
+            return Err("station scope");
+        }
+        if self.gas_day().residual().map_err(|_| INPUT)? != Q::ZERO {
+            return Err("unbalanced capture");
+        }
+        Ok(())
+    }
+
     /// The signed report's source digest for this window, including its
     /// meter tickets. The comparison retains both full month digests.
     pub fn window_digest(&self) -> Digest {
@@ -878,9 +918,13 @@ impl StationDay {
         let day: CivilDate = day.parse().map_err(|_| INPUT)?;
         let points = fingerprint(get(route, "points")?)?;
         let (source, record) = crate::books::station_record(row)?;
+        let meter = get(get(window, "meters")?, "fuel")?;
         let arm = Self {
             digest: expected.digest,
             window_digest: pin(window, "source")?,
+            fuel_frame: pin(meter, "frame")?,
+            fuel_cas: pin(meter, "cas")?,
+            quote: pin(window, "quote")?,
             scope: Scope {
                 world: expected.world.clone(),
                 entity: expected.entity.into(),

@@ -560,6 +560,109 @@ def fleet_capture_cases():
                 yield "fleet_wrong_" + fault, altered, {"refused": reason}
 
 
+def decision_case():
+    """Two equal fuel meters share an expense posting and a dated quote."""
+    packet, root, writes = package("spring", first_day="2026-02-01")
+    packet["name"] = "decision_fuel"
+    for route in root["fleet"]:
+        route.update(boundary="boundary_joint", tracker="tracker_joint")
+    tickets = {r["claim_id"]: r for r in writes}
+    for row in root["windows"]:
+        second = row["day"] == root["last"]
+        if second:
+            row.update(purchased_gas="100", closing=row["opening"], loss="0")
+            row["prices"].update(gas="80101/200", quote=h("February 2 index"))
+        for axis, n in [("receipts", 1100 if second else 1099), ("inventory_change", 0 if second else -2)]:
+            tickets[row["meters"][axis]["claim"]]["qty_mantissa"] = str(n)
+    expected, control = oracle(root, {k: F(r["qty_mantissa"]) for k, r in tickets.items()})
+    rev = approval(packet["period"], root, writes, 0, expected, control)
+    packet["revisions"] = [rev]
+    packet["plan"] = meter_plan(packet, ["east", "west"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+
+    # Complete the physical close for east. The approved station report
+    # itself still covers only the first two days of February.
+    packet["remaining"] = [
+        dict(r, gas_day=f"2026-02-{day:02}", claim_id=f"clm_east202602{day:02}{axis}")
+        for day in range(3, 29) for axis, r in enumerate(writes[4:8])]
+    dim = {"world": WORLD, "book": "bk_gas", "basis": BASIS, "unit": "Dth"}
+    start = int(datetime.fromisoformat("2026-02-02T09:00:00-06:00").timestamp())
+    scope = dict(dim, asset="east", boundary="boundary_joint", action="compressor", arm="baseline",
+                 fork="fork1", calendar="CAL-NAESB-CCT", zone="America/Chicago", day=root["last"],
+                 start=str(start), end=str(start + 86400), tz=None)
+    decisions = {}
+    for case in ("approved", "meter", "asset", "boundary", "quote", "tracker", "payroll", "partial"):
+        pos = 14 if case == "meter" else 6
+        ticket = writes[pos]
+        source = dict(dim, id=ticket["point_id"], origin="observed", uncertainty="meter",
+                      recorded=str(pos + 1), revision="1", dth="100", cas=meter_root(ticket), content=None)
+        decision = {"schema": "fpline.decision-evidence/1", "scope": scope.copy(), "anchor": None,
+                    "predecessor": None, "sources": [source], "destinations": [], "links": []}
+        if case == "asset":
+            decision["scope"]["asset"] = "west"
+        if case == "boundary":
+            decision["scope"]["boundary"] = "boundary_other"
+        for dest, dth in [("A", "40"), ("B", "60")]:
+            pending = case == "partial" and dest == "B"
+            party = dict(dim, id=dest, dth=dth, recorded="1", agreement="firm" + dest, tracker="tracker_joint",
+                         clause=h("fuel clause " + dest), price=h("February 2 index"), effective="2026-02-01",
+                         until="2026-03-01", approval=h("approval_" + rev["paper"]["locator"]),
+                         workpaper=None, outbox=None, entry=None, certificate=None,
+                         missing={"at": "entry", "reason": "pending"})
+            if pending:
+                party.update(workpaper=h("pending B"), missing={"at": "outbox", "reason": "not_dispatched"})
+            if dest == "B" and case == "quote":
+                party["price"] = h("another quote at the same rate")
+            if dest == "B" and case == "tracker":
+                party["tracker"] = "tracker_other"
+            decision["destinations"].append(party)
+            decision["links"].append({"from": source["id"], "to": dest, "dth": dth, "basis": BASIS})
+        decisions[case] = decision
+    packet["decisions"] = decisions
+    # East starts with 400.5 cents, west with zero. The second day costs
+    # 40050.5 cents on each meter, with different actual posted amounts.
+    exact = 100 * F("80101/200")
+    posted = round(F("801/2") + exact) - round(F("801/2"))
+    expected["decision"] = {
+        "approved": {"dth": "100", "shares": ["40", "60"], "posted": str(posted), "carry": str(exact - posted),
+                     "fleet": str(round(F("801/2") + exact) + round(exact))},
+        "meter": "station fuel meter", "asset": "station fuel meter", "boundary": "station scope",
+        "quote": "station fuel terms", "tracker": "station fuel terms", "payroll": "station posting",
+        "partial": "station posting"}
+    return packet["name"], packet, dict(expected, cuts=1)
+
+
+def decision_pins(packet, result, inputs):
+    """Rebuild every reviewed packet using the returned close and the original station receipts."""
+    proof = result["decision_pins"]
+    paper = deepcopy(packet["revisions"][0]["paper"])
+    paper["station_windows"]["anchor"] = proof["recorded"]
+    paper["replaces"] = None
+    if tl.blake3_hex(encode(paper)) != proof["paper"] or proof["window"] != result["pins"][1]["source"]:
+        return False
+    if len({proof[name] for name in packet["decisions"]}) != len(packet["decisions"]):
+        return False
+    for name, decision in deepcopy(packet["decisions"]).items():
+        decision["anchor"] = proof["anchor"]
+        decision["scope"]["tz"] = proof["tz"]
+        # Canonical window order is east 1, east 2, west 1, west 2.
+        ticket = result["pins"][3 if name == "meter" else 1]["meters"]["fuel"]
+        source, = decision["sources"]
+        if ticket["cas"] != source["cas"] or ticket["point"] != source["id"]:
+            return False
+        source["content"] = ticket["frame"]
+        for row in decision["destinations"]:
+            if row["workpaper"] is None:
+                row["workpaper"] = proof["paper"]
+                row["outbox"] = proof["payroll-accrual" if name == "payroll" else "om-transmission"]
+        if tl.blake3_hex(encode(decision)) != proof[name]:
+            return False
+    for key, value in proof.items():
+        if key != "recorded":
+            inputs["decision_" + key.replace("-", "_")] = "blake3:" + value
+    return True
+
+
 def shared_case(name, receipts):
     # Two stations on one tracker. West buys half a Dth on day one.
     # Its quarter cent remains outstanding on day two.
@@ -834,6 +937,7 @@ def cases():
     yield ending_case("ending_retained", 0)
     yield from retention_cases()
     yield from fleet_capture_cases()
+    yield decision_case()
 
 
 def check_relations(positive):
@@ -940,7 +1044,7 @@ def main():
         raise ValueError("unexpected station fixture")
     entries = list(cases())
     check_relations([expected for _, packet, expected in entries
-                     if "refused" not in expected and "comparison" not in packet])
+                     if "refused" not in expected and "comparison" not in packet and "decisions" not in packet])
     pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                 stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
                 fixtures=tl.blake3_file(str(GAS)), tax=PIN, script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1017.sh")),
@@ -1012,6 +1116,8 @@ def main():
             wanted = list(meter_roots(packet))
             if observed_roots != wanted:
                 actual = dict(result=actual, meter_roots=observed_roots, expected_meter_roots=wanted)
+        if "decisions" in packet and "decision" in actual and not decision_pins(packet, result, inputs):
+            actual = {"result": actual, "mismatch": "decision evidence"}
         ok = actual == expected and denied == expected_refusal and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),

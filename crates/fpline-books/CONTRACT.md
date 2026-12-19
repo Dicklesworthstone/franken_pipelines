@@ -512,6 +512,37 @@ For ledger-only approvals the caller selects the cutoff by digest.
 Keep the decision's disclosure label and ceiling with the trace. A shadow
 request alone establishes neither a downstream FA entry nor a certificate.
 
+### Identify the fuel charge for a single decision
+
+Several stations can share one `om-transmission` request. Its total can
+include an entire month's purchased gas, power and maintenance. To check
+the fuel for one station, use the same operator request as above with
+`station_detail` set to true. Supply the approved workpaper separately.
+
+```rust
+let trace = retained.trace_station_fuel(request, &expected, &key, &paper)?;
+let invoice = trace.day.fuel_invoice();
+let edges = &trace.month.postings[0].allocations;
+```
+
+For offline replay use
+`decision.trace_station_fuel(&signed_month, &expected, &key, &paper, &detail)`.
+Both readers verify the complete signed month and operating schedule.
+The decision's asset selects the station. The Chicago gas day, boundary,
+basis and fuel ticket must match the approved window. Every allocation
+must cite its tracker, dated quote and live expense request. The shares
+must sum to the fully purchased fuel, with zero unexplained gas. A missing
+dispatch prevents this reconciliation. Use `trace_month` to inspect the
+remaining partial paths.
+
+In the synthetic `decision_fuel` example, two agreements take 40 and 60 Dth.
+East and west each burn 100 Dth on February 2 at 400.505 cents per Dth.
+East's first purchase left half a cent unpaid. East posts 40,051 cents
+on the second day and `carry_delta_cents` is −½ cent. West posts 40,050.
+The combined 854 debit for both stations and both days is 80,501 cents.
+Use the daily invoice once across the two agreements. The split describes
+physical quantities and grants no authority to divide the money.
+
 ### Reconcile an approved fleet
 
 Use `StationSeries` from `fpline_service::station_capture` with the `m1`
