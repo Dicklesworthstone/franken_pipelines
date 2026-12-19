@@ -7,7 +7,7 @@ use fpline_envelope::{
     json::{self, encode},
 };
 use fpline_fa_bridge::{
-    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey,
+    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey, OutboxLog, ShadowExecutor,
     month::{self, Expected},
 };
 use fpline_formats::{
@@ -87,7 +87,7 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         verb: "books.slot.show".into(),
         idempotency_key: None,
         args: Map::from([
-            ("book".into(), J::string("bk_gas")),
+            ("book".into(), J::string(word(input, "book"))),
             ("period".into(), J::string(word(input, "period"))),
         ]),
     };
@@ -115,6 +115,11 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         selection.remove("approved_digest");
     }
     request.args.extend(selection);
+    if fault == "other_book" {
+        // Reuse the real oil cut against the gas book installed alongside it.
+        assert_eq!(word(input, "book"), "bk_oil");
+        request.args.insert("book".into(), J::string("bk_gas"));
+    }
     if fault == "clean" {
         // Tax-only and capital cuts have no approved station observations.
         let mut detail = request.clone();
@@ -221,6 +226,55 @@ fn change_empty_cut(out: &mut J, fault: &str) {
     }
 }
 
+// Start with a real one-document export. Rebuild its signed chain, active
+// inventory and fold after moving the same balanced cents to a different
+// slot. None of the ordinary outbox checks can identify a Books-only error.
+fn move_slot(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
+    let [frame] = rows(out, "documents").as_mut_slice() else {
+        panic!()
+    };
+    let mut body = OutboxDocument::decode_and_verify(word(frame, "document").as_bytes(), secret)
+        .unwrap()
+        .body;
+    let (from, to) = match fault {
+        "gas_system" => ("GasCo.gas:", "GasCo.oil:"),
+        "oil_system" => ("OilCo.oil:", "OilCo.gas:"),
+        "unknown_slot" => ("fa.close-adit:", "fa.unsupported:"),
+        "oil_capex" => ("fa.close-adit:", "fa.capex:"),
+        _ => unreachable!(),
+    };
+    let changed = body.key.as_str().replace(from, to);
+    assert_ne!(body.key.as_str(), changed);
+    body.key = OutboxKey::parse(&changed).unwrap();
+    let doc = OutboxDocument::seal(body, secret).unwrap();
+    let raw = doc.encode_json().unwrap();
+    map(frame).extend(Map::from([
+        ("key".into(), J::string(&changed)),
+        ("body_digest".into(), J::string(&doc.body_digest)),
+        ("digest".into(), J::string(hash(&raw).to_hex())),
+        (
+            "document".into(),
+            J::string(String::from_utf8(raw).unwrap()),
+        ),
+    ]));
+    let [cut] = rows(out, "vintages").as_mut_slice() else {
+        panic!()
+    };
+    let mut log = OutboxLog::new(secret)
+        .unwrap()
+        .with_compat_version("fpline.books-replay/1");
+    let head = log.head_digest().to_owned();
+    log.append_bound(doc, &format!("blake3:{}", word(cut, "digest")), &head)
+        .unwrap();
+    let fold = ShadowExecutor::new(chart, BTreeMap::new())
+        .fold(log.documents(), secret)
+        .unwrap();
+    assert_eq!(fold.active_keys, BTreeSet::from([changed.clone()]));
+    map(cut).insert("active_keys".into(), J::Array(vec![J::string(changed)]));
+    map(cut).insert("head".into(), J::string(log.head_digest()));
+    map(out).insert("fold_digest".into(), J::string(fold.fold_digest));
+}
+
 fn exercise(input: &J) -> Result<J, &'static str> {
     let key = hash(b"BD-1010 synthetic signer");
     let world = WorldId::parse(word(input.get("package").unwrap(), "world")).unwrap();
@@ -239,7 +293,18 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     }
     let fault = word(input, "fault");
     let mut recorded = word(input, "recorded");
-    let chart = if word(input, "period") == "2027-03" {
+    let book = word(input, "book");
+    let mut entity = match book {
+        "bk_gas" => "GasCo",
+        "bk_oil" => "OilCo",
+        _ => panic!("unexpected test book"),
+    };
+    let chart = if book == "bk_oil" || fault == "empty_chart" {
+        ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_352.toml"
+        ))
+        .unwrap()
+    } else if word(input, "period") == "2027-03" {
         ChartOfAccounts::part201_accruals().unwrap()
     } else {
         ChartOfAccounts::from_toml(include_str!(
@@ -250,6 +315,19 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     // Re-pin hostile inputs so these cases exercise the semantic checks,
     // even if an attacker supplies a matching outer checksum.
     match fault {
+        "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "empty_owner" => {
+            if fault == "empty_owner" {
+                assert!(list(out.get("documents").unwrap()).is_empty());
+                entity = "OilCo";
+                map(&mut out).insert("entity".into(), J::string(entity));
+            } else {
+                move_slot(&mut out, fault, &chart, &key.to_hex());
+            }
+            map(&mut out).remove("manifest_mac");
+            let tag = month::sign_manifest(&encode(&out).unwrap(), &key.to_hex()).unwrap();
+            map(&mut out).insert("manifest_mac".into(), J::string(tag));
+        }
+        "empty_chart" => assert!(list(out.get("documents").unwrap()).is_empty()),
         name if name.starts_with("empty_") => {
             change_empty_cut(&mut out, name);
             if matches!(name, "empty_anchor" | "empty_conflict" | "empty_regression") {
@@ -395,8 +473,8 @@ fn exercise(input: &J) -> Result<J, &'static str> {
             hash(&raw)
         },
         world: &world,
-        entity: "GasCo",
-        book: "bk_gas",
+        entity,
+        book,
         period: word(input, "period"),
         workpaper: Digest::parse_hex(word(input, "approved")).unwrap(),
         recorded,
@@ -523,7 +601,7 @@ fn signed_month() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..7],
+        &steps[..9],
         [
             "original",
             "correction",
@@ -531,11 +609,13 @@ fn signed_month() {
             "permutation",
             "withdrawal",
             "empty_original",
-            "empty_reapproved"
+            "empty_reapproved",
+            "gas_pair",
+            "oil_pair"
         ]
     );
-    assert_eq!(refused, steps[7..]);
-    assert_eq!(registered, ["public", "stale"]);
+    assert_eq!(refused, steps[9..]);
+    assert_eq!(registered, ["public", "stale", "other_book"]);
     assert_eq!(
         refused,
         [
@@ -568,8 +648,15 @@ fn signed_month() {
             "empty_anchor",
             "empty_conflict",
             "empty_regression",
+            "other_book",
+            "gas_system",
+            "oil_system",
+            "unknown_slot",
+            "oil_capex",
+            "empty_owner",
+            "empty_chart",
         ]
     );
-    assert_eq!(steps.len(), 36);
+    assert_eq!(steps.len(), 45);
     assert_eq!(rows.len(), steps.len() + 2);
 }

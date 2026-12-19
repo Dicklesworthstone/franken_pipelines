@@ -254,6 +254,13 @@ consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
 chart and separately held signer key. Never put the key in requests or logs.
 The result remains synthetic and `ShadowUncertified`.
 
+The reader checks the book, legal entity and chart against
+`registries/books.toml` even when a cut has no postings. Ordinary keys use
+the registered system, such as `GasCo.gas` or `OilCo.oil`. Gas fuel
+deferrals use the measured boundary instead. A February gas approval
+cannot select the oil export for the same month. Each book retains its
+own chart, posting history and balances.
+
 For every selected export the CLI checks the returned book, period,
 recorded cut, approved digest and checksum. A station or billing anchor
 must also match the reply envelope. A ledger-only selection carries no

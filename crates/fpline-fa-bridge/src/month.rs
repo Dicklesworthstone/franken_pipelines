@@ -169,6 +169,71 @@ fn number(v: &V, name: &str) -> Checked<usize> {
         .ok_or("noncanonical count")
 }
 
+// Consume the same flat registry as Books without introducing a dependency
+// on the service. Even a zero-posting cut must name a real book and entity.
+fn book_system(book: &str, entity: &str, chart: &ChartOfAccounts) -> Checked<&'static str> {
+    const BOOKS: &str = include_str!("../../../registries/books.toml");
+    const INVALID: &str = "month book scope";
+    let mut system = None;
+    for line in BOOKS.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (id, row) = line.split_once(" = ").ok_or(INVALID)?;
+        if id != book {
+            continue;
+        }
+        let mut fields = row
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or(INVALID)?
+            .split('|');
+        let (Some(_), Some(owner), Some(unit), Some("FERC"), Some(part), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return Err(INVALID);
+        };
+        if owner != entity
+            || unit.is_empty()
+            || system.replace(unit).is_some()
+            || !matches!(
+                (part, chart.id.as_str()),
+                (
+                    "201",
+                    "ferc-usofa-part-201-v1" | "ferc-usofa-part-201-accruals-v1"
+                ) | ("352", "ferc-usofa-part-352-v1")
+            )
+        {
+            return Err(INVALID);
+        }
+    }
+    system.ok_or(INVALID)
+}
+
+// The generic outbox also accepts slots that the Books replay cannot
+// produce. Only fuel deferrals are keyed by physical boundary instead of
+// the accounting system. verify_transport reconciles each such boundary.
+fn check_slot(key: &crate::OutboxKey, system: &str) -> Checked<()> {
+    match key.slot_kind() {
+        "close-adit" if key.scope_unit() == system => Ok(()),
+        _ if key.book() != "bk_gas" => Err("month slot scope"),
+        "close-tracker" => Ok(()),
+        "rev-firm" | "rev-usage" | "close-refund" | "close-regamort" | "capex" | "inservice"
+        | "close-afudc" | "close-depr" | "om-transmission" | "om-ag" | "payroll-accrual"
+        | "close-advalorem"
+            if key.scope_unit() == system =>
+        {
+            Ok(())
+        }
+        _ => Err("month slot scope"),
+    }
+}
+
 // Only public fields enter these comparisons. decode_and_verify checks
 // the MAC before we use any of the document's identity or evidence.
 fn verify_receipt(
@@ -794,6 +859,7 @@ pub fn verify(
     {
         return Err("month scope");
     }
+    let system = book_system(expected.book, expected.entity, chart)?;
     let secret = Digest::from_bytes(*key).to_hex();
     let frames = rows(&root, "documents")?;
     let vintages = rows(&root, "vintages")?;
@@ -868,6 +934,7 @@ pub fn verify(
                 field(v, "effective_date")?,
                 &head,
             )?;
+            check_slot(&doc.body.key, system)?;
             let outcome = log
                 .append_bound(doc, &binding, &head)
                 .map_err(|_| "outbox chain")?;
@@ -951,6 +1018,63 @@ mod tests {
     use super::*;
     use crate::PostingLine;
     use fpline_money::UsdMoney;
+
+    #[test]
+    fn month_scope_uses_registered_entity_system_and_chart() {
+        let gas = ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_201.toml"
+        ))
+        .unwrap();
+        let operating = ChartOfAccounts::part201_accruals().unwrap();
+        let oil = ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_352.toml"
+        ))
+        .unwrap();
+        for book in ["bk_gas", "bk_oil", "bk_unknown"] {
+            for entity in ["GasCo", "OilCo", "Other"] {
+                for chart in [&gas, &operating, &oil] {
+                    let expected = match (book, entity, chart == &oil) {
+                        ("bk_gas", "GasCo", false) => Ok("gas"),
+                        ("bk_oil", "OilCo", true) => Ok("oil"),
+                        _ => Err("month book scope"),
+                    };
+                    assert_eq!(book_system(book, entity, chart), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_gas_trackers_use_a_boundary_in_place_of_the_system() {
+        for (book, owner, system) in [("bk_gas", "GasCo", "gas"), ("bk_oil", "OilCo", "oil")] {
+            for slot in [
+                "close-adit",
+                "rev-usage",
+                "close-refund",
+                "close-tracker",
+                "unsupported",
+            ] {
+                for unit in ["gas", "oil", "sys_clock"] {
+                    let key = crate::OutboxKey::parse(&format!(
+                        "fpline1:sho.deplocal.1:fa.{slot}:{book}:{owner}.{unit}:PM2024-02:g0"
+                    ))
+                    .unwrap();
+                    let allowed = match slot {
+                        "close-adit" => unit == system,
+                        "close-tracker" => book == "bk_gas",
+                        "unsupported" => false,
+                        _ => book == "bk_gas" && unit == system,
+                    };
+                    assert_eq!(
+                        check_slot(&key, system).is_ok(),
+                        allowed,
+                        "{}",
+                        key.as_str()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_approval_closes_on_the_last_civil_day() {

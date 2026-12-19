@@ -44,6 +44,8 @@ def cases():
         raise ValueError("unexpected synthetic sources")
     hand = json.loads(FIXTURE.read_bytes())
     tax = package(hand)
+    both = dict(tax, months=[m for m in tax["months"] if m["period"] == "2024-02"])
+    assert {m["book"] for m in both["months"]} == {"bk_gas", "bk_oil"}
     tax["months"] = [m for m in tax["months"] if m["period"] == "2024-02" and m["book"] == "bk_gas"]
     cap = capital_package(hand)
     shuffled = deepcopy(cap)
@@ -61,11 +63,13 @@ def cases():
         ("capital", cap, "2024-02", 2), ("permutation", shuffled, "2024-02", 2),
         ("withdrawal", reg, "2025-04", 2), ("empty_original", reg, "2025-05", 1),
         ("empty_reapproved", reg, "2025-05", 2),
+        ("gas_pair", both, "2024-02", 1), ("oil_pair", both, "2024-02", 1),
     ]:
-        month = next(m for m in payload["months"] if m["period"] == period)
+        book = "bk_oil" if name == "oil_pair" else "bk_gas"
+        month = next(m for m in payload["months"] if m["period"] == period and m["book"] == book)
         vintages = month["vintages"][:end]
         cut = vintages[-1]
-        packet = dict(package=payload, pin=tl.blake3_hex(encode(payload)), period=month["period"],
+        packet = dict(package=payload, pin=tl.blake3_hex(encode(payload)), book=book, period=month["period"],
                       approved=cut["approved_digest"], recorded=cut["workpaper"]["ledger"], fault="clean")
         if name in ("original", "empty_original"):
             earlier = deepcopy(payload)
@@ -95,6 +99,10 @@ def cases():
             corrected = packet
         if name == "empty_reapproved":
             empty = packet
+        if name == "gas_pair":
+            gas = packet
+        if name == "oil_pair":
+            oil = packet
     for fault, refusal in [
         ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
         ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),
@@ -125,6 +133,12 @@ def cases():
         ("empty_regression", "stale station cut"),
     ]:
         yield fault, dict(empty, fault=fault), {"refused": reason}
+    yield "other_book", dict(oil, fault="other_book"), {
+        "refused": "stale", "diagnostic": {"code": "FPLINE-REF-561", "title": "StaleAnchor"}}
+    for name, source in (("gas_system", gas), ("oil_system", oil), ("unknown_slot", gas), ("oil_capex", oil)):
+        yield name, dict(source, fault=name), {"refused": "month slot scope"}
+    for name in ("empty_owner", "empty_chart"):
+        yield name, dict(empty, fault=name), {"refused": "month book scope"}
 
 
 def main():
@@ -134,6 +148,9 @@ def main():
                 fixtures=PIN, vectors=VECTORS_PIN, oracle=tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py")),
                 script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1010.sh")), driver=tl.blake3_file(__file__))
     pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
+    pins["books"] = tl.blake3_file(str(ROOT / "registries/books.toml"))
+    for part in ("201", "352"):
+        pins[f"chart_{part}"] = tl.blake3_file(str(ROOT / f"registries/charts/ferc_part_{part}.toml"))
     pins["bin:service"] = digest
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
     log = tl.TestlogWriter("BD-1010", str(ROOT), __file__, "integration", pins, label,
