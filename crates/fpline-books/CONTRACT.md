@@ -596,9 +596,12 @@ Both methods return a `Comparison`, directly or in `outcome`.
 `booked_saving_cents` is the reduction in purchased gas expense (854)
 less the change in the three other posted accounts. Add `carry_delta_cents`
 to restore the gas and power remainders before assigning the benefit.
-Each principal's net rounds independently to the nearest cent, with
-ties to even. The `fixed` and `tracker` results each show owner net cents, shipper value and gas
-quantities. The two signed month digests identify the inputs.
+Both `fixed` and `tracker` give gas quantities and the unrounded
+`exact_owner_net_cents` and `exact_shipper_value_cents`. These two values
+sum to the booked saving plus the carry delta. Each principal's value
+rounds independently to the nearest cent, with ties to even, for
+`owner_net_cents` and `shipper_value_cents`. The two signed month digests
+identify the inputs.
 
 The BD-1017 integration test checks the result against the independent
 BD-1008 gas-day examples. At 400 cents per Dth, saving
@@ -607,6 +610,12 @@ Under the fixed bill, the owner keeps 2,500 cents. Under full true-up,
 the shipper receives 10 Dth and the owner bears the 1,500-cent cost.
 These are alternative allocations of the same benefit. The comparison
 creates no additional journal entries and requires zero unexplained gas.
+
+Use `fixed.owner_preference()` or `tracker.owner_preference()` to compare
+the owner's alternatives before rounding. At 3/8 fixed capture, the
+owner keeps 3.75 Dth. Prices of 399.9, 400 and 400.1 cents per Dth give
+owner returns of −3/8, 0 and +3/8 cent. All three round to zero. Only
+the middle price is a tie.
 
 At the same gas price, using 2,000 more kWh at 1.5 cents per kWh adds
 3,000 cents. The owner now loses 500 cents under the fixed bill despite

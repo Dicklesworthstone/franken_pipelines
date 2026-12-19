@@ -73,8 +73,33 @@ pub struct Effects {
     pub credit_dth: Q,
     pub owner_dth: Q,
     pub shipper_dth: Q,
+    /// Value of the owner's share less the action cost, before rounding.
+    pub exact_owner_net_cents: Q,
+    /// Value of the shipper's share at the same replacement price.
+    pub exact_shipper_value_cents: Q,
+    /// Owner net rounded once to whole cents, ties to even.
     pub owner_net_cents: i128,
+    /// Shipper value rounded independently to whole cents, ties to even.
     pub shipper_value_cents: i128,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerPreference {
+    Baseline,
+    Tie,
+    Intervention,
+}
+
+impl Effects {
+    /// Compare the two arms economically. Even half a cent of gain or loss
+    /// rounds to zero, but only an exact zero is break-even.
+    pub fn owner_preference(&self) -> OwnerPreference {
+        match self.exact_owner_net_cents.numerator().cmp(&0) {
+            std::cmp::Ordering::Less => OwnerPreference::Baseline,
+            std::cmp::Ordering::Equal => OwnerPreference::Tie,
+            std::cmp::Ordering::Greater => OwnerPreference::Intervention,
+        }
+    }
 }
 
 /// Intervention less baseline. Negative savings stay signed. A tracker debit
@@ -167,6 +192,10 @@ pub fn compare(base: GasDay<'_>, action: GasDay<'_>, terms: Terms) -> Result<Eff
         .approved_cents_per_dth
         .filter(|p| p.numerator() >= 0)
         .ok_or(Error::UnauthorizedFormula)?;
+    let exact_owner_net_cents = owner
+        .checked_mul(price)?
+        .checked_sub(terms.owner_cost_cents)?;
+    let exact_shipper_value_cents = shipper.checked_mul(price)?;
     let cents = |q: Q| q.round(RoundingMode::HalfEven).map(|r| r.value);
     Ok(Effects {
         saved_dth: saved,
@@ -175,12 +204,10 @@ pub fn compare(base: GasDay<'_>, action: GasDay<'_>, terms: Terms) -> Result<Eff
         credit_dth: credit,
         owner_dth: owner,
         shipper_dth: shipper,
-        owner_net_cents: cents(
-            owner
-                .checked_mul(price)?
-                .checked_sub(terms.owner_cost_cents)?,
-        )?,
-        shipper_value_cents: cents(shipper.checked_mul(price)?)?,
+        exact_owner_net_cents,
+        exact_shipper_value_cents,
+        owner_net_cents: cents(exact_owner_net_cents)?,
+        shipper_value_cents: cents(exact_shipper_value_cents)?,
     })
 }
 
@@ -227,6 +254,9 @@ mod tests {
             assert_eq!(out.tracker_due_dth, q(saved));
             assert_eq!(out.credit_dth, q(saved.max(0)));
             assert_eq!(out.recovery_delta_dth, q((-saved).max(0)));
+            assert_eq!(out.exact_owner_net_cents, q(-1500));
+            assert_eq!(out.exact_shipper_value_cents, q(400 * saved));
+            assert_eq!(out.owner_preference(), OwnerPreference::Baseline);
             assert_eq!(
                 (out.owner_net_cents, out.shipper_value_cents),
                 (-1500, 400 * saved)
@@ -239,8 +269,55 @@ mod tests {
                 assert_eq!(out.owner_dth, Q::new(saved * numerator, 8).unwrap());
                 assert_eq!(out.shipper_dth, Q::new(saved * (8 - numerator), 8).unwrap());
                 assert_eq!(out.owner_net_cents, 50 * saved * numerator - 1500);
+                assert_eq!(
+                    out.exact_owner_net_cents
+                        .checked_add(out.exact_shipper_value_cents)
+                        .unwrap(),
+                    q(400 * saved - 1500)
+                );
             }
         }
+    }
+
+    #[test]
+    fn only_exact_break_even_is_a_tie() {
+        // At 3/8 capture the owner keeps 15/4 Dth. Sweep both sides
+        // of 400 cents/Dth in increments worth 1/80 cent to the owner.
+        for tick in -40..=40 {
+            let mut t = terms(Clause::Fixed {
+                owner_share: Q::new(3, 8).unwrap(),
+            });
+            t.approved_cents_per_dth = Some(Q::new(120_000 + tick, 300).unwrap());
+            let out = compare(arm(100), arm(90), t).unwrap();
+            assert_eq!(out.owner_net_cents, 0);
+            assert_eq!(out.exact_owner_net_cents, Q::new(tick, 80).unwrap());
+            assert_eq!(
+                out.exact_shipper_value_cents,
+                Q::new(120_000 + tick, 48).unwrap()
+            );
+            let expected = match tick {
+                ..0 => OwnerPreference::Baseline,
+                0 => OwnerPreference::Tie,
+                _ => OwnerPreference::Intervention,
+            };
+            assert_eq!(out.owner_preference(), expected);
+        }
+    }
+
+    #[test]
+    fn fractional_cost_counts_even_with_zero_savings() {
+        let mut t = terms(Clause::Tracker {
+            provisional: q(100),
+        });
+        t.owner_cost_cents = Q::new(1, 4).unwrap();
+        let out = compare(arm(100), arm(100), t).unwrap();
+        assert_eq!(out.owner_net_cents, 0);
+        assert_eq!(out.exact_owner_net_cents, Q::new(-1, 4).unwrap());
+        assert_eq!(out.owner_preference(), OwnerPreference::Baseline);
+        t.owner_cost_cents = Q::ZERO;
+        let free = compare(arm(100), arm(90), t).unwrap();
+        assert_eq!(free.exact_shipper_value_cents, q(4000));
+        assert_eq!(free.owner_preference(), OwnerPreference::Tie);
     }
 
     #[test]
@@ -251,6 +328,8 @@ mod tests {
         let out = compare(arm(100), arm(90), t).unwrap();
         assert_eq!(out.owner_dth, Q::new(100, 11).unwrap());
         assert_eq!(out.shipper_dth, Q::new(10, 11).unwrap());
+        assert_eq!(out.exact_owner_net_cents, Q::new(23_500, 11).unwrap());
+        assert_eq!(out.exact_shipper_value_cents, Q::new(4000, 11).unwrap());
         assert_eq!((out.owner_net_cents, out.shipper_value_cents), (2136, 364));
         for (fuel, expected) in [(99, 0), (97, 2), (101, 0), (103, -2)] {
             let mut t = terms(Clause::Fixed {

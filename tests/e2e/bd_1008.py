@@ -51,7 +51,7 @@ def check_answer(row, arms, scope):
         expected = ({"refused": "clause", "code": "FPLINE-REF-286"} if rule is None
                     else {"refused": "price", "code": "FPLINE-REF-704"})
         require(row["expected"] == expected and "credits_dth" not in row, name)
-        return
+        return expected
     base, new = arms["baseline"], arms[row["arm"]]
     before, after = F(base["receipts"]), F(new["receipts"])
     saved, par = before - after, F(row["parameter"])
@@ -74,12 +74,35 @@ def check_answer(row, arms, scope):
             and row["credits_dth"] == ([str(credit)] if credit else []), name)
     shipper = credit - recovery
     owner = saved - shipper
-    net = round(owner * F(price) - F(scope["owner_cost_cents"]))
+    net = owner * F(price) - F(scope["owner_cost_cents"])
+    value = shipper * F(price)
     expected = dict(saved_dth=str(saved), recovery_delta_dth=str(recovery), tracker_due_dth=str(due),
                     credit_dth=str(credit), owner_dth=str(owner), shipper_dth=str(shipper),
-                    owner_net_cents=str(net), shipper_value_cents=str(round(shipper * F(price))),
+                    owner_net_cents=str(round(net)), shipper_value_cents=str(round(value)),
                     preferred="intervention" if net > 0 else "baseline" if net < 0 else "tie")
     require(row["expected"] == expected, name + " independent derivation")
+    return dict(expected, exact_owner_net_cents=str(net), exact_shipper_value_cents=str(value))
+
+
+def near_break_even_cases(terms):
+    """Every owner net here rounds to zero. None is a tie."""
+    # In order, vary the shared price by 1/10, full price by 1/20 and
+    # owner share by 1/8000. The absolute margins are 3/8, 1/2 and 1/2 cent.
+    for name, share, price, owner, credit, value, preferred in [
+        ("shared_price_below", "3/8", "3999/10", "15/4", "25/4", "2499", "baseline"),
+        ("shared_price_above", "3/8", "4001/10", "15/4", "25/4", "2501", "intervention"),
+        ("full_price_below", "1", "2999/20", "10", "0", "0", "baseline"),
+        ("full_price_above", "1", "3001/20", "10", "0", "0", "intervention"),
+        ("capture_below", "2999/8000", "400", "2999/800", "5001/800", "2500", "baseline"),
+        ("capture_above", "3001/8000", "400", "3001/800", "4999/800", "2500", "intervention"),
+    ]:
+        expected = {
+            "saved_dth": "10", "recovery_delta_dth": "0", "tracker_due_dth": "0",
+            "credit_dth": credit, "owner_dth": owner, "shipper_dth": credit,
+            "owner_net_cents": "0", "shipper_value_cents": value, "preferred": preferred,
+        }
+        yield dict(terms["share_tie"], id=name, parameter=share, approved_cents_per_dth=price,
+                   credits_dth=[] if credit == "0" else [credit], expected=expected)
 
 
 def settlement_cases(terms):
@@ -112,14 +135,15 @@ def cases(source):
     terms = {row["id"]: row for row in source["cases"]}
     require(len(terms) == len(source["cases"]) == 13, "frozen case coverage")
     saved = {}
-    for original in [*source["cases"], *settlement_cases(terms)]:
-        check_answer(original, arms, scope)
+    for original in [*source["cases"], *settlement_cases(terms), *near_break_even_cases(terms)]:
+        expected = check_answer(original, arms, scope)
         row = original.copy()
-        name, expected = row["id"], row.pop("expected")
+        name = row["id"]
+        row.pop("expected")
         require(name not in saved, name)
         saved[name] = dict(schema=source["schema"], scope=scope, arms=arms, case=row)
         yield name, saved[name], expected
-    require(len(saved) == 17, "case coverage")
+    require(len(saved) == 23, "case coverage")
     for name, target, field, code in [
         ("sign", "retention", "recovery", "108"), ("duplicate", "tracker", "credit", "108"),
         ("shift", "fixed", "effective", "180"), ("imbalance", "tracker", "residual", "180"),

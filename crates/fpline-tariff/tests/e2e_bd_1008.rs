@@ -8,7 +8,7 @@ use fpline_formats::{
 use fpline_money::Rational as Q;
 use fpline_tariff::capture::{
     Error,
-    compressor::{Clause, GasDay, Terms, compare},
+    compressor::{Clause, GasDay, OwnerPreference, Terms, compare},
 };
 use fpline_time::CivilDate;
 use fpline_units::rational::{format_rational, parse_rational_str};
@@ -115,10 +115,10 @@ fn read_case(src: &V) -> Result<V, Refusal> {
     if field(row, "credits_dth")? != &V::Array(credits) {
         return Err(("credit", Error::Edit));
     }
-    let preferred = match out.owner_net_cents.signum() {
-        1 => "intervention",
-        -1 => "baseline",
-        _ => "tie",
+    let preferred = match out.owner_preference() {
+        OwnerPreference::Intervention => "intervention",
+        OwnerPreference::Baseline => "baseline",
+        OwnerPreference::Tie => "tie",
     };
     Ok(V::Object(
         [
@@ -131,6 +131,14 @@ fn read_case(src: &V) -> Result<V, Refusal> {
             ("credit_dth", format_rational(out.credit_dth)),
             ("owner_dth", format_rational(out.owner_dth)),
             ("shipper_dth", format_rational(out.shipper_dth)),
+            (
+                "exact_owner_net_cents",
+                format_rational(out.exact_owner_net_cents),
+            ),
+            (
+                "exact_shipper_value_cents",
+                format_rational(out.exact_shipper_value_cents),
+            ),
             ("owner_net_cents", out.owner_net_cents.to_string()),
             ("shipper_value_cents", out.shipper_value_cents.to_string()),
             ("preferred", preferred.to_owned()),
@@ -262,6 +270,12 @@ fn gas_day_compressor_contracts() {
             "tracker_baseline",
             "retention_worse",
             "retention_baseline",
+            "shared_price_below",
+            "shared_price_above",
+            "full_price_below",
+            "full_price_above",
+            "capture_below",
+            "capture_above",
             "sign",
             "duplicate",
             "shift",
@@ -276,6 +290,6 @@ fn gas_day_compressor_contracts() {
         ]
     );
     // Only the two missing authorities and the deliberate edits refuse.
-    assert_eq!(refused, [&steps[11..13], &steps[17..]].concat());
+    assert_eq!(refused, [&steps[11..13], &steps[23..]].concat());
     assert_eq!(rows.len(), steps.len() + 2);
 }

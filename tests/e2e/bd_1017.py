@@ -235,12 +235,24 @@ def approved_day(packet, root, writes):
     return packet
 
 
+def owner_choices(fixed_net, cost):
+    """The fixed owner keeps the full saving. The tracker returns it all."""
+    def preferred(net):
+        return "intervention" if net > 0 else "baseline" if net < 0 else "tie"
+
+    return {
+        "exact_fixed_owner": str(fixed_net), "fixed_preferred": preferred(fixed_net),
+        "exact_tracker_owner": str(-cost), "tracker_preferred": preferred(-cost),
+        "exact_shipper_value": str(fixed_net + cost),
+    }
+
+
 def capture_cases():
     """Use the frozen tariff answers to check two independently signed station folds."""
     reference = {row["id"]: row for row in REFERENCE["cases"]}
     # 150 +/- 1/190 cents/Dth leaves the 90 Dth invoice on its original
     # cent and moves the 100 Dth invoice by one. The exact change in
-    # benefit is only +/- 1/19 cent. Both still round to the tie answer.
+    # benefit is only +/- 1/19 cent. Both round to zero, with opposite choices.
     fractional = {"carry_low": ("28499/190", "-1", "18/19"),
                   "carry_high": ("28501/190", "1", "-18/19")}
     for case in ("fixed", "price_low", "price_tie", "price_high", "no_saving", "negative",
@@ -277,6 +289,8 @@ def capture_cases():
                         shipper_value=str(round(F(price)*saved)))
         if case == "residual":
             expected = dict(refused="unbalanced capture", unallocated_dth="1")
+        else:
+            expected.update(owner_choices(F(booked) + F(carry), F(expected["owner_cost"])))
         if case == "fixed":
             fixed_expected = expected
         yield "capture_" + case, action, expected
@@ -379,6 +393,7 @@ def operating_cases(terms):
         billed = round(100 * price) - round((100 - saved) * price) - labor - maintenance - posted_power
         benefit = price * saved - cost
         yield name, packet, {
+            **owner_choices(benefit, cost),
             "saved_dth": str(saved), "fixed_owner": str(round(benefit)), "booked_owner": str(billed),
             "carry_delta": str(benefit - billed), "owner_cost": str(cost), "tracker_owner": str(round(-cost)),
             "billed_dth": "0", "returned_dth": str(saved), "shipper_value": str(round(price * saved)),

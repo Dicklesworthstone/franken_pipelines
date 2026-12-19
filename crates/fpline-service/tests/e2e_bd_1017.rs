@@ -13,7 +13,7 @@ use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
     station_capture::{Alternatives, StationDay, StationSeries},
 };
-use fpline_tariff::capture::compressor::{Clause, GasDay, Terms, compare};
+use fpline_tariff::capture::compressor::{Clause, GasDay, OwnerPreference, Terms, compare};
 use fpline_units::{
     Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
@@ -1394,9 +1394,21 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             .unwrap();
         assert_eq!(split.fixed.owner_net_cents, 0);
         assert_eq!(split.fixed.shipper_value_cents, 2500);
+        assert_eq!(split.fixed.owner_preference(), OwnerPreference::Tie);
         assert_eq!(split.tracker, shared);
     }
     let exact = Q::from_integer(booked).checked_add(carry).unwrap();
+    // Reconcile each BD-1008 allocation to the signed invoices before
+    // rounding. In the carry cases the exact owner net is +/- 1/19 cent.
+    for result in [owner, shared] {
+        assert_eq!(
+            result
+                .exact_owner_net_cents
+                .checked_add(result.exact_shipper_value_cents)
+                .unwrap(),
+            exact
+        );
+    }
     assert_eq!(
         exact,
         owner
@@ -1431,8 +1443,29 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             shared.owner_net_cents + shared.shipper_value_cents
         );
     }
+    let preference = |p| {
+        J::string(match p {
+            OwnerPreference::Baseline => "baseline",
+            OwnerPreference::Tie => "tie",
+            OwnerPreference::Intervention => "intervention",
+        })
+    };
     let mut observed = obj([
         ("saved_dth", J::string(format_rational(owner.saved_dth))),
+        (
+            "exact_fixed_owner",
+            J::string(format_rational(owner.exact_owner_net_cents)),
+        ),
+        ("fixed_preferred", preference(owner.owner_preference())),
+        (
+            "exact_tracker_owner",
+            J::string(format_rational(shared.exact_owner_net_cents)),
+        ),
+        ("tracker_preferred", preference(shared.owner_preference())),
+        (
+            "exact_shipper_value",
+            J::string(format_rational(shared.exact_shipper_value_cents)),
+        ),
         ("fixed_owner", J::string(owner.owner_net_cents.to_string())),
         ("booked_owner", J::string(booked.to_string())),
         ("carry_delta", J::string(format_rational(carry))),
