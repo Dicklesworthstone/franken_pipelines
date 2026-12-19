@@ -7,7 +7,7 @@ use fpline_envelope::{
     json::{self, encode},
 };
 use fpline_fa_bridge::{
-    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey, OutboxLog, ShadowExecutor,
+    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey, OutboxLog, ShadowExecutor, Side,
     month::{self, Expected},
 };
 use fpline_formats::{
@@ -121,7 +121,7 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         request.args.insert("book".into(), J::string("bk_gas"));
     }
     if fault == "clean" {
-        // Tax-only and capital cuts have no approved station observations.
+        // None of these packages supplies station observations.
         let mut detail = request.clone();
         detail.args.insert("station_detail".into(), J::Bool(true));
         let absent = node.dispatch(detail);
@@ -178,6 +178,18 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
     Ok(data.clone())
 }
 
+fn bind_station(row: &mut J, anchor: &str, pin: &[u8]) {
+    map(row).insert("recorded".into(), J::string(anchor));
+    map(row).insert(
+        "stations".into(),
+        obj([
+            ("anchor", J::string(anchor)),
+            ("anchor_digest", J::string(hash(pin).to_hex())),
+            ("detail_digest", J::string(hash(b"station detail").to_hex())),
+        ]),
+    );
+}
+
 // Exercise signed, receipt-free approvals. Keep the approved final paper
 // fixed and issue a real test MAC over each contradictory history.
 fn change_empty_cut(out: &mut J, fault: &str) {
@@ -203,54 +215,113 @@ fn change_empty_cut(out: &mut J, fault: &str) {
             map(first).insert("workpaper".into(), J::string("pol_not_a_workpaper"));
         }
         "empty_anchor" | "empty_conflict" | "empty_regression" => {
-            let bind = |row: &mut J, anchor: &str, pin: &[u8]| {
-                map(row).insert("recorded".into(), J::string(anchor));
-                map(row).insert(
-                    "stations".into(),
-                    obj([
-                        ("anchor", J::string(anchor)),
-                        ("anchor_digest", J::string(hash(pin).to_hex())),
-                        ("detail_digest", J::string(hash(b"station detail").to_hex())),
-                    ]),
-                );
-            };
             let earlier = match fault {
                 "empty_anchor" => "anc_1",
                 "empty_conflict" => "anc_0000000000000001",
                 _ => "anc_0000000000000002",
             };
-            bind(first, earlier, b"first");
-            bind(last, "anc_0000000000000001", b"last");
+            bind_station(first, earlier, b"first");
+            bind_station(last, "anc_0000000000000001", b"last");
         }
         _ => panic!("unknown approval case"),
     }
 }
 
-// Each input approval originally issued a single deferred tax entry. Replay
-// the changed journal through the generic outbox and shadow fold so every
-// prefix still balances and agrees with its reported inventory and totals.
-fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
-    let frames = std::mem::take(rows(out, "documents"));
+// Replay each changed prefix through the generic outbox and shadow fold.
+// A refusal must survive a fresh signature, consistent inventory, balanced
+// trial and valid predecessor chain, including after a historical edit.
+fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
+    let before = out.clone();
+    let mut frames = std::mem::take(rows(out, "documents"));
     let cuts = rows(out, "vintages");
-    assert_eq!(frames.len(), cuts.len());
+    let tax_only = matches!(
+        fault,
+        "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "oil_omitted" | "oil_witness"
+    ) || fault.starts_with("tax_");
+    if tax_only {
+        assert_eq!(frames.len(), cuts.len());
+    }
+    let mut active = BTreeMap::new();
+    let mut start = 0;
     let mut changed = vec![];
     let mut log = OutboxLog::new(secret)
         .unwrap()
         .with_compat_version("fpline.books-replay/1");
     let executor = ShadowExecutor::new(chart, BTreeMap::new());
-    for (i, (cut, mut frame)) in cuts.iter_mut().zip(frames).enumerate() {
-        let mut body =
-            OutboxDocument::decode_and_verify(word(&frame, "document").as_bytes(), secret)
-                .unwrap()
-                .body;
-        assert_eq!(body.key.slot_kind(), "close-adit");
-        let omit = matches!(
-            (fault, i),
-            ("tax_carried", 1) | ("tax_late" | "oil_omitted", 0)
-        );
-        if !omit {
+    for (i, cut) in cuts.iter_mut().enumerate() {
+        let end = word(cut, "end").parse::<usize>().unwrap();
+        let added = &mut frames[start..end];
+        start = end;
+        if fault == "plant_order" && i == 1 {
+            assert!(word(&added[1], "key").contains(":fa.capex:"));
+            assert!(word(&added[2], "key").contains(":fa.inservice:"));
+            added.swap(1, 2);
+        }
+        for mut frame in added.iter().cloned() {
+            let mut body =
+                OutboxDocument::decode_and_verify(word(&frame, "document").as_bytes(), secret)
+                    .unwrap()
+                    .body;
+            let slot = body.key.slot_kind();
+            if tax_only {
+                assert_eq!(slot, "close-adit");
+            }
+            if matches!(
+                (fault, i, slot),
+                ("depreciation_carried", 1, "close-depr")
+                    | ("release_carried", 1, "close-regamort")
+                    | ("payroll_carried", 1, "payroll-accrual")
+                    | ("payroll_omitted", _, "payroll-accrual")
+                    | ("levy_omitted", 1, "close-advalorem")
+                    | ("tax_carried", 1, "close-adit")
+                    | ("tax_late" | "oil_omitted", 0, "close-adit")
+            ) {
+                continue;
+            }
             let head = log.head_digest().to_owned();
+            body.workpaper.as_mut().unwrap().expected_predecessor = head.clone();
             match fault {
+                "plant_order"
+                | "depreciation_carried"
+                | "release_carried"
+                | "payroll_carried"
+                | "payroll_omitted"
+                | "levy_omitted" => {}
+                "project_mismatch"
+                | "allowance_mismatch"
+                | "release_reversed"
+                | "payee_mismatch"
+                | "cost_center_mismatch"
+                | "source_mismatch" => {
+                    // Corrupt only the original. A valid supersession (or
+                    // withdrawal) must not hide the bad historical summary.
+                    let edit = match (fault, i, slot) {
+                        ("project_mismatch", 0, "capex") => Some(("project", "proj_b")),
+                        ("allowance_mismatch", 0, "close-afudc") => Some(("project", "proj_a")),
+                        ("payee_mismatch", 0, "payroll-accrual") => Some(("party", "other_staff")),
+                        ("cost_center_mismatch", 0, "om-ag") => Some(("cost_center", "cc_station")),
+                        _ => None,
+                    };
+                    if let Some((dimension, wrong)) = edit {
+                        let lines = &mut body.entry.as_mut().unwrap().lines;
+                        let line = lines.iter_mut().find(|l| l.side == Side::Credit).unwrap();
+                        let old = line
+                            .dimensions
+                            .insert(dimension.into(), wrong.into())
+                            .unwrap();
+                        assert_ne!(old, wrong);
+                    } else if (fault, i, slot) == ("source_mismatch", 0, "om-transmission") {
+                        body.entry.as_mut().unwrap().lines[0].memo =
+                            Some(format!("mmr:blake3:{}", hash(b"other invoice")));
+                    } else if (fault, i, slot) == ("release_reversed", 0, "close-regamort") {
+                        for line in &mut body.entry.as_mut().unwrap().lines {
+                            line.side = match line.side {
+                                Side::Debit => Side::Credit,
+                                Side::Credit => Side::Debit,
+                            };
+                        }
+                    }
+                }
                 "tax_carried" | "tax_withdrawn" if i == 0 => {}
                 "tax_withdrawn" => {
                     body.entry_class = EntryClass::Withdrawal {
@@ -262,7 +333,6 @@ fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret:
                 "tax_late" => {
                     body.entry_class = EntryClass::Original;
                     body.key = OutboxKey::parse(&body.key.as_str().replace(":g1", ":g0")).unwrap();
-                    body.workpaper.as_mut().unwrap().expected_predecessor = head.clone();
                 }
                 "tax_adjusting" => {
                     body.entry_class = EntryClass::Adjusting {
@@ -297,6 +367,12 @@ fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret:
                     body.key = OutboxKey::parse(&moved).unwrap();
                 }
             }
+            let id = body.key.slot_id();
+            if body.entry.is_some() {
+                active.insert(id, body.key.as_str().to_owned());
+            } else {
+                assert!(active.remove(&id).is_some());
+            }
             let doc = OutboxDocument::seal(body, secret).unwrap();
             let raw = doc.encode_json().unwrap();
             map(&mut frame).extend(Map::from([
@@ -318,13 +394,7 @@ fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret:
             changed.push(frame);
         }
         let fold = executor.fold(log.documents(), secret).unwrap();
-        let expected_active = log
-            .documents()
-            .last()
-            .filter(|doc| doc.body.entry.is_some())
-            .map(|doc| doc.body.key.as_str().to_owned())
-            .into_iter()
-            .collect::<BTreeSet<_>>();
+        let expected_active = active.values().cloned().collect::<BTreeSet<_>>();
         assert_eq!(fold.active_keys, expected_active);
         map(cut).extend(Map::from([
             (
@@ -335,6 +405,7 @@ fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret:
             ("end".into(), J::string(changed.len().to_string())),
         ]));
     }
+    assert_eq!(start, frames.len());
     let fold = executor.fold(log.documents(), secret).unwrap();
     let trial = fold
         .trial_balance
@@ -362,6 +433,7 @@ fn change_tax_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret:
         ),
         ("trial_cents".into(), J::Object(trial)),
     ]));
+    assert_ne!(&before, &*out, "fault did not change the journal: {fault}");
 }
 
 fn exercise(input: &J) -> Result<J, &'static str> {
@@ -388,12 +460,23 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         "bk_oil" => "OilCo",
         _ => panic!("unexpected test book"),
     };
+    let months = list(input.get("package").unwrap().get("months").unwrap());
+    let selected = months
+        .iter()
+        .find(|m| word(m, "book") == book && word(m, "period") == word(input, "period"))
+        .unwrap();
+    let first = &list(selected.get("vintages").unwrap())[0];
     let chart = if book == "bk_oil" || fault == "empty_chart" {
         ChartOfAccounts::from_toml(include_str!(
             "../../../registries/charts/ferc_part_352.toml"
         ))
         .unwrap()
-    } else if word(input, "period") == "2027-03" {
+    } else if first
+        .get("workpaper")
+        .unwrap()
+        .get("operating_accruals")
+        .is_some()
+    {
         ChartOfAccounts::part201_accruals().unwrap()
     } else {
         ChartOfAccounts::from_toml(include_str!(
@@ -404,15 +487,42 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     // Re-pin hostile inputs so these cases exercise the semantic checks,
     // even if an attacker supplies a matching outer checksum.
     match fault {
-        "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "empty_owner"
-        | "tax_carried" | "tax_late" | "tax_withdrawn" | "tax_adjusting" | "tax_accounts"
-        | "oil_omitted" | "oil_witness" => {
+        "gas_system"
+        | "oil_system"
+        | "unknown_slot"
+        | "oil_capex"
+        | "empty_owner"
+        | "tax_carried"
+        | "tax_late"
+        | "tax_withdrawn"
+        | "tax_adjusting"
+        | "tax_accounts"
+        | "oil_omitted"
+        | "oil_witness"
+        | "depreciation_carried"
+        | "project_mismatch"
+        | "allowance_mismatch"
+        | "plant_order"
+        | "release_carried"
+        | "release_reversed"
+        | "payroll_carried"
+        | "payroll_omitted"
+        | "levy_omitted"
+        | "station_dropped"
+        | "payee_mismatch"
+        | "cost_center_mismatch"
+        | "source_mismatch" => {
             if fault == "empty_owner" {
                 assert!(list(out.get("documents").unwrap()).is_empty());
                 entity = "OilCo";
                 map(&mut out).insert("entity".into(), J::string(entity));
+            } else if fault == "station_dropped" {
+                let cuts = rows(&mut out, "vintages");
+                assert_eq!(cuts.len(), 2);
+                assert!(cuts.iter().all(|c| c.get("stations").is_none()));
+                bind_station(&mut cuts[0], "anc_0000000000000001", b"first");
             } else {
-                change_tax_journal(&mut out, fault, &chart, &key.to_hex());
+                change_journal(&mut out, fault, &chart, &key.to_hex());
             }
             map(&mut out).remove("manifest_mac");
             let tag = month::sign_manifest(&encode(&out).unwrap(), &key.to_hex()).unwrap();
@@ -692,7 +802,7 @@ fn signed_month() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..10],
+        &steps[..12],
         [
             "original",
             "correction",
@@ -703,10 +813,12 @@ fn signed_month() {
             "empty_reapproved",
             "gas_pair",
             "oil_pair",
-            "oil_decrease"
+            "oil_decrease",
+            "operating",
+            "no_levy"
         ]
     );
-    assert_eq!(refused, steps[10..]);
+    assert_eq!(refused, steps[12..]);
     assert_eq!(registered, ["public", "stale", "other_book"]);
     assert_eq!(
         refused,
@@ -754,8 +866,21 @@ fn signed_month() {
             "tax_accounts",
             "oil_omitted",
             "oil_witness",
+            "depreciation_carried",
+            "project_mismatch",
+            "allowance_mismatch",
+            "plant_order",
+            "release_carried",
+            "release_reversed",
+            "payroll_carried",
+            "payroll_omitted",
+            "levy_omitted",
+            "station_dropped",
+            "payee_mismatch",
+            "cost_center_mismatch",
+            "source_mismatch",
         ]
     );
-    assert_eq!(steps.len(), 53);
+    assert_eq!(steps.len(), 68);
     assert_eq!(rows.len(), steps.len() + 2);
 }

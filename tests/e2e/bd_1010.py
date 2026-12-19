@@ -7,9 +7,11 @@ import sys
 import tempfile
 import time
 from copy import deepcopy
+from fractions import Fraction
 from pathlib import Path
 
 import cargo_parent
+import bd142_transport as transport
 import testlog_v1 as tl
 from bd142_books import (
     FIXTURE,
@@ -39,6 +41,41 @@ def reader():
     return str(path), pin
 
 
+def operating_entries(vintage):
+    """Independently post the March maintenance orders, bill, time cards and optional levy."""
+    costs = vintage["workpaper"]["operating_accruals"]
+    docs = {row["document"]["id"]: row["document"] for row in costs["items"]}
+    lines = {}
+    for slot, debit, credit, ids in [
+        ("om-transmission", "864", "232", ["wo_a", "wo_b"]),
+        ("om-ag", "923", "232", ["bill"]),
+        ("payroll-accrual", "853", "242", ["time_a"]),
+        ("payroll-accrual", "920", "242", ["time_b"]),
+        ("close-advalorem", "408.1", "236", ["levy_march"]),
+    ]:
+        if slot == "close-advalorem" and costs["other_tax_scope"] is None:
+            continue
+        source = docs[ids[0]]
+        if slot == "payroll-accrual":
+            amount = round(Fraction(int(source["hourly_cents"]) * source["minutes"], 60))
+        elif slot == "close-advalorem":
+            monthly = Fraction(int(source["annual_net_levy_cents"]), 12)
+            amount = round(monthly * 3) - round(monthly * 2)
+        else:
+            amount = sum(int(docs[i]["invoice_cents"]) for i in ids)
+        dims = {key: source[key] for key in ("party", "cost_center")}
+        assert all(docs[i][key] == value for i in ids for key, value in dims.items())
+        root = transport.cost_root(vintage, ids)
+        for code, side in [(debit, "debit"), (credit, "credit")]:
+            paragraph = {"923": " A-B", "920": " A", "242": " A", "408.1": " A-C", "236": " A-D"}.get(code, "")
+            lines.setdefault(slot, []).append(dict(
+                account=code, side=side, entity="GasCo", amount=f"{amount // 100}.{amount % 100:02d} USD",
+                dimensions=dims, memo="mmr:blake3:" + root, ecfr_citation=f"18 CFR Part 201 Account {code}{paragraph}"))
+    for slot, legs in lines.items():
+        legs.sort(key=lambda l: (l["account"], l["dimensions"]["cost_center"], l["dimensions"]["party"]))
+        yield slot, "Approved synthetic gas " + slot, legs
+
+
 def cases():
     if tl.blake3_file(str(FIXTURE)) != PIN or tl.blake3_file(str(VECTORS)) != VECTORS_PIN:
         raise ValueError("unexpected synthetic sources")
@@ -49,6 +86,11 @@ def cases():
     decrease = dict(tax, months=[m for m in tax["months"] if m["book"] == "bk_oil" and m["period"] == "2024-04"])
     tax["months"] = [m for m in tax["months"] if m["period"] == "2024-02" and m["book"] == "bk_gas"]
     cap = capital_package(hand)
+    costs = transport.operating_package()
+    no_levy = deepcopy(costs)
+    revisions = no_levy["months"][0]["vintages"]
+    revisions[0] = transport.operating_paper(revisions[0], tax=False)
+    revisions[1] = transport.operating_paper(revisions[1], revisions[0], tax=False)
     shuffled = deepcopy(cap)
     shuffled["months"].reverse()
     # April's corrected order withdraws a real posting. In May the scheduled
@@ -66,6 +108,7 @@ def cases():
         ("empty_reapproved", reg, "2025-05", 2),
         ("gas_pair", both, "2024-02", 1), ("oil_pair", both, "2024-02", 1),
         ("oil_decrease", decrease, "2024-04", 1),
+        ("operating", costs, "2027-03", 2), ("no_levy", no_levy, "2027-03", 2),
     ]:
         book = "bk_oil" if name in ("oil_pair", "oil_decrease") else "bk_gas"
         month = next(m for m in payload["months"] if m["period"] == period and m["book"] == book)
@@ -82,7 +125,8 @@ def cases():
         start = 0
         day = calendar.monthrange(*map(int, period.split("-")))[1]
         for i, v in enumerate(vintages):
-            oracle = oracle_fold(dict(month, vintages=vintages[:i+1]), sources)
+            oracle = oracle_fold(dict(month, vintages=vintages[:i+1]), sources,
+                                 operating_entries=operating_entries if "operating_accruals" in v["workpaper"] else None)
             paper = v["workpaper"]
             approvals.append({
                 "generation": str(i), "approval": v["approval"], "workpaper": paper["locator"],
@@ -105,6 +149,12 @@ def cases():
             gas = packet
         if name == "oil_pair":
             oil = packet
+        if name == "capital":
+            plant = packet
+        if name == "withdrawal":
+            release = packet
+        if name == "operating":
+            operating = packet
     for fault, refusal in [
         ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
         ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),
@@ -146,6 +196,14 @@ def cases():
         ("tax_adjusting", gas), ("tax_accounts", gas), ("oil_omitted", oil), ("oil_witness", oil),
     ):
         yield name, dict(source, fault=name), {"refused": "inconsistent deferred tax approval"}
+    for name, source in [
+        ("depreciation_carried", plant), ("project_mismatch", plant), ("allowance_mismatch", plant),
+        ("plant_order", plant), ("release_carried", release), ("release_reversed", release),
+        ("payroll_carried", operating), ("payroll_omitted", operating), ("levy_omitted", operating),
+        ("station_dropped", operating),
+        ("payee_mismatch", operating), ("cost_center_mismatch", operating), ("source_mismatch", operating),
+    ]:
+        yield name, dict(source, fault=name), {"refused": "inconsistent approved schedule"}
 
 
 def main():
@@ -156,7 +214,8 @@ def main():
                 script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1010.sh")), driver=tl.blake3_file(__file__))
     pins["cargo_parent"] = tl.blake3_file(cargo_parent.__file__)
     pins["books"] = tl.blake3_file(str(ROOT / "registries/books.toml"))
-    for part in ("201", "352"):
+    pins["operating"] = tl.blake3_file(transport.__file__)
+    for part in ("201", "201_accruals", "352"):
         pins[f"chart_{part}"] = tl.blake3_file(str(ROOT / f"registries/charts/ferc_part_{part}.toml"))
     pins["bin:service"] = digest
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))

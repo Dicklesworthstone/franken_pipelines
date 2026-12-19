@@ -764,12 +764,19 @@ def account_changes(before, after):
     return changes
 
 
-def oracle_fold(month, sources=None):
+def oracle_fold(month, sources=None, *, operating_entries=None):
     """Rebuild the BD-090 canonical postings and binary fold from source cents only."""
     gas = month["book"] == "bk_gas"
     part, entity, system = ("201", "GasCo", "gas") if gas else ("352", "OilCo", "oil")
     debit, credit = ("282", "254") if gas else ("671", "64")
-    chart = tl.blake3_bytes((ROOT / f"registries/charts/ferc_part_{part}.toml").read_bytes())
+    chart_id = f"ferc-usofa-part-{part}-v1"
+    chart_bytes = (ROOT / f"registries/charts/ferc_part_{part}.toml").read_bytes()
+    if operating_entries is not None:
+        assert gas
+        chart_id = "ferc-usofa-part-201-accruals-v1"
+        header = (ROOT / "registries/charts/ferc_part_201_accruals.toml").read_bytes()
+        chart_bytes = header + chart_bytes[chart_bytes.index(b"\n[[account]]"):]
+    chart = tl.blake3_bytes(chart_bytes)
     period = month["period"]
     y, m = map(int, period.split("-"))
     stamp = period + "-" + str(calendar.monthrange(y, m)[1])
@@ -811,6 +818,8 @@ def oracle_fold(month, sources=None):
                 entries.append(("close-regamort", "Synthetic excess ADIT release", lines))
         if "capital" in p:
             entries.extend(capital_entries(p))
+        if operating_entries is not None:
+            entries.extend(operating_entries(v))
         for slot, description, legs in entries:
             i = generations.get(slot, 0)
             generations[slot] = i + 1
@@ -828,6 +837,10 @@ def oracle_fold(month, sources=None):
                         if previous else dict(kind="Original"))
                 active[slot] = key
             workflow = "Reclass" if slot in ("close-adit", "close-regamort") else None
+            if slot in ("om-transmission", "om-ag"):
+                workflow = "RecordBill"
+            elif slot in ("payroll-accrual", "close-advalorem"):
+                workflow = "Accrue"
             body = dict(schema="fpline.outbox/1", intent_kind="PostEntry" if legs else "Withdrawal",
                         principal_scope="synthetic-books", preparer="fplined-books", idempotency_key=key,
                         effective_date=stamp, entry_class=kind,
@@ -898,7 +911,7 @@ def oracle_fold(month, sources=None):
         return n.to_bytes(16, "little", signed=True)
 
     wire = bytearray(b"fpline.shadow_fold.v1\0")
-    wire += field("ShadowUncertified") + field(f"ferc-usofa-part-{part}-v1") + field(chart)
+    wire += field("ShadowUncertified") + field(chart_id) + field(chart)
     wire += size(len(docs))
     for key, digest in docs:
         wire += field(key) + field(digest)

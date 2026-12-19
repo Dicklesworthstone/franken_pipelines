@@ -296,6 +296,21 @@ balanced USD reclassification between gas accounts 282 and 254 or oil
 accounts 671 and 64. A decrease reverses the sides and keeps each
 citation with its account.
 
+For plant and regulatory schedules, the reader checks that a correction
+replaces or withdraws each previously active slot. A later zero after
+withdrawal needs no receipt. Cash additions, transfers into service and
+construction allowances must balance within each project. The reader
+checks depreciation, retirement, removal and salvage as separate pairs.
+
+With the operating chart, every approval must include transmission,
+administrative and payroll summaries. The original approval determines
+whether property tax and station evidence are in scope for the month.
+The reader reconciles postings by party and
+cost center. When one expense account funds a payable, both legs must
+carry the same source root. Multiple expense accounts can share a single
+payable. Rebuilding their individual source roots requires the underlying
+workpaper and invoice records.
+
 In `fpline.signed-month/2`, `manifest_mac` covers the canonical export
 with that field omitted. It uses the outbox signing routine with preparer
 `fplined-books-month-v2`. This binds agreement splits, station evidence,

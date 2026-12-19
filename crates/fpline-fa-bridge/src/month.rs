@@ -14,6 +14,7 @@ use fpline_units::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod refund;
+mod schedules;
 mod settlement;
 pub use refund::{RefundItem, RefundState, VerifiedRefund};
 pub use settlement::{Adoption, AgreementSettlement, Bill, VerifiedSettlement};
@@ -223,10 +224,9 @@ fn check_slot(key: &crate::OutboxKey, system: &str) -> Checked<()> {
         "close-adit" if key.scope_unit() == system => Ok(()),
         _ if key.book() != "bk_gas" => Err("month slot scope"),
         "close-tracker" => Ok(()),
-        "rev-firm" | "rev-usage" | "close-refund" | "close-regamort" | "capex" | "inservice"
-        | "close-afudc" | "close-depr" | "om-transmission" | "om-ag" | "payroll-accrual"
-        | "close-advalorem"
-            if key.scope_unit() == system =>
+        slot if key.scope_unit() == system
+            && (matches!(slot, "rev-firm" | "rev-usage" | "close-refund")
+                || schedules::SLOTS.contains(&slot)) =>
         {
             Ok(())
         }
@@ -1080,6 +1080,7 @@ pub fn verify(
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
     verify_tax(expected.book, &approvals, log.documents())?;
+    schedules::verify(chart, &approvals, log.documents())?;
     let transport = verify_transport(
         rows(&authenticated, "vintages")?,
         log.documents(),
