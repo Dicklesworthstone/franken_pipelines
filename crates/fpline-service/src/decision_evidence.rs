@@ -475,9 +475,14 @@ impl RetainedDecision<'_> {
             ("outbox_at", expected.recorded),
             ("approved_digest", paper.as_str()),
         ];
+        // A discovery row may carry the exact outbox pin. It cannot
+        // replace the independently retained digest of this decision.
+        let pin = request.args.get("outbox_digest");
         if request.verb != "books.slot.show"
             || request.idempotency_key.is_some()
-            || request.args.len() != selection.len() + usize::from(station)
+            || request.args.len()
+                != selection.len() + usize::from(station) + usize::from(pin.is_some())
+            || pin.is_some_and(|v| v.as_str() != Some(expected.digest.to_hex().as_str()))
             || (station && request.args.get("station_detail") != Some(&J::Bool(true)))
             || selection
                 .iter()

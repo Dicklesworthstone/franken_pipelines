@@ -243,12 +243,27 @@ independent of session and operational keys. Preserve it across restarts.
 It never enters canonical economic results or service replies. An existing
 signer directory with a missing or invalid key stops books startup.
 
-An operator runs `fpline books slot show --book bk_gas --period 2024-02`
-and repeats it with `--outbox-at` and `--approved-digest` from one row of
-`outbox_cuts`. The former names a retained station or transport anchor when available,
-otherwise the ledger vintage. The latter disambiguates approvals at that cut.
-Retain the `outbox_digest` independently. It pins the canonical JSON of
-`outbox` alone, so the same signed prefix survives package extensions.
+An operator runs `fpline books slot show --book bk_gas --period 2024-02 --json`
+and retains one row of `data.outbox_cuts`. Use its three values together.
+`outbox_at` names a retained station or transport anchor when available,
+otherwise the ledger vintage. `approved_digest` distinguishes workpapers
+at that cut. `outbox_digest` pins the canonical JSON of the signed
+`outbox` alone, so the same prefix survives later package extensions.
+
+```sh
+fpline books slot show --book bk_gas --period 2024-02 \
+    --outbox-at "$outbox_at" --approved-digest "$approved_digest" \
+    --outbox-digest "$outbox_digest" --json
+```
+
+The optional `--outbox-digest` protects against a changed installation
+between discovery and retrieval. For example, reissuing an earlier
+approval under a different ID changes the signed history even if the
+workpapers and all amounts stay the same. The service refuses the old
+pin with `561 StaleAnchor` and returns no export. Compare the two
+approvals before accepting a new pin. Omitting the option selects the
+installed version for that workpaper and cut.
+
 Each document string contains the exact signed UTF-8 bytes. A trusted local
 consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
 chart and separately held signer key. Never put the key in requests or logs.
@@ -263,10 +278,11 @@ own chart, posting history and balances.
 
 On discovery the CLI checks the requested book and period, the registered
 entity and the synthetic world's compatibility with the reply mode. Each advertised
-cut needs a distinct approved digest and the last must identify the
-current workpaper. Repricing can reuse an anchor. For a selected export
-the CLI checks the same scope, recorded cut, approved digest, checksum
-and signature format. A station or billing anchor must match the reply
+cut needs a distinct workpaper digest and a distinct export digest.
+The last must identify the current workpaper. Repricing can reuse an anchor.
+For a selected export the CLI checks the same scope, recorded cut,
+approved digest, checksum, requested export pin and signature format.
+A station or billing anchor must match the reply
 envelope. When both sources are present they must agree on the snapshot
 digest. A ledger-only selection carries no envelope anchor. The local
 reader verifies the signatures with the independent books key.
@@ -499,13 +515,13 @@ synthetic observations, with no simulation, actual tariff or posting authority.
 ### Recover the station report from a specific approval
 
 Run `fpline books slot show --book bk_gas --period 2026-02 --json`.
-Choose one row of `data.outbox_cuts`. Use its `outbox_at` and
-`approved_digest` together, even if two approvals share a recorded cut.
+Choose one row of `data.outbox_cuts`. Use all three values from that row,
+even if two approvals share a recorded cut.
 
 ```sh
 fpline books slot show --book bk_gas --period 2026-02 \
     --outbox-at "$outbox_at" --approved-digest "$approved_digest" \
-    --station-detail --json
+    --outbox-digest "$outbox_digest" --station-detail --json
 ```
 
 `data.station_detail` contains only the report for that approval.
@@ -529,9 +545,10 @@ let mut retained = node.retained_decision(&scope, &packets, &cuts)?;
 let trace = retained.trace_month(request, &expected, &chart, &key)?;
 ```
 
-Use an operator's `books.slot.show` request with exactly `book`, `period`,
-`outbox_at` and `approved_digest`. These must match the independent
-`month::Expected` selection. The service checks the meter vintages and
+Use an operator's `books.slot.show` request with `book`, `period`,
+`outbox_at` and `approved_digest`. The optional `outbox_digest` and
+the other selectors must match the independent `month::Expected`
+selection. The service checks the meter vintages and
 their stored evidence, then reads the installed Books prefix on that
 same node. A stale cut, missing permission or mismatched export fails
 the trace. A request for an earlier decision needs its own prefix.

@@ -47,27 +47,28 @@ fn obj<const N: usize>(entries: [(&str, J); N]) -> J {
     J::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
-fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
-    let dir = std::env::temp_dir().join(format!(
-        "books1010-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+fn open_reader(
+    dir: &Path,
+    input: &J,
+    installation: &J,
+    world: &WorldId,
+    key: [u8; 32],
+) -> (ServiceNode, ServiceRequest) {
     let mut node = ServiceNode::open(
         ProcessRole::Daemon,
-        &dir,
+        dir,
         world.clone(),
         *hash(b"test session").as_bytes(),
         None,
     )
     .unwrap();
-    let raw = encode(input.get("package").unwrap()).unwrap();
-    node.install_books_replay(&raw, Digest::parse_hex(word(input, "pin")).unwrap(), key)
-        .unwrap();
+    let raw = encode(installation.get("package").unwrap()).unwrap();
+    node.install_books_replay(
+        &raw,
+        Digest::parse_hex(word(installation, "pin")).unwrap(),
+        key,
+    )
+    .unwrap();
     let fault = word(input, "fault");
     let mut roles = BTreeSet::from([ServiceRoleCap::PublicRead]);
     if fault != "public" {
@@ -80,7 +81,7 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         "fplined",
         501,
     );
-    let mut request = ServiceRequest {
+    let request = ServiceRequest {
         credential,
         peer_uid: 501,
         audience: "fplined".into(),
@@ -91,6 +92,21 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
             ("period".into(), J::string(word(input, "period"))),
         ]),
     };
+    (node, request)
+}
+
+fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
+    let dir = std::env::temp_dir().join(format!(
+        "books1010-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let fault = word(input, "fault");
+    let (mut node, mut request) = open_reader(&dir, input, input, world, key);
     let reply = node.dispatch(request.clone());
     let mut selection = Map::from([
         ("outbox_at".into(), input.get("recorded").unwrap().clone()),
@@ -104,9 +120,56 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         assert!(!reply.envelope.data().contains_key("outbox_cuts"));
     } else {
         assert_eq!(reply.exit, ExitCode::Ok);
-        assert!(
-            list(&reply.envelope.data()["outbox_cuts"]).contains(&J::Object(selection.clone()))
+        let cuts = list(&reply.envelope.data()["outbox_cuts"]);
+        let mut pins = BTreeSet::new();
+        for row in cuts {
+            let pin = Digest::parse_hex(word(row, "outbox_digest")).unwrap();
+            assert_ne!(pin.as_bytes(), &[0; 32]);
+            assert!(pins.insert(pin));
+        }
+        let row = cuts
+            .iter()
+            .find(|c| word(c, "approved_digest") == word(input, "approved"))
+            .unwrap();
+        selection.insert(
+            "outbox_digest".into(),
+            row.get("outbox_digest").unwrap().clone(),
         );
+        assert_eq!(row, &J::Object(selection.clone()));
+    }
+    if let Some(replacement) = input.get("replacement") {
+        // Only the earlier approval ID changes. Neither workpaper digest
+        // changes, even when the whole month has no journal entries.
+        let mut original = request.clone();
+        original.args.extend(selection.clone());
+        let old = node.dispatch(original);
+        assert_eq!(old.exit, ExitCode::Ok);
+        assert_eq!(
+            old.envelope.data()["outbox_digest"],
+            selection["outbox_digest"]
+        );
+        drop(node);
+        (node, request) = open_reader(&dir, input, replacement, world, key);
+        let mut legacy = request.clone();
+        legacy.args.extend(selection.clone());
+        legacy.args.remove("outbox_digest");
+        let new = node.dispatch(legacy);
+        assert_eq!(new.exit, ExitCode::Ok);
+        assert_ne!(
+            new.envelope.data()["outbox_digest"],
+            selection["outbox_digest"]
+        );
+        let history = |r: &Map| list(r["outbox"].get("vintages").unwrap()).to_vec();
+        let a = history(old.envelope.data());
+        let b = history(new.envelope.data());
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 2);
+        assert_ne!(word(&a[0], "approval"), word(&b[0], "approval"));
+        for (left, right) in a.iter().zip(b.iter()) {
+            for field in ["digest", "ledger", "recorded", "workpaper"] {
+                assert_eq!(word(left, field), word(right, field));
+            }
+        }
     }
     if fault == "stale" {
         selection.insert("approved_digest".into(), J::string(hash(b"wrong").to_hex()));
@@ -114,6 +177,22 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
     if fault == "partial" {
         selection.remove("approved_digest");
     }
+    match fault {
+        "pin_zero" => {
+            selection.insert("outbox_digest".into(), J::string("0".repeat(64)));
+        }
+        "pin_type" => {
+            selection.insert("outbox_digest".into(), J::Bool(true));
+        }
+        "pin_upper" => {
+            selection.insert("outbox_digest".into(), J::string("A".repeat(64)));
+        }
+        "pin_lone" => {
+            selection.retain(|k, _| k == "outbox_digest");
+        }
+        _ => {}
+    }
+    let retained = selection.get("outbox_digest").cloned();
     request.args.extend(selection);
     if fault == "other_book" {
         // Reuse the real oil cut against the gas book installed alongside it.
@@ -131,10 +210,18 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
             assert!(!absent.envelope.data().contains_key(key));
         }
     }
-    let response = node.dispatch(request);
+    let response = node.dispatch(request.clone());
     let data = response.envelope.data();
     if !matches!(response.exit, ExitCode::Ok) {
-        for field in ["outbox", "outbox_digest", "receipts", "fold_digest"] {
+        for field in [
+            "outbox",
+            "outbox_digest",
+            "receipts",
+            "fold_digest",
+            "outbox_cuts",
+            "station_detail",
+            "active_keys",
+        ] {
             assert!(!data.contains_key(field));
         }
         let reason = match response.exit {
@@ -160,6 +247,13 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
                 ]),
             ),
         ]));
+    }
+    assert_eq!(Some(&data["outbox_digest"]), retained.as_ref());
+    if fault == "clean" {
+        request.args.remove("outbox_digest");
+        let legacy = node.dispatch(request);
+        assert_eq!(legacy.exit, ExitCode::Ok);
+        assert_eq!(legacy.envelope.data(), data);
     }
     assert_eq!(data["basis_state"], J::string("ShadowUncertified"));
     let out = &data["outbox"];
@@ -819,7 +913,16 @@ fn signed_month() {
         ]
     );
     assert_eq!(refused, steps[12..]);
-    assert_eq!(registered, ["public", "stale", "other_book"]);
+    assert_eq!(
+        registered,
+        [
+            "public",
+            "stale",
+            "other_book",
+            "pin_reissued",
+            "empty_reissued"
+        ]
+    );
     assert_eq!(
         refused,
         [
@@ -879,8 +982,14 @@ fn signed_month() {
             "payee_mismatch",
             "cost_center_mismatch",
             "source_mismatch",
+            "pin_reissued",
+            "empty_reissued",
+            "pin_zero",
+            "pin_type",
+            "pin_upper",
+            "pin_lone",
         ]
     );
-    assert_eq!(steps.len(), 68);
+    assert_eq!(steps.len(), 74);
     assert_eq!(rows.len(), steps.len() + 2);
 }

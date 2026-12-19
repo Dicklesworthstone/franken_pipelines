@@ -204,6 +204,20 @@ def cases():
         ("payee_mismatch", operating), ("cost_center_mismatch", operating), ("source_mismatch", operating),
     ]:
         yield name, dict(source, fault=name), {"refused": "inconsistent approved schedule"}
+    for name, source in [("pin_reissued", corrected), ("empty_reissued", empty)]:
+        package_copy = deepcopy(source["package"])
+        month, = [m for m in package_copy["months"]
+                  if m["period"] == source["period"] and m["book"] == source["book"]]
+        first, second = month["vintages"]
+        assert second["workpaper"]["replaces"] == first["approved_digest"]
+        first["approval"] = "approval_reissued"
+        replacement = dict(package=package_copy, pin=tl.blake3_hex(encode(package_copy)))
+        assert replacement["pin"] != source["pin"]
+        yield name, dict(source, fault=name, replacement=replacement), {
+            "refused": "stale", "diagnostic": {"code": "FPLINE-REF-561", "title": "StaleAnchor"}}
+    for name in ("pin_zero", "pin_type", "pin_upper", "pin_lone"):
+        yield name, dict(corrected, fault=name), {
+            "refused": "incomplete selector", "diagnostic": {"code": "FPLINE-REF-201", "title": "InvalidArg"}}
 
 
 def main():
@@ -241,6 +255,8 @@ def main():
                       source="blake3:" + packet["approved"], package="blake3:" + packet["pin"])
         if "before_correction" in packet:
             inputs["prior_package"] = "blake3:" + packet["before_correction"]["pin"]
+        if "replacement" in packet:
+            inputs["replacement_package"] = "blake3:" + packet["replacement"]["pin"]
         ok = actual == expected and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1010"),

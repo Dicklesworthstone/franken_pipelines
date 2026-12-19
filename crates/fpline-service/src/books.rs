@@ -324,6 +324,13 @@ impl ServiceNode {
         let exporting = verb == "books.slot.show"
             && (args.contains_key("outbox_at") || args.contains_key("approved_digest"));
         let names: &[&str] = match verb {
+            "books.slot.show" if exporting && args.contains_key("outbox_digest") => &[
+                "book",
+                "period",
+                "outbox_at",
+                "approved_digest",
+                "outbox_digest",
+            ],
             "books.slot.show" if exporting => &["book", "period", "outbox_at", "approved_digest"],
             "books.trial_balance.explain" => &["book", "period", "account"],
             "books.metric.run" => &["book", "period", "metric", "definition"],
@@ -332,8 +339,16 @@ impl ServiceNode {
         if !arguments(args, names, exporting) {
             return usage();
         }
-        let station_detail = matches!(args.get("station_detail"), Some(J::Bool(true)));
         let get = |k: &str| args.get(k).and_then(J::as_str).unwrap_or_default();
+        let Ok(digest) = args.get("outbox_digest").map(replay::digest).transpose() else {
+            return usage();
+        };
+        let selection = exporting.then(|| export::Selection {
+            recorded: get("outbox_at"),
+            approved: get("approved_digest"),
+            digest,
+            station_detail: matches!(args.get("station_detail"), Some(J::Bool(true))),
+        });
         let Some(replay) = self
             .books_replay
             .as_ref()
@@ -379,20 +394,13 @@ impl ServiceNode {
                 );
             }
         }
-        if exporting {
-            // A historical prefix is checked against its own retained
-            // billing inputs. The newest approval must also satisfy live
-            // freshness, including prior periods feeding its opening fuel.
-            if get("approved_digest") != p.current.source_digest.to_hex() {
-                return self.export_month(
-                    session,
-                    p,
-                    replay.pin,
-                    get("outbox_at"),
-                    get("approved_digest"),
-                    station_detail,
-                );
-            }
+        // A historical prefix is checked against its own retained
+        // billing inputs. The newest approval must also satisfy live
+        // freshness, including prior periods feeding its opening fuel.
+        if let Some(cut) = &selection
+            && cut.approved != p.current.source_digest.to_hex()
+        {
+            return self.export_month(session, p, replay.pin, cut);
         }
         let f = &p.fold;
         let current = &p.current;
@@ -463,15 +471,8 @@ impl ServiceNode {
                 data.insert("transport".into(), J::Object(inputs.data));
             }
         }
-        if exporting {
-            return self.export_month(
-                session,
-                p,
-                replay.pin,
-                get("outbox_at"),
-                get("approved_digest"),
-                station_detail,
-            );
+        if let Some(cut) = &selection {
+            return self.export_month(session, p, replay.pin, cut);
         }
         let whole_period = matches!(
             verb,

@@ -2378,6 +2378,14 @@ fn catalog_read_arguments(
     {
         return Err("--station-detail requires --outbox-at and --approved-digest");
     }
+    if verb == "books.slot.show" && let Some(pin) = args.get("outbox_digest") {
+        if !args.contains_key("outbox_at") || !args.contains_key("approved_digest") {
+            return Err("--outbox-digest requires --outbox-at and --approved-digest");
+        }
+        if !pin.as_str().is_some_and(books_pin) {
+            return Err("--outbox-digest requires a nonzero 64-digit lowercase hex digest");
+        }
+    }
     if verb.ends_with(".prepare") || verb == "effect.withdraw" { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
@@ -2729,12 +2737,14 @@ fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Optio
     }
     let JsonValue::Array(cuts) = data.get("outbox_cuts")? else { return None };
     let mut approvals = std::collections::BTreeSet::new();
+    let mut exports = std::collections::BTreeSet::new();
     for cut in cuts {
         let at = cut.get("outbox_at")?.as_str()?;
         let pin = cut.get("approved_digest")?.as_str()?;
+        let export = cut.get("outbox_digest")?.as_str()?;
         // A new price can reuse the same anchor, but it needs its own paper.
         if !(canonical_anchor_id(at) || books_pin(at)) || !books_pin(pin)
-            || !approvals.insert(pin)
+            || !books_pin(export) || !approvals.insert(pin) || !exports.insert(export)
         {
             return None;
         }
@@ -2822,13 +2832,15 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                 };
                 let owner = books_reply_entity(&envelope, requested("book")?)?;
                 let tag = outbox.get("manifest_mac")?.as_str()?.strip_prefix("blake3-mac-v1:")?;
+                let returned = data.get("outbox_digest")?.as_str()?;
                 if !oracle_digest(tag) || outbox.get("entity")?.as_str()? != owner
                     || outbox.get("schema")?.as_str()? != "fpline.signed-month/2"
                     || outbox.get("basis_state")? != data.get("basis_state")?
                     || outbox.get("book")?.as_str()? != requested("book")?
                     || outbox.get("period")?.as_str()? != requested("period")?
                     || outbox.get("world")?.as_str()? != data.get("world")?.as_str()?
-                    || data.get("outbox_digest")?.as_str()? != digest(outbox)?
+                    || returned != digest(outbox)?
+                    || requested("outbox_digest").is_some_and(|pin| pin != returned)
                     || !books_pin(approved) || cut.get("digest")?.as_str()? != approved
                     || cut.get("recorded")?.as_str()? != recorded
                     || data.contains_key("station_detail") != station_detail
@@ -3270,6 +3282,19 @@ mod tests {
         words.pop();
         words[7] = "--station-detail=invalid";
         assert!(parse(&words).is_err());
+        let mut pinned = words[..7].to_vec();
+        pinned.extend(["--outbox-digest", &pin]);
+        assert!(parse(&pinned).is_err());
+        pinned.extend_from_slice(&words[8..]);
+        let request = parse(&pinned).unwrap().unwrap();
+        assert_eq!(request.args["outbox_digest"].as_str(), Some(pin.as_str()));
+        for invalid in ["0".repeat(64), "A".repeat(64), "a".repeat(63), "a".repeat(65)] {
+            let mut malformed = pinned.clone();
+            malformed[8] = &invalid;
+            assert!(parse(&malformed).is_err());
+        }
+        pinned.extend(["--outbox-digest", &pin]);
+        assert!(parse(&pinned).is_err());
     }
 
     #[test]
@@ -3352,6 +3377,7 @@ mod tests {
             let approval = if fault == "approval" { "c".repeat(64) } else { pin.clone() };
             let recorded = if kind == "ledger" { ledger.as_str() } else { anchor };
             let mut cut = BTreeMap::from([
+                ("approval".into(), JsonValue::string(if fault == "reissued" { "approval_b" } else { "approval_a" })),
                 ("recorded".into(), JsonValue::string(if fault == "recorded" { "other" } else { recorded })),
                 ("digest".into(), JsonValue::string(approval)),
                 ("ledger".into(), JsonValue::string(if fault == "ledger" { pin.clone() } else { ledger.clone() })),
@@ -3406,16 +3432,40 @@ mod tests {
             wire(&Envelope::result(books.verb, at, mode, fields).unwrap(), 0)
         };
         assert!(exchange(&books, month_wire("detail", "matching")).is_some());
+        // Two internally consistent replies for the same workpaper and
+        // anchor. Only one is the export retained at discovery.
+        let saved = month_wire("detail", "matching");
+        let selected = saved.get("envelope").unwrap().get("data").unwrap()
+            .get("outbox_digest").unwrap().as_str().unwrap();
+        let pinned = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
+            "--period", "2026-02", "--station-detail", "--outbox-at", anchor,
+            "--approved-digest", &pin, "--outbox-digest", selected]).unwrap().unwrap();
+        assert!(exchange(&pinned, saved).is_some());
+        assert!(exchange(&books, month_wire("detail", "reissued")).is_some());
+        assert!(exchange(&pinned, month_wire("detail", "reissued")).is_none());
+        assert!(exchange(&pinned, month_wire("detail", "outbox")).is_none());
         for fault in ["approval", "period", "outbox", "report", "missing", "anchor"] {
             assert!(exchange(&books, month_wire("detail", fault)).is_none(), "{fault}");
         }
         let discovery = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
             "--period", "2026-02"]).unwrap().unwrap();
         let discovery_wire = |fault: &str| {
-            let selection = |at: &str, approved: &str| JsonValue::Object(BTreeMap::from([
-                ("outbox_at".into(), JsonValue::string(at)),
-                ("approved_digest".into(), JsonValue::string(approved)),
-            ]));
+            let selection = |at: &str, approved: &str| {
+                let mut row = BTreeMap::from([
+                    ("outbox_at".into(), JsonValue::string(at)),
+                    ("approved_digest".into(), JsonValue::string(approved)),
+                ]);
+                if fault != "missing_export" {
+                    let export = match fault {
+                        "duplicate_export" => "c".repeat(64),
+                        "bad_export" => "0".repeat(64),
+                        _ if approved == pin => "d".repeat(64),
+                        _ => "c".repeat(64),
+                    };
+                    row.insert("outbox_digest".into(), JsonValue::string(export));
+                }
+                JsonValue::Object(row)
+            };
             let mut cuts = vec![selection(anchor, &ledger), selection(anchor, &pin)];
             match fault {
                 "empty" => cuts.clear(),
@@ -3447,7 +3497,8 @@ mod tests {
         for valid in ["reprice", "ledger"] {
             assert!(exchange(&discovery, discovery_wire(valid)).is_some(), "{valid}");
         }
-        for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner", "period", "stray"] {
+        for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner",
+            "period", "stray", "missing_export", "duplicate_export", "bad_export"] {
             assert!(exchange(&discovery, discovery_wire(fault)).is_none(), "{fault}");
         }
         for kind in ["station", "billing", "ledger", "combined"] {

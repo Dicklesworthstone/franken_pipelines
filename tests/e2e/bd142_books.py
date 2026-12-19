@@ -1154,13 +1154,18 @@ def question_matches(env, qid, month, registry_digest, anchor):
 
 
 def main():
+    import bd_980
+
     scratch = Path(tempfile.mkdtemp(prefix="fpl142-", dir="/tmp"))
+    contracts = ROOT / "crates/fpline-cli/catalog/outputs.json"
+    slot_schema = json.loads(contracts.read_bytes())["books.slot.show"]
     bins = {v: str(Path(os.environ[v.upper() + "_BIN"]).resolve(strict=True)) for v in ["fpline", "fplined"]}
     inputs = {"bin:" + k: tl.blake3_file(path) for k, path in bins.items()}
     inputs.update(fixtures=tl.blake3_file(str(FIXTURE)), public_vectors=tl.blake3_file(str(VECTORS)),
                   books_questions=tl.blake3_file(str(QUESTIONS)),
                   question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
                   metric_definitions=tl.blake3_file(str(ROOT / "registries/metrics/metrics_v1.toml")),
+                  slot_contract=tl.blake3_file(str(contracts)), schema_checks=tl.blake3_file(bd_980.__file__),
                   mutation_library=tl.blake3_file(__file__),
                   registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")))
@@ -1183,7 +1188,7 @@ def main():
         if not ok and stop:
             raise RuntimeError(step)
 
-    def run(name, payload, reject=None):
+    def run(name, payload, reject=None, *, retained=None):
         directory = scratch / name
         directory.mkdir(mode=0o700)
         path, sock, op, owner, ci = (directory / p for p in ["books.json", "s", "op", "owner", "ci"])
@@ -1193,7 +1198,9 @@ def main():
         proc = None
         try:
             try:
-                proc = km._start_daemon(bins["fplined"], directory / "node", sock, op, owner, ci,
+                # Restart the same private Books installation with new RPC credentials.
+                node = (scratch / "episode" if name == "restart" else directory) / "node"
+                proc = km._start_daemon(bins["fplined"], node, sock, op, owner, ci,
                                         books_replay=(path, "0" * 64 if name == "pin" else pin))
             except RuntimeError as e:
                 if not reject:
@@ -1434,8 +1441,44 @@ def main():
                 return result
             oracle = hand["expected"]
             feb = months[2]
+
+            def read_cut(step, cut, count, *, mismatch=False):
+                words = ["books", "slot", "show", "--book", feb["book"], "--period", feb["period"],
+                         "--outbox-at", cut["outbox_at"], "--approved-digest", cut["approved_digest"],
+                         "--outbox-digest", cut["outbox_digest"]]
+                rc, env, _, execution, ms = client.invoke(op, words, "books.slot.show", {}, None)
+                data = env["data"]
+                ok = (env["verb"] == "books.slot.show" and len(env["flags"]) == 10
+                      and all(v is False for v in env["flags"].values()))
+                if mismatch:
+                    refusal = {k: env["refusal"][k] for k in ("code", "title")}
+                    ok = (ok and rc == 6 and env["event"] == "refusal"
+                          and refusal == dict(code="FPLINE-REF-561", title="StaleAnchor")
+                          and not {"outbox", "outbox_digest", "station_detail", "receipts",
+                                   "active_keys", "outbox_cuts", "fold_digest"}.intersection(data or {}))
+                    emit(step, ok, execution, ms, fault="cross_cut", refusal=refusal)
+                    return
+                out = data["outbox"]
+                vintages = feb["vintages"][:count]
+                expected = oracle_fold(dict(feb, vintages=vintages))
+                ok = (ok and rc == 0 and env["event"] == "result" and env["refusal"] is None
+                      and bd_980.matches(slot_schema, data) and "station_detail" not in data
+                      and data["package_digest"] == pin and data["world"] == out["world"] == km.WORLD
+                      and data["outbox_digest"] == cut["outbox_digest"] == tl.blake3_hex(encode(out))
+                      and out["fold_digest"] == expected.digest and out["chart_digest"] == expected.chart
+                      and out["vintages"][-1]["active_keys"] == expected.active_keys
+                      and [(r["digest"], r["recorded"], r["approval"]) for r in out["vintages"]]
+                          == [(v["approved_digest"], v["workpaper"]["ledger"], v["approval"]) for v in vintages]
+                      and [(r["key"], r["body_digest"], r["predecessor"]) for r in out["documents"]]
+                          == [(r["key"], r["body_digest"], r["predecessor"]) for r in expected.receipts])
+                emit(step, ok, execution, ms)
+                return out
+
             if name == "restart":
-                return check("trial-balance.show", "restart", lambda d: trial_matches(d, feb, oracle), feb)
+                trial = check("trial-balance.show", "restart", lambda d: trial_matches(d, feb, oracle), feb)
+                shown = check("slot.show", "rediscover", lambda d: d == retained, feb)
+                exports = [read_cut(f"reexport.{i}", row, i+1) for i, row in enumerate(retained["outbox_cuts"])]
+                return trial, shown, exports
             check("book.list", "books", lambda d: d["basis_state"] == "ShadowUncertified"
                   and [(r["book"], r["part"]) for r in d["books"]] == [("bk_gas", "201"), ("bk_oil", "352")])
             for m in months:
@@ -1458,7 +1501,16 @@ def main():
                         and all(fresh[k] == oracle[k] for k in ("prior_cents", "revised_cents", "aram_cents")))
 
             shown = check("slot.show", "adit", slot, feb)
-            check("slot.check", "check", lambda d: d == shown, feb)
+            cuts = shown["outbox_cuts"]
+            bd_980.mutate(slot_schema, shown, ("outbox_cuts",), ("outbox_cuts", 0, "outbox_digest"))
+            exports = [read_cut(f"export.{i}", row, i+1) for i, row in enumerate(cuts)]
+            selectors = [dict(outbox_at=v["workpaper"]["ledger"], approved_digest=v["approved_digest"],
+                              outbox_digest=tl.blake3_hex(encode(out)))
+                         for v, out in zip(feb["vintages"], exports, strict=True)]
+            # Check every shared field and independently derive both show-only fields.
+            check("slot.check", "check", lambda d: "corrections" not in d and "outbox_cuts" not in d
+                  and shown == dict(d, corrections=oracle_fold(feb).corrections, outbox_cuts=selectors), feb)
+            read_cut("export.cross_cut", dict(cuts[0], outbox_digest=cuts[1]["outbox_digest"]), 1, mismatch=True)
             check("slot.show", "ordered", lambda d: len(d["receipts"]) == 1
                   and d["receipts"][0]["ordered_cents"] == ["1000000000", "0", "4600000000"]
                   and d["receipts"][0]["policy"] == "pol_order_202403"
@@ -1513,7 +1565,8 @@ def main():
             for case, period, failure in [("untagged", "2024-06", (8, 521)), ("gap", "2024-07", (8, 520)),
                                           ("missing_bridge", "2024-05", (3, 201))]:
                 question("question." + case, "Q-FA-04", "--book", "bk_gas", "--period", period, failure=failure)
-            return check("trial-balance.show", "repeat", lambda d: trial_matches(d, feb, oracle), feb)
+            trial = check("trial-balance.show", "repeat", lambda d: trial_matches(d, feb, oracle), feb)
+            return trial, shown, exports
         finally:
             km._stop_daemon(proc)
 
@@ -1524,7 +1577,7 @@ def main():
         hand = json.loads(FIXTURE.read_bytes())
         full = package(hand)
         first = run("episode", full)
-        again = run("restart", full)
+        again = run("restart", full, retained=first[1])
         emit("identical", first == again)
         run("questions", questions)
         for name, reason in [("pin", "duplicate, oversized or unpinned books replay"),

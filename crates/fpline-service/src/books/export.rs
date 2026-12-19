@@ -49,12 +49,20 @@ struct StationCut {
 struct Cut {
     recorded: String,
     paper: Digest,
+    digest: Digest,
     end: usize,
     billing: Option<BillingCut>,
     station: Option<StationCut>,
     approval: J,
     active: BTreeSet<String>,
     result: Map,
+}
+
+pub(super) struct Selection<'a> {
+    pub recorded: &'a str,
+    pub approved: &'a str,
+    pub digest: Option<Digest>,
+    pub station_detail: bool,
 }
 
 #[derive(Default)]
@@ -280,7 +288,7 @@ impl Archive {
                 return Err("mixed month trial");
             }
         }
-        let result = Map::from([
+        let mut result = Map::from([
             ("schema".into(), J::string(month::SCHEMA)),
             ("basis_state".into(), J::string(BASIS)),
             (
@@ -299,43 +307,42 @@ impl Archive {
             ),
             ("trial_cents".into(), J::Object(trial)),
         ]);
-        let mut cut = Cut {
+        // The paper digest excludes the approval identifier and prior
+        // receipts. Pin the complete signed prefix here, while the signer
+        // is available. Discovery never needs to re-encode the journal.
+        let mut signed = Self::materialize(&self.frames, &self.cuts, &approval, result.clone());
+        let unsigned = json::encode_object(&signed).map_err(|_| "month encoding")?;
+        let mac = J::string(month::sign_manifest(&unsigned, secret)?);
+        signed.insert("manifest_mac".into(), mac.clone());
+        result.insert("manifest_mac".into(), mac);
+        let digest = hash(&json::encode_object(&signed).map_err(|_| "month encoding")?);
+        self.cuts.push(Cut {
             recorded,
             paper: p.source_digest,
+            digest,
             end,
             billing,
             station,
             approval,
             active,
             result,
-        };
-        // Sign exactly this prefix while the replay still holds its key.
-        // Do not keep the secret in the archive or include the package pin.
-        let unsigned =
-            json::encode(&self.materialize(&self.cuts, &cut)).map_err(|_| "month encoding")?;
-        let mac = month::sign_manifest(&unsigned, secret)?;
-        cut.result.insert("manifest_mac".into(), J::string(mac));
-        self.cuts.push(cut);
+        });
         Ok(())
     }
 
-    fn materialize(&self, earlier: &[Cut], cut: &Cut) -> J {
-        let mut result = cut.result.clone();
+    fn materialize(frames: &[J], earlier: &[Cut], approval: &J, mut result: Map) -> Map {
         result.insert(
             "vintages".into(),
             J::Array(
                 earlier
                     .iter()
-                    .chain(std::iter::once(cut))
                     .map(|c| c.approval.clone())
+                    .chain(std::iter::once(approval.clone()))
                     .collect(),
             ),
         );
-        result.insert(
-            "documents".into(),
-            J::Array(self.frames[..cut.end].to_vec()),
-        );
-        J::Object(result)
+        result.insert("documents".into(), J::Array(frames.to_vec()));
+        result
     }
 
     pub(super) fn selections(&self) -> J {
@@ -346,6 +353,7 @@ impl Archive {
                     obj([
                         ("outbox_at", J::string(&c.recorded)),
                         ("approved_digest", J::string(c.paper.to_hex())),
+                        ("outbox_digest", J::string(c.digest.to_hex())),
                     ])
                 })
                 .collect(),
@@ -356,13 +364,16 @@ impl Archive {
         &self,
         node: &ServiceNode,
         period: &str,
-        recorded: &str,
-        approved: &str,
+        selection: &Selection<'_>,
     ) -> Checked<(&Cut, J)> {
         let index = self
             .cuts
             .iter()
-            .position(|c| c.recorded == recorded && c.paper.to_hex() == approved)
+            .position(|c| {
+                c.recorded == selection.recorded
+                    && c.paper.to_hex() == selection.approved
+                    && selection.digest.is_none_or(|pin| pin == c.digest)
+            })
             .ok_or("unknown workpaper cut")?;
         let prefix = &self.cuts[..=index];
         if !Self::check_stations(node, prefix) {
@@ -376,7 +387,13 @@ impl Archive {
             }
         }
         let cut = &self.cuts[index];
-        Ok((cut, self.materialize(&self.cuts[..index], cut)))
+        let month = Self::materialize(
+            &self.frames[..cut.end],
+            &self.cuts[..index],
+            &cut.approval,
+            cut.result.clone(),
+        );
+        Ok((cut, J::Object(month)))
     }
 }
 
@@ -386,9 +403,7 @@ impl ServiceNode {
         session: &VerifiedSession,
         p: &Period,
         package: Digest,
-        recorded: &str,
-        approved: &str,
-        station_detail: bool,
+        selection: &Selection<'_>,
     ) -> ServiceReply {
         const VERB: &str = "books.slot.show";
         if let Some(link) = &p.transport
@@ -396,15 +411,15 @@ impl ServiceNode {
         {
             return reply;
         }
-        let Ok((cut, month)) =
-            p.archive
-                .select(self, &p.current.period.to_string(), recorded, approved)
+        let Ok((cut, month)) = p
+            .archive
+            .select(self, &p.current.period.to_string(), selection)
         else {
             return self.reply_refusal(
                 VERB,
                 561,
                 "StaleAnchor",
-                "Use an intact approved workpaper and its recorded cut.",
+                "Check the recorded cut, approved workpaper and signed outbox digest against the retained selection.",
                 ExitCode::Conflict,
                 vec![],
             );
@@ -419,7 +434,17 @@ impl ServiceNode {
                 vec![],
             );
         };
-        let pin = hash(&bytes).to_hex();
+        if hash(&bytes) != cut.digest {
+            return self.reply_refusal(
+                VERB,
+                561,
+                "StaleAnchor",
+                "Restore the signed month for this approval.",
+                ExitCode::Conflict,
+                vec![],
+            );
+        }
+        let pin = cut.digest.to_hex();
         // The response identifies the installation. Only the selected prefix
         // is part of the durable export and its pin.
         let mut data = Map::from([
@@ -430,7 +455,7 @@ impl ServiceNode {
             ("basis_state".into(), J::string(BASIS)),
             ("synthetic".into(), J::Bool(true)),
         ]);
-        if station_detail {
+        if selection.station_detail {
             let Some(station) = &cut.station else {
                 return self.reply_refusal(
                     VERB,
@@ -463,15 +488,12 @@ impl ServiceNode {
                 p.current.book.id, p.current.period
             ),
         );
-        if station_detail
-            && reply.exit == ExitCode::Ok
-            && crate::daemon::check_success_wire_reply(&reply).is_err()
-        {
+        if reply.exit == ExitCode::Ok && crate::daemon::check_success_wire_reply(&reply).is_err() {
             return self.reply_refusal(
                 VERB,
                 516,
                 "EntryBudgetExceeded",
-                "The station report and signed month exceed the read budget.",
+                "The requested signed month reply exceeds the read budget.",
                 ExitCode::DomainLaw,
                 vec![],
             );

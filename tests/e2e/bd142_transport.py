@@ -1823,7 +1823,7 @@ def main():
             predicate=lambda d: calculation_ok(d, "Leverage", corrected["workpaper"]["financials"])
             and (d["numerator"], d["denominator"]) == ("40", "21") and "capital_reconciliation" not in d)
         plant_slots = cli("plant.slots", slots, predicate=lambda d: plant_slots_ok(d, plant))
-        cli("plant.export", export_cut(corrected), predicate=lambda d:
+        plant_export = cli("plant.export", export_cut(corrected), predicate=lambda d:
             d["outbox"]["active_count"] == "8" and d["outbox"]["fold_digest"] == plant_slots["fold_digest"]
             and [r["key"] for r in d["outbox"]["documents"]] == [
                 plant_key(v, slot) for v in plant for slot in (
@@ -1836,7 +1836,10 @@ def main():
                    "Workpaper correction 1", "cost_center cc_station party vendor_parts 500",
                    "232 · -20000 to -19500 (change 500)", "project mains -20000000", "project extension 20000000"))
         cli("plant.slot.history", ["books", "slot", "show"] + suffix,
-            predicate=lambda d: d["corrections"] == plant_status["corrections"] and d["receipts"] == plant_slots["receipts"])
+            predicate=lambda d: d["corrections"] == plant_status["corrections"] and d["receipts"] == plant_slots["receipts"]
+            and len(d["outbox_cuts"]) == len(plant)
+            and d["outbox_cuts"][-1] == dict(outbox_at=corrected["workpaper"]["ledger"],
+                approved_digest=corrected["approved_digest"], outbox_digest=plant_export["outbox_digest"]))
         cli("plant.register", trial_balance, predicate=lambda d: balance(
             d, vintages=2, depreciation=(125250000, 125250000),
             expenses=charges + [("107", "131", (200000000, 200000000)), ("101", "107", (200000000, 200000000))]))
@@ -1958,8 +1961,15 @@ def main():
             and len(d["receipts"]) == len(d["active_keys"]) == 11
             and {r["key"] for r in d["receipts"]} == set(d["active_keys"])
             and sum(int(r["amount_cents"]) for r in d["receipts"]) == gross)
-        linked_slots = cli("basis.slot.show", ["books", "slot", "show", *suffix],
-            predicate=lambda d: d == dict(checked_slots, corrections=linked["corrections"]))
+        def linked_discovery(data):
+            export, = data["outbox_cuts"]
+            pin = export["outbox_digest"]
+            expected = dict(outbox_at=march_work["workpaper"]["transport"]["settlement"]["anchor"],
+                            approved_digest=march_work["approved_digest"], outbox_digest=pin)
+            return (len(pin) == 64 and int(pin, 16) > 0
+                    and data == dict(checked_slots, corrections=linked["corrections"], outbox_cuts=[expected]))
+
+        linked_slots = cli("basis.slot.show", ["books", "slot", "show", *suffix], predicate=linked_discovery)
         linked_register = cli("basis.explain", ["books", "trial-balance", "explain", "--account", "254"] + suffix,
             predicate=lambda d: basis_ok(d, schedule, gross) and d["account"] == "254"
             and [(r["side"], r["amount_cents"], r["reversed"]) for r in d["lines"]]

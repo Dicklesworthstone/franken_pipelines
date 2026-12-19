@@ -514,7 +514,7 @@
           "properties": {
             "key": {"type":"string"},
             "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
-            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "body_digest": {"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},
             "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
             "ledger": {"type":"string"}
           }
@@ -532,26 +532,70 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:books.slot.show:output:1",
     "type": "object",
-    "required": [
-      "basis_state",
-      "currency",
-      "synthetic",
-      "world",
-      "books_digest",
-      "scope",
-      "period",
-      "package_digest",
-      "workpaper",
-      "workpaper_digest",
-      "ledger",
-      "approval",
-      "chart_digest",
-      "scope_kind",
-      "receipts",
-      "active_keys"
+    "$defs": {
+      "pin": {"type":"string","pattern":"^[0-9a-f]{64}$","not":{"pattern":"^0{64}$"}}
+    },
+    "required": ["basis_state","synthetic","world","package_digest"],
+    "oneOf": [
+      {
+        "required": ["currency","books_digest","scope","period","workpaper","workpaper_digest",
+                     "ledger","approval","chart_digest","scope_kind","receipts","active_keys","outbox_cuts"],
+        "not": {"anyOf":[{"required":["outbox"]},{"required":["outbox_digest"]},{"required":["station_detail"]}]},
+        "if": {"required":["stale_fuel_period"]},
+        "then": {"not":{"required":["fold_digest"]}},
+        "else": {"required":["fold_digest"]}
+      },
+      {
+        "required": ["outbox","outbox_digest"],
+        "not": {"anyOf":[{"required":["outbox_cuts"]},{"required":["receipts"]},{"required":["active_keys"]},
+                         {"required":["fold_digest"]},{"required":["stale_fuel_period"]}]}
+      }
     ],
     "properties": {
-      "basis_state": {"type":"string"},
+      "basis_state": {"const":"ShadowUncertified"},
+      "outbox_cuts": {
+        "type":"array","minItems":1,"uniqueItems":true,
+        "items": {
+          "type":"object","additionalProperties":false,
+          "required":["outbox_at","approved_digest","outbox_digest"],
+          "properties": {
+            "outbox_at":{"oneOf":[{"type":"string","pattern":"^anc_[0-9]{16}$"},{"$ref":"#/$defs/pin"}]},
+            "approved_digest":{"$ref":"#/$defs/pin"},
+            "outbox_digest":{"$ref":"#/$defs/pin"}
+          }
+        }
+      },
+      "outbox_digest":{"$ref":"#/$defs/pin"},
+      "station_detail":{"type":"object","required":["anchor","anchor_digest"],
+                        "properties":{"anchor":{"type":"string","pattern":"^anc_[0-9]{16}$"},"anchor_digest":{"$ref":"#/$defs/pin"}}},
+      "outbox": {
+        "type":"object",
+        "required":["schema","basis_state","world","book","entity","period","chart_digest","fold_digest",
+                    "active_count","register_count","trial_cents","vintages","documents","manifest_mac"],
+        "properties":{
+          "schema":{"const":"fpline.signed-month/2"},
+          "basis_state":{"const":"ShadowUncertified"},
+          "world":{"type":"string"},"book":{"type":"string"},"entity":{"type":"string"},
+          "period":{"type":"string","pattern":"^[0-9]{4}-(0[1-9]|1[0-2])$"},
+          "chart_digest":{"type":"string"},"fold_digest":{"type":"string"},
+          "active_count":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},
+          "register_count":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},
+          "trial_cents":{"type":"object"},
+          "vintages":{"type":"array","minItems":1,"items":{"type":"object","required":["recorded","digest","approval","active_keys"]}},
+          "documents":{"type":"array","items":{
+            "type":"object","required":["key","generation","body_digest","predecessor","digest","document"],
+            "properties":{
+              "key":{"type":"string","minLength":1},
+              "generation":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},
+              "body_digest":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},
+              "predecessor":{"type":"string","pattern":"^(genesis|blake3:[0-9a-f]{64})$"},
+              "digest":{"$ref":"#/$defs/pin"},
+              "document":{"type":"string","minLength":1}
+            }
+          }},
+          "manifest_mac":{"type":"string","pattern":"^blake3-mac-v1:[0-9a-f]{64}$"}
+        }
+      },
       "currency": {"const":"USD"},
       "synthetic": {"const":true},
       "world": {"type":"string"},
@@ -584,7 +628,7 @@
           "properties": {
             "key": {"type":"string"},
             "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
-            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "body_digest": {"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},
             "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
             "ledger": {"type":"string"}
           }
@@ -593,10 +637,7 @@
       "active_keys": {"type":"array","items":{"type":"string"}},
       "fold_digest": {"type":"string"},
       "stale_fuel_period": {"type":"string"}
-    },
-    "if": {"required":["stale_fuel_period"]},
-    "then": {"not":{"required":["fold_digest"]}},
-    "else": {"required":["fold_digest"]}
+    }
   },
   "books.trial-balance.explain": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -673,7 +714,7 @@
           "properties": {
             "key": {"type":"string"},
             "amount_cents": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
-            "body_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "body_digest": {"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},
             "workpaper_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
             "ledger": {"type":"string"}
           }
