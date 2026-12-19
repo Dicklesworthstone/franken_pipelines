@@ -135,6 +135,10 @@
         "roster_digest": { "$ref": "#/$defs/Blake3Digest" },
         "results_provenance": { "enum": ["synthetic", "workflow_reported", "dsr_reported"] },
         "dsr_config_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "core_summary_digest": {
+          "description": "Digest of the original <lane_id>-bd012/summary.json, including its observed lane, testlog and trace pins.",
+          "$ref": "#/$defs/Blake3Digest"
+        },
         "checks": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Verdict" }
@@ -158,9 +162,12 @@
           "if": { "properties": { "results_provenance": { "const": "dsr_reported" } } },
           "then": {
             "required": ["dsr_config_digest"],
-            "properties": { "evidence_class": { "const": "live_ci" } }
+            "properties": { "evidence_class": { "const": "live_ci" } },
+            "if": { "properties": { "verdict": { "const": "FAIL" } } },
+            "then": { "not": { "required": ["core_summary_digest"] } },
+            "else": { "required": ["core_summary_digest"] }
           },
-          "else": { "not": { "required": ["dsr_config_digest"] } }
+          "else": { "not": { "anyOf": [{ "required": ["dsr_config_digest"] }, { "required": ["core_summary_digest"] }] } }
         },
         {
           "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },

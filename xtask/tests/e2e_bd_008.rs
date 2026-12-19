@@ -58,8 +58,8 @@ fn e2e_bd_008_ci_lanes() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 72 && total_lines >= 74,
-        "expected >= 72 passed BD-008 steps (>= 74 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 78 && total_lines >= 80,
+        "expected >= 78 passed BD-008 steps (>= 80 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -77,6 +77,12 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"negative.missing_dsr_run_state\"",
         "\"step\":\"aggregate.dsr_fixture_profiles_active\"",
         "\"step\":\"aggregate.dsr_manifest_binds_lane\"",
+        "\"step\":\"mutation.dsr_core_missing\"",
+        "\"step\":\"mutation.dsr_core_stale\"",
+        "\"step\":\"mutation.dsr_core_log_swap\"",
+        "\"step\":\"mutation.dsr_core_ka_drift\"",
+        "\"step\":\"mutation.dsr_core_repin\"",
+        "\"step\":\"mutation.dsr_core_blocks_aggregate\"",
         "\"step\":\"mutation.dsr_manifest_candidate_mismatch\"",
         "\"step\":\"mutation.dsr_manifest_run_id_mismatch\"",
         "\"step\":\"mutation.dsr_manifest_host_mismatch\"",

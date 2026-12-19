@@ -150,6 +150,13 @@ workspace_checks() {
 }
 
 foundation_contract_tests() {
+    # BD-980 exercises the installed CLI against this lane's own M0 daemon.
+    # Do not inherit a daemon (or its expected digest) from the build host.
+    local daemon="$products/fplined" pin
+    cargo build "${cargo_flags[@]}" -p fpline-service --bin fplined --features m0,projection-fsqlite || return
+    test -x "$daemon" || return
+    pin=$(python3 -B -c 'import sys; sys.path.insert(0, "tests/e2e"); import testlog_v1 as tl; print(tl.blake3_file(sys.argv[1]))' "$daemon") || return
+    FPLINED_BIN="$daemon" FPLINED_BIN_BLAKE3="$pin" \
     cargo test "${cargo_flags[@]}" --no-fail-fast \
         -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz \
         -p fpline-forecast -p fpline-verbs -p fpline-cli -p fpline-xbrl -p fpline-harvest \
@@ -166,7 +173,8 @@ fuzz_compile_checks() {
 
 core_determinism_tests() {
     local evidence="$receipts/$lane-bd012" trace="$receipts/ka-sub-12.txt"
-    FPLINE_BD012_EVIDENCE_DIR="$evidence" cargo test "${cargo_flags[@]}" -p fpline-core || return
+    FPLINE_BD012_DSR_CANDIDATE="$candidate" FPLINE_BD012_DSR_LANE="$lane" \
+        FPLINE_BD012_EVIDENCE_DIR="$evidence" cargo test "${cargo_flags[@]}" -p fpline-core || return
     test -s "$evidence/summary.json" && test -s "$evidence/testlog.ndjson" || return 1
     cargo test "${cargo_flags[@]}" -p fpline-core --test e2e_bd_012 \
         -- --exact bd012_probe_ka_sub_12 --ignored --nocapture | tee "$trace" || return

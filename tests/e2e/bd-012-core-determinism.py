@@ -180,11 +180,17 @@ def test_lane_identity():
         ], (other_active, errors)
 
 
-def run_lane_identity_case(case, argv, *, cwd, env):
+def run_lane_identity_case(case, args, *, cwd, env):
+    entry = "tests/e2e/bd-012-core-determinism.sh"
+    if not (Path(cwd) / entry).samefile(Path(__file__).resolve().with_suffix(".sh")):
+        raise ValueError("lane self-test must use the adjacent BD-012 driver")
+    # Bash uses PWD to construct the replay command. Keep the selected
+    # checkout spelling even when its parent also has a symlink alias.
+    env = {**env, "PWD": str(cwd)}
     started = time.monotonic()
     try:
         result = subprocess.run(
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            ["bash", entry, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, timeout=LANE_IDENTITY_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as exc:
@@ -217,7 +223,7 @@ def test_lane_crash_replay():
         def run_comparison(case, log_path):
             run_lane_identity_case(
                 case,
-                ["bash", str(script), "--log-out", str(log_path), "--compare-lanes", a, b],
+                ["--log-out", str(log_path), "--compare-lanes", a, b],
                 cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": binary,
                                    "FPLINE_CARGO_BIN": binary, "XTASK_BIN": "",
                                    "FPLINE_LANE_RECEIPT_OUT": "", "FPLINE_BD012_EVIDENCE_DIR": "",
@@ -272,7 +278,6 @@ def link_entrypoint_checkout(checkout, registries=None):
     (checkout / "registries").symlink_to(registries if registries is not None else source / "registries")
     for name in ("bd-012-core-determinism.sh", "bd-012-core-determinism.py", "testlog_v1.py"):
         (scripts / name).symlink_to(source / "tests" / "e2e" / name)
-    return scripts / "bd-012-core-determinism.sh"
 
 
 def test_damaged_oracle_pin_preserves_failure_evidence():
@@ -292,11 +297,11 @@ def test_damaged_oracle_pin_preserves_failure_evidence():
             original.replace(old, 'oracle_sha256 = "' + "0" * 64 + '"'), encoding="utf-8",
         )
         checkout = root / "checkout"
-        script = link_entrypoint_checkout(checkout, registries)
+        link_entrypoint_checkout(checkout, registries)
         log, lane = root / "run.ndjson", root / "lane.json"
         result = run_lane_identity_case(
             "damaged BLAKE3 oracle pin",
-            ["bash", str(script), "--log-out", str(log)], cwd=checkout,
+            ["--log-out", str(log)], cwd=checkout,
             env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false", "XTASK_BIN": "",
                  "FPLINE_LANE_RECEIPT_OUT": str(lane), "FPLINE_BD012_EVIDENCE_DIR": "",
                  "PYTHONDONTWRITEBYTECODE": "1"},
@@ -328,7 +333,7 @@ def test_lane_crash_replay_uses_executed_cargo():
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         checkout = root / "checkout"
-        script = link_entrypoint_checkout(checkout)
+        link_entrypoint_checkout(checkout)
 
         path_bin = root / "path-bin"
         path_bin.mkdir()
@@ -349,7 +354,7 @@ def test_lane_crash_replay_uses_executed_cargo():
             out = root / f"run-{index}.ndjson"
             run_lane_identity_case(
                 f"replay using {command}",
-                ["bash", str(script), "--log-out", str(out)], cwd=checkout,
+                ["--log-out", str(out)], cwd=checkout,
                 env={**env, "FPLINE_CARGO_BIN": command},
             )
             rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
@@ -403,7 +408,55 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
     }
 
 
+def evidence_identity(env, commit, lane):
+    # DSR collects run IDs on the controller. The native worker can attest
+    # only to its checkout, the reviewed recipe and the observed probe.
+    if "FPLINE_BD012_DSR_CANDIDATE" in env or "FPLINE_BD012_DSR_LANE" in env:
+        if (not re.fullmatch(r"[0-9a-f]{40}", commit)
+                or env.get("FPLINE_BD012_DSR_CANDIDATE") != commit
+                or env.get("FPLINE_BD012_DSR_LANE") != lane.get("lane_id")):
+            raise ValueError("BD-012 DSR evidence requires the checked-out candidate and observed lane")
+        errors = validate_lane_receipt(lane, *lane_contract(), "dsr")[1]
+        if errors:
+            raise ValueError("; ".join(errors))
+        recipe = Path(REPO_ROOT) / "docs/delivery" / f"bd-008-dsr-{lane['lane_profile']}.yaml"
+        return {"candidate_rev": commit, "dsr_config_digest": tl.blake3_file(str(recipe)),
+                "lane_receipt": tl.canonical_json(lane) + "\n"}
+    revision = env.get("GITHUB_SHA", "")
+    workflow_run = env.get("GITHUB_RUN_ID", "")
+    attempt = env.get("GITHUB_RUN_ATTEMPT", "")
+    if (not re.fullmatch(r"[0-9a-f]{40}", revision) or revision != commit
+            or not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (workflow_run, attempt))):
+        raise ValueError("BD-012 evidence requires the checked-out candidate and hosted workflow run/attempt")
+    return {"candidate_rev": revision, "workflow_run_id": workflow_run, "workflow_run_attempt": attempt}
+
+
+def test_dsr_identity():
+    identities, pins = lane_contract()
+    commit = "a" * 40
+    for (machine, profile), (name, target) in identities.items():
+        lane = dict(pins, schema=LANE_SCHEMA, lane_machine=machine, lane_profile=profile,
+                    lane_id=name, target_triple=target, toolchain=PINNED_TOOLCHAIN, verdict="PASS")
+        env = {"FPLINE_BD012_DSR_CANDIDATE": commit, "FPLINE_BD012_DSR_LANE": name}
+        evidence = evidence_identity(env, commit, lane)
+        assert evidence["candidate_rev"] == commit and json.loads(evidence["lane_receipt"]) == lane
+        assert "workflow_run_id" not in evidence
+        for changed, observation in [
+            (dict(env, FPLINE_BD012_DSR_CANDIDATE="b" * 40), lane),
+            (dict(env, FPLINE_BD012_DSR_LANE="L0"), lane),
+            (env, dict(lane, target_triple="wrong")),
+            (env, dict(lane, ka_sub_12_output_blake3=tl.blake3_bytes(b"drift"))),
+            ({}, lane),
+        ]:
+            try:
+                evidence_identity(changed, commit, observation)
+            except ValueError:
+                continue
+            raise AssertionError(f"{name} accepted inconsistent native evidence")
+
+
 if sys.argv[1:] == ["--test-lane-identity"]:
+    test_dsr_identity()
     test_registered_blake3_oracle()
     test_damaged_oracle_pin_preserves_failure_evidence()
     test_lane_identity()
@@ -548,35 +601,44 @@ def build_sqrt_input_set() -> list[int]:
     return out
 
 
+class PinnedExecutable:
+    """Bind all invocations to the file measured for run.start, retaining rustup's argv[0]."""
+
+    def __init__(self, path):
+        self.path = path
+        if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+            raise ValueError("BD-012 needs an absolute executable file")
+        self.identity = self._identity()
+        self.digest = tl.blake3_file(path)
+
+    def _identity(self):
+        st = os.stat(self.path)
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def run(self, args, *, cwd, env, timeout):
+        if self._identity() != self.identity:
+            raise ValueError("BD-012 executable changed after run.start")
+        return subprocess.run([self.path, *args], cwd=cwd, env=env, capture_output=True,
+                              text=True, check=False, shell=False, timeout=timeout)
+
+
 def run_probe_binary(
-    bin_path: str,
-    bin_digest: str,
     argv_tail: list[str],
     extra_env: dict[str, str] | None = None,
     timeout_s: float = 120.0,
 ) -> tuple[subprocess.CompletedProcess[str], dict, float]:
-    resolved = os.path.realpath(bin_path)
     env_allow = tl.allowlisted_env()
     proc_env = dict(os.environ)
     if extra_env:
         proc_env.update(extra_env)
     t0 = tl.time.monotonic_ns()
-    proc = subprocess.run(
-        [resolved, *argv_tail],
-        cwd=REPO_ROOT,
-        env=proc_env,
-        capture_output=True,
-        text=True,
-        check=False,
-        shell=False,
-        timeout=timeout_s,
-    )
+    proc = probe.run(argv_tail, cwd=REPO_ROOT, env=proc_env, timeout=timeout_s)
     dt_ms = (tl.time.monotonic_ns() - t0) / 1_000_000.0
     sig = -proc.returncode if proc.returncode < 0 else None
     exit_code = proc.returncode if proc.returncode >= 0 else None
     exec_rec = {
         "bin": "fpline_core_test",
-        "bin_digest": bin_digest,
+        "bin_digest": probe.digest,
         "argv": ["fpline_core_test", *argv_tail],
         "env": env_allow,
         "exit": exit_code,
@@ -685,7 +747,6 @@ def resolve_fixture_cargo(command: str, workspace_dir: str) -> str:
 def run_cargo_clippy_fixture(
     ws_dir: str,
     crate_name: str,
-    cargo_digest: str,
 ) -> tuple[subprocess.CompletedProcess[str], dict, float]:
     manifest_path = os.path.join(ws_dir, "Cargo.toml")
     target_dir = os.path.join(ws_dir, "target")
@@ -719,21 +780,13 @@ def run_cargo_clippy_fixture(
     env["CLIPPY_CONF_DIR"] = ws_dir
 
     t0 = tl.time.monotonic_ns()
-    proc = subprocess.run(
-        [CARGO_BIN, *argv],
-        cwd=ws_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=300.0,
-    )
+    proc = cargo.run(argv, cwd=ws_dir, env=env, timeout=300.0)
     dt_ms = (tl.time.monotonic_ns() - t0) / 1_000_000.0
     sig = -proc.returncode if proc.returncode < 0 else None
     exit_code = proc.returncode if proc.returncode >= 0 else None
     exec_rec = {
         "bin": "cargo",
-        "bin_digest": cargo_digest,
+        "bin_digest": cargo.digest,
         "argv": ["cargo", *argv],
         "env": {},
         "exit": exit_code,
@@ -750,8 +803,8 @@ def run_cargo_clippy_fixture(
 
 clippy_workspace = tempfile.TemporaryDirectory(prefix="bd012-clippy-")
 CARGO_BIN = resolve_fixture_cargo(os.environ["FPLINE_E2E_CARGO_BIN"], clippy_workspace.name)
-probe_digest = tl.blake3_file(PROBE_BIN)
-cargo_digest = tl.blake3_file(CARGO_BIN)
+probe = PinnedExecutable(os.path.realpath(PROBE_BIN))
+cargo = PinnedExecutable(CARGO_BIN)
 stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 fd_core_toml_digest = tl.blake3_file(fpath("registries/fd-core-00.toml"))
 budgets_digest = tl.blake3_file(fpath("registries/budgets.toml"))
@@ -799,8 +852,8 @@ writer = tl.TestlogWriter(
     build_profile="m0",
     start_inputs={
         "adr_sub_001": adr_digest,
-        "bin:cargo": cargo_digest,
-        "bin:fpline_core_test": probe_digest,
+        "bin:cargo": cargo.digest,
+        "bin:fpline_core_test": probe.digest,
         "cargo_lock": cargo_lock_digest,
         "clippy_toml": clippy_toml_digest,
         "commit": commit_dig,
@@ -923,8 +976,6 @@ writer.emit(
 # Step 2: Official BLAKE3 test_vectors.json across all 3 modes (35 x 3)
 # ----------------------------------------------------------------------------
 proc_b3, exec_b3, dt_b3 = run_probe_binary(
-    PROBE_BIN,
-    probe_digest,
     ["--exact", "bd012_probe_blake3_vectors", "--ignored", "--nocapture"],
 )
 b3_parsed = parse_probe_json(proc_b3.stdout)
@@ -974,8 +1025,6 @@ writer.emit(
 # Step 3: KA-SUB-12 10,000-input det corpus vs BOTH pinned output digests + det_crate_checksum (12.1)
 # ----------------------------------------------------------------------------
 proc_ka, exec_ka, dt_ka = run_probe_binary(
-    PROBE_BIN,
-    probe_digest,
     ["--exact", "bd012_probe_ka_sub_12", "--ignored", "--nocapture"],
 )
 ka_parsed = parse_probe_json(proc_ka.stdout)
@@ -1104,8 +1153,6 @@ with tempfile.TemporaryDirectory(prefix="bd012-sqrt-") as sqrt_dir:
     with open(sqrt_in_path, "w", encoding="utf-8") as sf:
         sf.write(sqrt_inputs_text)
     proc_sq, exec_sq, dt_sq = run_probe_binary(
-        PROBE_BIN,
-        probe_digest,
         ["--exact", "bd012_probe_sqrt_anchor", "--ignored", "--nocapture"],
         extra_env={"FPLINE_SQRT_INPUTS_FILE": sqrt_in_path},
     )
@@ -1174,8 +1221,6 @@ writer.emit(
 # Step 5: Reduction (PO-NUM-2 + duplicate-key guard), NaN guards, incremental hash, 10^6 isolation
 # ----------------------------------------------------------------------------
 proc_pr, exec_pr, dt_pr = run_probe_binary(
-    PROBE_BIN,
-    probe_digest,
     ["--exact", "bd012_probe_properties", "--ignored", "--nocapture"],
 )
 pr_parsed = parse_probe_json(proc_pr.stdout)
@@ -1191,7 +1236,7 @@ pr_ok = (
 )
 writer.emit(
     step="properties.reduction_nan_isolation",
-    inputs={"bin:fpline_core_test": probe_digest},
+    inputs={"bin:fpline_core_test": probe.digest},
     expected={
         "t": "map",
         "v": {
@@ -1229,8 +1274,6 @@ writer.emit(
 # Step 6: WorldId shared golden corpus (exact IdError variants) + ThreadVariant exclusion (12.4)
 # ----------------------------------------------------------------------------
 proc_wc, exec_wc, dt_wc = run_probe_binary(
-    PROBE_BIN,
-    probe_digest,
     ["--exact", "bd012_probe_world_and_classification", "--ignored", "--nocapture"],
 )
 wc_parsed = parse_probe_json(proc_wc.stdout)
@@ -1338,7 +1381,7 @@ with clippy_workspace as clippy_ws_dir:
 
     for step_name, fault_cls, trial_idx, fix_rel, _nc, _nl, req_tokens in compile_fail_cases:
         fix_dig = tl.blake3_file(fpath(fix_rel))
-        proc_cf, exec_cf, dt_cf = run_cargo_clippy_fixture(clippy_ws_dir, fault_cls, cargo_digest)
+        proc_cf, exec_cf, dt_cf = run_cargo_clippy_fixture(clippy_ws_dir, fault_cls)
         err_blob = proc_cf.stderr + "\n" + proc_cf.stdout
         caught = proc_cf.returncode != 0 and all(tok in err_blob for tok in req_tokens)
         reason_cf = (
@@ -1374,7 +1417,7 @@ with clippy_workspace as clippy_ws_dir:
         )
 
     proc_ctrl, exec_ctrl, dt_ctrl = run_cargo_clippy_fixture(
-        clippy_ws_dir, "k_crate_allowed_sqrt_and_det", cargo_digest
+        clippy_ws_dir, "k_crate_allowed_sqrt_and_det"
     )
     ctrl_ok = (CARGO_BIN != "/usr/bin/false") and (proc_ctrl.returncode == 0)
     writer.emit(
@@ -1647,20 +1690,19 @@ receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))
 evidence_dir = os.environ.get("FPLINE_BD012_EVIDENCE_DIR")
 if evidence_dir:
-    revision = os.environ.get("GITHUB_SHA", "")
-    workflow_run = os.environ.get("GITHUB_RUN_ID", "")
-    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
-    if comparing or not re.fullmatch(r"[0-9a-f]{40}", revision) or revision != git_label \
-            or not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (workflow_run, attempt)):
-        sys.exit("BD-012 evidence requires the checked-out candidate and hosted workflow run/attempt")
+    if comparing:
+        sys.exit("BD-012 comparisons cannot produce single-lane evidence")
+    try:
+        identity = evidence_identity(os.environ, git_label, lane_receipt)
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
     output_dir = Path(evidence_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     log_bytes = Path(LOG_PATH).read_bytes()
     if tl.blake3_bytes(log_bytes) != receipt["log_digest"]:
         sys.exit("BD-012 evidence log changed after digest verification")
     artifact = {
-        **receipt, "log_path": "testlog.ndjson", "candidate_rev": revision,
-        "workflow_run_id": workflow_run, "workflow_run_attempt": attempt,
+        **receipt, **identity, "log_path": "testlog.ndjson",
         "lane_id": lane_receipt["lane_id"],
     }
     with (output_dir / artifact["log_path"]).open("xb") as f:

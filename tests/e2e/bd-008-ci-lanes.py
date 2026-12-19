@@ -245,7 +245,7 @@ fixture = { os_user = "fixture", package = "bd008-provenance-fixture", uses_runt
     corpus_manifest = Path(codec["corpus_manifest"])
     corpus = json.loads(Path(fpath(str(corpus_manifest))).read_bytes())["fixtures"]
     pinned = ["docs/delivery/lanes.toml", "docs/delivery/roster.toml", "data/golden/bd-008/lead-rulings.md",
-              "franken-stack.lock", fuzz_registry, str(corpus_manifest),
+              "franken-stack.lock", "fixtures/golden/det/ka-sub-12/manifest.toml", fuzz_registry, str(corpus_manifest),
               *(f"docs/delivery/bd-008-dsr-{mode}.yaml" for mode in DSR_RECIPE_SHA256),
               *(str(corpus_manifest.parent / item["path"]) for item in corpus)]
     for name in pinned:
@@ -283,6 +283,47 @@ def qualifying_profile_reports(profile_digest: str, lock: str) -> dict[str, byte
     }).encode() for gate, (header, key, row) in reports.items()}
 
 
+def core_fixture(directory: Path, lane: dict) -> bytes:
+    # Synthetic collector input only. Use the real writer and its V-01..V-22
+    # checks so the summary, run boundaries, log and trace are related.
+    directory.mkdir()
+    probe = {
+        "schema": "fpline.bd012_lane_receipt/1", "verdict": "PASS", "lane_id": lane["lane_id"],
+        "lane_machine": "x86_64-linux" if lane["target"] == LANES[0][1] else "aarch64-darwin",
+        "lane_profile": lane["mode"], "target_triple": lane["target"], "toolchain": lane["toolchain"],
+        "ka_sub_12_output_blake3": KA_SUB_12_OUT_DIGEST,
+    }
+    receipt = tl.canonical_json(probe) + "\n"
+    candidate = lane["candidate_rev"]
+    fixture = tl.TestlogWriter("BD-012", REPO_ROOT, SCRIPT_PATH, "m0", {
+        "commit": tl.blake3_bytes(candidate.encode()), "fixtures": ka_mf_digest,
+        "registry": lanes_digest, "stack_lock": lane["stack_lock_digest"], "mutation_library": fixtures_mf_digest,
+    }, candidate)
+    for name in (
+        "provenance.lane_and_fd_core_00_pins", "hash.official_blake3_vectors", "det.ka_sub_12_golden",
+        "det.sqrt_independent_oracle", "properties.reduction_nan_isolation", "world_and_classification.corpus_and_schema",
+        "mutation.clippy_k_crate_platform_exp", "mutation.clippy_k_crate_direct_libm",
+        "mutation.clippy_k_crate_direct_libm_expf", "mutation.clippy_mul_add_outside_det",
+        "mutation.clippy_k_crate_direct_libm_erf", "control.clippy_allowed_sqrt_and_det",
+        "closure.no_frankensim_no_lift_row", "lane.emit_and_validate_receipt",
+    ):
+        pins, value = {}, {"t": "str", "v": "synthetic BD-008 fixture"}
+        if name == "det.ka_sub_12_golden":
+            pins["ka_sub_12_manifest"] = ka_mf_digest
+            value = {"t": "map", "v": {"output_blake3": {"t": "digest", "v": KA_SUB_12_OUT_DIGEST}}}
+        elif name == "lane.emit_and_validate_receipt":
+            pins["lane_receipt"] = tl.blake3_bytes(receipt.encode())
+        fault = (dict(library=fixtures_mf_digest, trial=len(fixture.records), control="clippy",
+                      **{"class": "synthetic.compile_failure"}) if name.startswith("mutation.") else None)
+        fixture.emit(step=name, inputs=pins, expected={**value, "src": "spec:BD-008/fixture"},
+                     observed=value, cmp_op="eq", verdict="PASS", decision="caught" if fault else "accepted",
+                     reason=None, refusal=None, fault=fault, exec_rec=None, elapsed_ms=0.0)
+    summary = fixture.finish_and_write(str(directory / "testlog.ndjson"))
+    summary.update(log_path="testlog.ndjson", candidate_rev=candidate, lane_id=lane["lane_id"],
+                   dsr_config_digest=lane["dsr_config_digest"], lane_receipt=receipt)
+    return (tl.canonical_json(summary) + "\n").encode()
+
+
 def check_dsr_manifest_binding(workdir: Path) -> None:
     checkout = workdir / "candidate-fixture"
     receipts = workdir / "synthetic-receipts"
@@ -318,6 +359,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     inputs = dict(base_inputs)
     runs = {}
     digest_by_lane = {}
+    core = {}
     for mode, run_id in [("debug", "9462bd5b-10d8-44d1-a918-121868bf8ef1"), ("release", "c30b0499-55f2-4283-9ec3-cbe7a169b900")]:
         tool = f"franken_pipelines-ci-{mode}"
         manifest = {
@@ -355,6 +397,11 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
                                    lane_machine="x86_64-linux" if is_linux else "aarch64-darwin",
                                    encoded_outputs=FORMATS_OUTPUTS_FIXTURE)
             (formats_dir / "receipt.json").write_text(tl.canonical_json(formats_receipt), encoding="utf-8")
+            core_dir = receipts / f"{lane_id}-bd012"
+            core[lane_id] = core_fixture(core_dir, lane)
+            lane["core_summary_digest"] = tl.blake3_bytes(core[lane_id])
+            if lane_id != "L3":
+                (core_dir / "summary.json").write_bytes(core[lane_id])
             lane_path = receipts / f"{lane_id}.json"
             raw = tl.canonical_json(lane).encode()
             lane_path.write_bytes(raw)
@@ -408,6 +455,36 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
                         "control": "check-ci::aggregate-receipts"}, extra_check=verify)
 
     missing_debug = ("L1", "L3")
+    core_path = receipts / "L3-bd012" / "summary.json"
+    core_log = core_path.with_name("testlog.ndjson")
+    clean_log = core_log.read_bytes()
+    original = json.loads(core["L3"])
+    bad_probe = dict(json.loads(original["lane_receipt"]), ka_sub_12_output_blake3=tl.blake3_bytes(b"wrong KA"))
+    for trial, (case_id, summary, detail) in enumerate([
+        ("missing", None, "summary.json"),
+        ("stale", dict(original, candidate_rev="0" * 40), "candidate_rev mismatch"),
+        ("log_swap", original, "log_digest mismatch"),
+        ("ka_drift", dict(original, lane_receipt=tl.canonical_json(bad_probe) + "\n"), "ka_sub_12_output_blake3 mismatch"),
+        ("repin", dict(original, trace_digest=tl.blake3_bytes(b"different trace")), "summary digest mismatch"),
+    ], 41):
+        if summary is not None:
+            core_path.write_text(tl.canonical_json(summary) + "\n", encoding="utf-8")
+        if case_id == "log_swap":
+            core_log.write_bytes((receipts / "L1-bd012" / "testlog.ndjson").read_bytes())
+        control_inputs = {**inputs, "core_log": tl.blake3_file(str(core_log))}
+        if summary is not None:
+            control_inputs["core_summary"] = tl.blake3_file(str(core_path))
+        run_step(step=f"mutation.dsr_core_{case_id}",
+                 argv=["check-ci", "--root", str(checkout), "--validate-receipt", str(receipts / "L3.json"), "--json"],
+                 inputs=control_inputs, expect_rc=1, expected_src="BD-008/dsr-core-binding",
+                 fault={"class": "dsr_core_evidence", "library": fixtures_mf_digest, "trial": trial,
+                        "control": "check-ci::validate-receipt"},
+                 extra_check=lambda _o, _e, p, expected=detail: (
+                     any(d.startswith("ci_core_evidence ") and expected in d for d in (p or {}).get("diagnostics", [])),
+                     f"expected L3 core rejection for {expected}: {p}"))
+        if case_id == "log_swap":
+            core_log.write_bytes(clean_log)
+    core_path.write_bytes(core["L3"])
     case("negative.missing_dsr_run_manifest", 31, "ci_dsr_manifest_read", "manifest.json", missing_debug)
     manifest_path.write_text(tl.canonical_json(manifest), encoding="utf-8")
     case("negative.missing_dsr_run_state", 32, "ci_dsr_manifest_read", "state.json", missing_debug)
@@ -432,6 +509,19 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
             f"expected a qualifying aggregate with exact bindings for all four fixture lanes: {p}",
         ),
     )
+
+    core_log.write_bytes((receipts / "L4-bd012" / "testlog.ndjson").read_bytes())
+    run_step(step="mutation.dsr_core_blocks_aggregate", argv=argv, expect_rc=1,
+             inputs={**inputs, **documents(), "core_log": tl.blake3_file(str(core_log))},
+             expected_src="BD-008/dsr-core-binding",
+             fault={"class": "dsr_core_evidence", "library": fixtures_mf_digest, "trial": 46,
+                    "control": "check-ci::aggregate-receipts"},
+             extra_check=lambda _o, _e, p: (
+                 (p or {}).get("qualified") is False and p.get("verdict") == "FAIL"
+                 and p.get("lanes_missing") == ["L3"]
+                 and any(d.startswith("ci_core_evidence ") and "log_digest mismatch" in d for d in p.get("diagnostics", [])),
+                 f"expected swapped L3 log to disqualify aggregate: {p}"))
+    core_log.write_bytes(clean_log)
 
     linux_env, darwin_env = manifest["build_environments"]
     linux_artifact, darwin_artifact = manifest["artifacts"]

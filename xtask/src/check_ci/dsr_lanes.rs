@@ -21,7 +21,7 @@ pub(super) fn native_runner(target: &str) -> Option<(&'static str, &'static str)
     }
 }
 
-const DRIVER_PIN: &str = "blake3:16e438bfa517765ddcbfa6bc1dbf08543574702a97bcc78167a8b3a24b9f119b";
+const DRIVER_PIN: &str = "blake3:89e3eff67d72996fb00d1492e980418f5843028268f7ce4d696a2f83ed7aed65";
 const AGGREGATE_PIN: &str = "blake3:5d3efbf7b489e533e80aa87914ffef507c805dd4706b1fcee2575710848a1264";
 const DEBUG_PIN: &str = "blake3:23d687ce0a0c1dc334d0da576dcfe6f4551cf72009e017f50acc387a7a0414f9";
 const RELEASE_PIN: &str = "blake3:57e168f532c58df63e0be25a43f637d14ebff04237146784d24fd3876cf766b0";
@@ -86,6 +86,9 @@ mod tests {
         for (relative, pin, before, after) in [
             (DRIVER, DRIVER_PIN, "cargo test \"${cargo_flags[@]}\" --no-fail-fast", ": "),
             (DRIVER, DRIVER_PIN, "if run_check check-roster roster_gate &&", "if : &&"),
+            (DRIVER, DRIVER_PIN, "--bin fplined --features m0,projection-fsqlite", "--lib"),
+            (DRIVER, DRIVER_PIN, "FPLINED_BIN_BLAKE3=", "UNBOUND="),
+            (DRIVER, DRIVER_PIN, "FPLINE_BD012_DSR_CANDIDATE=", "UNBOUND="),
             (DRIVER, DRIVER_PIN, "check-ci --validate-receipt", "check-ci --help"),
             (AGGREGATE, AGGREGATE_PIN, "--require-live", " "),
             (DEBUG_CONFIG, DEBUG_PIN, "host: trj", "host: ts1"),

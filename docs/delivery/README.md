@@ -50,6 +50,8 @@ dsr build --repo franken_pipelines-ci-release --targets linux/amd64,darwin/arm64
 
 Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` into one fresh evidence directory outside the checkout. Each archive contains the lane JSON and its profile, BD-012 and BD-013 evidence. Copy the four standalone dsr-collected `L1.json` through `L4.json` into the evidence root. Copy the debug run's original files to `dsr/debug/manifest.json` and `dsr/debug/state.json` under that root. Do the same for the release run under `dsr/release/`. For failed builds, `DSR_KEEP_BUILD_STAGES=1` retains the worker staging directory and the driver prints the path to its receipt directory. Failure before xtask bootstrap yields a missing lane and a dsr failure log.
 
+After roster admission the driver builds the M0 daemon for the lane's target and mode. The CLI contract test receives that binary and its BLAKE3 digest. Each successful native lane pins its own `<lane_id>-bd012/summary.json` as `core_summary_digest`. Keep the summary and `testlog.ndjson` together. The reader checks the candidate, recipe, observed target and profile, log bytes, run and step counts, and KA-SUB-12 result against the golden manifest and the independent rerun. The controller binds the DSR run ID when it collects the standalone lane JSON.
+
 Use the xtask binary collected from the Darwin build to verify the populated directory on the same candidate checkout.
 
 ```sh
