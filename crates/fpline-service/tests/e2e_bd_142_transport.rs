@@ -1,9 +1,11 @@
 //! BD-142. Require the transport, correction and restart trace.
 #![cfg(all(unix, feature = "m1"))]
+mod month_replay;
+
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
 use fpline_envelope::json::{Value as J, encode, parse};
-use fpline_fa_bridge::{ChartOfAccounts, month};
+use fpline_fa_bridge::{ChartOfAccounts, EntryClass, month};
 use fpline_service::station_capture::StationSeries;
 use fpline_units::Rational;
 use std::{
@@ -289,6 +291,101 @@ fn withdrawal_before_reinstatement(
     month
 }
 
+// Rebuild the actual approval twice, first unchanged and then with a
+// different journal. The trial and the billed amounts must stay identical.
+fn check_transport_journal(
+    step: &str,
+    export: &BTreeMap<String, J>,
+    chart: &ChartOfAccounts,
+    key: &month::SigningKey,
+    reject: impl Fn(BTreeMap<String, J>),
+) {
+    #[derive(Clone, Copy, Debug)]
+    enum Edit {
+        Swap(&'static str, &'static str),
+        AdjustUsage,
+        Reclassify(&'static str),
+        TrackerParty,
+    }
+    use Edit::*;
+    let variants: &[Edit] = match step {
+        "parties.export" => &[
+            Swap("rev-firm", "rev-usage"),
+            Swap("close-refund", "rev-firm"),
+            AdjustUsage,
+            Reclassify("rev-firm"),
+            Reclassify("close-refund"),
+        ],
+        "tracker.credit" => &[TrackerParty, Reclassify("close-tracker")],
+        "refund.export" => &[Swap("close-tracker", "close-refund")],
+        _ => return,
+    };
+    let J::Array(vintages) = &export["vintages"] else {
+        panic!()
+    };
+    let secret = Digest::from_bytes(*key).to_hex();
+    let mut control = export.clone();
+    month_replay::replay(&mut control, chart, &secret, |_, _, _| {})
+        .expect("replay original month");
+    assert_eq!(&control, export);
+    for &edit in variants {
+        let mut candidate = export.clone();
+        month_replay::replay(&mut candidate, chart, &secret, |i, cut, entries| {
+            if i + 1 != vintages.len() {
+                return;
+            }
+            let index = |kind: &str| {
+                entries
+                    .iter()
+                    .position(|e| e.key.slot_kind() == kind)
+                    .unwrap()
+            };
+            match edit {
+                Swap(left, right) => {
+                    let (a, b) = (index(left), index(right));
+                    assert!(a < b);
+                    entries.swap(a, b);
+                }
+                AdjustUsage => {
+                    let usage = index("rev-usage");
+                    assert_eq!(entries[usage].entry_class, EntryClass::Original);
+                    entries[usage].entry_class = EntryClass::Adjusting {
+                        approvals: vec![cut.get("approval").unwrap().as_str().unwrap().into()],
+                    };
+                }
+                Reclassify(kind) => {
+                    let slot = index(kind);
+                    entries[slot].entry.as_mut().unwrap().source_workflow = Some("Reclass".into());
+                }
+                TrackerParty => {
+                    let slot = index("close-tracker");
+                    for line in &mut entries[slot].entry.as_mut().unwrap().lines {
+                        assert!(
+                            line.dimensions
+                                .insert("party".into(), "ship_one".into())
+                                .is_none()
+                        );
+                    }
+                }
+            }
+        })
+        .expect("edited transport must pass the generic shadow fold");
+        assert_ne!(candidate["fold_digest"], export["fold_digest"], "{edit:?}");
+        for field in ["trial_cents", "register_count", "active_count"] {
+            assert_eq!(candidate[field], export[field], "{edit:?}");
+        }
+        let J::Array(cuts) = &candidate["vintages"] else {
+            panic!()
+        };
+        assert_eq!(cuts.len(), vintages.len());
+        for (old, new) in vintages.iter().zip(cuts) {
+            assert_eq!(old.get("active_keys"), new.get("active_keys"), "{edit:?}");
+            assert_eq!(old.get("transport"), new.get("transport"), "{edit:?}");
+        }
+        reject(candidate);
+    }
+}
+
 // Read the real synthetic daemon's signed month with the independent
 // consumer. Its key stays in the fixture data directory, outside the
 // request, the driver, the log and the daemon's exported bytes.
@@ -505,6 +602,7 @@ fn read_transport_month() {
             Some("inconsistent transport approval")
         );
     };
+    check_transport_journal(&step, &export, &chart, &key, &reject);
     if matches!(
         step.as_str(),
         "tracker.credit" | "refund.export" | "tracker.zero.original"

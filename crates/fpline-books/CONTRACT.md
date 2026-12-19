@@ -335,9 +335,21 @@ The journal documents retain their own signatures. A version 1 export
 lacks the month signature. Re-export the approved cut with the original
 books key and retain the new digest before using the version 2 reader.
 
-The reader reconciles each approval's transport summary against its own
-active journal entries. Firm and usage splits must cover the same agreements
-and add to their respective totals. Refunds and each fuel boundary must
+The reader checks every receipt within each approval, including withdrawals.
+After tax and any regulatory release, Books posts fuel trackers in boundary
+order, then the refund provision, firm revenue and usage revenue. Plant and
+operating schedules follow. Each slot can change once per approval. A
+posting and its reversal in the same approval would add register lines
+without changing the net balance. The reader refuses that history.
+A later approval can withdraw a live slot and a subsequent one can
+reinstate it under the next generation.
+
+Each tracker receipt needs billing evidence. Its key identifies the
+boundary. Only the refund provision splits by shipper. Refunds and revenue
+require an approved settlement. The reader reconciles each transport
+summary against its own active journal entries. Firm and usage splits must
+cover the same agreements and add to their respective totals.
+Refunds and each fuel boundary must
 match their gross posted cents. A priced tracker that rounds to zero has
 an explicit zero amount and no active entry. Withdrawing it still changes
 its label to `withdrawn`. It stays withdrawn until a new valuation, even

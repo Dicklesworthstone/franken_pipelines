@@ -1,13 +1,15 @@
 //! Exercise the live dispatch and then import only the exported bytes.
 #![cfg(all(unix, feature = "m1"))]
 #![forbid(unsafe_code)]
+mod month_replay;
+
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{
     ExitCode, JsonValue as J,
     json::{self, encode},
 };
 use fpline_fa_bridge::{
-    ChartOfAccounts, EntryClass, OutboxDocument, OutboxKey, OutboxLog, ShadowExecutor, Side,
+    ChartOfAccounts, EntryClass, OutboxBody, OutboxDocument, OutboxKey, Side,
     month::{self, Expected},
 };
 use fpline_formats::{
@@ -350,41 +352,77 @@ fn change_empty_cut(out: &mut J, fault: &str) {
     }
 }
 
-// Replay each changed prefix through the generic outbox and shadow fold.
-// A refusal must survive a fresh signature, consistent inventory, balanced
-// trial and valid predecessor chain, including after a historical edit.
+// A posting immediately withdrawn within an approval adds four register
+// legs without changing any balance or leaving a live key. Build both
+// entries from the approved period and evidence of the first tax posting.
+fn canceled_pair(tax: &OutboxBody, kind: &str) -> [OutboxBody; 2] {
+    assert_eq!(tax.key.slot_kind(), "close-adit");
+    assert_eq!(tax.entry_class, EntryClass::Original);
+    let (debit, credit, scope) = match kind {
+        "rev-firm" | "rev-usage" => ("131", "489.2", "gas"),
+        "close-tracker" => ("854", "254", "sys_clock"),
+        _ => unreachable!(),
+    };
+    let mut post = tax.clone();
+    let target = tax
+        .key
+        .as_str()
+        .replace("fa.close-adit:", &format!("fa.{kind}:"))
+        .replace("GasCo.gas:", &format!("GasCo.{scope}:"));
+    post.key = OutboxKey::parse(&target).unwrap();
+    let entry = post.entry.as_mut().unwrap();
+    entry.source_workflow = (kind == "close-tracker").then(|| "Accrue".into());
+    entry.description = "Synthetic transport posting".into();
+    for line in &mut entry.lines {
+        let code = if line.side == Side::Debit {
+            debit
+        } else {
+            credit
+        };
+        line.account = code.into();
+        line.ecfr_citation = Some(format!("18 CFR Part 201 Account {code}"));
+    }
+    let mut cancel = post.clone();
+    cancel.key = OutboxKey::parse(&target.replace(":g0", ":g1")).unwrap();
+    cancel.entry_class = EntryClass::Withdrawal {
+        target_key: target,
+        reason: "Transport posting removed".into(),
+    };
+    cancel.entry = None;
+    [post, cancel]
+}
+
 fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &str) {
     let before = out.clone();
-    let mut frames = std::mem::take(rows(out, "documents"));
-    let cuts = rows(out, "vintages");
     let tax_only = matches!(
         fault,
         "gas_system" | "oil_system" | "unknown_slot" | "oil_capex" | "oil_omitted" | "oil_witness"
     ) || fault.starts_with("tax_");
-    if tax_only {
-        assert_eq!(frames.len(), cuts.len());
-    }
-    let mut active = BTreeMap::new();
-    let mut start = 0;
-    let mut changed = vec![];
-    let mut log = OutboxLog::new(secret)
-        .unwrap()
-        .with_compat_version("fpline.books-replay/1");
-    let executor = ShadowExecutor::new(chart, BTreeMap::new());
-    for (i, cut) in cuts.iter_mut().enumerate() {
-        let end = word(cut, "end").parse::<usize>().unwrap();
-        let added = &mut frames[start..end];
-        start = end;
+    month_replay::replay(map(out), chart, secret, |i, cut, added| {
+        if tax_only {
+            assert_eq!(added.len(), 1);
+        }
+        if let Some(component) = fault.strip_prefix("canceled_") {
+            assert_eq!(cut.get("transport"), Some(&J::Null));
+            if i == 0 {
+                let [tax] = added.as_slice() else { panic!() };
+                let kind = match component {
+                    "firm" => "rev-firm",
+                    "usage" => "rev-usage",
+                    "tracker" => "close-tracker",
+                    _ => unreachable!(),
+                };
+                let pair = canceled_pair(tax, kind);
+                added.extend(pair);
+            }
+            return;
+        }
         if fault == "plant_order" && i == 1 {
-            assert!(word(&added[1], "key").contains(":fa.capex:"));
-            assert!(word(&added[2], "key").contains(":fa.inservice:"));
+            assert_eq!(added[1].key.slot_kind(), "capex");
+            assert_eq!(added[2].key.slot_kind(), "inservice");
             added.swap(1, 2);
         }
-        for mut frame in added.iter().cloned() {
-            let mut body =
-                OutboxDocument::decode_and_verify(word(&frame, "document").as_bytes(), secret)
-                    .unwrap()
-                    .body;
+        added.retain_mut(|body| {
             let slot = body.key.slot_kind();
             if tax_only {
                 assert_eq!(slot, "close-adit");
@@ -399,10 +437,8 @@ fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &st
                     | ("tax_carried", 1, "close-adit")
                     | ("tax_late" | "oil_omitted", 0, "close-adit")
             ) {
-                continue;
+                return false;
             }
-            let head = log.head_digest().to_owned();
-            body.workpaper.as_mut().unwrap().expected_predecessor = head.clone();
             match fault {
                 "plant_order"
                 | "depreciation_carried"
@@ -447,8 +483,11 @@ fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &st
                 }
                 "tax_carried" | "tax_withdrawn" if i == 0 => {}
                 "tax_withdrawn" => {
+                    let EntryClass::Supersession { supersedes_key, .. } = &body.entry_class else {
+                        panic!("tax correction must replace its previous generation")
+                    };
                     body.entry_class = EntryClass::Withdrawal {
-                        target_key: log.documents()[0].body.key.as_str().into(),
+                        target_key: supersedes_key.clone(),
                         reason: "Tax removed".into(),
                     };
                     body.entry = None;
@@ -490,72 +529,34 @@ fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &st
                     body.key = OutboxKey::parse(&moved).unwrap();
                 }
             }
-            let id = body.key.slot_id();
-            if body.entry.is_some() {
-                active.insert(id, body.key.as_str().to_owned());
-            } else {
-                assert!(active.remove(&id).is_some());
-            }
-            let doc = OutboxDocument::seal(body, secret).unwrap();
-            let raw = doc.encode_json().unwrap();
-            map(&mut frame).extend(Map::from([
-                ("key".into(), J::string(doc.body.key.as_str())),
-                (
-                    "generation".into(),
-                    J::string(doc.body.key.generation().to_string()),
-                ),
-                ("predecessor".into(), J::string(&head)),
-                ("body_digest".into(), J::string(&doc.body_digest)),
-                ("digest".into(), J::string(hash(&raw).to_hex())),
-                (
-                    "document".into(),
-                    J::string(String::from_utf8(raw).unwrap()),
-                ),
-            ]));
-            log.append_bound(doc, &format!("blake3:{}", word(cut, "digest")), &head)
-                .unwrap();
-            changed.push(frame);
+            true
+        });
+    })
+    .expect("edited month must pass the generic shadow fold");
+    if fault.starts_with("canceled_") {
+        let register = |v: &J| word(v, "register_count").parse::<usize>().unwrap();
+        assert_eq!(register(out), register(&before) + 4);
+        for (old, new) in list(before.get("vintages").unwrap())
+            .iter()
+            .zip(list(out.get("vintages").unwrap()))
+        {
+            assert_eq!(old.get("active_keys"), new.get("active_keys"));
         }
-        let fold = executor.fold(log.documents(), secret).unwrap();
-        let expected_active = active.values().cloned().collect::<BTreeSet<_>>();
-        assert_eq!(fold.active_keys, expected_active);
-        map(cut).extend(Map::from([
-            (
-                "active_keys".into(),
-                J::Array(fold.active_keys.iter().map(J::string).collect()),
-            ),
-            ("head".into(), J::string(log.head_digest())),
-            ("end".into(), J::string(changed.len().to_string())),
-        ]));
+        let frame = &list(out.get("documents").unwrap())[1];
+        let doc =
+            OutboxDocument::decode_and_verify(word(frame, "document").as_bytes(), secret).unwrap();
+        for line in doc.body.entry.unwrap().lines {
+            for side in ["debit", "credit"] {
+                let gross = |v: &J| {
+                    v.get("trial_cents")
+                        .unwrap()
+                        .get(&line.account)
+                        .map_or(0, |r| word(r, side).parse::<i128>().unwrap())
+                };
+                assert_eq!(gross(out) - gross(&before), line.amount.minor());
+            }
+        }
     }
-    assert_eq!(start, frames.len());
-    let fold = executor.fold(log.documents(), secret).unwrap();
-    let trial = fold
-        .trial_balance
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.account.clone(),
-                obj([
-                    ("debit", J::string(v.debit_minor.to_string())),
-                    ("credit", J::string(v.credit_minor.to_string())),
-                ]),
-            )
-        })
-        .collect();
-    map(out).extend(Map::from([
-        ("documents".into(), J::Array(changed)),
-        ("fold_digest".into(), J::string(fold.fold_digest)),
-        (
-            "active_count".into(),
-            J::string(fold.active_keys.len().to_string()),
-        ),
-        (
-            "register_count".into(),
-            J::string(fold.register.len().to_string()),
-        ),
-        ("trial_cents".into(), J::Object(trial)),
-    ]));
     assert_ne!(&before, &*out, "fault did not change the journal: {fault}");
 }
 
@@ -634,7 +635,10 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         | "station_dropped"
         | "payee_mismatch"
         | "cost_center_mismatch"
-        | "source_mismatch" => {
+        | "source_mismatch"
+        | "canceled_firm"
+        | "canceled_usage"
+        | "canceled_tracker" => {
             if fault == "empty_owner" {
                 assert!(list(out.get("documents").unwrap()).is_empty());
                 entity = "OilCo";
@@ -786,7 +790,15 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         "total" => {
             map(&mut out).insert("register_count".into(), J::string("0"));
         }
-        "clean" | "pin" => {}
+        "clean" => {
+            // The same replay used for the negative cases must reproduce
+            // the complete export before we trust any changed history.
+            let mut replayed = out.clone();
+            month_replay::replay(map(&mut replayed), &chart, &key.to_hex(), |_, _, _| {})
+                .expect("replay approved month");
+            assert_eq!(replayed, out);
+        }
+        "pin" => {}
         _ => panic!("unexpectedly admitted request"),
     }
     let raw = encode(&out).unwrap();
@@ -1017,8 +1029,11 @@ fn signed_month() {
             "pin_type",
             "pin_upper",
             "pin_lone",
+            "canceled_firm",
+            "canceled_usage",
+            "canceled_tracker",
         ]
     );
-    assert_eq!(steps.len(), 74);
+    assert_eq!(steps.len(), 77);
     assert_eq!(rows.len(), steps.len() + 2);
 }

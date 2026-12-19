@@ -1,7 +1,7 @@
 //! Reconcile the regulatory, plant and operating summaries at each approval.
 //! The generic shadow fold balances by entity. Books also balances by
 //! project, or by the party and cost center that incurred the charge.
-use super::{Checked, VerifiedApproval, approval_pin};
+use super::{Checked, TRANSPORT, TRANSPORT_SLOTS, VerifiedApproval, approval_pin};
 use crate::{ChartOfAccounts, EntryClass, OutboxDocument, PostEntry, PostingLine, Side};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,18 +9,52 @@ const INVALID: &str = "inconsistent approved schedule";
 const OPERATIONS: [&str; 3] = ["om-transmission", "om-ag", "payroll-accrual"];
 const LEVY: &str = "close-advalorem";
 
-// In replay order. Transport posts between the release and plant schedules.
-pub(super) const SLOTS: [&str; 9] = [
-    "close-regamort",
-    "capex",
-    "inservice",
-    "close-afudc",
-    "close-depr",
-    OPERATIONS[0],
-    OPERATIONS[1],
-    OPERATIONS[2],
-    LEVY,
-];
+// Books writes these slots in order within one approval. Trackers are
+// the only repeated kind, one per boundary in ascending boundary order.
+pub(super) const REPLAY_ORDER: [&str; 14] = {
+    let [tracker, refund, firm, usage] = TRANSPORT_SLOTS;
+    let [transmission, administrative, payroll] = OPERATIONS;
+    [
+        "close-adit",
+        "close-regamort",
+        tracker,
+        refund,
+        firm,
+        usage,
+        "capex",
+        "inservice",
+        "close-afudc",
+        "close-depr",
+        transmission,
+        administrative,
+        payroll,
+        LEVY,
+    ]
+};
+
+fn advance<'a>(
+    last: &mut Option<(usize, &'a str)>,
+    slot: &str,
+    scope: &'a str,
+    class: &EntryClass,
+) -> Checked<()> {
+    let rank = REPLAY_ORDER
+        .iter()
+        .position(|s| *s == slot)
+        .ok_or(INVALID)?;
+    let next = (rank, if slot == "close-tracker" { scope } else { "" });
+    if last.is_some_and(|previous| previous >= next)
+        || matches!(class, EntryClass::Adjusting { .. })
+    {
+        return Err(if TRANSPORT_SLOTS.contains(&slot) {
+            TRANSPORT
+        } else {
+            INVALID
+        });
+    }
+    *last = Some(next);
+    Ok(())
+}
 
 pub(super) fn verify(
     chart: &ChartOfAccounts,
@@ -36,13 +70,12 @@ pub(super) fn verify(
         for doc in documents.get(cut.document_range.clone()).ok_or(INVALID)? {
             let body = &doc.body;
             let slot = body.key.slot_kind();
-            let Some(rank) = SLOTS.iter().position(|s| *s == slot) else {
+            // A post and reversal under one approval add register entries
+            // even though the slot vanishes from the active inventory.
+            advance(&mut last, slot, body.key.scope_unit(), &body.entry_class)?;
+            if TRANSPORT_SLOTS.contains(&slot) || slot == "close-adit" {
+                // Tax and billing have their own monetary reconciliation.
                 continue;
-            };
-            if last.replace(rank).is_some_and(|i| i >= rank)
-                || matches!(body.entry_class, EntryClass::Adjusting { .. })
-            {
-                return Err(INVALID);
             }
             // OutboxLog already checked the target and next generation.
             // Zero plant activity or a zero release can withdraw a live
@@ -222,6 +255,44 @@ mod tests {
     use fpline_core::hash::hash;
     use fpline_money::UsdMoney;
     use fpline_units::Rational;
+
+    #[test]
+    fn receipt_order_allows_gaps_and_distinct_sorted_boundaries() {
+        // Any subsequence is in replay order. Equal positions, backwards
+        // steps and adjusting entries are never produced by Books.
+        let order = [
+            ("close-adit", "gas"),
+            ("close-regamort", "gas"),
+            ("close-tracker", "sys_east"),
+            ("close-tracker", "sys_west"),
+            ("close-refund", "gas"),
+            ("rev-firm", "gas"),
+            ("rev-usage", "gas"),
+            ("capex", "gas"),
+            ("inservice", "gas"),
+            ("close-afudc", "gas"),
+            ("close-depr", "gas"),
+            ("om-transmission", "gas"),
+            ("om-ag", "gas"),
+            ("payroll-accrual", "gas"),
+            ("close-advalorem", "gas"),
+        ];
+        let adjusting = EntryClass::Adjusting {
+            approvals: vec!["approval_a".into()],
+        };
+        for (i, &(first, a)) in order.iter().enumerate() {
+            assert!(advance(&mut None, first, a, &adjusting).is_err());
+            for (j, &(second, b)) in order.iter().enumerate() {
+                let mut last = None;
+                advance(&mut last, first, a, &EntryClass::Original).unwrap();
+                assert_eq!(
+                    advance(&mut last, second, b, &EntryClass::Original).is_ok(),
+                    i < j,
+                    "{first}/{a} then {second}/{b}"
+                );
+            }
+        }
+    }
 
     fn allowance(project: &str, borrowed: i128, equity: i128) -> Vec<PostingLine> {
         // At 120,000 cents of eligible plant, each annual basis point

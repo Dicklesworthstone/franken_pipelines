@@ -218,6 +218,10 @@ def cases():
     for name in ("pin_zero", "pin_type", "pin_upper", "pin_lone"):
         yield name, dict(corrected, fault=name), {
             "refused": "incomplete selector", "diagnostic": {"code": "FPLINE-REF-201", "title": "InvalidArg"}}
+    # A tax-only approval cannot issue and retire transport receipts in
+    # one cut, even if the next approval shows the same live inventory.
+    for name in ("canceled_firm", "canceled_usage", "canceled_tracker"):
+        yield name, dict(corrected, fault=name), {"refused": "inconsistent transport approval"}
 
 
 def main():

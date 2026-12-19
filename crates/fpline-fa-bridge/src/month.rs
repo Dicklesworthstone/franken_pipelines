@@ -224,12 +224,7 @@ fn check_slot(key: &crate::OutboxKey, system: &str) -> Checked<()> {
         "close-adit" if key.scope_unit() == system => Ok(()),
         _ if key.book() != "bk_gas" => Err("month slot scope"),
         "close-tracker" => Ok(()),
-        slot if key.scope_unit() == system
-            && (matches!(slot, "rev-firm" | "rev-usage" | "close-refund")
-                || schedules::SLOTS.contains(&slot)) =>
-        {
-            Ok(())
-        }
+        slot if key.scope_unit() == system && schedules::REPLAY_ORDER.contains(&slot) => Ok(()),
         _ => Err("month slot scope"),
     }
 }
@@ -474,7 +469,7 @@ fn approval_evidence(
 }
 
 const TRANSPORT: &str = "inconsistent transport approval";
-const SLOTS: [&str; 4] = ["rev-firm", "rev-usage", "close-refund", "close-tracker"];
+const TRANSPORT_SLOTS: [&str; 4] = ["close-tracker", "close-refund", "rev-firm", "rev-usage"];
 
 fn cents(value: &V) -> Checked<i128> {
     let raw = value.as_str().ok_or(TRANSPORT)?;
@@ -716,6 +711,43 @@ struct TransportHistory {
     fuel: Vec<FuelState>,
 }
 
+// Check every event emitted in this approval. A withdrawal has no
+// PostEntry but still consumes the current billing evidence.
+fn transport_events(
+    added: &[OutboxDocument],
+    billed: bool,
+    paid: bool,
+) -> Checked<Option<&OutboxDocument>> {
+    let mut refund = None;
+    for doc in added {
+        let kind = doc.body.key.slot_kind();
+        let workflow = match kind {
+            "close-tracker" if billed => Some("Accrue"),
+            "close-refund" if paid => {
+                if refund.replace(doc).is_some() {
+                    return Err(TRANSPORT);
+                }
+                Some("Accrue")
+            }
+            "rev-firm" | "rev-usage" if paid => None,
+            _ if TRANSPORT_SLOTS.contains(&kind) => return Err(TRANSPORT),
+            _ => continue,
+        };
+        // Only refund provisions split by shipper. A tracker identifies
+        // its boundary in the key and cannot charge a named party.
+        if let Some(entry) = &doc.body.entry
+            && (entry.source_workflow.as_deref() != workflow
+                || entry.lines.iter().any(|line| {
+                    line.entity != doc.body.key.entity()
+                        || (kind != "close-refund" && !line.dimensions.is_empty())
+                }))
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    Ok(refund)
+}
+
 // The journal already passed MAC, predecessor, per-approval inventory
 // and balanced-fold verification. Match the signed explanations against
 // those active entries, including historical approvals before a correction.
@@ -736,19 +768,12 @@ fn verify_transport(
     let mut receipts = BTreeMap::new();
     let mut start = 0;
     for vintage in vintages {
-        // Withdrawals have no live key. Inspect this approval's actual
-        // journal interval as well as its resulting active inventory.
         let end = number(vintage, "end")?;
-        let mut refunds = documents
-            .get(start..end)
-            .ok_or(TRANSPORT)?
-            .iter()
-            .filter(|d| d.body.key.slot_kind() == "close-refund");
+        let added = documents.get(start..end).ok_or(TRANSPORT)?;
         start = end;
-        let refund_event = refunds.next();
-        if refunds.next().is_some() {
-            return Err(TRANSPORT);
-        }
+        let billed = matches!(vintage.get("billing"), Some(V::Object(_)));
+        let paid = vintage.get("settlement_inputs").is_some();
+        let refund_event = transport_events(added, billed, paid)?;
         let active = rows(vintage, "active_keys")?;
         let mut posted = BTreeMap::new();
         let mut revenue_keys = BTreeMap::new();
@@ -756,7 +781,9 @@ fn verify_transport(
         for doc in documents {
             let key = &doc.body.key;
             let kind = key.slot_kind();
-            if !SLOTS.contains(&kind) || !active.iter().any(|v| v.as_str() == Some(key.as_str())) {
+            if !TRANSPORT_SLOTS.contains(&kind)
+                || !active.iter().any(|v| v.as_str() == Some(key.as_str()))
+            {
                 continue;
             }
             let entry = doc.body.entry.as_ref().ok_or(TRANSPORT)?;
@@ -784,16 +811,14 @@ fn verify_transport(
                 return Err(TRANSPORT);
             }
         }
-        let billed = matches!(vintage.get("billing"), Some(V::Object(_)));
         let status = vintage.get("transport").ok_or(TRANSPORT)?;
         let inputs = vintage.get("tracker_inputs");
-        let paid = vintage.get("settlement_inputs").is_some();
         let withdrawal = vintage.get("withdrawal_billing").is_some();
         if inputs.is_some() != matches!(status.get("close-tracker"), Some(V::Object(_)))
             || (inputs.is_none() && !fuel.is_empty())
             || paid != matches!(status.get("rev-firm"), Some(V::Object(_)))
             || vintage.get("tracker_billing").is_some() != (inputs.is_some() && !paid)
-            || (!paid && (refund_event.is_some() || vintage.get("refund_bills").is_some()))
+            || (!paid && vintage.get("refund_bills").is_some())
         {
             return Err(TRANSPORT);
         }
@@ -802,10 +827,11 @@ fn verify_transport(
                 fuel_history.push(FuelState::NoTransport);
                 continue;
             }
-            V::Object(fields) if fields.len() == SLOTS.len() => {}
+            V::Object(fields) if fields.len() == TRANSPORT_SLOTS.len() => {}
             _ => return Err(TRANSPORT),
         }
-        let [Some(firm), Some(usage), Some(refund), Some(tracker)] = SLOTS.map(|k| status.get(k))
+        let [Some(tracker), Some(refund), Some(firm), Some(usage)] =
+            TRANSPORT_SLOTS.map(|k| status.get(k))
         else {
             return Err(TRANSPORT);
         };
