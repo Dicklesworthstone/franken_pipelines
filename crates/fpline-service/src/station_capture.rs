@@ -12,7 +12,7 @@ use fpline_units::{
     Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Checked<T> = Result<T, &'static str>;
 const INPUT: &str = "invalid station comparison input";
@@ -20,6 +20,7 @@ const SCOPE: &str = "unmatched station comparison";
 const MONEY: &str = "station invoices do not match signed postings";
 const RANGE: &str = "station comparison overflow";
 const METER: &str = "station measurement mismatch";
+const TRANSPORT: &str = "station and transport evidence differ";
 
 /// Contract alternatives supplied by the authorized caller. The approved
 /// price must match both dated station quotes. Cost comes from the register.
@@ -474,6 +475,104 @@ fn export(line: &[u8], expected: &month::Expected<'_>) -> Checked<(Vec<u8>, J)> 
     Ok((signed, detail))
 }
 
+// The signed month checks the price arithmetic and each journal leg.
+// Only the separately retained workpaper tells us which index documents
+// were approved. Compare the full set, including prices rounded to zero.
+fn check_prices(valuation: &J, mut expected: BTreeSet<Digest>) -> Checked<()> {
+    let J::Array(prices) = get(valuation, "prices")? else {
+        return Err(TRANSPORT);
+    };
+    for row in prices {
+        let digest = pin(row, "digest")?;
+        if !expected.remove(&digest) || fingerprint(get(row, "document")?)? != digest {
+            return Err(TRANSPORT);
+        }
+    }
+    if !expected.is_empty() {
+        return Err(TRANSPORT);
+    }
+    Ok(())
+}
+
+// Station windows can cover a subset of the month and independent
+// boundaries. Where either identifier is shared, both must agree.
+pub(crate) fn check_tracker_route(detail: &J, boundary: &str, tracker: &str) -> Checked<()> {
+    let J::Object(routes) = get(detail, "boundaries")? else {
+        return Err(TRANSPORT);
+    };
+    for (name, route) in routes {
+        if (name == boundary) != (text(route, "tracker")? == tracker) {
+            return Err("conflicting station and transport tracker assignment");
+        }
+    }
+    Ok(())
+}
+
+fn check_transport(paper: &J, verified: &month::Verified, detail: &J, plan: Digest) -> Checked<()> {
+    use month::FuelState::{NoTransport, Priced, Unapproved, Withdrawn};
+
+    let mut history = verified.fuel_history.iter().rev();
+    let state = history.next().ok_or(INPUT)?;
+    let Some(link) = paper.get("transport") else {
+        return if *state == NoTransport {
+            Ok(())
+        } else {
+            Err(TRANSPORT)
+        };
+    };
+    let system = text(link, "system")?;
+    if pin(link, "meter_plan_digest")? != plan
+        || verified
+            .billing_scope
+            .as_ref()
+            .is_some_and(|scope| scope.system != system || scope.meter_plan != plan)
+    {
+        return Err(TRANSPORT);
+    }
+    let cut = verified.approvals.last().ok_or(INPUT)?;
+    let payment = match get(link, "settlement")? {
+        J::Null => None,
+        value => Some(value),
+    };
+    let valuation = link.get("tracker_valuation");
+    let paid = verified
+        .settlements
+        .last()
+        .is_some_and(|s| s.workpaper_digest == cut.workpaper_digest);
+    if paid != payment.is_some()
+        || cut.billing_input_digest.is_some() != (payment.is_some() || valuation.is_some())
+    {
+        return Err(TRANSPORT);
+    }
+    for evidence in payment.into_iter().chain(valuation) {
+        if text(evidence, "anchor")? != cut.recorded
+            || Some(pin(evidence, "input_digest")?) != cut.billing_input_digest
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    match (state, valuation) {
+        (Priced(positions), Some(v)) if v.get("withdraw").is_none() => {
+            for (boundary, position) in positions {
+                check_tracker_route(detail, boundary, &position.tracker)?;
+            }
+            check_prices(v, positions.values().map(|p| p.document_digest).collect())
+        }
+        (Unapproved, None) => Ok(()),
+        // Only the first withdrawal consumes a replacement billing cut.
+        (Withdrawn, v) => match (history.next(), v) {
+            (Some(Priced(_)), Some(v))
+                if v.get("withdraw") == Some(&J::Bool(true)) && v.get("prices").is_none() =>
+            {
+                Ok(())
+            }
+            (Some(Withdrawn), None) => Ok(()),
+            _ => Err(TRANSPORT),
+        },
+        _ => Err(TRANSPORT),
+    }
+}
+
 impl StationSeries {
     /// Reconcile the fleet against the selected approval's net trial balances.
     /// Only the active true-ups contribute to 854. Neither a superseded price
@@ -559,6 +658,7 @@ impl StationSeries {
         if meter_plan_digest.as_bytes() == &[0; 32] {
             return Err(INPUT);
         }
+        check_transport(paper, &verified, detail, meter_plan_digest)?;
         let inventory =
             crate::books::accruals::verify_station_series(&verified, expected, paper, detail)?;
         Ok(Self {
@@ -811,6 +911,55 @@ mod tests {
     const BASIS: &str = "dry_60F_14.73psia";
     const CLAIM: &str = "clm_east202602010";
     const POINT: &str = "pt_syn_PT-100";
+
+    #[test]
+    fn station_and_billing_share_whole_routes_or_neither_identifier() {
+        let report = joint_report();
+        for boundary in ["joint", "other"] {
+            for tracker in ["tracker_joint", "tracker_other"] {
+                assert_eq!(
+                    check_tracker_route(&report, boundary, tracker).is_ok(),
+                    (boundary == "joint") == (tracker == "tracker_joint")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn approved_indexes_match_once_each_regardless_of_boundary_order() {
+        let price = |source: &str| {
+            let doc = J::Object(BTreeMap::from([
+                ("source".into(), J::string(source)),
+                ("cents_per_dth".into(), J::string("1/1000000")),
+            ]));
+            let digest = fingerprint(&doc).unwrap();
+            (
+                digest,
+                J::Object(BTreeMap::from([
+                    ("document".into(), doc),
+                    ("digest".into(), J::string(digest.to_hex())),
+                ])),
+            )
+        };
+        let (a, east) = price("idx_east");
+        let (b, west) = price("idx_west");
+        let check = |prices| {
+            check_prices(
+                &J::Object(BTreeMap::from([("prices".into(), J::Array(prices))])),
+                BTreeSet::from([a, b]),
+            )
+        };
+        assert_eq!(check(vec![west.clone(), east.clone()]), Ok(()));
+        assert_eq!(check(vec![east.clone()]), Err(TRANSPORT));
+        assert_eq!(check(vec![east.clone(), east.clone()]), Err(TRANSPORT));
+        let (_, mut other) = price("idx_other");
+        assert_eq!(check(vec![east.clone(), other.clone()]), Err(TRANSPORT));
+        let J::Object(row) = &mut other else {
+            unreachable!()
+        };
+        row.insert("digest".into(), J::string(b.to_hex()));
+        assert_eq!(check(vec![east, other]), Err(TRANSPORT));
+    }
 
     fn joint_report() -> J {
         let field = |key: &str, value: &str| (key.to_owned(), J::string(value));

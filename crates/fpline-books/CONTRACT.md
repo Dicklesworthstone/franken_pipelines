@@ -362,6 +362,10 @@ including approvals later superseded. The service verifies the retained
 true-ups at the selected cut. The offline reader verifies consistency of
 the signed inputs and postings without accessing the meter store.
 
+`Verified::billing_scope` gives the common system and meter plan once
+the signed history includes a billing input. It remains available after
+a price withdrawal, even if no agreement has been paid.
+
 `Verified::fuel_history` has one state per approval in order. The last
 state describes the selected cut. A `Priced` state gives the agreements,
 quantities, price, evidence digests and signed cents once per boundary.
@@ -562,6 +566,25 @@ tracker adjustment. Only the tracker asset and liability enter the fuel
 component of rate base. In `ending_purchased` and `ending_retained`, the
 station burns 100 Dth. Buying that gas adds 40,000 cents to expense.
 Both approvals give the same ending rate base of 37,350,000,000 cents.
+
+When a station workpaper includes transport, `StationSeries::read` also
+checks its plan, system, recorded cut, billing input and full set of
+approved price documents against the signed evidence. An index from
+another source at the same price fails this check. Independent station
+and billing boundaries can coexist. If they share a boundary or tracker
+identifier, the pair must agree. The service checks this pairing before
+signing, including when the price rounds to zero.
+
+In the [March transport replay](../../tests/e2e/bd142_transport.py),
+the March 1 station burns 15,000 Dth and buys 100 Dth at 400 cents each.
+The remaining 14,900 Dth incur no cash expense. The same 40,000-cent
+purchase appears in each of these synthetic month-end results.
+
+| Approval | Tracker adjustment in cents | Net debit to 854 in cents | Ending rate base in cents |
+|---|---:|---:|---:|
+| Shared credit | 42,347,550 | 42,387,550 | 27,332,652,450 |
+| Repriced to a rounded zero | 0 | 40,000 | 27,375,000,000 |
+| Shortfall | −93,164,610 | −93,124,610 | 27,468,164,610 |
 
 In the `shared_boundary` example, two stations burn 400 Dth over two
 days. They retain 397½ Dth and purchase 2½ Dth at 400½ cents per Dth.

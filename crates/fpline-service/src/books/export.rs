@@ -208,6 +208,20 @@ impl Archive {
                 row.insert(name.into(), input.clone());
             }
             if let Some(prices) = prices {
+                if let Some(s) = stations {
+                    for price in replay::array(&prices)? {
+                        let boundary = price.get("boundary").and_then(J::as_str);
+                        let tracker = price
+                            .get("document")
+                            .and_then(|d| d.get("tracker"))
+                            .and_then(J::as_str);
+                        crate::station_capture::check_tracker_route(
+                            &s.detail,
+                            boundary.ok_or("missing fuel boundary")?,
+                            tracker.ok_or("missing fuel tracker")?,
+                        )?;
+                    }
+                }
                 row.insert("tracker_inputs".into(), prices);
             }
             if let Some(inputs) = binding.settlement_inputs()? {

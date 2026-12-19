@@ -4,6 +4,7 @@ use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
 use fpline_envelope::json::{Value as J, encode, parse};
 use fpline_fa_bridge::{ChartOfAccounts, month};
+use fpline_service::station_capture::StationSeries;
 use fpline_units::Rational;
 use std::{
     collections::BTreeMap,
@@ -96,6 +97,121 @@ fn assert_refunds(step: &str, verified: &month::Verified) {
     }
 }
 
+// BD-1017. The same gas purchase survives both a price reversal and
+// withdrawal. Historical exports must use the selected approval's price.
+fn read_station_month(
+    step: &str,
+    packet: &[u8],
+    expected: &month::Expected<'_>,
+    key: &month::SigningKey,
+) {
+    use month::FuelState::{Priced, Unapproved, Withdrawn};
+    let mut parts = packet.split(|&b| b == b'\n');
+    let raw = parts.next().unwrap();
+    let paper = parse(parts.next().unwrap()).unwrap();
+    let detail = parse(parts.next().unwrap()).unwrap();
+    assert!(parts.next().is_none());
+    let series = StationSeries::read(raw, expected, key, &paper, &detail).unwrap();
+    let boundary = &series.boundaries["sys_clock"];
+    assert_eq!(boundary.tracker, "trk_billing");
+    assert_eq!(boundary.inventory_change_dth, Rational::from_integer(5000));
+    assert_eq!(boundary.purchased_dth, Rational::from_integer(100));
+    assert_eq!(boundary.retained_dth, Rational::from_integer(14900));
+    assert!(boundary.residuals.is_empty());
+    let expenses = series.expenses().unwrap();
+    assert_eq!(expenses.gas_cents, 40000);
+    assert_eq!(
+        expenses.retained_value_cents,
+        Rational::from_integer(5960000)
+    );
+    assert_eq!(expenses.posted_cents(), Ok(41502));
+    assert_eq!(
+        expenses.exact_cents().unwrap(),
+        Rational::new(83003, 2).unwrap()
+    );
+
+    let fuel = &series.month.fuel_history;
+    let (credit, agreements) = match (step, fuel.as_slice()) {
+        ("base.station.credit", [Priced(_)]) => (42347550, 2),
+        ("base.station.zero", [Priced(old), Priced(_)]) => {
+            assert_eq!(old["sys_clock"].signed_cents, 42347550);
+            (0, 2)
+        }
+        ("base.station.shortfall", [Priced(_)]) => {
+            assert_eq!(series.month.settlements.len(), 1);
+            (-93164610, 1)
+        }
+        ("station.preview", [Unapproved])
+        | ("station.withdraw", [Unapproved, Priced(_), Withdrawn])
+        | ("station.carry", [Unapproved, Priced(_), Withdrawn, Withdrawn]) => (0, 0),
+        _ => panic!("unexpected tracker history at {step}"),
+    };
+    let gas = series.month.fold.balance("GasCo", "854", "USD");
+    assert_eq!(gas.net_debit_minor().unwrap(), 40000 + credit);
+    if let Some(Priced(rows)) = fuel.last() {
+        assert_eq!(rows.len(), 1);
+        let tracker = &rows["sys_clock"];
+        assert_eq!(tracker.signed_cents, credit);
+        assert_eq!(tracker.agreements.len(), agreements);
+        assert_eq!(tracker.tracker, boundary.tracker);
+    }
+
+    // A producer could sign a report from another plan, or substitute a
+    // different index with identical cents. Keep the journal, approval,
+    // quantities and actual rates unchanged. The generic fold still verifies.
+    let reissue = |mut export: BTreeMap<String, J>, report: &J| {
+        export.remove("manifest_mac").unwrap();
+        let bytes = encode(&J::Object(export.clone())).unwrap();
+        let tag = month::sign_manifest(&bytes, &Digest::from_bytes(*key).to_hex()).unwrap();
+        export.insert("manifest_mac".into(), J::string(tag));
+        let bytes = encode(&J::Object(export)).unwrap();
+        let selected = month::Expected {
+            digest: hash(&bytes),
+            ..*expected
+        };
+        let chart = ChartOfAccounts::part201_accruals().unwrap();
+        assert!(month::verify(&bytes, &selected, &chart, key).is_ok());
+        assert_eq!(
+            StationSeries::read(&bytes, &selected, key, &paper, report).err(),
+            Some("station and transport evidence differ")
+        );
+    };
+    let J::Object(mut export) = parse(raw).unwrap() else {
+        panic!()
+    };
+    let mut changed = export.clone();
+    let mut other = detail.clone();
+    let J::Object(fields) = &mut other else {
+        panic!()
+    };
+    fields.insert(
+        "meter_plan_digest".into(),
+        J::string(hash(b"other plan").to_hex()),
+    );
+    let Some(J::Object(stations)) = last_cut(&mut changed).get_mut("stations") else {
+        panic!()
+    };
+    stations.insert(
+        "detail_digest".into(),
+        J::string(hash(&encode(&other).unwrap()).to_hex()),
+    );
+    reissue(changed, &other);
+    if let Some(J::Array(prices)) = last_cut(&mut export).get_mut("tracker_inputs") {
+        let [J::Object(row)] = prices.as_mut_slice() else {
+            panic!()
+        };
+        let doc = row.get_mut("document").unwrap();
+        let J::Object(fields) = doc else { panic!() };
+        assert_eq!(
+            fields.insert("source".into(), J::string("idx_other")),
+            Some(J::string("idx_march"))
+        );
+        let pin = hash(&encode(doc).unwrap());
+        row.insert("document_digest".into(), J::string(pin.to_hex()));
+        reissue(export, &detail);
+    }
+}
+
 // Read the real synthetic daemon's signed month with the independent
 // consumer. Its key stays in the fixture data directory, outside the
 // request, the driver, the log and the daemon's exported bytes.
@@ -133,6 +249,11 @@ fn read_transport_month() {
         .try_into()
         .ok()
         .unwrap();
+    if step.starts_with("base.station.") || step.starts_with("station.") {
+        read_station_month(&step, &raw, &expected, &key);
+        println!("BD142_MONTH_VERIFIED");
+        return;
+    }
     let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
     let selected = checked.approvals.last().unwrap();
@@ -801,6 +922,11 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         ("windows", "fixtures/tariff/fix_core_11_12m.json"),
         ("mutation_library", "tests/e2e/bd142_transport.py"),
         ("books_checks", "tests/e2e/bd142_books.py"),
+        ("station_checks", "tests/e2e/bd_1017.py"),
+        (
+            "station_fixture",
+            "fixtures/tariff/compressor_capture_1008.json",
+        ),
         ("cargo_parent", "tests/e2e/cargo_parent.py"),
         ("question_registry", "registries/questions.toml"),
     ] {
@@ -848,6 +974,13 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "base.over.equity",
         "base.zero.balance",
         "base.zero.total",
+        "reject.base.station.cut",
+        "reject.base.station.tracker",
+        "reject.base.station.boundary",
+        "base.station.credit.balance",
+        "base.station.credit",
+        "base.station.zero.balance",
+        "base.station.zero",
         "base.april.tracker",
         "base.april.preview",
         "base.april.balance",
@@ -865,6 +998,9 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "tracker.zero.original",
         "tracker.zero.retired",
         "tracker.zero.replay",
+        "station.preview",
+        "station.withdraw",
+        "station.carry",
         "parties.tracker",
         "parties.first",
         "parties.second",
@@ -925,6 +1061,8 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "base.under.balance",
         "base.under.total",
         "base.under.equity",
+        "base.station.shortfall.balance",
+        "base.station.shortfall",
         "base.repriced.balance",
         "base.repriced.slots",
         "base.repriced.total",

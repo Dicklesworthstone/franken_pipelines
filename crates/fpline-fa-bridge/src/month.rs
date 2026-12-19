@@ -39,11 +39,20 @@ pub struct Verified {
     /// Indices correspond to `fuel_history`, not the paid-only settlements.
     pub approvals: Vec<VerifiedApproval>,
     pub fold: ShadowFold,
+    /// Common system and plan checked against every retained billing input.
+    /// Includes prices and withdrawals that precede the first settlement.
+    pub billing_scope: Option<BillingScope>,
     /// Paid approvals in historical order, including superseded settlements.
     pub settlements: Vec<VerifiedSettlement>,
     /// One state per approval, in the signed vintage order. Only the last
     /// state describes the selected cut. Never sum successive prices.
     pub fuel_history: Vec<FuelState>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct BillingScope {
+    pub system: String,
+    pub meter_plan: Digest,
 }
 
 /// A signed cut and its contribution to the complete journal prefix.
@@ -540,6 +549,13 @@ fn reconcile_fuel(source: &V, mut positions: BTreeMap<String, VerifiedFuel>) -> 
     Ok(FuelState::Priced(positions))
 }
 
+#[derive(Debug, Eq, PartialEq)]
+struct TransportHistory {
+    scope: Option<BillingScope>,
+    settlements: Vec<VerifiedSettlement>,
+    fuel: Vec<FuelState>,
+}
+
 // The journal already passed MAC, predecessor, per-approval inventory
 // and balanced-fold verification. Match the signed explanations against
 // those active entries, including historical approvals before a correction.
@@ -548,7 +564,7 @@ fn verify_transport(
     documents: &[OutboxDocument],
     period: &str,
     world: &str,
-) -> Checked<(Vec<VerifiedSettlement>, Vec<FuelState>)> {
+) -> Checked<TransportHistory> {
     let mut previous: Option<&V> = None;
     let mut true_ups = BTreeMap::new();
     let mut settlements = Vec::new();
@@ -725,7 +741,14 @@ fn verify_transport(
         }
         previous = Some(status);
     }
-    Ok((settlements, fuel_history))
+    Ok(TransportHistory {
+        scope: billing_scope.map(|(system, meter_plan, _)| BillingScope {
+            system: system.into(),
+            meter_plan,
+        }),
+        settlements,
+        fuel: fuel_history,
+    })
 }
 
 /// A single failure discards the entire candidate. Nothing is dispatched.
@@ -888,7 +911,7 @@ pub fn verify(
     // No consumer-visible result until the entire approval history, including
     // non-posting decisions and evidence references, authenticates as a unit.
     let authenticated = verify_manifest(root, &secret)?;
-    let (settlements, fuel_history) = verify_transport(
+    let transport = verify_transport(
         rows(&authenticated, "vintages")?,
         log.documents(),
         expected.period,
@@ -898,8 +921,9 @@ pub fn verify(
         documents: log.documents().to_owned(),
         approvals,
         fold,
-        settlements,
-        fuel_history,
+        billing_scope: transport.scope,
+        settlements: transport.settlements,
+        fuel_history: transport.fuel,
     })
 }
 
@@ -1415,9 +1439,16 @@ mod tests {
             zero.clone(),
         ];
         for end in 1..=history.len() {
-            let (settlements, states) =
-                verify_transport(&history[..end], &[], "2027-03", "sim").unwrap();
-            assert!(settlements.is_empty());
+            let transport = verify_transport(&history[..end], &[], "2027-03", "sim").unwrap();
+            assert!(transport.settlements.is_empty());
+            assert_eq!(
+                transport.scope,
+                (end > 1).then(|| BillingScope {
+                    system: "SYS-A".into(),
+                    meter_plan: hash(b"plan"),
+                })
+            );
+            let states = transport.fuel;
             assert_eq!(states.len(), end);
             match (end, states.last().unwrap()) {
                 (1, FuelState::Unapproved) | (3 | 4, FuelState::Withdrawn) => {}

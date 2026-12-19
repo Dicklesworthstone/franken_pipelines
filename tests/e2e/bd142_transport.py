@@ -10,6 +10,7 @@ import tempfile
 import tomllib
 
 import cargo_parent
+import bd_1017 as station
 from bd126_billing_trueup_refund import ROOT, FIX, meters, km, _rpc, tl, plan, base_ok
 from bd142_books import FINANCIAL, FIXTURE, METRICS, PIN, approve, calculation_ok, encode, readiness_ok, return_on_base
 from bd142_books import QUESTION_STEPS, adit_schedule, question_failure, question_header
@@ -260,6 +261,47 @@ def with_ending_base(row):
                                      equity_bps=5000, ending_rate_base=basis)))
 
 
+def station_vintage(row, daily, prior=None, *, anchor=None):
+    """Use the actual March 1 tickets from close_month in the operating workpaper."""
+    paper = row["workpaper"]
+    _, root, _ = station.package("baseline", meters.DAY)
+    price = paper["transport"].get("tracker_valuation")
+    root.update(anchor=anchor or price["anchor"], due="2027-04-15")
+    root["fleet"][0].update(boundary="sys_clock", tracker="trk_billing")
+    window = root["windows"][0]
+    window.update(closing=str(int(window["opening"]) + daily[3]), purchased_gas="100",
+                  source=station.h("March 1 compressor log"))
+    observations = {}
+    for axis, (role, value) in enumerate(zip(station.AXES, daily, strict=True)):
+        claim = meters.V0 if axis == 0 else f"clm_day1_axis{axis}"
+        window["meters"][role]["claim"] = claim
+        observations[claim] = value
+    expected, controls = station.oracle(root, observations)
+    if (expected["station"]["boundaries"]["sys_clock"]["unallocated"] != "0"
+            or expected["station_expenses"]["fleet"]["retained_value"] != "5960000"
+            or expected["expense"] != "41552"):
+        raise ValueError("unexpected March 1 station inputs")
+    approval = station.approval(paper["period"], root, [], paper["generation"], expected, controls)
+    costs = approval["paper"]["operating_accruals"]
+    costs["income_before_cents"] = "2000100000"
+    returns = dict(paper["returns"], income_cents=str(2000000000 - int(expected["expense"])))
+    return approve(dict(paper, station_windows=root, operating_accruals=costs, returns=returns,
+                        replaces=prior["approved_digest"] if prior else None))
+
+
+def station_balance(data, row, fuel, *, settled=(), refunds=()):
+    # Include gross reversals of unchanged invoices when only the index changes.
+    n = len(fuel)
+    expenses = [(dr, cr, [amount] * n) for dr, cr, amount in [
+        ("854", "232", 40000), ("855", "232", 2), ("853", "242", 1000),
+        ("864", "232", 500), ("923", "232", 50)]]
+    costs = data["operating_accruals"]
+    return (costs["expense_cents"] == "41552" and costs["income_cents"] == "1999958448"
+            and ending_ok(data, row, fuel[-1])
+            and balance(data, *settled, fuel=fuel, refunds=refunds, vintages=n,
+                        depreciation=[125000000] * n, expenses=expenses))
+
+
 def april_workpaper(prior, price):
     march = prior["workpaper"]
     basis = dict(march["returns"]["ending_rate_base"], previous_workpaper_digest=prior["approved_digest"])
@@ -297,9 +339,12 @@ def ending_ok(data, row, fuel, metric=None):
                     working_capital_cents="1500000000", rate_base_cents=str(total),
                     fuel=dict(system="SYS-A", policy="pol_fuel_deferrals", valuation_digest=tl.blake3_hex(encode(price)),
                               asset_cents=str(max(0, -fuel)), liability_cents=str(max(0, fuel))))
+    scope = "transport+capital+close-regamort" if april else "close-adit+transport+capital"
+    if "operating_accruals" in p:
+        scope += "+operating_accruals"
     return (data["workpaper_digest"] == row["approved_digest"] and data["workpaper"] == p["locator"]
             and data["period"] == p["period"]
-            and data["scope_kind"] == ("transport+capital+close-regamort" if april else "close-adit+transport+capital")
+            and data["scope_kind"] == scope
             and data["excess_adit"] == dict(opening_cents="5600000000" if april else "0",
                                             recognized_cents="0" if april else "5600000000",
                                             released_cents="1400000000" if april else "0",
@@ -946,6 +991,7 @@ def main():
                   flags=tl.blake3_file(str(FLAGS)), basis_reasons=tl.blake3_file(str(REASONS)),
                   question_registry=tl.blake3_file(str(ROOT / "registries/questions.toml")),
                   books_checks=tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py")),
+                  station_checks=tl.blake3_file(station.__file__), station_fixture=tl.blake3_file(str(station.GAS)),
                   mutation_library=tl.blake3_file(__file__), registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
                   stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")))
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
@@ -985,9 +1031,9 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
-    def read_month(step, words, data):
-        # The parent Cargo test also owns the isolated reader. Only signed
-        # bytes go through stdin. The reader opens the fixture signer itself.
+    def read_month(step, words, data, station_paper):
+        # The reader opens the fixture signer itself. For a station export
+        # send two additional canonical lines, each bound to the signed cut.
         raw = json.dumps(data["outbox"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         digest = tl.blake3_hex(raw)
         if digest != data["outbox_digest"] or probe is None:
@@ -1001,6 +1047,10 @@ def main():
             return False
         proof["month_reader"] = inputs["month_reader"]
         proof["signed_month"] = "blake3:" + digest
+        if station_paper is not None:
+            report = encode(data["station_detail"])
+            proof["station_detail"] = tl.blake3_bytes(report)
+            raw = b"\n".join((raw, encode(station_paper), report))
         run = subprocess.run([str(probe), "--ignored", "--exact", "read_transport_month",
                               "--nocapture", "--test-threads=1"],
                              cwd=root / "data", input=raw, timeout=45, capture_output=True,
@@ -1009,7 +1059,8 @@ def main():
                                       BD142_APPROVED=words[words.index("--approved-digest")+1]))
         return run.returncode == 0 and run.stdout.count(b"BD142_MONTH_VERIFIED") == 1
 
-    def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None):
+    def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None,
+            station_paper=None):
         verb = ".".join(words[:3] if words[0] in ("tariff", "books", "prover") else words[:2]).replace("-", "_")
         stderr = bytearray()
         rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key,
@@ -1033,20 +1084,28 @@ def main():
         if verify is not None:
             ok = ok and verify(env)
         if ok and not expect and "--outbox-at" in words:
-            ok = read_month(step, words, data)
+            ok = read_month(step, words, data, station_paper)
         ok = ok and all(s in message for s in human) and not any(s in message for s in absent)
         emit(step, ok and flags_ok(env, flags), execution=execution, elapsed=ms,
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
         proof.pop("month_reader", None)
         proof.pop("signed_month", None)
+        proof.pop("station_detail", None)
         return data
 
     def export_cut(vintage):
         source = vintage["workpaper"]
         link = source.get("transport", {})
         selected = link.get("settlement") or link.get("tracker_valuation")
-        when = selected["anchor"] if selected else source["ledger"]
+        when = selected["anchor"] if selected else source.get("station_windows", {}).get("anchor", source["ledger"])
         return ["books", "slot", "show", *suffix, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
+
+    def station_export(step, vintage):
+        source = vintage["workpaper"]
+        cli(step, export_cut(vintage) + ["--station-detail"], station_paper=source,
+            predicate=lambda d: d["station_detail"]["anchor"] == source["station_windows"]["anchor"]
+            and d["station_detail"]["meter_plan_digest"] == pin
+            and d["outbox"]["vintages"][-1]["digest"] == vintage["approved_digest"])
 
     def paper(settlement=None, previous=None, **options):
         generation = previous["workpaper"]["generation"] + 1 if previous else 0
@@ -1127,7 +1186,8 @@ def main():
 
     try:
         result, execution, elapsed = tl.run_binary("fplined", bins["fplined"], inputs["bin:fplined"], ["--help"], str(ROOT))
-        emit("candidate", inputs["tax"] == PIN and result.returncode == 0 and "--books-replay" in result.stderr and "--simulation-world" in result.stderr,
+        emit("candidate", inputs["tax"] == PIN and inputs["station_fixture"] == station.GAS_PIN
+             and result.returncode == 0 and "--books-replay" in result.stderr and "--simulation-world" in result.stderr,
              execution=execution, elapsed=elapsed)
         case = json.loads(FIX.read_bytes())
         flags = {row["name"] for row in tomllib.loads(FLAGS.read_text())["flag"]}
@@ -1191,6 +1251,7 @@ def main():
         shared_design = through_april(shared)
         preview = install(shared_design)
         shared_close = close_month()
+        before_credit = client.current_anchor(op)
         credit = cli("shared.tracker", track, key=tkey, predicate=lambda d: d["closing_dth"] == "130200"
                      and set(d["agreement_closes"]) == {"sa_A", "sa_split"})
         shared_inputs = cli("shared.scope", status, predicate=lambda d: d["transport"]["tracker_state"] == "unpriced"
@@ -1262,6 +1323,23 @@ def main():
         cli("base.zero.balance", trial_balance, predicate=lambda d: ending_ok(d, rounded, 0)
             and balance(d, fuel=(42347550, 0), vintages=2, depreciation=(125000000, 125000000)))
         cli("base.zero.total", metric_command(total), predicate=lambda d: ending_ok(d, rounded, 0, total))
+
+        daily = case["daily_dth"]
+        launch("reject.base.station.cut", [station_vintage(owed, daily, anchor=before_credit)],
+               "different station and billing cuts")
+        bought = station_vintage(owed, daily)
+        no_offset = station_vintage(rounded, daily, bought)
+        for field, value in [("tracker", "trk_other"), ("boundary", "sys_other")]:
+            changed = json.loads(encode(bought["workpaper"]))
+            changed["station_windows"]["fleet"][0][field] = value
+            launch("reject.base.station." + field, [approve(changed)],
+                   "conflicting station and transport tracker assignment")
+        launch("station-credit", [bought])
+        cli("base.station.credit.balance", trial_balance, predicate=lambda d: station_balance(d, bought, [42347550]))
+        launch("station-zero", [bought, no_offset])
+        station_export("base.station.credit", bought)
+        cli("base.station.zero.balance", trial_balance, predicate=lambda d: station_balance(d, no_offset, [42347550, 0]))
+        station_export("base.station.zero", no_offset)
 
         # Obtain the second cut independently before approving its price.
         april_preview = approve(dict(preview["workpaper"], locator="wkp_april_preview", period="2027-04",
@@ -1340,6 +1418,15 @@ def main():
         cli("tracker.zero.original", export_cut(first_zero), predicate=lambda d: zero_labels(d, 2))
         cli("tracker.zero.retired", export_cut(retired), predicate=lambda d: zero_labels(d, 3))
         cli("tracker.zero.replay", export_cut(replayed), predicate=lambda d: zero_labels(d, 4))
+
+        first_station = station_vintage(preview, daily, anchor=before_credit)
+        priced_station = station_vintage(over, daily, first_station)
+        retired_station = station_vintage(retired, daily, priced_station)
+        carried_station = station_vintage(replayed, daily, retired_station, anchor=retire["anchor"])
+        launch("station-withdrawn", [first_station, priced_station, retired_station, carried_station])
+        station_export("station.preview", first_station)
+        station_export("station.withdraw", retired_station)
+        station_export("station.carry", carried_station)
 
         # The original illustration begins in August. Only this second plan
         # collects subject to refund in March and remains unpaid at the cut.
@@ -1573,6 +1660,11 @@ def main():
             and balance(d, 634880000, fuel=(-93164610,), refunds=(2000658,), vintages=1, depreciation=(125000000,)))
         cli("base.under.total", metric_command(total), predicate=lambda d: ending_ok(d, short, -93164610, total))
         cli("base.under.equity", metric_command(equity), predicate=lambda d: ending_ok(d, short, -93164610, equity))
+        deficit = station_vintage(short, daily)
+        launch("station-shortfall", [deficit])
+        cli("base.station.shortfall.balance", trial_balance, predicate=lambda d:
+            station_balance(d, deficit, [-93164610], settled=(634880000,), refunds=(2000658,)))
+        station_export("base.station.shortfall", deficit)
         lower = with_ending_base(paper(reserved, short, tracker_valuation=valuation(payment, t, cents_per_dth="1001/4")))
         launch("base-repriced", [short, lower])
         cli("base.repriced.balance", trial_balance, predicate=lambda d: ending_ok(d, lower, -71681610)
