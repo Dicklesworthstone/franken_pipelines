@@ -13,7 +13,9 @@ use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
     station_capture::{Alternatives, StationDay, StationSeries},
 };
-use fpline_tariff::capture::compressor::{Clause, GasDay, OwnerPreference, Terms, compare};
+use fpline_tariff::capture::compressor::{
+    BreakEven, Clause, GasDay, OwnerPreference, Terms, compare,
+};
 use fpline_units::{
     Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
@@ -1433,6 +1435,8 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     assert_eq!(comparison.tracker, shared.unwrap());
     let (owner, shared) = (comparison.fixed, comparison.tracker);
     assert_eq!(owner.saved_dth, shared.saved_dth);
+    let required_share = owner.break_even_fixed_share().unwrap();
+    assert_eq!(shared.break_even_fixed_share().unwrap(), required_share);
     assert_eq!(shared.tracker_due_dth, shared.saved_dth);
     assert_eq!(
         shared
@@ -1456,11 +1460,15 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     assert_eq!(comparison.carry_delta_cents, carry);
     assert_eq!(comparison.incremental_cost_cents, cost);
     if !operating && price == Q::from_integer(400) && owner.saved_dth == Q::from_integer(10) {
+        let BreakEven::At(share) = required_share else {
+            panic!("the reference saving must cover the cost at a feasible share");
+        };
+        assert_eq!(share, Q::new(3, 8).unwrap());
         let split = first
             .compare(
                 &second,
                 Alternatives {
-                    fixed_owner_share: Q::new(3, 8).unwrap(),
+                    fixed_owner_share: share,
                     ..contract
                 },
             )
@@ -1468,12 +1476,15 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         assert_eq!(split.fixed.owner_net_cents, 0);
         assert_eq!(split.fixed.shipper_value_cents, 2500);
         assert_eq!(split.fixed.owner_preference(), OwnerPreference::Tie);
+        assert_eq!(split.fixed.break_even_price(), Ok(BreakEven::At(price)));
         assert_eq!(split.tracker, shared);
     }
     let exact = Q::from_integer(booked).checked_add(carry).unwrap();
     // Reconcile each BD-1008 allocation to the signed invoices before
     // rounding. In the carry cases the exact owner net is +/- 1/19 cent.
     for result in [owner, shared] {
+        assert_eq!(result.owner_cost_cents, exact_cost);
+        assert_eq!(result.approved_cents_per_dth, price);
         assert_eq!(
             result
                 .exact_owner_net_cents
@@ -1523,8 +1534,22 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             OwnerPreference::Intervention => "intervention",
         })
     };
+    let threshold = |point| match point {
+        BreakEven::At(q) => J::string(format_rational(q)),
+        BreakEven::EveryValue => J::string("all"),
+        BreakEven::Unreachable => J::string("unreachable"),
+    };
     let mut observed = obj([
         ("saved_dth", J::string(format_rational(owner.saved_dth))),
+        (
+            "fixed_break_even_price",
+            threshold(owner.break_even_price().unwrap()),
+        ),
+        (
+            "tracker_break_even_price",
+            threshold(shared.break_even_price().unwrap()),
+        ),
+        ("break_even_fixed_share", threshold(required_share)),
         (
             "exact_fixed_owner",
             J::string(format_rational(owner.exact_owner_net_cents)),

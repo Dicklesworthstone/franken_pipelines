@@ -235,12 +235,20 @@ def approved_day(packet, root, writes):
     return packet
 
 
-def owner_choices(fixed_net, cost):
+def owner_choices(fixed_net, cost, saved):
     """The fixed owner keeps the full saving. The tracker returns it all."""
     def preferred(net):
         return "intervention" if net > 0 else "baseline" if net < 0 else "tie"
 
+    def threshold(exposure, share=False):
+        if not exposure:
+            return "all" if not cost else "unreachable"
+        value = cost / exposure
+        return str(value) if value >= 0 and (not share or value <= 1) else "unreachable"
+
     return {
+        "fixed_break_even_price": threshold(saved), "tracker_break_even_price": threshold(0),
+        "break_even_fixed_share": threshold(fixed_net + cost, share=True),
         "exact_fixed_owner": str(fixed_net), "fixed_preferred": preferred(fixed_net),
         "exact_tracker_owner": str(-cost), "tracker_preferred": preferred(-cost),
         "exact_shipper_value": str(fixed_net + cost),
@@ -290,7 +298,7 @@ def capture_cases():
         if case == "residual":
             expected = dict(refused="unbalanced capture", unallocated_dth="1")
         else:
-            expected.update(owner_choices(F(booked) + F(carry), F(expected["owner_cost"])))
+            expected.update(owner_choices(F(booked) + F(carry), F(expected["owner_cost"]), saved))
         if case == "fixed":
             fixed_expected = expected
         yield "capture_" + case, action, expected
@@ -393,7 +401,7 @@ def operating_cases(terms):
         billed = round(100 * price) - round((100 - saved) * price) - labor - maintenance - posted_power
         benefit = price * saved - cost
         yield name, packet, {
-            **owner_choices(benefit, cost),
+            **owner_choices(benefit, cost, saved),
             "saved_dth": str(saved), "fixed_owner": str(round(benefit)), "booked_owner": str(billed),
             "carry_delta": str(benefit - billed), "owner_cost": str(cost), "tracker_owner": str(round(-cost)),
             "billed_dth": "0", "returned_dth": str(saved), "shipper_value": str(round(price * saved)),

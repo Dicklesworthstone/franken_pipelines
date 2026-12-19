@@ -74,14 +74,21 @@ def check_answer(row, arms, scope):
             and row["credits_dth"] == ([str(credit)] if credit else []), name)
     shipper = credit - recovery
     owner = saved - shipper
-    net = owner * F(price) - F(scope["owner_cost_cents"])
+    cost = F(scope["owner_cost_cents"])
+    net = owner * F(price) - cost
     value = shipper * F(price)
     expected = dict(saved_dth=str(saved), recovery_delta_dth=str(recovery), tracker_due_dth=str(due),
                     credit_dth=str(credit), owner_dth=str(owner), shipper_dth=str(shipper),
                     owner_net_cents=str(round(net)), shipper_value_cents=str(round(value)),
                     preferred="intervention" if net > 0 else "baseline" if net < 0 else "tie")
     require(row["expected"] == expected, name + " independent derivation")
-    return dict(expected, exact_owner_net_cents=str(net), exact_shipper_value_cents=str(value))
+    # The fixed share applies to all gas saved. Only the retained gas can
+    # fund the action under the actual clause. This fixture has positive cost.
+    require(cost > 0, name + " single-period cost")
+    gross = saved * F(price)
+    return dict(expected, exact_owner_net_cents=str(net), exact_shipper_value_cents=str(value),
+                break_even_price=str(cost / owner) if owner > 0 else "unreachable",
+                break_even_fixed_share=str(cost / gross) if gross >= cost else "unreachable")
 
 
 def near_break_even_cases(terms):

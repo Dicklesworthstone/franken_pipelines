@@ -5,6 +5,7 @@
 use super::{Benefit, Error, Q, Rule, TrackerPeriod, Unit, fraction_of_one};
 use fpline_money::RoundingMode;
 use fpline_time::CivilDate;
+use fpline_units::rational::cmp_rational;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GasDay<'a> {
@@ -67,6 +68,10 @@ pub struct Terms {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Effects {
     pub saved_dth: Q,
+    /// The approved replacement price used in both principals' valuations.
+    pub approved_cents_per_dth: Q,
+    /// Incremental expense including any unposted invoice remainder.
+    pub owner_cost_cents: Q,
     /// Change in the bill before the separate credit, positive to operator.
     pub recovery_delta_dth: Q,
     pub tracker_due_dth: Q,
@@ -90,7 +95,70 @@ pub enum OwnerPreference {
     Intervention,
 }
 
+/// Values for which the owner's exact net is zero. This sensitivity
+/// calculation grants no authority to change a price or contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BreakEven {
+    /// The single value that gives a tie. With extra fuel use and no cost,
+    /// zero is a tie and increasing the value favors the baseline.
+    At(Q),
+    /// Every admissible value gives a tie.
+    EveryValue,
+    /// No admissible value gives a tie.
+    Unreachable,
+}
+
+// Solve exposure * value = cost for a nonnegative value and action cost.
+// A zero exposure (e.g. a full true-up) never warrants division.
+fn break_even(exposure: Q, cost: Q) -> Result<BreakEven, Error> {
+    if exposure == Q::ZERO && cost == Q::ZERO {
+        Ok(BreakEven::EveryValue)
+    } else if cost == Q::ZERO {
+        Ok(BreakEven::At(Q::ZERO))
+    } else if !exposure.is_positive() {
+        Ok(BreakEven::Unreachable)
+    } else {
+        Ok(BreakEven::At(cost.checked_div(exposure)?))
+    }
+}
+
 impl Effects {
+    /// Replacement price in cents per Dth at the actual clause's allocation.
+    /// Only the owner's gas can pay for the intervention.
+    pub fn break_even_price(&self) -> Result<BreakEven, Error> {
+        break_even(self.owner_dth, self.owner_cost_cents)
+    }
+
+    /// Counterfactual fixed-contract share in [0, 1] at the approved price.
+    /// Uses the physical saving before the actual clause distributes it.
+    pub fn break_even_fixed_share(&self) -> Result<BreakEven, Error> {
+        let (cost, saved, price) = (
+            self.owner_cost_cents,
+            self.saved_dth,
+            self.approved_cents_per_dth,
+        );
+        if price == Q::ZERO {
+            return break_even(Q::ZERO, cost);
+        }
+        if !saved.is_positive() || cost == Q::ZERO {
+            return break_even(saved, cost);
+        }
+        // Each principal's value can fit even when the combined value
+        // overflows. In that case compare per Dth or in units of gas.
+        let (required, available) = if let Ok(gross) = saved.checked_mul(price) {
+            (cost, gross)
+        } else if let Ok(per_dth) = cost.checked_div(saved) {
+            (per_dth, price)
+        } else {
+            (cost.checked_div(price)?, saved)
+        };
+        // An unaffordable ratio can itself be too large to represent.
+        if cmp_rational(available, required).is_lt() {
+            return Ok(BreakEven::Unreachable);
+        }
+        break_even(available, required)
+    }
+
     /// Compare the two arms economically. Even half a cent of gain or loss
     /// rounds to zero, but only an exact zero is break-even.
     pub fn owner_preference(&self) -> OwnerPreference {
@@ -199,6 +267,8 @@ pub fn compare(base: GasDay<'_>, action: GasDay<'_>, terms: Terms) -> Result<Eff
     let cents = |q: Q| q.round(RoundingMode::HalfEven).map(|r| r.value);
     Ok(Effects {
         saved_dth: saved,
+        approved_cents_per_dth: price,
+        owner_cost_cents: terms.owner_cost_cents,
         recovery_delta_dth: recovery,
         tracker_due_dth: due,
         credit_dth: credit,
@@ -241,6 +311,181 @@ mod tests {
             approved_cents_per_dth: Some(q(400)),
             owner_cost_cents: q(1500),
         }
+    }
+
+    #[test]
+    fn break_even_price_uses_only_the_owners_gas() {
+        let share = Q::new(3, 8).unwrap();
+        for (clause, price) in [
+            (
+                Clause::Fixed {
+                    owner_share: Q::ONE,
+                },
+                BreakEven::At(q(150)),
+            ),
+            (Clause::Fixed { owner_share: share }, BreakEven::At(q(400))),
+            (
+                Clause::Fixed {
+                    owner_share: Q::ZERO,
+                },
+                BreakEven::Unreachable,
+            ),
+            (
+                Clause::Tracker {
+                    provisional: q(100),
+                },
+                BreakEven::Unreachable,
+            ),
+            (
+                Clause::Retention {
+                    fraction: Q::new(1, 11).unwrap(),
+                },
+                BreakEven::At(q(165)),
+            ),
+        ] {
+            let t = terms(clause);
+            let out = compare(arm(100), arm(90), t).unwrap();
+            assert_eq!(out.approved_cents_per_dth, q(400));
+            assert_eq!(out.owner_cost_cents, q(1500));
+            assert_eq!(out.break_even_price(), Ok(price));
+            assert_eq!(out.break_even_fixed_share(), Ok(BreakEven::At(share)));
+            if let BreakEven::At(p) = price {
+                let at = Terms {
+                    approved_cents_per_dth: Some(p),
+                    ..t
+                };
+                assert_eq!(
+                    compare(arm(100), arm(90), at).unwrap().owner_preference(),
+                    OwnerPreference::Tie
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_cost_thresholds_reprice_to_exact_ties() {
+        let t = Terms {
+            owner_cost_cents: Q::new(1501, 2).unwrap(),
+            ..terms(Clause::Fixed {
+                owner_share: Q::new(2, 3).unwrap(),
+            })
+        };
+        for saved in 1..=100 {
+            let apply = |terms| compare(arm(100), arm(100 - saved), terms).unwrap();
+            let out = apply(t);
+            let BreakEven::At(price) = out.break_even_price().unwrap() else {
+                panic!("each positive saving admits a price");
+            };
+            for (tick, preference) in [
+                (-1, OwnerPreference::Baseline),
+                (0, OwnerPreference::Tie),
+                (1, OwnerPreference::Intervention),
+            ] {
+                let p = price.checked_add(Q::new(tick, 1000).unwrap()).unwrap();
+                let repriced = apply(Terms {
+                    approved_cents_per_dth: Some(p),
+                    ..t
+                });
+                assert_eq!(repriced.owner_preference(), preference);
+                assert_eq!(repriced.owner_net_cents, 0);
+            }
+            if saved == 1 {
+                assert_eq!(out.break_even_fixed_share(), Ok(BreakEven::Unreachable));
+            } else {
+                let BreakEven::At(owner_share) = out.break_even_fixed_share().unwrap() else {
+                    panic!("at least 800 cents of gas covers 750.5 cents");
+                };
+                let split = apply(Terms {
+                    clause: Some(Clause::Fixed { owner_share }),
+                    ..t
+                });
+                assert_eq!(split.owner_preference(), OwnerPreference::Tie);
+            }
+        }
+    }
+
+    #[test]
+    fn break_even_distinguishes_zero_from_all_and_unreachable() {
+        use BreakEven::{At, EveryValue, Unreachable};
+        for (fuel, cost, price, expected_price, expected_share) in [
+            (90, 1500, 150, At(q(150)), At(Q::ONE)),
+            (90, 1500, 149, At(q(150)), Unreachable),
+            (90, 1500, 0, At(q(150)), Unreachable),
+            (90, 0, 0, At(Q::ZERO), EveryValue),
+            (100, 0, 400, EveryValue, EveryValue),
+            (100, 1, 400, Unreachable, Unreachable),
+            (110, 0, 400, At(Q::ZERO), At(Q::ZERO)),
+            (110, 1, 400, Unreachable, Unreachable),
+        ] {
+            let t = Terms {
+                approved_cents_per_dth: Some(q(price)),
+                owner_cost_cents: q(cost),
+                ..terms(Clause::Fixed {
+                    owner_share: Q::ONE,
+                })
+            };
+            let out = compare(arm(100), arm(fuel), t).unwrap();
+            assert_eq!(out.break_even_price(), Ok(expected_price));
+            assert_eq!(out.break_even_fixed_share(), Ok(expected_share));
+        }
+    }
+
+    #[test]
+    fn overflow_in_a_price_sensitivity_does_not_invalidate_the_comparison() {
+        let tiny = Q::new(1, i128::MAX as u128).unwrap();
+        let t = Terms {
+            approved_cents_per_dth: Some(Q::ZERO),
+            owner_cost_cents: q(2),
+            ..terms(Clause::Fixed { owner_share: tiny })
+        };
+        let out = compare(arm(100), arm(99), t).unwrap();
+        assert_eq!(out.break_even_price(), Err(Error::Arithmetic));
+        assert_eq!(out.owner_preference(), OwnerPreference::Baseline);
+        let t = Terms {
+            approved_cents_per_dth: Some(tiny),
+            clause: Some(Clause::Fixed {
+                owner_share: Q::ZERO,
+            }),
+            ..t
+        };
+        let out = compare(arm(100), arm(99), t).unwrap();
+        assert_eq!(out.break_even_fixed_share(), Ok(BreakEven::Unreachable));
+    }
+
+    #[test]
+    fn fixed_share_can_fit_even_when_the_combined_gas_value_overflows() {
+        let t = Terms {
+            approved_cents_per_dth: Some(q(i128::MAX)),
+            owner_cost_cents: q(2),
+            ..terms(Clause::Fixed {
+                owner_share: Q::new(1, 2).unwrap(),
+            })
+        };
+        let out = compare(arm(100), arm(98), t).unwrap();
+        assert_eq!(out.exact_shipper_value_cents, q(i128::MAX));
+        assert_eq!(out.exact_owner_net_cents, q(i128::MAX - 2));
+        assert_eq!(
+            out.break_even_fixed_share(),
+            Ok(BreakEven::At(Q::new(1, i128::MAX as u128).unwrap()))
+        );
+
+        // At 1.5 Dth saved, both the gross value and the numerator of
+        // cost per Dth overflow. Exactly one Dth covers the cost.
+        let price = q(i128::MAX - 5);
+        let share = Q::new(2, 3).unwrap();
+        let t = Terms {
+            approved_cents_per_dth: Some(price),
+            owner_cost_cents: price,
+            ..terms(Clause::Fixed { owner_share: share })
+        };
+        let action = GasDay {
+            fuel: Q::new(197, 2).unwrap(),
+            receipts: Q::new(2197, 2).unwrap(),
+            ..arm(98)
+        };
+        let out = compare(arm(100), action, t).unwrap();
+        assert_eq!(out.owner_preference(), OwnerPreference::Tie);
+        assert_eq!(out.break_even_fixed_share(), Ok(BreakEven::At(share)));
     }
 
     #[test]
@@ -318,6 +563,8 @@ mod tests {
         let free = compare(arm(100), arm(90), t).unwrap();
         assert_eq!(free.exact_shipper_value_cents, q(4000));
         assert_eq!(free.owner_preference(), OwnerPreference::Tie);
+        assert_eq!(free.break_even_price(), Ok(BreakEven::EveryValue));
+        assert_eq!(free.break_even_fixed_share(), Ok(BreakEven::At(Q::ZERO)));
     }
 
     #[test]

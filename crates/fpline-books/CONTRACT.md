@@ -662,9 +662,25 @@ owner keeps 3.75 Dth. Prices of 399.9, 400 and 400.1 cents per Dth give
 owner returns of −3/8, 0 and +3/8 cent. All three round to zero. Only
 the middle price is a tie.
 
+Use `break_even_price()` on either allocation to find the replacement
+price in cents per Dth at which the owner's exact return is zero.
+Full fixed capture gives `At(150)`. Full true-up gives `Unreachable`
+because the owner keeps no gas and still pays 1,500 cents.
+`break_even_fixed_share()` asks how much of the physical saving the
+owner would need to keep under a fixed contract at the approved price.
+Both allocations give `At(3/8)` at 400 cents per Dth. These sensitivities
+use the unrounded cost and confer no authority to change the terms.
+
+Prices must be nonnegative and shares must lie between zero and one.
+`EveryValue` means the cost and the quantity being valued are both zero.
+With extra fuel use and zero cost, a price of zero can be the only tie.
+In that case a higher price favors the baseline.
+
 At the same gas price, using 2,000 more kWh at 1.5 cents per kWh adds
 3,000 cents. The owner now loses 500 cents under the fixed bill despite
-saving the same 10 Dth. Even a change from 1 to 1.5 kWh matters. Both
+saving the same 10 Dth. Full capture now needs 450 cents per Dth to
+break even. At 400 cents per Dth no feasible share covers the cost.
+Even a change from 1 to 1.5 kWh matters. Both
 bills post 2 cents, but the extra 0.75 cent reduces the rounded fixed
 benefit from 2,500 to 2,499 cents.
 

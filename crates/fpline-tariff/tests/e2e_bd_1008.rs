@@ -8,7 +8,7 @@ use fpline_formats::{
 use fpline_money::Rational as Q;
 use fpline_tariff::capture::{
     Error,
-    compressor::{Clause, GasDay, OwnerPreference, Terms, compare},
+    compressor::{BreakEven, Clause, GasDay, OwnerPreference, Terms, compare},
 };
 use fpline_time::CivilDate;
 use fpline_units::rational::{format_rational, parse_rational_str};
@@ -120,6 +120,13 @@ fn read_case(src: &V) -> Result<V, Refusal> {
         OwnerPreference::Baseline => "baseline",
         OwnerPreference::Tie => "tie",
     };
+    let threshold = |point: Result<BreakEven, Error>| -> Result<String, Refusal> {
+        Ok(match point.map_err(|e| ("comparison", e))? {
+            BreakEven::At(q) => format_rational(q),
+            BreakEven::EveryValue => "all".into(),
+            BreakEven::Unreachable => "unreachable".into(),
+        })
+    };
     Ok(V::Object(
         [
             ("saved_dth", format_rational(out.saved_dth)),
@@ -142,6 +149,11 @@ fn read_case(src: &V) -> Result<V, Refusal> {
             ("owner_net_cents", out.owner_net_cents.to_string()),
             ("shipper_value_cents", out.shipper_value_cents.to_string()),
             ("preferred", preferred.to_owned()),
+            ("break_even_price", threshold(out.break_even_price())?),
+            (
+                "break_even_fixed_share",
+                threshold(out.break_even_fixed_share())?,
+            ),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), V::string(v)))

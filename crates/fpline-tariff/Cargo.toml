@@ -15,8 +15,6 @@ fpline-formats = { path = "../fpline-formats" }
 fpline-money = { path = "../fpline-money" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }
-
-[dev-dependencies]
 fpline-units = { path = "../fpline-units" }
 
 [lints]
