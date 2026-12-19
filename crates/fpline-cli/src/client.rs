@@ -3283,17 +3283,24 @@ mod tests {
         words[7] = "--station-detail=invalid";
         assert!(parse(&words).is_err());
         let mut pinned = words[..7].to_vec();
-        pinned.extend(["--outbox-digest", &pin]);
+        let export = "b".repeat(64);
+        pinned.extend(["--outbox-digest", export.as_str()]);
         assert!(parse(&pinned).is_err());
         pinned.extend_from_slice(&words[8..]);
         let request = parse(&pinned).unwrap().unwrap();
-        assert_eq!(request.args["outbox_digest"].as_str(), Some(pin.as_str()));
+        assert_eq!(request.args["approved_digest"].as_str(), Some(pin.as_str()));
+        assert_eq!(request.args["outbox_digest"].as_str(), Some(export.as_str()));
+        let mut argv = vec!["fpline".to_owned()];
+        argv.extend(pinned.iter().map(|s| s.to_string()));
+        let command = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&command).unwrap();
+        assert_eq!(catalog.parse_cli(&rendered).unwrap().into_arguments(), request.args);
         for invalid in ["0".repeat(64), "A".repeat(64), "a".repeat(63), "a".repeat(65)] {
             let mut malformed = pinned.clone();
-            malformed[8] = &invalid;
+            malformed[8] = invalid.as_str();
             assert!(parse(&malformed).is_err());
         }
-        pinned.extend(["--outbox-digest", &pin]);
+        pinned.extend(["--outbox-digest", export.as_str()]);
         assert!(parse(&pinned).is_err());
     }
 

@@ -386,13 +386,12 @@ impl Archive {
                 return Err("stale transport provenance");
             }
         }
-        let cut = &self.cuts[index];
-        let month = Self::materialize(
-            &self.frames[..cut.end],
-            &self.cuts[..index],
-            &cut.approval,
-            cut.result.clone(),
-        );
+        let (cut, earlier) = prefix.split_last().ok_or("missing approval")?;
+        let frames = self
+            .frames
+            .get(..cut.end)
+            .ok_or("incomplete signed month")?;
+        let month = Self::materialize(frames, earlier, &cut.approval, cut.result.clone());
         Ok((cut, J::Object(month)))
     }
 }

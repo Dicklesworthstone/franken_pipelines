@@ -150,6 +150,29 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         );
         drop(node);
         (node, request) = open_reader(&dir, input, replacement, world, key);
+        let refreshed = node.dispatch(request.clone());
+        assert_eq!(refreshed.exit, ExitCode::Ok);
+        let before = list(&reply.envelope.data()["outbox_cuts"]);
+        let after = list(&refreshed.envelope.data()["outbox_cuts"]);
+        assert_eq!((before.len(), after.len()), (2, 2));
+        for (prior, current) in before.iter().zip(after) {
+            for field in ["outbox_at", "approved_digest"] {
+                assert_eq!(word(prior, field), word(current, field));
+            }
+            assert_ne!(word(prior, "outbox_digest"), word(current, "outbox_digest"));
+            // Both the historical and the current signed prefix include
+            // the first approval, even when it produced no documents.
+            let mut stale = request.clone();
+            let J::Object(row) = prior else { panic!() };
+            stale.args.extend(row.clone());
+            let denied = node.dispatch(stale);
+            assert_eq!(denied.exit, ExitCode::Conflict);
+            assert_eq!(denied.envelope.refusal().unwrap().code(), 561);
+            assert_eq!(
+                denied.envelope.data(),
+                &Map::from([("untrusted".into(), J::Array(Vec::new()))])
+            );
+        }
         let mut legacy = request.clone();
         legacy.args.extend(selection.clone());
         legacy.args.remove("outbox_digest");
@@ -212,6 +235,18 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
     }
     let response = node.dispatch(request.clone());
     let data = response.envelope.data();
+    if matches!(fault, "clean" | "partial" | "other_book" | "stale") {
+        // Preserve the original two-selector cases, including the
+        // incomplete request that has only the recorded cut.
+        request.args.remove("outbox_digest");
+        let legacy = node.dispatch(request);
+        assert_eq!(legacy.exit, response.exit);
+        assert_eq!(legacy.envelope.data(), data);
+        assert_eq!(
+            legacy.envelope.refusal().map(|r| (r.code(), r.title())),
+            response.envelope.refusal().map(|r| (r.code(), r.title()))
+        );
+    }
     if !matches!(response.exit, ExitCode::Ok) {
         for field in [
             "outbox",
@@ -249,12 +284,6 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
         ]));
     }
     assert_eq!(Some(&data["outbox_digest"]), retained.as_ref());
-    if fault == "clean" {
-        request.args.remove("outbox_digest");
-        let legacy = node.dispatch(request);
-        assert_eq!(legacy.exit, ExitCode::Ok);
-        assert_eq!(legacy.envelope.data(), data);
-    }
     assert_eq!(data["basis_state"], J::string("ShadowUncertified"));
     let out = &data["outbox"];
     assert_eq!(
