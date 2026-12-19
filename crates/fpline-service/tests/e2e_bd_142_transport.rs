@@ -787,6 +787,41 @@ fn read_transport_month() {
         }
     }
     if step == "parties.export" {
+        // No tracker was priced. Both shipper provisions, all bill roots,
+        // and the 3,000,987-cent posting stay intact. The reserve itself
+        // must reject stale measurements even with a fresh input digest.
+        for (name, value) in [
+            ("ordered_closes", J::Bool(false)),
+            ("balanced_current_close", J::Bool(false)),
+            (
+                "current_tickets",
+                J::string(hash(b"revised tickets").to_hex()),
+            ),
+            ("residual_dth", J::string("1/1000")),
+        ] {
+            let mut candidate = export.clone();
+            let cut = last_cut(&mut candidate);
+            assert!(!cut.contains_key("tracker_inputs"));
+            let Some(J::Object(inputs)) = cut.get_mut("settlement_inputs") else {
+                panic!()
+            };
+            let source = inputs.get_mut("billing").unwrap();
+            let J::Object(data) = source else { panic!() };
+            let Some(J::Object(boundaries)) = data.get_mut("boundaries") else {
+                panic!()
+            };
+            let Some(J::Object(close)) = boundaries.get_mut("sys_clock") else {
+                panic!()
+            };
+            let old = close.insert(name.into(), value.clone()).unwrap();
+            assert_ne!(old, value);
+            let pin = hash(&encode(source).unwrap());
+            let Some(J::Object(binding)) = cut.get_mut("billing") else {
+                panic!()
+            };
+            binding.insert("input".into(), J::string(pin.to_hex()));
+            reject(candidate);
+        }
         for change in [
             "offset",
             "missing",

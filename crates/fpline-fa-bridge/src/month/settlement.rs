@@ -57,6 +57,47 @@ impl Adoption {
     }
 }
 
+// The producer derives the reference from the prepared bill (including
+// the agreement and predecessor) and the CAS root from the stored record.
+// Both identities must survive a later reissue of the same dollar amount.
+fn check_bill_identity<'a>(
+    history: impl Iterator<Item = (&'a String, &'a AgreementSettlement)>,
+) -> Checked<()> {
+    let mut references = BTreeMap::new();
+    let mut roots = BTreeMap::new();
+    let mut splits = BTreeMap::new();
+    for (id, paid) in history {
+        let mut previous = None;
+        for bill in &paid.bills {
+            let identity = (id, previous, bill);
+            if references
+                .insert(&bill.reference, identity)
+                .is_some_and(|old| old != identity)
+                || roots
+                    .insert(bill.cas_root, &bill.reference)
+                    .is_some_and(|old| old != &bill.reference)
+            {
+                return Err(TRANSPORT);
+            }
+            previous = Some(bill.cas_root);
+        }
+        // The final bill also pins the cumulative split. Equal gross
+        // revenue does not permit moving cents between firm and usage.
+        let split = (paid.firm_cents, paid.usage_cents);
+        if splits
+            .insert(previous.ok_or(TRANSPORT)?, split)
+            .is_some_and(|old| old != split)
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify_bill_history(settlements: &[VerifiedSettlement]) -> Checked<()> {
+    check_bill_identity(settlements.iter().flat_map(|s| &s.agreements))
+}
+
 pub(super) fn check_posting(entry: &PostEntry, gross: i128) -> Checked<()> {
     if gross <= 0 || entry.lines.len() != 2 {
         return Err(TRANSPORT);
@@ -243,6 +284,7 @@ impl<'a> Billing<'a> {
         history: &mut BTreeMap<&'a str, Vec<Adoption>>,
     ) -> Checked<BTreeMap<&'a str, &'a str>> {
         let mut by_agreement = BTreeMap::new();
+        let mut shared = BTreeMap::new();
         for row in list(self.source, "agreements")? {
             let id = field(row, "agreement")?;
             if by_agreement.insert(id, field(row, "boundary")?).is_some() {
@@ -255,10 +297,20 @@ impl<'a> Billing<'a> {
             }
             let mut refs = BTreeSet::new();
             for (i, change) in changes.iter().enumerate() {
-                if !refs.insert(field(change, "ppa_ref")?) {
+                let reference = field(change, "ppa_ref")?;
+                if !refs.insert(reference) {
                     return Err(TRANSPORT);
                 }
                 let observed = Adoption::read(change)?;
+                // The same physical event may serve several shares. Its
+                // vintage and receipt must agree even on the first cut.
+                let event = (field(change, "source_vintage")?, observed.receipt);
+                if shared
+                    .insert(reference, event)
+                    .is_some_and(|old| old != event)
+                {
+                    return Err(TRANSPORT);
+                }
                 match prior.get(i) {
                     Some(old) if old != &observed => return Err(TRANSPORT),
                     Some(_) => {}
@@ -375,10 +427,11 @@ pub(super) fn verify(
     [mut firm, mut usage]: [BTreeMap<&str, i128>; 2],
     mut keys: BTreeMap<&str, String>,
     receipts: &mut Receipts,
-    prior: Option<&VerifiedSettlement>,
+    previous: Option<(&VerifiedSettlement, &V)>,
     refund_event: Option<&super::OutboxDocument>,
 ) -> Checked<VerifiedSettlement> {
     let inputs = vintage.get("settlement_inputs").ok_or(TRANSPORT)?;
+    let prior = previous.map(|(paid, _)| paid);
     let Billing {
         source,
         system,
@@ -436,6 +489,17 @@ pub(super) fn verify(
         prior.map(|p| &p.refund),
         refund_event,
     )?;
+    if let Some((old, before)) = previous
+        && matches!(old.refund, super::RefundState::Accrued(_))
+    {
+        check_reserve_change(
+            before,
+            source,
+            &old.agreements,
+            &agreements,
+            matches!(refund, super::RefundState::Accrued(_)),
+        )?;
+    }
     Ok(VerifiedSettlement {
         approval: field(vintage, "approval")?.into(),
         recorded: field(vintage, "recorded")?.into(),
@@ -449,6 +513,42 @@ pub(super) fn verify(
         agreements,
         refund,
     })
+}
+
+// A new anchor or a change in collections cannot invalidate a provision
+// on unchanged prepared bills. Compare the physical evidence even if the
+// new close is balanced again after a ticket correction.
+fn check_reserve_change(
+    before: &V,
+    now: &V,
+    prior: &BTreeMap<String, AgreementSettlement>,
+    current: &BTreeMap<String, AgreementSettlement>,
+    accrued: bool,
+) -> Checked<()> {
+    let Some(V::Object(boundaries)) = before.get("boundaries") else {
+        return Err(TRANSPORT);
+    };
+    let Some(V::Object(latest)) = now.get("boundaries") else {
+        return Err(TRANSPORT);
+    };
+    if boundaries.len() != latest.len() {
+        return Err(TRANSPORT);
+    }
+    let mut revised = false;
+    for (id, close) in boundaries {
+        let next = now
+            .get("boundaries")
+            .and_then(|v| v.get(id))
+            .ok_or(TRANSPORT)?;
+        revised |= changed_close(close, next, false)?;
+    }
+    let same_bills = prior
+        .iter()
+        .all(|(id, old)| current.get(id).is_some_and(|row| row.bills == old.bills));
+    if (accrued && revised) || (!accrued && !revised && same_bills) {
+        return Err(TRANSPORT);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -492,6 +592,24 @@ mod tests {
         };
         assert_eq!(check(vec![first.clone()]), Ok(1));
         assert_eq!(check(vec![first.clone(), second.clone()]), Ok(2));
+        // Neither agreement has history on its first cut. Cross-check the
+        // shared event independently of the per-agreement prefix check.
+        for other in [
+            change("one", "v2", b"one"),
+            change("one", "v1", b"different"),
+        ] {
+            let split = source(vec![
+                share("a", vec![first.clone()]),
+                share("b", vec![other]),
+            ]);
+            let cut = Billing {
+                source: &split,
+                system: "SYS-A",
+                meter_plan: hash(b"plan"),
+                input: hash(&encode_sorted(&split).unwrap()),
+            };
+            assert_eq!(cut.coverage(&mut BTreeMap::new()), Err(TRANSPORT));
+        }
         for bad in [
             vec![],
             vec![second, first.clone()],
@@ -519,6 +637,38 @@ mod tests {
             ])
         };
         let first = close("first", "a", "a", "0", true);
+        let snapshot = |row| {
+            V::Object(vec![(
+                "boundaries".into(),
+                V::Object(vec![("east".into(), row)]),
+            )])
+        };
+        let mut base = prepared_agreement();
+        base.bills.truncate(1);
+        base.firm_cents += 10;
+        let paid = BTreeMap::from([("a".into(), base)]);
+        let original = snapshot(first.clone());
+        // Price-only reapprovals and fresh closes over the same tickets
+        // retain the reserve. A revised measurement retires it even when
+        // the replacement tickets balance to zero.
+        for (next, retained) in [
+            (first.clone(), true),
+            (close("second", "a", "a", "0", true), true),
+            (close("second", "b", "b", "0", true), false),
+            (close("first", "a", "b", "1/2", false), false),
+        ] {
+            let now = snapshot(next);
+            for accrue in [false, true] {
+                assert_eq!(
+                    check_reserve_change(&original, &now, &paid, &paid, accrue),
+                    if retained == accrue {
+                        Ok(())
+                    } else {
+                        Err(TRANSPORT)
+                    },
+                );
+            }
+        }
         let check = |candidate: V| changed_close(&first, &candidate, false);
         assert_eq!(check(first.clone()), Ok(false));
         assert_eq!(check(close("second", "a", "a", "0", true)), Ok(false));
@@ -554,6 +704,46 @@ mod tests {
             hash(b"adjustment").to_hex(),
             hash(b"adoption").to_hex()
         )
+    }
+
+    fn prepared_agreement() -> AgreementSettlement {
+        agreement(&parse(prepared().as_bytes()).unwrap(), 60, 40).unwrap()
+    }
+
+    #[test]
+    fn paid_bill_identities_survive_intervening_reissues_and_equal_totals() {
+        let a = String::from("a");
+        let b = String::from("b");
+        let original = prepared_agreement();
+        let mut reissued = prepared_agreement();
+        for bill in &mut reissued.bills {
+            bill.reference.push_str("_new");
+            bill.cas_root = hash(bill.reference.as_bytes());
+        }
+        let check = |id: &String, next: &AgreementSettlement| {
+            check_bill_identity([(&a, &original), (&a, &reissued), (id, next)].into_iter())
+        };
+        assert_eq!(check(&a, &original), Ok(()));
+        assert_eq!(check(&a, &reissued), Ok(()));
+        assert_eq!(check(&b, &original), Err(TRANSPORT));
+        for index in 0..2 {
+            let mut changed = prepared_agreement();
+            changed.bills[index].reference.push_str("_other");
+            assert_eq!(check(&a, &changed), Err(TRANSPORT));
+            let mut changed = prepared_agreement();
+            changed.bills[index].cas_root = hash(b"other");
+            assert_eq!(check(&a, &changed), Err(TRANSPORT));
+        }
+        let mut changed = prepared_agreement();
+        changed.bills[0].reference.push_str("_new");
+        changed.bills[0].cas_root = reissued.bills[0].cas_root;
+        assert_eq!(check(&a, &changed), Err(TRANSPORT));
+        for delta in -40..=40 {
+            let mut changed = prepared_agreement();
+            changed.firm_cents += delta;
+            changed.usage_cents -= delta;
+            assert_eq!(check(&a, &changed).is_ok(), delta == 0);
+        }
     }
 
     #[test]

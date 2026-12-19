@@ -1,7 +1,7 @@
 //! Follow each exposed original bill to its shipper's two reserve legs.
 use super::{
-    AgreementSettlement, BTreeMap, Checked, Digest, OutboxDocument, PostEntry, Side, TRANSPORT, V,
-    cents, encode_sorted, field, hash, settlement::Billing,
+    AgreementSettlement, BTreeMap, BTreeSet, Checked, Digest, OutboxDocument, PostEntry, Side,
+    TRANSPORT, V, cents, encode_sorted, field, hash, settlement::Billing, verify_measured_close,
 };
 use crate::EntryClass;
 use fpline_core::hash::Hasher;
@@ -172,6 +172,21 @@ fn accrue(
     let Some(V::Array(rows)) = billing.source.get("agreements") else {
         return Err(TRANSPORT);
     };
+    // The service requires a current balance for the whole population,
+    // even for paid agreements with no exposure and no priced fuel.
+    let Some(V::Object(boundaries)) = billing.source.get("boundaries") else {
+        return Err(TRANSPORT);
+    };
+    let covered: BTreeSet<_> = paid.values().map(|a| a.boundary.as_str()).collect();
+    if covered.len() != boundaries.len() {
+        return Err(TRANSPORT);
+    }
+    for (id, close) in boundaries {
+        if !covered.contains(id.as_str()) {
+            return Err(TRANSPORT);
+        }
+        verify_measured_close(close)?;
+    }
     let date = doc.body.effective_date;
     let month = Month::new(date.year(), date.month()).map_err(|_| TRANSPORT)?;
     if month.end_inclusive() != date || month.to_string() != doc.body.key.period() {

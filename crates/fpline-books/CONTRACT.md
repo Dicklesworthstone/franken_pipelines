@@ -300,6 +300,12 @@ Each correction must match its adoption. Receipts must cover each
 agreement in full. A later approval can repeat a receipt only for the
 same agreement and amount. Revenue debits 131 and credits 489.2.
 
+Across the whole month, each prepared bill reference and storage root
+identify one agreement, predecessor and signed amount. Repeating a final
+bill preserves its firm and usage split. A reissued preparation can have
+a new reference and root. If multiple agreements cite one physical
+correction, its source vintage and adoption receipt must agree.
+
 `Verified::settlements` lists paid approvals in order, with their recorded
 cuts, workpapers, journal keys, bills, adoptions and receipts. A zero
 component has no live key. Previews and price-only approvals omit
@@ -317,6 +323,12 @@ the original bill on the paid agreement. It checks the filing, original
 close and month-end provision, then reconciles both 496 and 229 by shipper.
 Principal cannot exceed collections on that agreement. Interest due after
 month end stays out of the provision.
+
+The reader also checks the meter close for every paid boundary, including
+agreements without refund exposure. A reserve needs ordered closes, matching
+closed and current tickets, and zero residual even when fuel is unpriced.
+An unchanged set of bills and tickets cannot justify withdrawing a reserve.
+Changed tickets retire the prior basis even after a fresh close balances.
 
 Read `VerifiedSettlement::refund` in approval order. `Accrued` gives the
 posting key, cutoff, principal, interest, agreement details and total for

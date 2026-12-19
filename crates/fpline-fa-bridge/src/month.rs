@@ -503,6 +503,21 @@ fn verify_trackers<'a>(
     Ok(positions)
 }
 
+// Fuel and refund approvals both consume transport_boundary's measured
+// close. A balanced flag alone cannot qualify stale or unmatched tickets.
+fn verify_measured_close(close: &V) -> Checked<()> {
+    let tickets = field(close, "current_tickets")?;
+    if close.get("ordered_closes") != Some(&V::Bool(true))
+        || close.get("balanced_current_close") != Some(&V::Bool(true))
+        || exact(close, "residual_dth")? != Rational::ZERO
+        || Digest::parse_hex(tickets).is_err()
+        || tickets != field(close, "closed_tickets")?
+    {
+        return Err(TRANSPORT);
+    }
+    Ok(())
+}
+
 // The index document authenticates a price, not the Dth to multiply by
 // that price. Read the quantity from every agreement at the pinned cut.
 fn reconcile_fuel(source: &V, mut positions: BTreeMap<String, VerifiedFuel>) -> Checked<FuelState> {
@@ -513,16 +528,10 @@ fn reconcile_fuel(source: &V, mut positions: BTreeMap<String, VerifiedFuel>) -> 
         return Err(TRANSPORT);
     }
     for (boundary, close) in boundaries {
-        let tickets = field(close, "current_tickets")?;
-        if !positions.contains_key(boundary)
-            || close.get("ordered_closes") != Some(&V::Bool(true))
-            || close.get("balanced_current_close") != Some(&V::Bool(true))
-            || exact(close, "residual_dth")? != Rational::ZERO
-            || Digest::parse_hex(tickets).is_err()
-            || tickets != field(close, "closed_tickets")?
-        {
+        if !positions.contains_key(boundary) {
             return Err(TRANSPORT);
         }
+        verify_measured_close(close)?;
     }
     let Some(V::Array(rows)) = source.get("agreements") else {
         return Err(TRANSPORT);
@@ -574,6 +583,7 @@ fn verify_transport(
     let mut settlements = Vec::new();
     let mut fuel_history = Vec::with_capacity(vintages.len());
     let mut priced_source = None;
+    let mut paid_source = None;
     let mut billing_scope = None;
     let mut adoptions = BTreeMap::new();
     let mut receipts = BTreeMap::new();
@@ -704,18 +714,20 @@ fn verify_transport(
             {
                 return Err(TRANSPORT);
             }
+            let paid_cut = billing.as_ref().ok_or(TRANSPORT)?;
             settlements.push(
                 settlement::verify(
                     vintage,
-                    billing.as_ref().ok_or(TRANSPORT)?,
+                    paid_cut,
                     [firm_split, usage_split],
                     revenue_keys,
                     &mut receipts,
-                    settlements.last(),
+                    settlements.last().zip(paid_source),
                     refund_event,
                 )
                 .map_err(|_| TRANSPORT)?,
             );
+            paid_source = Some(paid_cut.source);
             match refund.as_str() {
                 Some("unapproved") if was_unapproved("close-refund") => {}
                 Some("withdrawn") if !was_unapproved("close-refund") => {}
@@ -747,6 +759,7 @@ fn verify_transport(
         }
         previous = Some(status);
     }
+    settlement::verify_bill_history(&settlements)?;
     Ok(TransportHistory {
         scope: billing_scope.map(|(system, meter_plan, _)| BillingScope {
             system: system.into(),
