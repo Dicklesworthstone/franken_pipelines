@@ -261,7 +261,12 @@ impl Schedules {
                 return Err(MISMATCH);
             }
             if let Some(base) = p.endings.last() {
-                base.reconcile(&p.fold, p.current.book.entity, closing)?;
+                let purchases = p
+                    .costs
+                    .as_ref()
+                    .and_then(|costs| costs.stations.as_ref())
+                    .map_or(0, |stations| stations.purchased_gas_cents);
+                base.reconcile(&p.fold, p.current.book.entity, closing, purchases)?;
             }
             if !remaining.is_empty() {
                 p.excess_adit = Some(Liability {

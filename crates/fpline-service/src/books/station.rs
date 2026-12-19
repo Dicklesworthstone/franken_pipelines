@@ -92,6 +92,10 @@ pub(crate) struct InventoryCut {
 }
 
 impl InventoryCut {
+    pub(crate) fn entity(&self) -> &str {
+        &self.entity
+    }
+
     pub(crate) fn opening_from<'a>(
         &self,
         prior: &'a Self,
@@ -132,6 +136,8 @@ impl InventoryCut {
 pub(super) struct Evidence {
     pub detail: J,
     pub documents: Vec<J>,
+    /// Sum of this approval's station purchase invoices after rounding.
+    pub purchased_gas_cents: i128,
     pub ids: BTreeSet<fpline_claim::ScopeId>,
     pub snapshot: Arc<Snapshot>,
     opening_current: bool,
@@ -366,6 +372,7 @@ fn gas_day_seconds(day: CivilDate, runtime: u16, fuel: Q, kwh: Q) -> Checked<i64
 
 struct Charges {
     due: String,
+    purchased_gas_cents: i128,
     documents: Vec<J>,
     ids: BTreeSet<fpline_claim::ScopeId>,
 }
@@ -379,6 +386,7 @@ impl Charges {
         pay: (i128, u16),
     ) -> Checked<()> {
         self.post(source, station, date, "station_gas", "854", gas, None)?;
+        self.purchased_gas_cents = self.purchased_gas_cents.checked_add(gas).ok_or(RANGE)?;
         self.post(source, station, date, "station_power", "855", power, None)?;
         self.post(
             source,
@@ -722,6 +730,7 @@ fn calculate(
     let mut boundaries = layout.boundaries.clone();
     let mut charges = Charges {
         due: text(&root["due"])?.into(),
+        purchased_gas_cents: 0,
         ids: BTreeSet::new(),
         documents: vec![],
     };
@@ -1042,6 +1051,7 @@ pub(super) fn derive(
     }
     Ok(Evidence {
         detail,
+        purchased_gas_cents: charges.purchased_gas_cents,
         documents: charges.documents,
         ids: charges.ids,
         opening_current,

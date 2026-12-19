@@ -162,6 +162,30 @@ def package(name, first_day=None):
     return dict(name=name, world=WORLD, period=period), root, writes
 
 
+def expense_summary(windows, invoices, boundaries):
+    """Round each station's full monthly invoice independently of the daily postings."""
+    def amounts(rows):
+        stations = {row["station"] for row in rows}
+        def invoice(account):
+            exact = [invoices[station, account] for station in stations]
+            posted = sum(map(round, exact))
+            return posted, sum(exact) - posted
+
+        gas, gas_carry = invoice("854")
+        power, power_carry = invoice("855")
+        labor = sum(int(row["labor_cents"]) for row in rows)
+        maintenance = sum(int(row["maintenance_cents"]) for row in rows)
+        retained = sum(F(row["retained_value_cents"]) for row in rows)
+        posted = gas + power + labor + maintenance
+        return {"gas": str(gas), "gas_carry": str(gas_carry), "power": str(power),
+                "power_carry": str(power_carry), "labor": str(labor), "maintenance": str(maintenance),
+                "retained_value": str(retained), "posted": str(posted),
+                "exact": str(posted + gas_carry + power_carry)}
+
+    return {"fleet": amounts(windows), "boundaries": {
+        key: amounts([row for row in windows if row["boundary"] == key]) for key in boundaries}}
+
+
 def oracle(root, observations):
     totals, charges, partial = {}, Counter(), {}
     routes = {r["station"]: r for r in root["fleet"]}
@@ -209,6 +233,7 @@ def oracle(root, observations):
     expense = sum(charges.values()) + 50
     observed = dict(station=dict(basis=root["basis"], quality=root["quality"], composition=root["composition"],
         service=root["service"], rounding=ROUNDING, windows=out, boundaries=boundaries), expense=str(expense), trial=trial)
+    observed["station_expenses"] = expense_summary(out, partial, boundaries)
     return observed, control
 
 
@@ -445,6 +470,42 @@ def residual_summary(station):
     return result
 
 
+def ending_case(name, purchased):
+    """Same physical gas day and plant, with a different payer for the fuel."""
+    packet, root, writes = package(name)
+    root["windows"][0].update(purchased_gas=str(purchased), source=h(name))
+    readings = {r["claim_id"]: F(r["qty_mantissa"]) for r in writes}
+    expected, control = oracle(root, readings)
+    revision = approval(packet["period"], root, writes, 0, expected, control)
+    paper = revision["paper"]
+    paper["regulatory_origin"] = {
+        "item": "rga_station", "principal": "synthetic_controller", "recovery_state": "Probable",
+        "origin_lf": "lf_" + h("station tax policy"), "evidence": h("station tax judgment"), "start": "2026-03"}
+    funding = {
+        "year": 2026, "source": "fund_annual", "equity_source": "roe_order", "cessation_window_months": 3,
+        "short_term_debt_cents": "0", "short_term_rate": "0", "long_term_debt_cents": "30000000000",
+        "long_term_rate": "1/20", "preferred_stock_cents": "0", "preferred_rate": "0",
+        "common_equity_cents": "30000000000", "common_equity_rate": "1/10"}
+    group = {
+        "account": "367", "opening_plant_cents": "60000000000", "opening_reserve_cents": "10000000000",
+        "retirements_cents": "0", "removal_cost_cents": "0", "salvage_cents": "0",
+        "studies": [{"source": "study_station", "effective": "2026-01", "annual_rate": "3/100"}]}
+    paper["capital"] = {"funding": funding, "projects": [], "groups": [group], "timing": "first_of_month"}
+    paper["returns"].pop("rate_base_cents")
+    paper["returns"]["ending_rate_base"] = {
+        "previous_workpaper_digest": None, "working_capital_cents": "1500000000",
+        "tax_policies": [{"effective": "2026-01", "policy": "pol_corp", "regime": "Corporate", "addendum": None}]}
+    revision["digest"] = tl.blake3_hex(encode(paper))
+    packet["revisions"] = [revision]
+    packet["plan"] = meter_plan(packet, ["east"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    # Plant less opening reserve and a month of depreciation, less ordinary
+    # and excess ADIT, plus working capital. Fuel purchases are expensed.
+    depreciation = 60_000_000_000 * F(3, 100) / 12
+    rate_base = 60_000_000_000 - 10_000_000_000 - depreciation - 8_400_000_000 - 5_600_000_000 + 1_500_000_000
+    return name, packet, dict(expected, cuts=1, ending_rate_base_cents=str(rate_base))
+
+
 def cases():
     denied = dict(missing="missing station observation", price="missing or invalid station price",
         basis="incompatible station basis or quality", repeated="incomplete or duplicate station interval",
@@ -633,13 +694,40 @@ def cases():
     yield packet["name"], packet, dict(expected, cuts=1)
     yield shared_case("balanced_windows", (1099, 1099, 1099, 1099))
     yield shared_case("offsetting_windows", (1102, 1096, 1096, 1102))
+    # Gas rounds down at both stations, power up at both. Combining the
+    # two before rounding gives the same overall expense on different legs.
+    packet, root, writes = package("autumn")
+    packet["name"] = "opposing_carries"
+    root["windows"][1]["purchased_gas"] = "1"
+    readings = {r["claim_id"]: F(r["qty_mantissa"]) for r in writes}
+    expected, control = oracle(root, readings)
+    packet["revisions"] = [approval(packet["period"], root, writes, 0, expected, control)]
+    packet["plan"] = meter_plan(packet, ["east", "west"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    yield packet["name"], packet, dict(expected, cuts=1)
+    yield ending_case("ending_purchased", 100)
+    yield ending_case("ending_retained", 0)
 
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
      zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent,
-     reaffirmed, rebased, shared, pair, balanced, offsetting) = positive
+     reaffirmed, rebased, shared, pair, balanced, offsetting, opposing, bought, retained) = positive
+
+    if not (bought["ending_rate_base_cents"] == retained["ending_rate_base_cents"] == "37350000000"
+            and bought["trial"]["854"] == "40000" and retained["trial"]["854"] == "0"
+            and retained["station_expenses"]["fleet"]["retained_value"] == "40000"
+            and int(bought["expense"]) - int(retained["expense"]) == 40000):
+        raise ValueError("station purchases or in-kind gas leaked into ending rate base")
+
+    if opposing["station_expenses"]["fleet"] != {
+            "gas": "800", "gas_carry": "1", "power": "4", "power_carry": "-1",
+            "labor": "2000", "maintenance": "1000", "retained_value": "79299",
+            "posted": "3804", "exact": "3804"}:
+        raise ValueError("station rounding moved expense between accounts")
+    if shared["station_expenses"]["fleet"]["exact"] != "28029/4":
+        raise ValueError("shared boundary expense includes retained gas or duplicate carry")
     def first(r):
         return r["station"]["windows"][0]
 

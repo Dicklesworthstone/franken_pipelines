@@ -515,7 +515,10 @@ use fpline_service::station_capture::StationSeries;
 
 let series = StationSeries::read_export(&line, &scope, &key, &paper)?;
 let joint = series.boundaries.get("boundary_joint").ok_or("missing boundary")?;
-let gas = series.month.fold.balance("GasCo", "854", "USD");
+let fleet = series.expenses()?;
+let posted = fleet.posted_cents()?;
+let exact = fleet.exact_cents()?;
+let joint_cost = joint.expenses().exact_cents()?;
 let totals = joint.residual_totals()?;
 for difference in &joint.residuals {
     println!("{} {} {} Dth", difference.station, difference.day,
@@ -532,10 +535,39 @@ that approval's report and journal prefix. Offline checks cover the
 supplied evidence. Checking whether a later reading has superseded it
 requires the service.
 
+`series.expenses()` checks the whole fleet against the selected approval's
+net trial balances for purchased gas (854), power (855), labor (853)
+and maintenance (864). Account 854 can also include signed tracker
+adjustments. The check counts each currently priced boundary once and
+leaves those adjustments out of `fleet.gas_cents`. A withdrawn price
+contributes no active posting. Use `series.month.fuel_history.last()`
+to distinguish a withdrawal, an unapproved price and a priced zero.
+
+`posted_cents()` sums the four station charges. `exact_cents()` restores
+the outstanding gas and power remainders. Payroll retains the approved
+rounding of each time record. Both totals exclude administrative charges,
+the separate `retained_value_cents` and all unallocated gas.
+`joint.expenses()` gives the same breakdown for just that boundary.
+
+In `opposing_carries`, each of two stations buys 400.5 cents of gas and
+1.5 cents of power. The posted amounts are 800 cents for gas and 4 for
+power. The gas remainder is +1 cent and the power remainder is −1 cent.
+Rounding the fleet invoices together would incorrectly post 801 and 3.
+Both calculations give 3,804 cents including wages and maintenance.
+Only the first agrees with each signed account.
+
+When the same approval computes an ending rate base, the live close also
+checks account 854 against the posted station purchases plus the signed
+tracker adjustment. Only the tracker asset and liability enter the fuel
+component of rate base. In `ending_purchased` and `ending_retained`, the
+station burns 100 Dth. Buying that gas adds 40,000 cents to expense.
+Both approvals give the same ending rate base of 37,350,000,000 cents.
+
 In the `shared_boundary` example, two stations burn 400 Dth over two
 days. They retain 397½ Dth and purchase 2½ Dth at 400½ cents per Dth.
 Account 854 receives 1,001 cents. The outstanding quarter cent is the
-sum of each station's **last** gas carry. Adding every day's carry
+sum of each station's **last** gas carry. The stations post 7,007 cents
+of expense at an exact cost of 7,007.25 cents. Adding every day's carry
 would count outstanding balances twice. The unexplained 6 Dth remain
 outside both purchases and retained fuel.
 

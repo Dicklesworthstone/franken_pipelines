@@ -11,6 +11,15 @@ use std::collections::BTreeSet;
 
 const MISMATCH: &str = "513 ending rate base does not reconcile";
 
+// Account 854 contains the station purchase invoices plus the signed
+// tracker adjustment. Only the tracker balances affect ending rate base.
+fn gas_expense(purchases: i128, fuel: FuelBalances) -> Checked<UsdMoney> {
+    fuel.liability
+        .checked_sub(fuel.asset)
+        .and_then(|offset| offset.checked_add(UsdMoney::new(purchases)))
+        .map_err(|_| MISMATCH)
+}
+
 struct Fuel {
     system: String,
     policy: String,
@@ -219,6 +228,7 @@ impl Basis {
         fold: &ShadowFold,
         entity: &str,
         scheduled: i128,
+        purchased_gas_cents: i128,
     ) -> Checked<()> {
         let fuel = self
             .fuel
@@ -228,10 +238,6 @@ impl Basis {
             .balances
             .excess
             .checked_add(fuel.liability)
-            .map_err(|_| MISMATCH)?;
-        let offset = fuel
-            .liability
-            .checked_sub(fuel.asset)
             .map_err(|_| MISMATCH)?;
         for (account, expected_debit) in [
             (
@@ -247,7 +253,7 @@ impl Basis {
                     .map_err(|_| MISMATCH)?,
             ),
             ("182.3", fuel.asset),
-            ("854", offset),
+            ("854", gas_expense(purchased_gas_cents, fuel)?),
         ] {
             let debit = fold
                 .balance(entity, account, "USD")
@@ -307,5 +313,35 @@ impl Basis {
             );
         }
         detail
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn purchases_and_true_ups_share_854_only() {
+        for purchases in [0, 800, 40000] {
+            assert_eq!(
+                gas_expense(purchases, FuelBalances::ZERO),
+                Ok(UsdMoney::new(purchases))
+            );
+            for (liability, asset, adjustment) in [(17, 0, 17), (0, 910, -910), (17, 910, -893)] {
+                let fuel = FuelBalances {
+                    asset: UsdMoney::new(asset),
+                    liability: UsdMoney::new(liability),
+                };
+                assert_eq!(
+                    gas_expense(purchases, fuel),
+                    Ok(UsdMoney::new(purchases + adjustment))
+                );
+            }
+        }
+        let fuel = FuelBalances {
+            liability: UsdMoney::new(1),
+            ..FuelBalances::ZERO
+        };
+        assert_eq!(gas_expense(i128::MAX, fuel), Err(MISMATCH));
     }
 }

@@ -299,7 +299,78 @@ pub struct BoundaryBalance {
     pub costs: OperatingCosts,
 }
 
+/// Operator expenses for a boundary or a complete station series. The
+/// value of shipper gas is shown separately and excluded from both totals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StationExpenses {
+    /// Purchased fuel posted to 854 before any tracker adjustment.
+    pub gas_cents: i128,
+    pub gas_carry_cents: Q,
+    pub operating: OperatingCosts,
+    pub retained_value_cents: Q,
+}
+
+impl StationExpenses {
+    /// Sum the posted amounts without rounding the combined invoice again.
+    pub fn posted_cents(&self) -> Checked<i128> {
+        self.gas_cents
+            .checked_add(self.operating.power_cents)
+            .and_then(|v| v.checked_add(self.operating.labor_cents))
+            .and_then(|v| v.checked_add(self.operating.maintenance_cents))
+            .ok_or(RANGE)
+    }
+
+    /// Restore only the final gas and power remainders. Payroll is final
+    /// at the approved time-record boundary.
+    pub fn exact_cents(&self) -> Checked<Q> {
+        let carry = self
+            .gas_carry_cents
+            .checked_add(self.operating.power_carry_cents)
+            .map_err(|_| RANGE)?;
+        Q::from_integer(self.posted_cents()?)
+            .checked_add(carry)
+            .map_err(|_| RANGE)
+    }
+
+    fn combine(self, other: Self) -> Checked<Self> {
+        let add = |a: i128, b| a.checked_add(b).ok_or(RANGE);
+        let exact = |a: Q, b| a.checked_add(b).map_err(|_| RANGE);
+        let (a, b) = (self.operating, other.operating);
+        Ok(Self {
+            gas_cents: add(self.gas_cents, other.gas_cents)?,
+            gas_carry_cents: exact(self.gas_carry_cents, other.gas_carry_cents)?,
+            operating: OperatingCosts {
+                power_cents: add(a.power_cents, b.power_cents)?,
+                power_carry_cents: exact(a.power_carry_cents, b.power_carry_cents)?,
+                labor_cents: add(a.labor_cents, b.labor_cents)?,
+                maintenance_cents: add(a.maintenance_cents, b.maintenance_cents)?,
+            },
+            retained_value_cents: exact(self.retained_value_cents, other.retained_value_cents)?,
+        })
+    }
+
+    fn reconcile(&self, [gas, power, labor, maintenance]: [i128; 4], tracker: i128) -> Checked<()> {
+        if self.gas_cents.checked_add(tracker).ok_or(RANGE)? != gas
+            || self.operating.power_cents != power
+            || self.operating.labor_cents != labor
+            || self.operating.maintenance_cents != maintenance
+        {
+            return Err(MONEY);
+        }
+        Ok(())
+    }
+}
+
 impl BoundaryBalance {
+    pub fn expenses(&self) -> StationExpenses {
+        StationExpenses {
+            gas_cents: self.gas_cents,
+            gas_carry_cents: self.gas_carry_cents,
+            operating: self.costs,
+            retained_value_cents: self.retained_value_cents,
+        }
+    }
+
     /// Keep offsetting differences visible. Compute on demand so an overflow
     /// in a gross total cannot hide otherwise readable individual windows.
     pub fn residual_totals(&self) -> Checked<ResidualTotals> {
@@ -404,6 +475,35 @@ fn export(line: &[u8], expected: &month::Expected<'_>) -> Checked<(Vec<u8>, J)> 
 }
 
 impl StationSeries {
+    /// Reconcile the fleet against the selected approval's net trial balances.
+    /// Only the active true-ups contribute to 854. Neither a superseded price
+    /// nor an agreement sharing a tracker adds another charge.
+    pub fn expenses(&self) -> Checked<StationExpenses> {
+        let mut rows = self.boundaries.values().map(BoundaryBalance::expenses);
+        let first = rows.next().ok_or(INPUT)?;
+        let total = rows.try_fold(first, StationExpenses::combine)?;
+        let tracker = match self.month.fuel_history.last().ok_or(INPUT)? {
+            month::FuelState::Priced(positions) => positions
+                .values()
+                .try_fold(0i128, |sum, p| sum.checked_add(p.signed_cents).ok_or(RANGE))?,
+            month::FuelState::NoTransport
+            | month::FuelState::Unapproved
+            | month::FuelState::Withdrawn => 0,
+        };
+        let net = |account| {
+            self.month
+                .fold
+                .balance(self.inventory.entity(), account, "USD")
+                .net_debit_minor()
+                .map_err(|_| RANGE)
+        };
+        total.reconcile(
+            [net("854")?, net("855")?, net("853")?, net("864")?],
+            tracker,
+        )?;
+        Ok(total)
+    }
+
     /// Verify this opening against the independently selected prior export.
     /// Returns the exact prior closes keyed by the current station name.
     /// A station with neither a name nor an inventory meter in common starts
@@ -786,6 +886,9 @@ mod tests {
             assert_eq!(b.retained_value_cents, Q::new(795 * 801, 4).unwrap());
             assert_eq!(b.costs.power_cents, 6);
             assert_eq!(b.costs.power_carry_cents, Q::ZERO);
+            let expenses = b.expenses();
+            assert_eq!(expenses.posted_cents(), Ok(7007));
+            assert_eq!(expenses.exact_cents(), Ok(Q::new(28029, 4).unwrap()));
             assert_eq!(b.residuals.len(), 2);
             assert!(b.residuals.iter().all(|r| r.station == "west"));
             assert_eq!(b.residual_totals().unwrap().excess_dth, b.unallocated_dth);
@@ -796,6 +899,64 @@ mod tests {
         };
         first.insert("gas_cents".into(), J::string(i128::MAX.to_string()));
         assert_eq!(boundary_balances(&report, last), Err(RANGE));
+    }
+
+    #[test]
+    fn fleet_checks_each_account_and_separates_signed_tracker_postings() {
+        let expenses =
+            boundary_balances(&joint_report(), "2026-03-08").unwrap()["joint"].expenses();
+        for adjustment in [-2000, -1, 0, 1, 2000] {
+            let account = 1001 + adjustment;
+            assert_eq!(
+                expenses.reconcile([account, 6, 4000, 2000], adjustment),
+                Ok(())
+            );
+            // Neither shifting a cent nor charging retained gas can be
+            // justified by a correct overall balance.
+            assert_eq!(
+                expenses.reconcile([account + 1, 5, 4000, 2000], adjustment),
+                Err(MONEY)
+            );
+            assert_eq!(
+                expenses.reconcile([account, 6, 4001, 1999], adjustment),
+                Err(MONEY)
+            );
+            assert_eq!(
+                expenses.reconcile([account + 159199, 6, 4000, 2000], adjustment),
+                Err(MONEY)
+            );
+        }
+        assert_eq!(
+            expenses.reconcile([1001, 6, 4000, 2000], i128::MAX),
+            Err(RANGE)
+        );
+    }
+
+    #[test]
+    fn fleet_expenses_keep_independent_invoice_rounding_and_checked_totals() {
+        let mut left =
+            boundary_balances(&joint_report(), "2026-03-08").unwrap()["joint"].expenses();
+        let mut right = left;
+        for gas in -8..=8 {
+            for power in -8..=8 {
+                left.gas_carry_cents = Q::new(gas, 16).unwrap();
+                right.operating.power_carry_cents = Q::new(power, 16).unwrap();
+                let sum = left.combine(right).unwrap();
+                assert_eq!(sum, right.combine(left).unwrap());
+                assert_eq!(sum.posted_cents(), Ok(14014));
+                assert_eq!(
+                    sum.exact_cents(),
+                    Ok(Q::new(14014 * 16 + 4 + gas + power, 16).unwrap())
+                );
+                assert_eq!(sum.retained_value_cents, Q::new(795 * 801, 2).unwrap());
+            }
+        }
+        left.gas_cents = i128::MAX;
+        assert_eq!(left.posted_cents(), Err(RANGE));
+        assert_eq!(left.combine(right), Err(RANGE));
+        right.retained_value_cents = Q::from_integer(i128::MAX);
+        assert_eq!(right.combine(right), Err(RANGE));
+        assert_eq!(right.posted_cents(), Ok(7007));
     }
 
     #[test]

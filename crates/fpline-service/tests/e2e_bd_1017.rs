@@ -11,7 +11,7 @@ use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
 use fpline_ledger::ContextId;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
-    station_capture::{Alternatives, StationDay, StationSeries},
+    station_capture::{Alternatives, StationDay, StationExpenses, StationSeries},
 };
 use fpline_tariff::capture::compressor::{
     BreakEven, Clause, GasDay, OwnerPreference, Terms, compare,
@@ -194,6 +194,43 @@ fn check_opening_evidence(
         .remove("west")
         .unwrap();
     reject(partial);
+}
+
+fn expense_summary(series: &StationSeries) -> J {
+    let amounts = |row: StationExpenses| {
+        obj([
+            ("gas", J::string(row.gas_cents.to_string())),
+            ("gas_carry", J::string(format_rational(row.gas_carry_cents))),
+            ("power", J::string(row.operating.power_cents.to_string())),
+            (
+                "power_carry",
+                J::string(format_rational(row.operating.power_carry_cents)),
+            ),
+            ("labor", J::string(row.operating.labor_cents.to_string())),
+            (
+                "maintenance",
+                J::string(row.operating.maintenance_cents.to_string()),
+            ),
+            (
+                "retained_value",
+                J::string(format_rational(row.retained_value_cents)),
+            ),
+            ("posted", J::string(row.posted_cents().unwrap().to_string())),
+            (
+                "exact",
+                J::string(format_rational(row.exact_cents().unwrap())),
+            ),
+        ])
+    };
+    let boundaries = series
+        .boundaries
+        .iter()
+        .map(|(key, b)| (key.clone(), amounts(b.expenses())))
+        .collect();
+    obj([
+        ("fleet", amounts(series.expenses().unwrap())),
+        ("boundaries", J::Object(boundaries)),
+    ])
 }
 
 fn residual_summary(series: &StationSeries, report: &J) -> J {
@@ -912,6 +949,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     let mut report_pins = Vec::new();
     let mut openings = Vec::new();
     let mut residuals = None;
+    let mut station_expenses = None;
     let mut day = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
@@ -969,15 +1007,17 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         let last = index + 1 == cuts.len();
         let paper = field(approved, "workpaper");
         check_report(&node, &report, paper);
-        let series =
+        let mut series =
             StationSeries::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
         assert_eq!(series.digest, expected.digest);
         assert_eq!(series.meter_plan_digest, pin);
         assert_eq!(series.month.approvals, verified.approvals);
         assert_eq!(series.month.fold, verified.fold);
         let summary = residual_summary(&series, &report);
+        let expenses = expense_summary(&series);
         if last {
             residuals = Some(summary);
+            station_expenses = Some(expenses);
         }
         if previous.is_some() {
             // In this sequence the second January approval falls strictly
@@ -1143,13 +1183,43 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
                 "expected one station gas day"
             );
         }
-        assert_eq!(verified.fold.active_keys.len(), 4);
+        if matches!(word(input, "name"), "ending_purchased" | "ending_retained") {
+            // One additional active entry for monthly plant depreciation.
+            assert_eq!(verified.fold.active_keys.len(), 5);
+            assert_eq!(
+                verified
+                    .fold
+                    .balance("GasCo", "108", "USD")
+                    .net_debit_minor()
+                    .unwrap(),
+                -150_000_000
+            );
+        } else {
+            assert_eq!(verified.fold.active_keys.len(), 4);
+        }
         signed_month = Some(result["outbox_digest"].clone());
         for account in ["853", "854", "855", "864", "232", "242"] {
             let balance = verified.fold.balance("GasCo", account, "USD");
             amounts.insert(
                 account.into(),
                 J::string((balance.debit_minor - balance.credit_minor).to_string()),
+            );
+        }
+        if word(input, "name") == "opposing_carries" {
+            let actual = series.expenses().unwrap();
+            assert_eq!(actual.gas_cents, 800);
+            assert_eq!(actual.gas_carry_cents, Q::ONE);
+            assert_eq!(actual.operating.power_cents, 4);
+            assert_eq!(actual.operating.power_carry_cents, Q::from_integer(-1));
+            assert_eq!(actual.exact_cents().unwrap(), Q::from_integer(3804));
+            // A caller re-rounding fleet quantities gets the same total
+            // but moves a cent from 855 to 854. The signed legs disagree.
+            let east = series.boundaries.get_mut("boundary_east").unwrap();
+            east.gas_cents += 1;
+            east.costs.power_cents -= 1;
+            assert_eq!(
+                series.expenses(),
+                Err("station invoices do not match signed postings")
             );
         }
     }
@@ -1235,6 +1305,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             obj([
                 ("station", station),
                 ("residuals", residuals.unwrap()),
+                ("station_expenses", station_expenses.unwrap()),
                 ("trial", J::Object(amounts)),
                 ("expense", field(costs, "expense_cents").clone()),
                 ("cuts", J::unsigned(cuts.len() as u64)),
@@ -1245,6 +1316,15 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         ("withheld_cas", withheld),
     ]);
     map(&mut result).extend(carry_pins);
+    if let Some(ending) = view.get("ending_rate_base") {
+        assert_eq!(word(ending, "net_plant_cents"), "49850000000");
+        assert_eq!(word(ending, "closing_adit_cents"), "8400000000");
+        assert_eq!(word(ending, "excess_adit_cents"), "5600000000");
+        map(map(&mut result).get_mut("observed").unwrap()).insert(
+            "ending_rate_base_cents".into(),
+            field(ending, "rate_base_cents").clone(),
+        );
+    }
     if previous.is_some() {
         map(map(&mut result).get_mut("observed").unwrap())
             .insert("openings".into(), J::Array(openings));
@@ -1818,7 +1898,16 @@ fn replay_station_windows() {
     );
     assert_eq!(steps[88], "shared_boundary");
     assert_eq!(steps[89], "month_pair");
-    assert_eq!(&steps[90..], ["balanced_windows", "offsetting_windows"]);
-    assert_eq!(steps.len(), 92);
+    assert_eq!(
+        &steps[90..],
+        [
+            "balanced_windows",
+            "offsetting_windows",
+            "opposing_carries",
+            "ending_purchased",
+            "ending_retained"
+        ]
+    );
+    assert_eq!(steps.len(), 95);
     assert_eq!(entries.len(), steps.len() + 2);
 }
