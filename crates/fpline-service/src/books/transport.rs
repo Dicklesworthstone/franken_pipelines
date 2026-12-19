@@ -441,8 +441,8 @@ pub(super) struct Binding {
     cut: Option<Cut>,
     approval: Option<Approval>,
     valuation: Option<Valuation>,
-    // Only needed before collection. Paid cuts already retain the same
-    // billing input in their settlement evidence.
+    // Before collection, retain the source of both a price and its explicit
+    // withdrawal. Paid cuts already retain it in their settlement evidence.
     pub(super) tracker_billing: Option<J>,
     // A positive price can round to zero cents on every boundary. That
     // approval has no journal key, but a later withdrawal still retires it.
@@ -565,7 +565,7 @@ impl Binding {
                 refund,
             })
         };
-        let tracker_billing = if valuation.is_some() && approval.is_none() {
+        let tracker_billing = if cut.is_some() && approval.is_none() {
             let input = billing_input(&snapshot.data);
             if fingerprint(&input)? != snapshot.digest {
                 return Err(MISMATCH);

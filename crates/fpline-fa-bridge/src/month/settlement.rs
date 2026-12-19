@@ -2,8 +2,8 @@
 //! journal split. Two agreements can trade firm for usage without changing
 //! either journal total or either agreement's total collection.
 use super::{
-    BTreeMap, BTreeSet, Checked, Digest, PostEntry, Side, TRANSPORT, V, cents, encode_sorted,
-    field, hash,
+    BTreeMap, BTreeSet, Checked, Digest, PostEntry, Rational, Side, TRANSPORT, V, cents,
+    encode_sorted, exact, field, hash,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -205,6 +205,29 @@ pub(super) struct Billing<'a> {
     input: Digest,
 }
 
+// Replay transport_boundary's balance rule. The previous price established
+// that its close was qualified and its tickets had zero residual.
+fn changed_close(original: &V, close: &V, unqualified: bool) -> Checked<bool> {
+    let Some(V::Bool(ordered)) = close.get("ordered_closes") else {
+        return Err(TRANSPORT);
+    };
+    let previous = digest(original, "closed_tickets")?;
+    let closed = digest(close, "closed_tickets")?;
+    let current = digest(close, "current_tickets")?;
+    let residual = exact(close, "residual_dth")?;
+    let balanced = !unqualified && current == closed && residual == Rational::ZERO;
+    if digest(original, "billing_close_root")? != digest(close, "billing_close_root")?
+        || (!ordered && !unqualified)
+        || (current == previous && residual != Rational::ZERO)
+        || (digest(original, "close_root")? == digest(close, "close_root")?
+            && (closed != previous || unqualified))
+        || close.get("balanced_current_close") != Some(&V::Bool(balanced))
+    {
+        return Err(TRANSPORT);
+    }
+    Ok(!balanced || closed != previous)
+}
+
 impl<'a> Billing<'a> {
     pub(super) fn coverage(&self) -> Checked<BTreeMap<&'a str, &'a str>> {
         let mut by_agreement = BTreeMap::new();
@@ -218,18 +241,89 @@ impl<'a> Billing<'a> {
         }
         Ok(by_agreement)
     }
+
+    // The earlier price already established one original true-up per boundary.
+    // A different bill or collection alone cannot invalidate that price.
+    pub(super) fn verify_withdrawal(&self, priced: &V) -> Checked<()> {
+        let Some(V::Object(before)) = priced.get("boundaries") else {
+            return Err(TRANSPORT);
+        };
+        let Some(V::Object(now)) = self.source.get("boundaries") else {
+            return Err(TRANSPORT);
+        };
+        if before.len() != now.len() {
+            return Err(TRANSPORT);
+        }
+        let mut superseded = false;
+        let mut originals = BTreeMap::new();
+        for row in list(priced, "agreements")? {
+            originals.insert(
+                field(row, "boundary")?,
+                row.get("true_up").ok_or(TRANSPORT)?,
+            );
+        }
+        let mut events = BTreeMap::new();
+        for row in list(self.source, "agreements")? {
+            let boundary = field(row, "boundary")?;
+            let original = originals.get(boundary).ok_or(TRANSPORT)?;
+            let event = row.get("true_up");
+            let state = field(row, "state")?;
+            let observation = (event, state == "unqualified_close");
+            if events
+                .insert(boundary, observation)
+                .is_some_and(|old| old != observation)
+            {
+                return Err(TRANSPORT);
+            }
+            for adoption in list(row, "adoptions")? {
+                field(adoption, "ppa_ref")?;
+                field(adoption, "source_vintage")?;
+                digest(adoption, "receipt")?;
+                superseded = true;
+            }
+            if let Some(event) = event {
+                if state == "missing_true_up"
+                    || field(event, "basis")? != "original_close"
+                    || event.get("filed") != Some(&V::Bool(false))
+                    || field(event, "tracker")? != field(original, "tracker")?
+                    || field(event, "clause")? != field(original, "clause")?
+                    || exact(event, "closing_dth")? != exact(original, "closing_dth")?
+                {
+                    return Err(TRANSPORT);
+                }
+                digest(event, "cas_root")?;
+            } else {
+                if !matches!(state, "missing_true_up" | "unqualified_close")
+                    || self.source.get("eligible") != Some(&V::Bool(false))
+                {
+                    return Err(TRANSPORT);
+                }
+                superseded = true;
+            }
+        }
+        for (id, close) in now {
+            let original = priced
+                .get("boundaries")
+                .and_then(|b| b.get(id))
+                .ok_or(TRANSPORT)?;
+            let &(_, unqualified) = events.get(id.as_str()).ok_or(TRANSPORT)?;
+            superseded |= changed_close(original, close, unqualified)?;
+        }
+        superseded.then_some(()).ok_or(TRANSPORT)
+    }
 }
 
-// An approved price can precede any collection or even a prepared bill.
-// Both paths must be checked against the same physical input digest.
+// A price and its withdrawal can both precede collection. Each decision
+// has exactly one source, checked against its own physical input digest.
 pub(super) fn billing<'a>(vintage: &'a V, world: &str, period: &str) -> Checked<Billing<'a>> {
     let pin = vintage.get("billing").ok_or(TRANSPORT)?;
     let source = match (
         vintage.get("settlement_inputs"),
         vintage.get("tracker_billing"),
+        vintage.get("withdrawal_billing"),
     ) {
-        (Some(inputs), None) => inputs.get("billing").ok_or(TRANSPORT)?,
-        (None, Some(source)) => source,
+        (Some(inputs), None, None) => inputs.get("billing").ok_or(TRANSPORT)?,
+        (None, Some(source), None) | (None, None, Some(source)) => source,
         _ => return Err(TRANSPORT),
     };
     let input = hash(&encode_sorted(source).map_err(|_| TRANSPORT)?);
@@ -338,6 +432,39 @@ pub(super) fn verify(
 mod tests {
     use super::*;
     use crate::month::parse;
+
+    #[test]
+    fn withdrawal_replays_the_close_instead_of_trusting_a_balance_flag() {
+        let close = |root: &str, closed: &str, current: &str, residual: &str, balanced| {
+            let pin = |s: &str| V::string(hash(s.as_bytes()).to_hex());
+            V::Object(vec![
+                ("billing_close_root".into(), pin("first")),
+                ("close_root".into(), pin(root)),
+                ("closed_tickets".into(), pin(closed)),
+                ("current_tickets".into(), pin(current)),
+                ("residual_dth".into(), V::string(residual)),
+                ("ordered_closes".into(), V::Bool(true)),
+                ("balanced_current_close".into(), V::Bool(balanced)),
+            ])
+        };
+        let first = close("first", "a", "a", "0", true);
+        let check = |candidate: V| changed_close(&first, &candidate, false);
+        assert_eq!(check(first.clone()), Ok(false));
+        assert_eq!(check(close("second", "a", "a", "0", true)), Ok(false));
+        assert_eq!(check(close("first", "a", "b", "1/2", false)), Ok(true));
+        assert_eq!(check(close("second", "b", "b", "0", true)), Ok(true));
+        let unqualified = close("second", "a", "a", "0", false);
+        assert_eq!(changed_close(&first, &unqualified, true), Ok(true));
+        for bad in [
+            unqualified,
+            close("first", "a", "a", "0", false),
+            close("first", "a", "a", "1/2", false),
+            close("first", "a", "b", "0", true),
+            close("first", "b", "b", "0", true),
+        ] {
+            assert_eq!(check(bad), Err(TRANSPORT));
+        }
+    }
 
     fn prepared() -> String {
         format!(

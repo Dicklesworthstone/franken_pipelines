@@ -331,9 +331,12 @@ These are the same boundary records as `tracker_valuation.prices` in the
 approved transport view. Each retains opening and closing Dth, the approved
 price document and its digest, rounding rule and gross cents. Unapproved
 and withdrawn vintages omit the field. A price approved before payment
-includes the original billing input in `tracker_billing`. With payment,
-the same evidence appears only in `settlement_inputs.billing`. For an
-older version 2 export missing either required input, re-export the cut
+includes the original billing input in `tracker_billing`. An explicit
+withdrawal before payment includes its own input in `withdrawal_billing`,
+even when the prior price rounded to zero and never posted. Carrying the
+withdrawn state forward consumes no new fuel input. With payment, the
+source appears only in `settlement_inputs.billing`. For an older version
+2 export missing a required input, re-export the cut
 and retain its new digest. The billing digest and individual signed journal
 documents stay unchanged.
 
@@ -341,7 +344,12 @@ The reader checks the billing digest even before collection. Every priced
 boundary needs an ordered, balanced close with unchanged tickets and no
 adoptions. All agreements sharing the boundary must name the same original
 true-up, clause, tracker and signed closing Dth. The system, meter plan
-and agreement assignments must agree across priced and paid approvals.
+and agreement assignments must agree across prices, withdrawals and
+payments. A withdrawal needs a missing true-up, an adopted correction
+or a changed or unqualified meter close. A new bill alone cannot retire
+a price. The same recorded anchor always identifies the same billing
+input. `VerifiedApproval::billing_input_digest` identifies that input
+on every approval that consumed it.
 
 The reader checks the document digest, system, period, tracker and true-up
 root. Repricing the same true-up must preserve its boundary, clause and

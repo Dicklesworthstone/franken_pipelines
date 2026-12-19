@@ -61,6 +61,8 @@ pub struct VerifiedApproval {
     pub recorded: String,
     pub anchor_digest: Option<Digest>,
     pub station_detail_digest: Option<Digest>,
+    /// Source consumed by this settlement, price, or explicit withdrawal.
+    pub billing_input_digest: Option<Digest>,
     /// Only documents added by this approval. This range can be empty.
     pub document_range: std::ops::Range<usize>,
     /// Live slots after applying the entire prefix through this approval.
@@ -253,7 +255,7 @@ fn approval_evidence(
     recorded: &str,
     ledger: &str,
     history: &[VerifiedApproval],
-) -> Checked<(Option<Digest>, Option<Digest>)> {
+) -> Checked<(Option<Digest>, Option<Digest>, Option<Digest>)> {
     let station = match v.get("stations") {
         None => None,
         Some(s) if field(s, "anchor")? == recorded => Some((
@@ -262,21 +264,21 @@ fn approval_evidence(
         )),
         _ => return Err("unbound station cut"),
     };
-    let pin = match v.get("billing") {
+    let (pin, input) = match v.get("billing") {
         Some(V::Null) => match station {
-            Some((pin, _)) => pin,
-            None if recorded == ledger => return Ok((None, None)),
+            Some((pin, _)) => (pin, None),
+            None if recorded == ledger => return Ok((None, None, None)),
             None => return Err("unbound recorded cut"),
         },
         Some(b @ V::Object(_)) if field(b, "anchor")? == recorded => {
             field(b, "system")?;
             approval_pin(field(b, "meter_plan")?)?;
-            approval_pin(field(b, "input")?)?;
+            let input = approval_pin(field(b, "input")?)?;
             let pin = approval_pin(field(b, "anchor_digest")?)?;
             if station.is_some_and(|(other, _)| other != pin) {
                 return Err("different station and billing cuts");
             }
-            pin
+            (pin, Some(input))
         }
         _ => return Err("unbound recorded cut"),
     };
@@ -293,6 +295,14 @@ fn approval_evidence(
         {
             return Err("conflicting recorded cut");
         }
+        if old.recorded == recorded
+            && old
+                .billing_input_digest
+                .zip(input)
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Err(TRANSPORT);
+        }
         if station.is_some()
             && old.station_detail_digest.is_some()
             && counter(&old.recorded).is_some_and(|prior| prior > number)
@@ -300,7 +310,7 @@ fn approval_evidence(
             return Err("stale station cut");
         }
     }
-    Ok((Some(pin), station.map(|(_, detail)| detail)))
+    Ok((Some(pin), station.map(|(_, detail)| detail), input))
 }
 
 const TRANSPORT: &str = "inconsistent transport approval";
@@ -543,6 +553,7 @@ fn verify_transport(
     let mut true_ups = BTreeMap::new();
     let mut settlements = Vec::new();
     let mut fuel_history = Vec::with_capacity(vintages.len());
+    let mut priced_source = None;
     let mut billing_scope = None;
     let mut receipts = BTreeMap::new();
     let mut start = 0;
@@ -599,6 +610,7 @@ fn verify_transport(
         let status = vintage.get("transport").ok_or(TRANSPORT)?;
         let inputs = vintage.get("tracker_inputs");
         let paid = vintage.get("settlement_inputs").is_some();
+        let withdrawal = vintage.get("withdrawal_billing").is_some();
         if inputs.is_some() != matches!(status.get("close-tracker"), Some(V::Object(_)))
             || (inputs.is_none() && !fuel.is_empty())
             || paid != matches!(status.get("rev-firm"), Some(V::Object(_)))
@@ -608,7 +620,7 @@ fn verify_transport(
             return Err(TRANSPORT);
         }
         match status {
-            V::Null if previous.is_none() && !billed && posted.is_empty() => {
+            V::Null if previous.is_none() && !billed && !withdrawal && posted.is_empty() => {
                 fuel_history.push(FuelState::NoTransport);
                 continue;
             }
@@ -629,10 +641,10 @@ fn verify_transport(
                 previous.and_then(|p| p.get("close-tracker")),
                 Some(V::Object(_))
             );
-        if billed != (matches!(firm, V::Object(_)) || matches!(tracker, V::Object(_)) || retiring) {
+        if billed != (paid || inputs.is_some() || retiring) || withdrawal != (retiring && !paid) {
             return Err(TRANSPORT);
         }
-        let billing = (paid || inputs.is_some())
+        let billing = billed
             .then(|| settlement::billing(vintage, world, period))
             .transpose()
             .map_err(|_| TRANSPORT)?;
@@ -644,6 +656,10 @@ fn verify_transport(
                 return Err(TRANSPORT);
             }
             billing_scope = Some(scope);
+            if retiring {
+                b.verify_withdrawal(priced_source.take().ok_or(TRANSPORT)?)
+                    .map_err(|_| TRANSPORT)?;
+            }
         }
         if firm.as_str() == Some("unapproved") {
             if !was_unapproved("rev-firm")
@@ -699,6 +715,7 @@ fn verify_transport(
                     &mut true_ups,
                 )
                 .map_err(|_| TRANSPORT)?;
+                priced_source = Some(billing.source);
                 reconcile_fuel(billing.source, positions).map_err(|_| TRANSPORT)?
             }
             _ => return Err(TRANSPORT),
@@ -780,7 +797,7 @@ pub fn verify(
         let policy = approval_id(v, "policy", "pol_")?;
         let effective_date = approval_date(v, expected.period)?;
         let recorded = field(v, "recorded")?;
-        let (anchor_digest, station_detail_digest) =
+        let (anchor_digest, station_detail_digest, billing_input_digest) =
             approval_evidence(v, recorded, ledger, &approvals)?;
         let mut refs = [
             locator.to_owned(),
@@ -828,6 +845,7 @@ pub fn verify(
             effective_date,
             anchor_digest,
             station_detail_digest,
+            billing_input_digest,
             document_range: offset..end,
             active_keys: verify_inventory(v, &log)?,
         });
@@ -947,7 +965,7 @@ mod tests {
         let ledger = hash(b"ledger").to_hex();
         assert_eq!(
             approval_evidence(&cut(pin), recorded, &ledger, &[]),
-            Ok((Some(pin), Some(detail)))
+            Ok((Some(pin), Some(detail), Some(hash(b"billing"))))
         );
         assert_eq!(
             approval_evidence(&cut(hash(b"other snapshot")), recorded, &ledger, &[]),
@@ -967,12 +985,21 @@ mod tests {
             recorded: recorded.into(),
             anchor_digest: Some(pin),
             station_detail_digest: Some(hash(b"earlier report")),
+            billing_input_digest: Some(hash(b"billing")),
             document_range: 0..0,
             active_keys: BTreeSet::new(),
         };
         assert_eq!(
-            approval_evidence(&cut(pin), recorded, &ledger, &[prior]),
-            Ok((Some(pin), Some(detail)))
+            approval_evidence(&cut(pin), recorded, &ledger, std::slice::from_ref(&prior)),
+            Ok((Some(pin), Some(detail), Some(hash(b"billing"))))
+        );
+        let changed = VerifiedApproval {
+            billing_input_digest: Some(hash(b"different billing at the same anchor")),
+            ..prior
+        };
+        assert_eq!(
+            approval_evidence(&cut(pin), recorded, &ledger, &[changed]),
+            Err(TRANSPORT)
         );
     }
 
@@ -1061,6 +1088,7 @@ mod tests {
         V::Object(vec![
             ("agreement".into(), V::string(id)),
             ("boundary".into(), V::string(boundary)),
+            ("state".into(), V::string("missing_bill")),
             ("adoptions".into(), V::Array(vec![])),
             (
                 "true_up".into(),
@@ -1088,6 +1116,14 @@ mod tests {
                     ("ordered_closes".into(), V::Bool(true)),
                     ("balanced_current_close".into(), V::Bool(true)),
                     ("residual_dth".into(), V::string("0")),
+                    (
+                        "close_root".into(),
+                        V::string(hash(b"original close").to_hex()),
+                    ),
+                    (
+                        "billing_close_root".into(),
+                        V::string(hash(b"original close").to_hex()),
+                    ),
                     ("current_tickets".into(), V::string(&tickets)),
                     ("closed_tickets".into(), V::string(tickets)),
                 ]),
@@ -1324,16 +1360,20 @@ mod tests {
 
     #[test]
     fn zero_tracker_keeps_approval_history_without_a_posting() {
-        let cut = |billed: bool, label: &str| {
-            let source = fuel_input(
-                &["sys_clock"],
-                vec![fuel_share("sa_A", "sys_clock", "a", "130200")],
-            );
-            let billing = if billed {
+        let priced = fuel_input(
+            &["sys_clock"],
+            vec![fuel_share("sa_A", "sys_clock", "a", "130200")],
+        );
+        let stale = fuel_input(
+            &["sys_clock"],
+            vec![parse(br#"{"agreement":"sa_A","boundary":"sys_clock","state":"missing_true_up","adoptions":[],"bills":[]}"#).unwrap()],
+        );
+        let cut = |source: Option<&V>, label: &str| {
+            let billing = if let Some(input) = source {
                 format!(
                     r#"{{"system":"SYS-A","meter_plan":"{}","input":"{}"}}"#,
                     hash(b"plan").to_hex(),
-                    hash(&encode_sorted(&source).unwrap()).to_hex()
+                    hash(&encode_sorted(input).unwrap()).to_hex()
                 )
             } else {
                 "null".to_owned()
@@ -1347,22 +1387,26 @@ mod tests {
                 .as_bytes(),
             )
             .unwrap();
+            let V::Object(fields) = &mut value else {
+                panic!()
+            };
             if label.starts_with('{') {
-                let V::Object(fields) = &mut value else {
-                    panic!()
-                };
                 fields.push((
                     "tracker_inputs".into(),
                     V::Array(vec![price("sys_clock", "a", "130200", "1/1000000", 0)]),
                 ));
-                fields.push(("tracker_billing".into(), source));
+                if let Some(input) = source {
+                    fields.push(("tracker_billing".into(), input.clone()));
+                }
+            } else if let Some(input) = source {
+                fields.push(("withdrawal_billing".into(), input.clone()));
             }
             value
         };
-        let preview = cut(false, r#""unapproved""#);
-        let zero = cut(true, r#"{"sys_clock":"0"}"#);
-        let withdraw = cut(true, r#""withdrawn""#);
-        let carried = cut(false, r#""withdrawn""#);
+        let preview = cut(None, r#""unapproved""#);
+        let zero = cut(Some(&priced), r#"{"sys_clock":"0"}"#);
+        let withdraw = cut(Some(&stale), r#""withdrawn""#);
+        let carried = cut(None, r#""withdrawn""#);
         let history = [
             preview.clone(),
             zero.clone(),
@@ -1387,15 +1431,29 @@ mod tests {
                 _ => panic!("wrong approval history at cut {end}"),
             }
         }
+        // A new cash status or a repeated price digest cannot retire the gas.
+        for source in [&priced, &stale] {
+            let mut altered = source.clone();
+            let V::Object(fields) = &mut altered else {
+                panic!()
+            };
+            fields.iter_mut().find(|(k, _)| k == "eligible").unwrap().1 = V::Bool(true);
+            let bad = [zero.clone(), cut(Some(&altered), r#""withdrawn""#)];
+            assert_eq!(
+                verify_transport(&bad, &[], "2027-03", "sim"),
+                Err(TRANSPORT)
+            );
+        }
         for bad in [
             [preview.clone(), withdraw.clone()],
             [zero.clone(), preview.clone()],
             [zero.clone(), carried],
+            [zero.clone(), cut(Some(&priced), r#""withdrawn""#)],
             [withdraw, zero],
-            [preview.clone(), cut(true, r#""unapproved""#)],
-            [preview.clone(), cut(false, r#"{"sys_clock":"0"}"#)],
-            [preview.clone(), cut(true, r#"{"sys_clock":"1"}"#)],
-            [preview, cut(true, r#"{"sys_clock":"00"}"#)],
+            [preview.clone(), cut(Some(&priced), r#""unapproved""#)],
+            [preview.clone(), cut(None, r#"{"sys_clock":"0"}"#)],
+            [preview.clone(), cut(Some(&priced), r#"{"sys_clock":"1"}"#)],
+            [preview, cut(Some(&priced), r#"{"sys_clock":"00"}"#)],
         ] {
             assert_eq!(
                 verify_transport(&bad, &[], "2027-03", "sim"),

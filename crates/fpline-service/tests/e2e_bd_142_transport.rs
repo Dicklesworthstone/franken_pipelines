@@ -251,6 +251,18 @@ fn read_transport_month() {
             for (i, cut) in checked.approvals.iter().enumerate() {
                 assert_eq!(cut.generation, i);
                 assert_eq!(cut.workpaper, format!("wkp_transport_{i}"));
+                let J::Object(row) = &vintages[i] else {
+                    panic!()
+                };
+                let source = match i {
+                    1 => Some(&row["tracker_billing"]),
+                    2 => Some(&row["withdrawal_billing"]),
+                    _ => None,
+                };
+                assert_eq!(
+                    cut.billing_input_digest,
+                    source.map(|s| hash(&encode(s).unwrap()))
+                );
                 assert_eq!(cut.document_range, i..i + 1);
                 assert_eq!(checked.documents[i].body.key.slot_kind(), "close-adit");
                 assert_eq!(
@@ -320,7 +332,94 @@ fn read_transport_month() {
         price.insert("closing_dth".into(), J::string(doubled));
         reject(candidate);
     }
-    if step == "tracker.credit" {
+    if matches!(
+        step.as_str(),
+        "tracker.zero.retired" | "tracker.zero.replay"
+    ) {
+        // Keep the tax-only journal intact. Even a correctly re-signed
+        // withdrawal must consume a new, superseding cut in the same plan.
+        let J::Object(priced) = &vintages[1] else {
+            panic!()
+        };
+        for change in [
+            "missing",
+            "stale_pin",
+            "still_priced",
+            "meter_plan",
+            "system",
+            "share",
+            "partial",
+        ] {
+            let mut candidate = export.clone();
+            let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
+                panic!()
+            };
+            let J::Object(retired) = &mut cuts[2] else {
+                panic!()
+            };
+            let mut source = retired.remove("withdrawal_billing").unwrap();
+            if change != "missing" {
+                let Some(J::Object(pin)) = retired.get_mut("billing") else {
+                    panic!()
+                };
+                let J::Object(fields) = &mut source else {
+                    panic!()
+                };
+                match change {
+                    "stale_pin" => {
+                        pin.insert("input".into(), J::string(hash(b"unrelated input").to_hex()));
+                    }
+                    "still_priced" => source = priced["tracker_billing"].clone(),
+                    "meter_plan" | "system" => {
+                        let (name, value) = if change == "meter_plan" {
+                            ("meter_plan_digest", J::string(hash(b"other plan").to_hex()))
+                        } else {
+                            ("system", J::string("SYS-B"))
+                        };
+                        fields.insert(name.into(), value.clone());
+                        pin.insert(change.into(), value);
+                    }
+                    "share" | "partial" => {
+                        let Some(J::Array(shares)) = fields.get_mut("agreements") else {
+                            panic!()
+                        };
+                        assert_eq!(shares.len(), 2);
+                        if change == "share" {
+                            shares.pop().unwrap();
+                        } else {
+                            let J::Object(current) = &priced["tracker_billing"] else {
+                                panic!()
+                            };
+                            let J::Array(rows) = &current["agreements"] else {
+                                panic!()
+                            };
+                            shares[1] = rows[1].clone();
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if change != "stale_pin" {
+                    pin.insert(
+                        "input".into(),
+                        J::string(hash(&encode(&source).unwrap()).to_hex()),
+                    );
+                }
+                retired.insert("withdrawal_billing".into(), source);
+            }
+            reject(candidate);
+        }
+        if step == "tracker.zero.replay" {
+            let mut candidate = export.clone();
+            let J::Object(retired) = &vintages[2] else {
+                panic!()
+            };
+            last_cut(&mut candidate).insert(
+                "withdrawal_billing".into(),
+                retired["withdrawal_billing"].clone(),
+            );
+            reject(candidate);
+        }
+    } else if step == "tracker.credit" {
         let mut missing = export.clone();
         assert!(last_cut(&mut missing).remove("tracker_billing").is_some());
         reject(missing);
@@ -390,6 +489,15 @@ fn read_transport_month() {
         };
         let source = paid["billing"].clone();
         cut.insert("tracker_billing".into(), source);
+        reject(duplicate);
+    } else if step.starts_with("refund.retired") {
+        let mut duplicate = export.clone();
+        let cut = last_cut(&mut duplicate);
+        let J::Object(paid) = &cut["settlement_inputs"] else {
+            panic!()
+        };
+        let source = paid["billing"].clone();
+        assert!(cut.insert("withdrawal_billing".into(), source).is_none());
         reject(duplicate);
     }
     if step == "parties.export" || step.starts_with("refund.") {

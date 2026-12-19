@@ -1322,9 +1322,16 @@ def main():
 
         def zero_labels(data, count):
             doc = data["outbox"]
+            cuts = doc["vintages"]
+            withdrawn = billing_input(stale)
             return ([v["transport"]["close-tracker"] for v in doc["vintages"]] == labels[:count]
                     and [i for i, v in enumerate(doc["vintages"]) if "tracker_inputs" in v] == [1]
                     and [i for i, v in enumerate(doc["vintages"]) if "tracker_billing" in v] == [1]
+                    and [i for i, v in enumerate(cuts) if "withdrawal_billing" in v] == ([2] if count > 2 else [])
+                    and (count == 2 or (cuts[2]["withdrawal_billing"] == withdrawn
+                         and tl.blake3_hex(encode(withdrawn)) == retire["input_digest"] == cuts[2]["billing"]["input"]
+                         and all(row["state"] == "missing_true_up" and "true_up" not in row
+                                 for row in withdrawn["agreements"])))
                     and priced_cut(data, [preview, first_zero, retired, replayed][:count], credit,
                                    [None, 0, None, None][:count], shared_inputs)
                     and len(doc["documents"]) == count
@@ -2050,6 +2057,8 @@ def main():
             cuts = out["vintages"]
             return ([c["transport"]["close-refund"] for c in cuts] ==
                     ["unapproved", "unapproved", "2000658", "2000658", "withdrawn"]
+                    and all("withdrawal_billing" not in cut for cut in cuts)
+                    and settlement_matches(cuts[-1], corrected, replacement)
                     and cuts[:3] == issued_refund["outbox"]["vintages"]
                     and all(refund_cut(cut, {"sa_A": a}) for cut in cuts[2:4])
                     and [row["body_digest"] for row in out["documents"]] ==

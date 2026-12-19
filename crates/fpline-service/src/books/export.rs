@@ -198,11 +198,17 @@ impl Archive {
             ("transport", status),
         ]);
         if let (Some(binding), J::Object(row)) = (transport, &mut approval) {
-            if let Some(prices) = binding.tracker_inputs() {
-                row.insert("tracker_inputs".into(), prices);
-            }
+            let prices = binding.tracker_inputs();
             if let Some(input) = &binding.tracker_billing {
-                row.insert("tracker_billing".into(), input.clone());
+                let name = if prices.is_some() {
+                    "tracker_billing"
+                } else {
+                    "withdrawal_billing"
+                };
+                row.insert(name.into(), input.clone());
+            }
+            if let Some(prices) = prices {
+                row.insert("tracker_inputs".into(), prices);
             }
             if let Some(inputs) = binding.settlement_inputs()? {
                 row.insert("settlement_inputs".into(), inputs);
