@@ -435,6 +435,61 @@ def operating_cases(terms):
         }
 
 
+def retention_cases():
+    """Only the receipt-based clause is supplied. Bill each arm independently."""
+    term = next(row for row in REFERENCE["cases"] if row["id"] == "retention")
+    fraction = F(term["parameter"])
+    cost = F(REFERENCE["scope"]["owner_cost_cents"])
+    for case, arm, price, power in [
+            ("save", "save", term["approved_cents_per_dth"], "1"),
+            ("worse", "worse", "400", "1"),
+            ("unchanged", "no_saving", "400", "1"),
+            ("flip", "save", "160", "1"),
+            ("low", "save", "65989/400", "1"),
+            ("tie", "save", "165", "1"),
+            ("high", "save", "66011/400", "1"),
+            ("power", "save", "165", "3/2")]:
+        pair = []
+        for name in ("baseline", arm):
+            packet, root, writes = package(name)
+            row = root["windows"][0]
+            row["prices"].update(gas=price, quote=h(row["day"] + price))
+            if name == arm and power != "1":
+                row.update(power_kwh=power, source=h("retention power"))
+            pair.append(approved_day(packet, root, writes))
+        base, action = pair
+        action["comparison"] = {
+            "baseline": base, "effective": term["effective"], "end_exclusive": REFERENCE["scope"]["end_exclusive"],
+            "retention": term["parameter"], "price": price,
+        }
+        before = ARMS["baseline"]
+        after = ARMS["baseline" if arm == "no_saving" else arm]
+        supplier = F(before["fuel"]) - F(after["fuel"])
+        recovery = fraction * F(after["receipts"]) - fraction * F(before["receipts"])
+        kept = supplier + recovery
+        extra = cost + (F(power) - 1) * F(3, 2)
+        net = kept * F(price) - extra
+        value = -recovery * F(price)
+        booked = (round(F(before["fuel"]) * F(price)) - round(F(after["fuel"]) * F(price))
+                  - cost - round(F(power) * F(3, 2)) + 2)
+        expected = {
+            "saved_dth": str(supplier), "recovery_delta_dth": str(recovery), "tracker_due_dth": "0",
+            "credit_dth": "0", "owner_dth": str(kept), "shipper_dth": str(-recovery),
+            "owner_net_cents": str(round(net)), "shipper_value_cents": str(round(value)),
+            "preferred": "intervention" if net > 0 else "baseline" if net < 0 else "tie",
+        }
+        if case == "save" and expected != term["expected"]:
+            raise ValueError("retention split differs from BD-1008")
+        yield "retention_" + case, action, dict(
+            expected, exact_owner=str(net), exact_shipper=str(value), cost=str(extra), booked=str(booked),
+            carry_delta=str(net + value - booked), break_even=str(extra / kept) if kept > 0 else "unreachable")
+        if case == "save":
+            for fault, change in [("negative", {"retention": "-1/11"}), ("excess", {"retention": "12/11"}),
+                                  ("expired", {"end_exclusive": term["effective"]}), ("price", {"price": "401"})]:
+                altered = dict(action, comparison=dict(action["comparison"], **change))
+                yield "retention_" + fault, altered, {"refused": "unmatched station comparison"}
+
+
 def shared_case(name, receipts):
     # Two stations on one tracker. West buys half a Dth on day one.
     # Its quarter cent remains outstanding on day two.
@@ -707,6 +762,7 @@ def cases():
     yield packet["name"], packet, dict(expected, cuts=1)
     yield ending_case("ending_purchased", 100)
     yield ending_case("ending_retained", 0)
+    yield from retention_cases()
 
 
 def check_relations(positive):

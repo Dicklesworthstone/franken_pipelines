@@ -13,6 +13,7 @@ use fpline_units::{
     rational::{format_rational, parse_rational_str},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 type Checked<T> = Result<T, &'static str>;
 const INPUT: &str = "invalid station comparison input";
@@ -92,6 +93,19 @@ pub struct OperatingComparison {
     /// Posted incremental cost plus the change in power carry. Payroll
     /// is final at the approved time-record rounding boundary.
     pub exact_cost_cents: Q,
+}
+
+/// A single contract applied to two independently approved station days.
+/// The book saving covers both principals, before the clause splits it.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ClauseComparison {
+    pub baseline_digest: Digest,
+    pub action_digest: Digest,
+    pub change: OperatingCosts,
+    pub incremental_cost_cents: i128,
+    pub booked_saving_cents: i128,
+    pub carry_delta_cents: Q,
+    pub effects: Effects,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -187,6 +201,20 @@ fn check_bill(quantity: Q, rate: Q, booked: i128, carry: Q) -> Checked<()> {
             .checked_add(carry)
             .map_err(|_| RANGE)?
             != exact
+    {
+        return Err(MONEY);
+    }
+    Ok(())
+}
+
+// The supplier saving less the action cost must agree independently with
+// the books and the two principals. Rounding either side can hide a gap.
+fn check_split(net: Q, booked: i128, carry: Q, owner: Q, shipper: Q) -> Checked<()> {
+    if Q::from_integer(booked)
+        .checked_add(carry)
+        .map_err(|_| RANGE)?
+        != net
+        || owner.checked_add(shipper).map_err(|_| RANGE)? != net
     {
         return Err(MONEY);
     }
@@ -829,7 +857,50 @@ impl StationDay {
         action: &Self,
         terms: Alternatives,
     ) -> Checked<OperatingComparison> {
-        if self.scope != action.scope || terms.cents_per_dth != self.scope.price {
+        let apply = |clause| {
+            self.compare_clause(
+                action,
+                terms.effective..terms.end_exclusive,
+                clause,
+                terms.cents_per_dth,
+            )
+        };
+        let fixed = apply(Clause::Fixed {
+            owner_share: terms.fixed_owner_share,
+        })?;
+        let tracker = apply(Clause::Tracker {
+            provisional: terms.provisional_dth,
+        })?;
+        if fixed.effects.saved_dth != tracker.effects.saved_dth {
+            return Err(MONEY);
+        }
+        Ok(OperatingComparison {
+            outcome: Comparison {
+                baseline_digest: fixed.baseline_digest,
+                action_digest: fixed.action_digest,
+                incremental_cost_cents: fixed.incremental_cost_cents,
+                booked_saving_cents: fixed.booked_saving_cents,
+                carry_delta_cents: fixed.carry_delta_cents,
+                fixed: fixed.effects,
+                tracker: tracker.effects,
+            },
+            change: fixed.change,
+            exact_cost_cents: fixed.effects.owner_cost_cents,
+        })
+    }
+
+    /// Apply only the supplied clause over its half-open holding interval.
+    /// The caller supplies the approved price and terms, never an assumed
+    /// action cost. A retention fraction changes the bill with receipts.
+    /// It does not change the purchased quantities in either signed book.
+    pub fn compare_clause(
+        &self,
+        action: &Self,
+        interval: Range<CivilDate>,
+        clause: Clause,
+        approved_cents_per_dth: Q,
+    ) -> Checked<ClauseComparison> {
+        if self.scope != action.scope || approved_cents_per_dth != self.scope.price {
             return Err(SCOPE);
         }
         if self.source == action.source && self.record != action.record {
@@ -854,51 +925,38 @@ impl StationDay {
             .checked_sub(action.carry)
             .and_then(|q| q.checked_sub(change.power_carry_cents))
             .map_err(|_| RANGE)?;
-        let tariff = |clause| {
-            compare(
-                before,
-                after,
-                Terms {
-                    effective: terms.effective,
-                    end_exclusive: terms.end_exclusive,
-                    clause: Some(clause),
-                    approved_cents_per_dth: Some(terms.cents_per_dth),
-                    owner_cost_cents: exact_cost_cents,
-                },
-            )
-            .map_err(|_| SCOPE)
-        };
-        let fixed = tariff(Clause::Fixed {
-            owner_share: terms.fixed_owner_share,
-        })?;
-        let tracker = tariff(Clause::Tracker {
-            provisional: terms.provisional_dth,
-        })?;
-        let exact = Q::from_integer(booked)
-            .checked_add(carry)
-            .map_err(|_| RANGE)?;
-        if exact
-            != fixed
-                .saved_dth
-                .checked_mul(self.scope.price)
-                .and_then(|q| q.checked_sub(exact_cost_cents))
-                .map_err(|_| RANGE)?
-            || fixed.saved_dth != tracker.saved_dth
-        {
-            return Err(MONEY);
-        }
-        Ok(OperatingComparison {
-            outcome: Comparison {
-                baseline_digest: self.digest,
-                action_digest: action.digest,
-                incremental_cost_cents: cost,
-                booked_saving_cents: booked,
-                carry_delta_cents: carry,
-                fixed,
-                tracker,
+        let effects = compare(
+            before,
+            after,
+            Terms {
+                effective: interval.start,
+                end_exclusive: interval.end,
+                clause: Some(clause),
+                approved_cents_per_dth: Some(approved_cents_per_dth),
+                owner_cost_cents: exact_cost_cents,
             },
+        )
+        .map_err(|_| SCOPE)?;
+        let net = effects
+            .saved_dth
+            .checked_mul(self.scope.price)
+            .and_then(|q| q.checked_sub(exact_cost_cents))
+            .map_err(|_| RANGE)?;
+        check_split(
+            net,
+            booked,
+            carry,
+            effects.exact_owner_net_cents,
+            effects.exact_shipper_value_cents,
+        )?;
+        Ok(ClauseComparison {
+            baseline_digest: self.digest,
+            action_digest: action.digest,
+            incremental_cost_cents: cost,
+            booked_saving_cents: booked,
+            carry_delta_cents: carry,
             change,
-            exact_cost_cents,
+            effects,
         })
     }
 }
@@ -911,6 +969,29 @@ mod tests {
     const BASIS: &str = "dry_60F_14.73psia";
     const CLAIM: &str = "clm_east202602010";
     const POINT: &str = "pt_syn_PT-100";
+
+    #[test]
+    fn retention_cannot_double_count_the_bill_or_discard_the_power_remainder() {
+        let owner = Q::new(23500, 11).unwrap();
+        let shipper = Q::new(4000, 11).unwrap();
+        let total = Q::from_integer(2500);
+        assert_eq!(check_split(total, 2500, Q::ZERO, owner, shipper), Ok(()));
+        assert_eq!(
+            check_split(total, 2500, Q::ZERO, total, shipper),
+            Err(MONEY)
+        );
+
+        // At 165 cents per Dth, the owner breaks even before power.
+        // Both power invoices post 2 cents but exact usage costs 3/4 cent more.
+        let remainder = Q::new(-3, 4).unwrap();
+        let bill = Q::from_integer(150);
+        let net = Q::new(597, 4).unwrap();
+        assert_eq!(check_split(net, 150, remainder, remainder, bill), Ok(()));
+        assert_eq!(check_split(net, 150, Q::ZERO, remainder, bill), Err(MONEY));
+        assert_eq!(check_split(net, 150, remainder, Q::ZERO, bill), Err(MONEY));
+        let max = Q::from_integer(i128::MAX);
+        assert_eq!(check_split(max, i128::MAX, Q::ZERO, max, bill), Err(RANGE));
+    }
 
     #[test]
     fn station_and_billing_share_whole_routes_or_neither_identifier() {

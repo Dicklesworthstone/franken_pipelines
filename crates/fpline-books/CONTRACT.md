@@ -711,6 +711,43 @@ the shipper receives 10 Dth and the owner bears the 1,500-cent cost.
 These are alternative allocations of the same benefit. The comparison
 creates no additional journal entries and requires zero unexplained gas.
 
+### Apply one clause to the approved gas days
+
+Use `compare_clause` when only one clause applies. It takes the effective
+interval, the clause and an approved price that must match both station
+quotes. It derives changes in paid time, power and maintenance from the
+same signed records as `compare_operating_costs`.
+
+```rust
+use fpline_tariff::capture::compressor::Clause;
+
+let result = baseline.compare_clause(
+    &action,
+    effective..end_exclusive,
+    Clause::Retention { fraction: Rational::new(1, 11)? },
+    Rational::from_integer(400),
+)?;
+let owner = result.effects.exact_owner_net_cents;
+let shipper = result.effects.exact_shipper_value_cents;
+```
+
+At one eleventh of receipts, the bill falls from 100 to 1,090/11 Dth.
+The shipper keeps 10/11 Dth through that smaller bill. No second credit
+is due. The owner keeps 100/11 Dth of the 10 Dth saved. Under the
+synthetic assumption that this gas offsets purchases at the approved
+price, the owner nets 23,500/11 cents after the 1,500-cent cost. The
+shipper gains 4,000/11 cents. Together they account for the 2,500-cent
+saving. Both books still show the operator's original purchases.
+
+The clause changes the decision at 160 cents per Dth. The fixed bill
+leaves the owner 100 cents ahead. Retention leaves the owner 500/11
+cents behind. The respective break-even prices are 150 and 165 cents
+per Dth. Use the exact amounts for that comparison. The purchase
+saving in `booked_saving_cents` plus `carry_delta_cents` includes both
+principals and already deducts the change in non-gas expenses.
+
+### Find the owner's break-even point
+
 Use `fixed.owner_preference()` or `tracker.owner_preference()` to compare
 the owner's alternatives before rounding. At 3/8 fixed capture, the
 owner keeps 3.75 Dth. Prices of 399.9, 400 and 400.1 cents per Dth give

@@ -1395,6 +1395,99 @@ fn capture_arm<'a>(packet: &J, result: &'a J, price: Q) -> (GasDay<'a>, Q, Q) {
     (arm, carry, remainder)
 }
 
+fn preference(p: OwnerPreference) -> J {
+    J::string(match p {
+        OwnerPreference::Baseline => "baseline",
+        OwnerPreference::Tie => "tie",
+        OwnerPreference::Intervention => "intervention",
+    })
+}
+
+fn threshold(point: BreakEven) -> J {
+    match point {
+        BreakEven::At(q) => J::string(format_rational(q)),
+        BreakEven::EveryValue => J::string("all"),
+        BreakEven::Unreachable => J::string("unreachable"),
+    }
+}
+
+fn retention(first: &StationDay, second: &StationDay, terms: &J, pins: &[J]) -> J {
+    assert!(terms.get("provisional").is_none() && terms.get("owner_share").is_none());
+    let interval =
+        word(terms, "effective").parse().unwrap()..word(terms, "end_exclusive").parse().unwrap();
+    let price = quantity(terms, "price");
+    let apply = |fraction| {
+        first.compare_clause(
+            second,
+            interval.clone(),
+            Clause::Retention { fraction },
+            price,
+        )
+    };
+    let result = match apply(quantity(terms, "retention")) {
+        Ok(value) => value,
+        Err(reason) => return obj([("refused", J::string(reason))]),
+    };
+    assert_eq!(
+        result.baseline_digest.to_hex(),
+        word(&pins[0], "signed_month")
+    );
+    assert_eq!(
+        result.action_digest.to_hex(),
+        word(&pins[1], "signed_month")
+    );
+    let e = result.effects;
+    // Moving the fraction from zero to one changes the distribution
+    // but never the signed cost, total benefit, or inventory.
+    for n in 0..=11 {
+        let fraction = Q::new(n, 11).unwrap();
+        let allocation = apply(fraction).unwrap();
+        let split = allocation.effects;
+        assert_eq!(allocation.change, result.change);
+        assert_eq!(allocation.booked_saving_cents, result.booked_saving_cents);
+        assert_eq!(allocation.carry_delta_cents, result.carry_delta_cents);
+        assert_eq!(split.owner_cost_cents, e.owner_cost_cents);
+        assert_eq!(split.saved_dth, e.saved_dth);
+        assert_eq!(
+            split.shipper_dth,
+            e.saved_dth.checked_mul(fraction).unwrap()
+        );
+        assert_eq!(
+            split.owner_dth.checked_add(split.shipper_dth).unwrap(),
+            e.saved_dth
+        );
+        assert_eq!(
+            split.recovery_delta_dth,
+            split.shipper_dth.checked_neg().unwrap()
+        );
+        assert_eq!(
+            (split.credit_dth, split.tracker_due_dth),
+            (Q::ZERO, Q::ZERO)
+        );
+    }
+    let q = |value| J::string(format_rational(value));
+    obj([
+        ("saved_dth", q(e.saved_dth)),
+        ("recovery_delta_dth", q(e.recovery_delta_dth)),
+        ("tracker_due_dth", q(e.tracker_due_dth)),
+        ("credit_dth", q(e.credit_dth)),
+        ("owner_dth", q(e.owner_dth)),
+        ("shipper_dth", q(e.shipper_dth)),
+        ("owner_net_cents", J::string(e.owner_net_cents.to_string())),
+        (
+            "shipper_value_cents",
+            J::string(e.shipper_value_cents.to_string()),
+        ),
+        ("preferred", preference(e.owner_preference())),
+        ("exact_owner", q(e.exact_owner_net_cents)),
+        ("exact_shipper", q(e.exact_shipper_value_cents)),
+        ("cost", q(e.owner_cost_cents)),
+        ("booked", J::string(result.booked_saving_cents.to_string())),
+        ("carry_delta", q(result.carry_delta_cents)),
+        ("break_even", threshold(e.break_even_price().unwrap())),
+    ])
+}
+
 // The fixed bill exposes the full change in expense. The tracker allocates
 // that same benefit between the owner and the shipper, without posting it again.
 fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
@@ -1403,6 +1496,11 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let (action, second) = run_case(input, true)?;
     let price = quantity(terms, "price");
     let (first, second) = (first.unwrap(), second.unwrap());
+    let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
+    if terms.get("retention").is_some() {
+        let observed = retention(&first, &second, terms, &pins);
+        return Ok(obj([("observed", observed), ("pins", J::Array(pins))]));
+    }
     let contract = Alternatives {
         effective: word(terms, "effective").parse().unwrap(),
         end_exclusive: word(terms, "end_exclusive").parse().unwrap(),
@@ -1430,7 +1528,6 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         strict.as_ref()
     }
     .map_err(|reason| *reason);
-    let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
     if let Err(reason) = comparison.as_ref()
         && *reason != "unbalanced capture"
     {
@@ -1607,18 +1704,6 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
             shared.owner_net_cents + shared.shipper_value_cents
         );
     }
-    let preference = |p| {
-        J::string(match p {
-            OwnerPreference::Baseline => "baseline",
-            OwnerPreference::Tie => "tie",
-            OwnerPreference::Intervention => "intervention",
-        })
-    };
-    let threshold = |point| match point {
-        BreakEven::At(q) => J::string(format_rational(q)),
-        BreakEven::EveryValue => J::string("all"),
-        BreakEven::Unreachable => J::string("unreachable"),
-    };
     let mut observed = obj([
         ("saved_dth", J::string(format_rational(owner.saved_dth))),
         (
@@ -1826,7 +1911,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(
-        &denied[47..],
+        &denied[47..51],
         [
             "capture_source",
             "operating_reuse",
@@ -1899,7 +1984,7 @@ fn replay_station_windows() {
     assert_eq!(steps[88], "shared_boundary");
     assert_eq!(steps[89], "month_pair");
     assert_eq!(
-        &steps[90..],
+        &steps[90..95],
         [
             "balanced_windows",
             "offsetting_windows",
@@ -1908,6 +1993,24 @@ fn replay_station_windows() {
             "ending_retained"
         ]
     );
-    assert_eq!(steps.len(), 95);
+    assert_eq!(
+        &steps[95..],
+        [
+            "retention_save",
+            "retention_negative",
+            "retention_excess",
+            "retention_expired",
+            "retention_price",
+            "retention_worse",
+            "retention_unchanged",
+            "retention_flip",
+            "retention_low",
+            "retention_tie",
+            "retention_high",
+            "retention_power",
+        ]
+    );
+    assert_eq!(&denied[51..], &steps[96..100]);
+    assert_eq!(steps.len(), 107);
     assert_eq!(entries.len(), steps.len() + 2);
 }
