@@ -52,8 +52,8 @@ products="$CARGO_TARGET_DIR/$target/$mode"
 mkdir -p target/bd-008-receipts
 receipts=$(mktemp -d "$PWD/target/bd-008-receipts/$lane.XXXXXX")
 echo "BD-008 $lane evidence: $receipts"
-checks="$receipts/checks.kv"
-: > "$checks"
+checks="$receipts/$lane-checks.kv"
+printf '# BD-008 %s %s\n' "$lane" "$candidate" > "$checks"
 ka_digest=
 verdict=PASS
 diagnostic=
@@ -172,13 +172,19 @@ fuzz_compile_checks() {
 }
 
 core_determinism_tests() {
-    local evidence="$receipts/$lane-bd012" trace="$receipts/ka-sub-12.txt"
+    local evidence="$receipts/$lane-bd012"
+    local trace="$evidence/ka-sub-12.txt" ordered="$evidence/ka-sub-12.bin"
+    unset FPLINE_KA_SUB_12_OUTPUT
     FPLINE_BD012_DSR_CANDIDATE="$candidate" FPLINE_BD012_DSR_LANE="$lane" \
         FPLINE_BD012_EVIDENCE_DIR="$evidence" cargo test "${cargo_flags[@]}" -p fpline-core || return
     test -s "$evidence/summary.json" && test -s "$evidence/testlog.ndjson" || return 1
-    cargo test "${cargo_flags[@]}" -p fpline-core --test e2e_bd_012 \
-        -- --exact bd012_probe_ka_sub_12 --ignored --nocapture | tee "$trace" || return
-    ka_digest=$(python3 -c 'import json,sys; rows=[line.split("BD012_JSON:", 1)[1] for line in sys.stdin if "BD012_JSON:" in line]; print(json.loads(rows[-1])["output_blake3"])' < "$trace")
+    printf '# BD-008 %s %s\n' "$lane" "$candidate" > "$trace" || return
+    FPLINE_KA_SUB_12_OUTPUT="$ordered" cargo test "${cargo_flags[@]}" -p fpline-core --test e2e_bd_012 \
+        -- --exact bd012_probe_ka_sub_12 --ignored --nocapture | tee -a "$trace" || return
+    # Bind the ordered bytes themselves. xtask checks both digests against
+    # the golden manifest, first probe and independent rerun transcript.
+    test -s "$ordered" || return
+    ka_digest=$(python3 -B -c 'import sys; sys.path.insert(0, "tests/e2e"); import testlog_v1 as tl; print(tl.blake3_file(sys.argv[1]))' "$ordered")
 }
 
 formats_tests() {
@@ -223,4 +229,4 @@ test -s "$receipts/$lane.json"
 # evidence directories prevent a rerun from picking up an earlier artifact.
 cp "$receipts/$lane.json" "$products/$lane.json"
 tar -czf "$products/$lane-ci-receipts.tar.gz" -C "$receipts" \
-    "$lane.json" "$lane-profile-gates" "$lane-bd012" "$lane-formats" checks.kv ka-sub-12.txt
+    "$lane.json" "$lane-profile-gates" "$lane-bd012" "$lane-formats" "$lane-checks.kv"

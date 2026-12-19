@@ -27,10 +27,8 @@ fn e2e_bd_008_ci_lanes() {
         script.display()
     );
 
-    let log_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-008-{}.ndjson",
-        std::process::id()
-    ));
+    let log_path =
+        std::env::temp_dir().join(format!("fpline-e2e-bd-008-{}.ndjson", std::process::id()));
 
     let output = Command::new("bash")
         .arg(&script)
@@ -52,14 +50,15 @@ fn e2e_bd_008_ci_lanes() {
         );
     }
     assert!(
-        stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
+        stdout.contains("\"log_digest\":\"blake3:")
+            && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-008 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 78 && total_lines >= 80,
-        "expected >= 78 passed BD-008 steps (>= 80 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 89 && total_lines >= 91,
+        "expected >= 89 passed BD-008 steps (>= 91 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -77,7 +76,18 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"negative.missing_dsr_run_state\"",
         "\"step\":\"aggregate.dsr_fixture_profiles_active\"",
         "\"step\":\"aggregate.dsr_manifest_binds_lane\"",
+        "\"step\":\"aggregate.lane_archives\"",
         "\"step\":\"mutation.dsr_core_missing\"",
+        "\"step\":\"mutation.dsr_core_missing_output\"",
+        "\"step\":\"mutation.dsr_core_wrong_golden\"",
+        "\"step\":\"mutation.dsr_core_checks_swap\"",
+        "\"step\":\"mutation.dsr_core_checks_fail\"",
+        "\"step\":\"mutation.dsr_core_trace_swap\"",
+        "\"step\":\"mutation.dsr_core_trace_duplicate\"",
+        "\"step\":\"mutation.dsr_core_trace_mpfr\"",
+        "\"step\":\"mutation.dsr_core_trace_sha\"",
+        "\"step\":\"mutation.dsr_core_ordered_short\"",
+        "\"step\":\"mutation.dsr_core_ordered_swap\"",
         "\"step\":\"mutation.dsr_core_stale\"",
         "\"step\":\"mutation.dsr_core_log_swap\"",
         "\"step\":\"mutation.dsr_core_ka_drift\"",

@@ -2,6 +2,7 @@
 //! summary pin to the exact log and compare the first KA probe with the
 //! independent rerun used for the lane's BitwisePortable digest.
 use super::{Json, LaneReceipt, Value, blake3, is_valid_blake3_digest, json, toml_lite};
+use crate::hash::sha256;
 use std::{fs, path::Path};
 
 const KA_MANIFEST: &str = "fixtures/golden/det/ka-sub-12/manifest.toml";
@@ -34,11 +35,96 @@ pub(super) fn load(root: &Path, path: &Path, lane: &LaneReceipt) -> Result<Strin
     let summary = read(&dir.join("summary.json"))?;
     let log = read(&dir.join("testlog.ndjson"))?;
     let manifest = read(&root.join(KA_MANIFEST))?;
-    verify(&summary, &log, &manifest, lane).map_err(error)?;
+    let checks = read(&path.with_file_name(format!("{}-checks.kv", lane.lane_id)))?;
+    let trace = read(&dir.join("ka-sub-12.txt"))?;
+    let ordered =
+        fs::read(dir.join("ka-sub-12.bin")).map_err(|e| error(format!("ka-sub-12.bin: {e}")))?;
+    verify_checks(&checks, lane).map_err(error)?;
+    verify(&summary, &log, &manifest, lane, &trace, &ordered).map_err(error)?;
     Ok(blake3::prefixed_digest(summary.as_bytes()))
 }
 
-fn verify(raw: &str, log: &str, manifest: &str, lane: &LaneReceipt) -> Result<(), String> {
+fn header(lane: &LaneReceipt) -> String {
+    format!("# BD-008 {} {}", lane.lane_id, lane.candidate_rev)
+}
+
+fn verify_checks(raw: &str, lane: &LaneReceipt) -> Result<(), String> {
+    if raw.lines().next() != Some(header(lane).as_str()) {
+        return Err("checks lane or candidate mismatch".into());
+    }
+    let mut observed = super::parse_checks_kv(raw, "retained checks").map_err(|e| e.join(", "))?;
+    // emit-receipt derives NOT-ACTIVE from profile evidence after the
+    // driver has recorded the exit status. Never translate a failed gate.
+    if lane.verdict == "NOT-ACTIVE" {
+        for gate in super::profile_receipts::GATES {
+            if let Some(status) = observed.get_mut(gate)
+                && status == "PASS"
+            {
+                *status = "NOT-ACTIVE".into();
+            }
+        }
+    }
+    if observed != lane.checks {
+        return Err("retained checks disagree with lane".into());
+    }
+    Ok(())
+}
+
+fn verify_rerun(
+    trace: &str,
+    lane: &LaneReceipt,
+    ordered: &[u8],
+    pins: &toml_lite::Document,
+    probe: &Json,
+) -> Result<(), String> {
+    let mut lines = trace.lines();
+    if lines.next() != Some(header(lane).as_str()) {
+        return Err("rerun lane or candidate mismatch".into());
+    }
+    // libtest may print a test-name prefix on the same line as the JSON.
+    let mut rows = lines.filter_map(|line| line.split_once("BD012_JSON:").map(|(_, row)| row));
+    let report = json::parse(rows.next().ok_or("missing KA rerun result")?)?;
+    if rows.next().is_some() {
+        return Err("multiple KA rerun results".into());
+    }
+    require(&report, "verdict", "PASS")?;
+    if report.get("mpfr_within_bound").and_then(Json::as_bool) != Some(true)
+        || report.get("count").and_then(Json::as_usize) != Some(10_000)
+        || pins.root.get("count").and_then(Value::as_i64) != Some(10_000)
+        || pins.root.get("output_bytes").and_then(Value::as_i64) != Some(90_000)
+        || ordered.len() != 90_000
+    {
+        return Err("incomplete or unqualified KA rerun".into());
+    }
+    let expected = |key: &str| {
+        pins.root
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("missing KA pin {key}"))
+    };
+    let inputs = expected("inputs_blake3")?;
+    let output = expected("expected_output_blake3")?;
+    let sha = expected("expected_output_sha256")?;
+    require(probe, "ka_sub_12_inputs_blake3", inputs)?;
+    require(probe, "ka_sub_12_output_sha256", sha)?;
+    require(&report, "inputs_blake3", inputs)?;
+    require(&report, "inputs_sha256", expected("inputs_sha256")?)?;
+    require(&report, "output_blake3", output)?;
+    require(&report, "output_sha256", sha)?;
+    if blake3::prefixed_digest(ordered) != output || sha256::hex_digest(ordered) != sha {
+        return Err("ordered KA output digest mismatch".into());
+    }
+    Ok(())
+}
+
+fn verify(
+    raw: &str,
+    log: &str,
+    manifest: &str,
+    lane: &LaneReceipt,
+    trace: &str,
+    ordered: &[u8],
+) -> Result<(), String> {
     let summary = json::parse(raw)?;
     let config = lane
         .dsr_config_digest
@@ -88,6 +174,7 @@ fn verify(raw: &str, log: &str, manifest: &str, lane: &LaneReceipt) -> Result<()
         .filter(|s| is_valid_blake3_digest(s))
         .ok_or("invalid KA-SUB-12 manifest")?;
     require(&probe, "ka_sub_12_output_blake3", ka)?;
+    verify_rerun(trace, lane, ordered, &pins, &probe)?;
     let exact = lane.exact_digest.as_deref().ok_or("missing Exact digest")?;
     if lane.bitwise_portable_digest.as_ref() != Some(&super::bitwise_digest(exact, ka)) {
         return Err("BitwisePortable digest disagrees with KA-SUB-12".into());
@@ -182,4 +269,33 @@ fn verify_log(
     saw_ka
         .then_some(())
         .ok_or_else(|| "missing KA-SUB-12".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_gate_exits_and_inactive_profiles_remain_distinct() {
+        let mut lane = super::super::synthetic_green_receipt("L3", "aarch64-apple-darwin", "debug");
+        let mut raw = format!("{}\n", header(&lane));
+        for key in lane.checks.keys() {
+            raw.push_str(&format!("{key}=PASS\n"));
+        }
+        assert_eq!(verify_checks(&raw, &lane), Ok(()));
+        lane.verdict = "NOT-ACTIVE".into();
+        for gate in super::super::profile_receipts::GATES {
+            *lane.checks.get_mut(gate).unwrap() = "NOT-ACTIVE".into();
+        }
+        assert_eq!(verify_checks(&raw, &lane), Ok(()));
+        for gate in super::super::profile_receipts::GATES {
+            let pass = format!("{gate}=PASS\n");
+            for value in ["FAIL", "NOT-ACTIVE"] {
+                let changed = raw.replace(&pass, &format!("{gate}={value}\n"));
+                assert!(verify_checks(&changed, &lane).is_err());
+            }
+            assert!(verify_checks(&raw.replace(&pass, ""), &lane).is_err());
+            assert!(verify_checks(&format!("{raw}{pass}"), &lane).is_err());
+        }
+    }
 }

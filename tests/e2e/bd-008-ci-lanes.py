@@ -1,12 +1,16 @@
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
@@ -74,7 +78,8 @@ rulings_digest = tl.blake3_file(fpath("data/golden/bd-008/lead-rulings.md"))
 ka_mf_path = fpath("fixtures/golden/det/ka-sub-12/manifest.toml")
 ka_mf_digest = tl.blake3_file(ka_mf_path)
 with open(ka_mf_path, "rb") as ka_fh:
-    KA_SUB_12_OUT_DIGEST = tomllib.load(ka_fh)["expected_output_blake3"]
+    KA_PINS = tomllib.load(ka_fh)
+    KA_SUB_12_OUT_DIGEST = KA_PINS["expected_output_blake3"]
 
 FORMATS_OUTPUTS_FIXTURE = {
     "schema": "fpline.bd013_encoded_outputs/1",
@@ -206,6 +211,14 @@ QUALIFYING_PROFILES = ["m0", "m0-kill-fsql"]
 # BLAKE3 of independently canonicalized fixture TOML, including process defaults.
 QUALIFYING_PROFILE_DIGEST = "blake3:f2ef3fdca1b790e7ce6c601688d2f7b9958381dfeed21f7ff3836068ef9050d7"
 
+# The isolated collector fixture has no compiled numeric kernel. Use a
+# separately pinned, ordered binary64 sequence and its own manifest so a
+# synthetic receipt can never qualify against the repository's real golden.
+FIXTURE_ORDERED = b"".join(struct.pack("<Bd", 0, n) for n in range(10_000))
+FIXTURE_KA_B3 = "blake3:9885cb76495d16b64074b3b778bfc6b4e77f2af2a972e0f8449e46d858e1c473"
+FIXTURE_KA_SHA = "6299c74cf299fe0199dd1fd54036e6148d58537c04a6c02447751c3e7de45360"
+KA_PATH = "fixtures/golden/det/ka-sub-12/manifest.toml"
+
 
 def qualification_checkout(checkout: Path) -> tuple[str, str]:
     # The aggregate re-resolves the declared features through real, offline
@@ -229,6 +242,12 @@ fixture = { os_user = "fixture", package = "bd008-provenance-fixture", uses_runt
     # repository's workspace manifest and refuses the fixture package.
     authored = {
         "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md": "# Synthetic BD-008 candidate\n",
+        KA_PATH: (
+            '# Synthetic BD-008 collector test sequence 0..9999\n'
+            'count = 10000\noutput_bytes = 90000\n'
+            f'inputs_blake3 = "{KA_PINS["inputs_blake3"]}"\ninputs_sha256 = "{KA_PINS["inputs_sha256"]}"\n'
+            f'expected_output_blake3 = "{FIXTURE_KA_B3}"\nexpected_output_sha256 = "{FIXTURE_KA_SHA}"\n'
+        ),
         "Cargo.toml": f'[package]\nname = "{package}"\nversion = "0.0.0"\nedition = "2024"\n[features]\nqualifying = []\n[workspace]\n',
         "Cargo.lock": f'version = 4\n\n[[package]]\nname = "{package}"\nversion = "0.0.0"\n',
         "src/lib.rs": "//! Metadata-only qualification fixture.\n",
@@ -245,7 +264,7 @@ fixture = { os_user = "fixture", package = "bd008-provenance-fixture", uses_runt
     corpus_manifest = Path(codec["corpus_manifest"])
     corpus = json.loads(Path(fpath(str(corpus_manifest))).read_bytes())["fixtures"]
     pinned = ["docs/delivery/lanes.toml", "docs/delivery/roster.toml", "data/golden/bd-008/lead-rulings.md",
-              "franken-stack.lock", "fixtures/golden/det/ka-sub-12/manifest.toml", fuzz_registry, str(corpus_manifest),
+              "franken-stack.lock", fuzz_registry, str(corpus_manifest),
               *(f"docs/delivery/bd-008-dsr-{mode}.yaml" for mode in DSR_RECIPE_SHA256),
               *(str(corpus_manifest.parent / item["path"]) for item in corpus)]
     for name in pinned:
@@ -283,20 +302,31 @@ def qualifying_profile_reports(profile_digest: str, lock: str) -> dict[str, byte
     }).encode() for gate, (header, key, row) in reports.items()}
 
 
-def core_fixture(directory: Path, lane: dict) -> bytes:
+def core_fixture(directory: Path, lane: dict, manifest_pin: str) -> bytes:
     # Synthetic collector input only. Use the real writer and its V-01..V-22
     # checks so the summary, run boundaries, log and trace are related.
     directory.mkdir()
+    header = f"# BD-008 {lane['lane_id']} {lane['candidate_rev']}\n"
+    checks = header + "".join(f"{key}={value}\n" for key, value in lane["checks"].items())
+    (directory.parent / f"{lane['lane_id']}-checks.kv").write_text(checks, encoding="utf-8")
+    result = dict(count=10000, verdict="PASS", mpfr_within_bound=True,
+                  inputs_blake3=KA_PINS["inputs_blake3"], inputs_sha256=KA_PINS["inputs_sha256"],
+                  output_blake3=FIXTURE_KA_B3, output_sha256=FIXTURE_KA_SHA)
+    (directory / "ka-sub-12.txt").write_text(
+        header + "test bd012_probe_ka_sub_12 ... BD012_JSON:" + tl.canonical_json(result) + "\n", encoding="utf-8")
+    if lane["lane_id"] != "L3":
+        (directory / "ka-sub-12.bin").write_bytes(FIXTURE_ORDERED)
     probe = {
         "schema": "fpline.bd012_lane_receipt/1", "verdict": "PASS", "lane_id": lane["lane_id"],
         "lane_machine": "x86_64-linux" if lane["target"] == LANES[0][1] else "aarch64-darwin",
         "lane_profile": lane["mode"], "target_triple": lane["target"], "toolchain": lane["toolchain"],
-        "ka_sub_12_output_blake3": KA_SUB_12_OUT_DIGEST,
+        "ka_sub_12_inputs_blake3": KA_PINS["inputs_blake3"],
+        "ka_sub_12_output_blake3": FIXTURE_KA_B3, "ka_sub_12_output_sha256": FIXTURE_KA_SHA,
     }
     receipt = tl.canonical_json(probe) + "\n"
     candidate = lane["candidate_rev"]
     fixture = tl.TestlogWriter("BD-012", REPO_ROOT, SCRIPT_PATH, "m0", {
-        "commit": tl.blake3_bytes(candidate.encode()), "fixtures": ka_mf_digest,
+        "commit": tl.blake3_bytes(candidate.encode()), "fixtures": manifest_pin,
         "registry": lanes_digest, "stack_lock": lane["stack_lock_digest"], "mutation_library": fixtures_mf_digest,
     }, candidate)
     for name in (
@@ -309,8 +339,8 @@ def core_fixture(directory: Path, lane: dict) -> bytes:
     ):
         pins, value = {}, {"t": "str", "v": "synthetic BD-008 fixture"}
         if name == "det.ka_sub_12_golden":
-            pins["ka_sub_12_manifest"] = ka_mf_digest
-            value = {"t": "map", "v": {"output_blake3": {"t": "digest", "v": KA_SUB_12_OUT_DIGEST}}}
+            pins["ka_sub_12_manifest"] = manifest_pin
+            value = {"t": "map", "v": {"output_blake3": {"t": "digest", "v": FIXTURE_KA_B3}}}
         elif name == "lane.emit_and_validate_receipt":
             pins["lane_receipt"] = tl.blake3_bytes(receipt.encode())
         fault = (dict(library=fixtures_mf_digest, trial=len(fixture.records), control="clippy",
@@ -324,10 +354,56 @@ def core_fixture(directory: Path, lane: dict) -> bytes:
     return (tl.canonical_json(summary) + "\n").encode()
 
 
+def check_archive_layout(receipts: Path, inputs: dict) -> None:
+    """Round-trip all four fixture archives into a single collision-free inventory."""
+    started = time.monotonic_ns()
+    # Read just the reviewed member list. Never execute the build script here.
+    driver = Path(driver_path).read_text(encoding="utf-8").replace("\\\n", "")
+    command, = [shlex.split(line) for line in driver.splitlines() if line.startswith("tar -czf ")]
+    members = command[5:]
+    expected = {file.relative_to(receipts).as_posix(): file.read_bytes()
+                for lane, _, _ in LANES for file in receipts.glob(f"{lane}*/**/*") if file.is_file()}
+    for lane, _, _ in LANES:
+        for suffix in (".json", "-checks.kv"):
+            expected[lane + suffix] = (receipts / (lane + suffix)).read_bytes()
+    recovered = {}
+    collisions = []
+    safe = (command[:5] == ["tar", "-czf", "$products/$lane-ci-receipts.tar.gz", "-C", "$receipts"]
+            and all(name.startswith("$lane") and "/" not in name for name in members))
+    if safe:
+        for lane, _, _ in LANES:
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+                for template in members:
+                    name = template.replace("$lane", lane)
+                    archive.add(receipts / name, arcname=name)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode="r:gz") as archive:
+                for item in archive:
+                    if item.isfile():
+                        if item.name in recovered:
+                            collisions.append(item.name)
+                        recovered[item.name] = archive.extractfile(item).read()
+    passed = safe and recovered == expected and not collisions
+    writer.emit(step="aggregate.lane_archives", inputs=inputs,
+                expected={**tl.capture_typed_value({"files": len(expected), "collisions": [], "identical": True}),
+                          "src": "spec:BD-008/native-archives"},
+                observed=tl.capture_typed_value({"files": len(recovered), "collisions": collisions,
+                                                 "identical": recovered == expected}),
+                cmp_op="eq", verdict="PASS" if passed else "FAIL", decision="accepted" if passed else "refused",
+                reason=None if passed else "native lane archives lost or overwrote evidence", refusal=None,
+                fault=None, exec_rec=None, elapsed_ms=(time.monotonic_ns() - started) / 1_000_000,
+                gate=GATE, stage=STAGE)
+
+
 def check_dsr_manifest_binding(workdir: Path) -> None:
     checkout = workdir / "candidate-fixture"
     receipts = workdir / "synthetic-receipts"
     candidate, corpus_digest = qualification_checkout(checkout)
+    fixture_ka_pin = tl.blake3_file(str(checkout / KA_PATH))
+    assert fixture_ka_pin != ka_mf_digest and FIXTURE_KA_B3 != KA_SUB_12_OUT_DIGEST
+    assert tl.blake3_bytes(FIXTURE_ORDERED) == FIXTURE_KA_B3
+    assert hashlib.sha256(FIXTURE_ORDERED).hexdigest() == FIXTURE_KA_SHA
     run_step(
         step="aggregate.dsr_fixture_profiles_active", argv=["profile-activation"], cwd=str(checkout),
         expect_rc=0, expected_src="BD-008/dsr-synthetic-qualification-fixture",
@@ -347,7 +423,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
         f"profiles={','.join(QUALIFYING_PROFILES)}\nlanes={lanes_digest}\nrulings={rulings_digest}\n"
     ).encode())
     bitwise = tl.blake3_bytes((
-        f"fpline.ci.bitwise_portable/2\nexact={exact}\nka_sub_12_output={KA_SUB_12_OUT_DIGEST}\n"
+        f"fpline.ci.bitwise_portable/2\nexact={exact}\nka_sub_12_output={FIXTURE_KA_B3}\n"
     ).encode())
     profile_reports = qualifying_profile_reports(QUALIFYING_PROFILE_DIGEST, lock)
     profile_evidence = {
@@ -356,7 +432,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     }
     native_checks = ["cargo-deny-pin", "foundation-contract-tests", "check-security", "workspace-clippy",
                      "fuzz-compile", "core-determinism-tests", "formats-tests", "xtask-tests"]
-    inputs = dict(base_inputs)
+    inputs = dict(base_inputs, fixture_ka_manifest=fixture_ka_pin, fixture_ka_ordered=FIXTURE_KA_B3)
     runs = {}
     digest_by_lane = {}
     core = {}
@@ -398,7 +474,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
                                    encoded_outputs=FORMATS_OUTPUTS_FIXTURE)
             (formats_dir / "receipt.json").write_text(tl.canonical_json(formats_receipt), encoding="utf-8")
             core_dir = receipts / f"{lane_id}-bd012"
-            core[lane_id] = core_fixture(core_dir, lane)
+            core[lane_id] = core_fixture(core_dir, lane, fixture_ka_pin)
             lane["core_summary_digest"] = tl.blake3_bytes(core[lane_id])
             if lane_id != "L3":
                 (core_dir / "summary.json").write_bytes(core[lane_id])
@@ -460,31 +536,52 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     clean_log = core_log.read_bytes()
     original = json.loads(core["L3"])
     bad_probe = dict(json.loads(original["lane_receipt"]), ka_sub_12_output_blake3=tl.blake3_bytes(b"wrong KA"))
-    for trial, (case_id, summary, detail) in enumerate([
-        ("missing", None, "summary.json"),
-        ("stale", dict(original, candidate_rev="0" * 40), "candidate_rev mismatch"),
-        ("log_swap", original, "log_digest mismatch"),
-        ("ka_drift", dict(original, lane_receipt=tl.canonical_json(bad_probe) + "\n"), "ka_sub_12_output_blake3 mismatch"),
-        ("repin", dict(original, trace_digest=tl.blake3_bytes(b"different trace")), "summary digest mismatch"),
-    ], 41):
-        if summary is not None:
-            core_path.write_text(tl.canonical_json(summary) + "\n", encoding="utf-8")
-        if case_id == "log_swap":
-            core_log.write_bytes((receipts / "L1-bd012" / "testlog.ndjson").read_bytes())
-        control_inputs = {**inputs, "core_log": tl.blake3_file(str(core_log))}
-        if summary is not None:
-            control_inputs["core_summary"] = tl.blake3_file(str(core_path))
+    ordered = core_path.with_name("ka-sub-12.bin")
+    trace = core_path.with_name("ka-sub-12.txt")
+    checks = receipts / "L3-checks.kv"
+
+    def reject_core(case_id, trial, detail, root=checkout):
+        files = dict(core_log=core_log, core_summary=core_path, rerun=trace, ordered=ordered, checks=checks)
+        control_inputs = {**inputs, **{key: tl.blake3_file(str(path)) for key, path in files.items() if path.exists()}}
+        control_inputs["candidate_ka"] = tl.blake3_file(str(root / KA_PATH))
         run_step(step=f"mutation.dsr_core_{case_id}",
-                 argv=["check-ci", "--root", str(checkout), "--validate-receipt", str(receipts / "L3.json"), "--json"],
+                 argv=["check-ci", "--root", str(root), "--validate-receipt", str(receipts / "L3.json"), "--json"],
                  inputs=control_inputs, expect_rc=1, expected_src="BD-008/dsr-core-binding",
                  fault={"class": "dsr_core_evidence", "library": fixtures_mf_digest, "trial": trial,
                         "control": "check-ci::validate-receipt"},
                  extra_check=lambda _o, _e, p, expected=detail: (
                      any(d.startswith("ci_core_evidence ") and expected in d for d in (p or {}).get("diagnostics", [])),
                      f"expected L3 core rejection for {expected}: {p}"))
-        if case_id == "log_swap":
-            core_log.write_bytes(clean_log)
+
+    reject_core("missing", 42, "summary.json")
     core_path.write_bytes(core["L3"])
+    reject_core("missing_output", 43, "ka-sub-12.bin")
+    ordered.write_bytes(FIXTURE_ORDERED)
+    reject_core("wrong_golden", 44, "ka_sub_12_output_blake3 mismatch", Path(REPO_ROOT))
+    transcript = trace.read_bytes()
+    for trial, (case_id, path, altered, detail) in enumerate([
+        ("stale", core_path, tl.canonical_json(dict(original, candidate_rev="0" * 40)).encode(), "candidate_rev mismatch"),
+        ("log_swap", core_log, (receipts / "L1-bd012" / "testlog.ndjson").read_bytes(), "log_digest mismatch"),
+        ("ka_drift", core_path, tl.canonical_json(dict(original, lane_receipt=tl.canonical_json(bad_probe) + "\n")).encode(),
+         "ka_sub_12_output_blake3 mismatch"),
+        ("repin", core_path, tl.canonical_json(dict(original, trace_digest=tl.blake3_bytes(b"different trace"))).encode(),
+         "summary digest mismatch"),
+        ("checks_swap", checks, (receipts / "L1-checks.kv").read_bytes(), "checks lane or candidate mismatch"),
+        ("checks_fail", checks, checks.read_bytes().replace(b"xtask-tests=PASS", b"xtask-tests=FAIL"), "retained checks disagree"),
+        ("trace_swap", trace, (receipts / "L4-bd012" / trace.name).read_bytes(), "rerun lane or candidate mismatch"),
+        ("trace_duplicate", trace, transcript * 2, "multiple KA rerun results"),
+        ("trace_mpfr", trace, transcript.replace(b'"mpfr_within_bound":true', b'"mpfr_within_bound":false'), "unqualified KA rerun"),
+        ("trace_sha", trace, transcript.replace(FIXTURE_KA_SHA.encode(), b"0" * 64), "output_sha256 mismatch"),
+        ("ordered_short", ordered, FIXTURE_ORDERED[:-9], "incomplete or unqualified KA rerun"),
+        ("ordered_swap", ordered, FIXTURE_ORDERED[9:18] + FIXTURE_ORDERED[:9] + FIXTURE_ORDERED[18:],
+         "ordered KA output digest mismatch"),
+    ], 45):
+        clean = path.read_bytes()
+        assert clean != altered, case_id
+        path.write_bytes(altered)
+        reject_core(case_id, trial, detail)
+        path.write_bytes(clean)
+    check_archive_layout(receipts, inputs)
     case("negative.missing_dsr_run_manifest", 31, "ci_dsr_manifest_read", "manifest.json", missing_debug)
     manifest_path.write_text(tl.canonical_json(manifest), encoding="utf-8")
     case("negative.missing_dsr_run_state", 32, "ci_dsr_manifest_read", "state.json", missing_debug)
@@ -514,7 +611,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     run_step(step="mutation.dsr_core_blocks_aggregate", argv=argv, expect_rc=1,
              inputs={**inputs, **documents(), "core_log": tl.blake3_file(str(core_log))},
              expected_src="BD-008/dsr-core-binding",
-             fault={"class": "dsr_core_evidence", "library": fixtures_mf_digest, "trial": 46,
+             fault={"class": "dsr_core_evidence", "library": fixtures_mf_digest, "trial": 57,
                     "control": "check-ci::aggregate-receipts"},
              extra_check=lambda _o, _e, p: (
                  (p or {}).get("qualified") is False and p.get("verdict") == "FAIL"

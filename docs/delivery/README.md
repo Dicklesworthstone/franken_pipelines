@@ -52,6 +52,8 @@ Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` into one fresh e
 
 After roster admission the driver builds the M0 daemon for the lane's target and mode. The CLI contract test receives that binary and its BLAKE3 digest. Each successful native lane pins its own `<lane_id>-bd012/summary.json` as `core_summary_digest`. Keep the summary and `testlog.ndjson` together. The reader checks the candidate, recipe, observed target and profile, log bytes, run and step counts, and KA-SUB-12 result against the golden manifest and the independent rerun. The controller binds the DSR run ID when it collects the standalone lane JSON.
 
+Keep each lane's `<lane_id>-checks.kv` at the evidence root. Inside `<lane_id>-bd012/`, retain `ka-sub-12.txt` and `ka-sub-12.bin` from the independent rerun. Each transcript identifies the lane and candidate and must contain exactly one successful probe report. The verifier hashes the 10,000 ordered nine-byte records with BLAKE3 and SHA-256 and checks both against the candidate's golden manifest. A legacy archive with shared filenames needs a fresh run because extracting all four would overwrite earlier results.
+
 Use the xtask binary collected from the Darwin build to verify the populated directory on the same candidate checkout.
 
 ```sh
