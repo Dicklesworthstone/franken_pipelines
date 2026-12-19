@@ -2713,7 +2713,7 @@ fn books_reply_entity(envelope: &Envelope, book: &str) -> Option<&'static str> {
         (Mode::Gym, WorldId::Sim { .. }) | (Mode::Shadow, WorldId::ShadowOperator { .. }))
         || data.get("synthetic")? != &JsonValue::Bool(true)
         || data.get("basis_state")?.as_str()? != "ShadowUncertified"
-        || !oracle_digest(data.get("package_digest")?.as_str()?)
+        || !books_pin(data.get("package_digest")?.as_str()?)
     {
         return None;
     }
@@ -2774,7 +2774,11 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let JsonValue::Number(code) = fields.remove("exit")? else { return None };
     let exit = ExitCode::try_from(code.parse::<u8>().ok()?).ok()?;
     let JsonValue::String(human) = fields.remove("human")? else { return None };
-    let envelope = Envelope::from_value(fields.remove("envelope")?).ok()?;
+    let value = fields.remove("envelope")?;
+    if inv.verb == "books.slot.show" && exit == ExitCode::Ok && value.get("certificate")? != &JsonValue::Null {
+        return None;
+    }
+    let envelope = Envelope::from_value(value).ok()?;
     if !fields.is_empty() { return None; }
 
     // These are the two refusal routes that precede handler dispatch.
@@ -2833,7 +2837,10 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                 let owner = books_reply_entity(&envelope, requested("book")?)?;
                 let tag = outbox.get("manifest_mac")?.as_str()?.strip_prefix("blake3-mac-v1:")?;
                 let returned = data.get("outbox_digest")?.as_str()?;
-                if !oracle_digest(tag) || outbox.get("entity")?.as_str()? != owner
+                // A selected prefix cannot also carry current discovery rows.
+                if data.len() != 7 + usize::from(station_detail)
+                    || !matches!(data.get("untrusted"), Some(JsonValue::Array(rows)) if rows.is_empty())
+                    || !oracle_digest(tag) || outbox.get("entity")?.as_str()? != owner
                     || outbox.get("schema")?.as_str()? != "fpline.signed-month/2"
                     || outbox.get("basis_state")? != data.get("basis_state")?
                     || outbox.get("book")?.as_str()? != requested("book")?
@@ -3423,6 +3430,12 @@ mod tests {
                 ("world".into(), world),
                 ("synthetic".into(), JsonValue::Bool(true)),
             ]);
+            if fault == "zero_package" {
+                fields.insert("package_digest".into(), JsonValue::string("0".repeat(64)));
+            }
+            if fault == "discovery_rows" {
+                fields.insert("outbox_cuts".into(), JsonValue::Array(vec![]));
+            }
             if fault == "report" {
                 report.insert("quality".into(), JsonValue::string("changed"));
             }
@@ -3436,7 +3449,11 @@ mod tests {
                 "live" => Mode::LiveAdvisory,
                 _ => Mode::Gym,
             };
-            wire(&Envelope::result(books.verb, at, mode, fields).unwrap(), 0)
+            let mut spec = Envelope::result(books.verb, at, mode, fields).unwrap().into_spec();
+            if fault == "certificate" {
+                spec.certificate = Some("cert_unrelated".into());
+            }
+            wire(&Envelope::new(spec).unwrap(), 0)
         };
         assert!(exchange(&books, month_wire("detail", "matching")).is_some());
         // Two internally consistent replies for the same workpaper and
@@ -3451,7 +3468,8 @@ mod tests {
         assert!(exchange(&books, month_wire("detail", "reissued")).is_some());
         assert!(exchange(&pinned, month_wire("detail", "reissued")).is_none());
         assert!(exchange(&pinned, month_wire("detail", "outbox")).is_none());
-        for fault in ["approval", "period", "outbox", "report", "missing", "anchor"] {
+        for fault in ["approval", "period", "outbox", "report", "missing", "anchor",
+                      "zero_package", "discovery_rows", "certificate"] {
             assert!(exchange(&books, month_wire("detail", fault)).is_none(), "{fault}");
         }
         let discovery = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",

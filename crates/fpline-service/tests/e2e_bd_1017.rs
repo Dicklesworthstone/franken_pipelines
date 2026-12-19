@@ -1383,9 +1383,33 @@ fn run_case(
         };
         let verified =
             fpline_fa_bridge::month::verify(&raw, &expected, &chart, signer.as_bytes()).unwrap();
+        let read_frame = |bytes: &[u8]| {
+            fpline_service::books_export::verify(bytes, &expected, &chart, signer.as_bytes())
+        };
+        let saved = read_frame(&line).unwrap();
+        assert_eq!(saved.approvals, verified.approvals);
+        assert_eq!(saved.fold, verified.fold);
         let last = index + 1 == cuts.len();
         let paper = field(approved, "workpaper");
         check_report(&node, &report, paper);
+        for missing_anchor in [false, true] {
+            let mut wrong = selected.envelope.clone().into_spec();
+            if missing_anchor {
+                wrong.anchor = None;
+            } else {
+                assert_eq!(wrong.mode, fpline_envelope::Mode::Gym);
+                wrong.mode = fpline_envelope::Mode::Shadow;
+            }
+            let bytes = fpline_envelope::Envelope::new(wrong)
+                .unwrap()
+                .encode_line()
+                .unwrap();
+            assert!(read_frame(&bytes).is_err());
+            assert!(
+                StationSeries::read_export(&bytes, &expected, signer.as_bytes(), paper).is_err()
+            );
+            assert!(StationDay::read_export(&bytes, &expected, signer.as_bytes(), paper).is_err());
+        }
         let mut series =
             StationSeries::read_export(&line, &expected, signer.as_bytes(), paper).unwrap();
         assert_eq!(series.digest, expected.digest);
@@ -1566,6 +1590,7 @@ fn run_case(
                 .unwrap()
                 .encode_line()
                 .unwrap();
+            assert_eq!(read_frame(&mixed).err(), Some("station approval mismatch"));
             assert_eq!(
                 StationDay::read_export(&mixed, &expected, signer.as_bytes(), paper).unwrap_err(),
                 "station approval mismatch"
@@ -1574,6 +1599,12 @@ fn run_case(
             let disabled = node.dispatch(get);
             assert_eq!(disabled.exit, ExitCode::Ok);
             assert_eq!(disabled.envelope.data(), result);
+            assert_eq!(
+                read_frame(&disabled.envelope.encode_line().unwrap())
+                    .unwrap()
+                    .fold,
+                verified.fold
+            );
             assert!(
                 StationDay::read_export(
                     &disabled.envelope.encode_line().unwrap(),

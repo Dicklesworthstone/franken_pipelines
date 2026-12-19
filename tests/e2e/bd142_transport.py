@@ -1031,12 +1031,13 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
-    def read_month(step, words, data, station_paper):
-        # The reader opens the fixture signer itself. For a station export
-        # send two additional canonical lines, each bound to the signed cut.
+    def read_month(step, words, data, line, station_paper):
+        # Keep the independent Python digest check, but give the offline
+        # reader the original CLI frame. Only the paper travels separately.
         raw = json.dumps(data["outbox"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        digest = tl.blake3_hex(raw)
-        if digest != data["outbox_digest"] or probe is None:
+        digest = (words[words.index("--outbox-digest")+1] if "--outbox-digest" in words
+                  else data["outbox_digest"])
+        if digest != tl.blake3_hex(raw) or digest != data["outbox_digest"] or probe is None:
             return False
         for vintage in data["outbox"]["vintages"]:
             reserve = (vintage["transport"] or {}).get("close-refund")
@@ -1050,10 +1051,10 @@ def main():
         if station_paper is not None:
             report = encode(data["station_detail"])
             proof["station_detail"] = tl.blake3_bytes(report)
-            raw = b"\n".join((raw, encode(station_paper), report))
+            line += encode(station_paper)
         run = subprocess.run([str(probe), "--ignored", "--exact", "read_transport_month",
                               "--nocapture", "--test-threads=1"],
-                             cwd=root / "data", input=raw, timeout=45, capture_output=True,
+                             cwd=root / "data", input=line, timeout=45, capture_output=True,
                              env=dict(os.environ, BD142_WORLD=world, BD142_DIGEST=digest, BD142_STEP=step,
                                       BD142_RECORDED=words[words.index("--outbox-at")+1],
                                       BD142_APPROVED=words[words.index("--approved-digest")+1]))
@@ -1063,7 +1064,7 @@ def main():
             station_paper=None):
         verb = ".".join(words[:3] if words[0] in ("tariff", "books", "prover") else words[:2]).replace("-", "_")
         stderr = bytearray()
-        rc, env, _, execution, ms = client.invoke(user or op, words, verb, {}, key,
+        rc, env, line, execution, ms = client.invoke(user or op, words, verb, {}, key,
             extra_cli=["--human"] if human or absent else None, stderr_out=stderr)
         message = stderr.decode("utf-8")
         data, refusal = env.get("data") or {}, env.get("refusal") or {}
@@ -1084,7 +1085,7 @@ def main():
         if verify is not None:
             ok = ok and verify(env)
         if ok and not expect and "--outbox-at" in words:
-            ok = read_month(step, words, data, station_paper)
+            ok = read_month(step, words, data, line, station_paper)
         ok = ok and all(s in message for s in human) and not any(s in message for s in absent)
         emit(step, ok and flags_ok(env, flags), execution=execution, elapsed=ms,
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
@@ -1093,12 +1094,15 @@ def main():
         proof.pop("station_detail", None)
         return data
 
-    def export_cut(vintage):
+    def export_cut(vintage, retained=None):
         source = vintage["workpaper"]
         link = source.get("transport", {})
         selected = link.get("settlement") or link.get("tracker_valuation")
         when = selected["anchor"] if selected else source.get("station_windows", {}).get("anchor", source["ledger"])
-        return ["books", "slot", "show", *suffix, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
+        words = ["books", "slot", "show", *suffix, "--outbox-at", when, "--approved-digest", vintage["approved_digest"]]
+        if retained is not None:
+            words += ["--outbox-digest", retained["outbox_digest"]]
+        return words
 
     def station_export(step, vintage):
         source = vintage["workpaper"]
@@ -1279,7 +1283,7 @@ def main():
             and d["receipts"][-1]["key"].endswith(":g2") and d["receipts"][-1]["amount_cents"] == "42347550")
         chain = [preview, over, zero, again]
         cli("zero.history", trial_balance, predicate=lambda d: tracker_history_ok(d, chain))
-        cli("tracker.prefix", export_cut(over), predicate=lambda d:
+        cli("tracker.prefix", export_cut(over, first_price), predicate=lambda d:
             d["outbox"] == first_price["outbox"] and d["outbox_digest"] == first_price["outbox_digest"])
         cli("tracker.reinstated", export_cut(again), predicate=lambda d:
             priced_cut(d, chain, credit, [None, 42347550, 0, 42347550], shared_inputs)
@@ -1427,7 +1431,7 @@ def main():
             restored = paper(None, history[-1], tracker_valuation=valuation(cut, credit))
             launch("reject.tracker.stale." + name, history + [restored], "transport correction regresses evidence")
         launch("zero-restart", zero_chain)
-        cli("tracker.zero.restart", export_cut(replayed), predicate=lambda d: zero_labels(d, 4)
+        cli("tracker.zero.restart", export_cut(replayed, carried_export), predicate=lambda d: zero_labels(d, 4)
             and d["outbox"] == carried_export["outbox"] and d["outbox_digest"] == carried_export["outbox_digest"])
 
         first_station = station_vintage(preview, daily, anchor=before_credit)
@@ -2199,9 +2203,9 @@ def main():
             and d["steps"][0]["envelope"]["data"] == result and d["steps"][1]["envelope"]["data"] == register)
         launch("restart", vintages)
         cli("replay", trial_balance, predicate=lambda d: d == result)
-        cli("refund.original.restart", export_cut(priced), predicate=lambda d:
+        cli("refund.original.restart", export_cut(priced, issued_refund), predicate=lambda d:
             d["outbox"] == issued_refund["outbox"] and d["outbox_digest"] == issued_refund["outbox_digest"])
-        cli("refund.retired.restart", export_cut(revised), predicate=lambda d:
+        cli("refund.retired.restart", export_cut(revised, retired_refund), predicate=lambda d:
             refund_history(d) and d["outbox"] == retired_refund["outbox"]
             and d["outbox_digest"] == retired_refund["outbox_digest"])
         cli("adjustment.restart", status, predicate=lambda d: d == change_status)
@@ -2256,9 +2260,9 @@ def main():
                         and (usage == "1" or json.loads(frames[-1]["document"])["body"]["entry_class"]["target_key"]
                              == frames[3]["key"])
                         and all(tl.blake3_hex(r["document"].encode()) == r["digest"] for r in frames)
-                        and (earlier is None or earlier == doc))
+                        and (earlier is None or earlier["outbox"] == doc))
 
-            return cli(step, export_cut(vintage), predicate=matches)["outbox"]
+            return cli(step, export_cut(vintage, earlier), predicate=matches)
 
         paid_export = signed("zero.signed", paid, "1")
         changes = []

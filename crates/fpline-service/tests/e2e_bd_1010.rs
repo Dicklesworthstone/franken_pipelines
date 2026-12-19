@@ -5,7 +5,7 @@ mod month_replay;
 
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{
-    ExitCode, JsonValue as J,
+    Envelope, ExitCode, JsonValue as J,
     json::{self, encode},
 };
 use fpline_fa_bridge::{
@@ -97,7 +97,7 @@ fn open_reader(
     (node, request)
 }
 
-fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
+fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<(Envelope, Digest), J> {
     let dir = std::env::temp_dir().join(format!(
         "books1010-{}-{}",
         std::process::id(),
@@ -300,7 +300,8 @@ fn fetch(input: &J, world: &WorldId, key: [u8; 32]) -> Result<Map, J> {
             assert_eq!(word(doc, k), word(receipt, k));
         }
     }
-    Ok(data.clone())
+    let pin = Digest::parse_hex(retained.as_ref().unwrap().as_str().unwrap()).unwrap();
+    Ok((response.envelope, pin))
 }
 
 fn bind_station(row: &mut J, anchor: &str, pin: &[u8]) {
@@ -560,21 +561,93 @@ fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &st
     assert_ne!(&before, &*out, "fault did not change the journal: {fault}");
 }
 
+// Change the outer response while keeping the selected signed bytes intact.
+fn check_frame(
+    reply: &Envelope,
+    expected: &Expected<'_>,
+    chart: &ChartOfAccounts,
+    key: &month::SigningKey,
+    verified: &month::Verified,
+) {
+    let read = |line: &[u8]| fpline_service::books_export::verify(line, expected, chart, key);
+    let line = reply.encode_line().unwrap();
+    let saved = read(&line).unwrap();
+    assert_eq!(saved.approvals, verified.approvals);
+    assert_eq!(saved.documents, verified.documents);
+    assert_eq!(saved.fold, verified.fold);
+    assert_eq!(saved.fuel_history, verified.fuel_history);
+    assert_eq!(saved.billing_scope, verified.billing_scope);
+    assert_eq!(saved.settlements, verified.settlements);
+    assert!(read(line.strip_suffix(b"\n").unwrap()).is_err());
+    assert!(read(&[line.as_slice(), line.as_slice()].concat()).is_err());
+    assert!(
+        fpline_service::books_export::verify(
+            &line,
+            expected,
+            chart,
+            hash(b"other signer").as_bytes()
+        )
+        .is_err()
+    );
+    let other_mode = match reply.mode() {
+        fpline_envelope::Mode::Gym => "shadow",
+        fpline_envelope::Mode::Shadow => "gym",
+        _ => panic!("unexpected books world"),
+    };
+    for (section, field, change) in [
+        ("", "mode", J::string(other_mode)),
+        ("", "verb", J::string("books.slot.check")),
+        ("", "anchor", J::string("anc_0000000000000008")),
+        ("", "certificate", J::string("cert_unrelated")),
+        ("flags", "execution_authorized", J::Bool(true)),
+        ("data", "world", J::string("shp.deplocal")),
+        ("data", "outbox_cuts", J::Array(vec![])),
+        ("data", "synthetic", J::Bool(false)),
+        ("data", "basis_state", J::string("Certified")),
+        ("data", "package_digest", J::string("0".repeat(64))),
+        ("data", "package_digest", J::string("A".repeat(64))),
+        ("data", "outbox_digest", J::string(hash(b"other").to_hex())),
+        ("data", "station_detail", J::Object(Map::new())),
+    ] {
+        let mut frame = reply.to_value().unwrap();
+        let fields = map(&mut frame);
+        let target = if section.is_empty() {
+            fields
+        } else {
+            map(fields.get_mut(section).unwrap())
+        };
+        target.insert(field.into(), change);
+        let mut bytes = encode(&frame).unwrap();
+        bytes.push(b'\n');
+        if section != "flags" {
+            Envelope::decode_line(&bytes).unwrap();
+        }
+        assert!(read(&bytes).is_err(), "{section}.{field}");
+    }
+}
+
 fn exercise(input: &J) -> Result<J, &'static str> {
     let key = hash(b"BD-1010 synthetic signer");
     let world = WorldId::parse(word(input.get("package").unwrap(), "world")).unwrap();
-    let mut data = match fetch(input, &world, *key.as_bytes()) {
-        Ok(data) => data,
+    let (reply, retained) = match fetch(input, &world, *key.as_bytes()) {
+        Ok(selected) => selected,
         Err(diagnostic) => return Ok(diagnostic),
     };
-    let mut out = data.remove("outbox").unwrap();
+    let mut out = reply.data()["outbox"].clone();
     assert_eq!(word(&out, "schema"), "fpline.signed-month/2");
     assert!(word(&out, "manifest_mac").starts_with(fpline_fa_bridge::PREPARER_SIG_PREFIX));
     if let Some(earlier) = input.get("before_correction") {
-        let installed = fetch(earlier, &world, *key.as_bytes()).unwrap();
-        assert_eq!(installed["outbox"], out);
-        assert_eq!(installed["outbox_digest"], data["outbox_digest"]);
-        assert_ne!(installed["package_digest"], data["package_digest"]);
+        let (installed, prior) = fetch(earlier, &world, *key.as_bytes()).unwrap();
+        assert_eq!(installed.data()["outbox"], out);
+        assert_eq!(prior, retained);
+        assert_eq!(
+            installed.data()["outbox_digest"],
+            reply.data()["outbox_digest"]
+        );
+        assert_ne!(
+            installed.data()["package_digest"],
+            reply.data()["package_digest"]
+        );
     }
     let fault = word(input, "fault");
     let mut recorded = word(input, "recorded");
@@ -803,10 +876,10 @@ fn exercise(input: &J) -> Result<J, &'static str> {
     }
     let raw = encode(&out).unwrap();
     let expected = Expected {
-        digest: if fault == "pin" {
-            hash(b"other")
-        } else {
-            hash(&raw)
+        digest: match fault {
+            "clean" => retained,
+            "pin" => hash(b"other"),
+            _ => hash(&raw),
         },
         world: &world,
         entity,
@@ -815,7 +888,30 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         workpaper: Digest::parse_hex(word(input, "approved")).unwrap(),
         recorded,
     };
-    let verified = month::verify(&raw, &expected, &chart, key.as_bytes())?;
+    let result = month::verify(&raw, &expected, &chart, key.as_bytes());
+    if fault != "clean" {
+        // Even a self-consistent outer checksum cannot repair a bad month.
+        let mut spec = reply.into_spec();
+        if recorded.starts_with("anc_") {
+            spec.anchor = Some(recorded.into());
+        }
+        spec.data.insert("outbox".into(), out.clone());
+        spec.data
+            .insert("outbox_digest".into(), J::string(hash(&raw).to_hex()));
+        let line = Envelope::new(spec).unwrap().encode_line().unwrap();
+        let framed = fpline_service::books_export::verify(&line, &expected, &chart, key.as_bytes());
+        assert!(framed.is_err(), "{fault}");
+        assert_eq!(framed.err(), result.as_ref().err().copied(), "{fault}");
+    } else {
+        check_frame(
+            &reply,
+            &expected,
+            &chart,
+            key.as_bytes(),
+            result.as_ref().unwrap(),
+        );
+    }
+    let verified = result?;
     let mut slots = vec![];
     let mut approvals = vec![];
     assert!(verified.approval_for_key("absent").is_none());

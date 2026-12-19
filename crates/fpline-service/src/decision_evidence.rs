@@ -497,17 +497,11 @@ impl RetainedDecision<'_> {
             ExitCode::Conflict => return Err("stale"),
             _ => return Err("books"),
         }
-        let mut data = reply.envelope.into_spec().data;
-        if data.get("synthetic") != Some(&J::Bool(true))
-            || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
-            || data.get("outbox_digest").and_then(J::as_str)
-                != Some(expected.digest.to_hex().as_str())
-        {
-            return Err("month pin");
+        let (raw, detail) = crate::books_export::unpack(reply.envelope, expected)?;
+        if detail.is_some() != station {
+            return Err("station detail");
         }
-        let raw = fpline_envelope::json::encode(data.get("outbox").ok_or("books")?)
-            .map_err(|_| "month encoding")?;
-        Ok((raw, data.remove("station_detail")))
+        Ok((raw, detail))
     }
 }
 

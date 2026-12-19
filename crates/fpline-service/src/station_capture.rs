@@ -514,24 +514,8 @@ fn boundary_balances(detail: &J, last: &str) -> Checked<BTreeMap<String, Boundar
 
 fn export(line: &[u8], expected: &month::Expected<'_>) -> Checked<(Vec<u8>, J)> {
     let reply = fpline_envelope::Envelope::decode_line(line).map_err(|_| INPUT)?;
-    reply
-        .check_rpc_terminal(
-            "books.slot.show",
-            Some(expected.recorded),
-            fpline_envelope::ExitCode::Ok,
-        )
-        .map_err(|_| INPUT)?;
-    let mut data = reply.into_spec().data;
-    if data.get("synthetic") != Some(&J::Bool(true))
-        || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
-        || data.get("world") != Some(&J::string(expected.world.to_string()))
-        || data.get("outbox_digest") != Some(&J::string(expected.digest.to_hex()))
-    {
-        return Err("station approval mismatch");
-    }
-    let signed = encode(data.get("outbox").ok_or(INPUT)?).map_err(|_| INPUT)?;
-    let detail = data.remove("station_detail").ok_or(INPUT)?;
-    Ok((signed, detail))
+    let (signed, detail) = crate::books_export::unpack(reply, expected)?;
+    Ok((signed, detail.ok_or(INPUT)?))
 }
 
 // The signed month checks the price arithmetic and each journal leg.
@@ -717,12 +701,10 @@ impl StationSeries {
             || get(paper, "generation")? != &J::unsigned(cut.generation as u64)
             || get(paper, "replaces")? != &cut.replaces.map_or(J::Null, |d| J::string(d.to_hex()))
             || text(source, "anchor")? != cut.recorded
-            || text(detail, "anchor")? != cut.recorded
-            || Some(pin(detail, "anchor_digest")?) != cut.anchor_digest
-            || Some(fingerprint(detail)?) != cut.station_detail_digest
         {
             return Err("station approval mismatch");
         }
+        crate::books_export::check_report(cut, detail)?;
         let meter_plan_digest = pin(detail, "meter_plan_digest")?;
         if meter_plan_digest.as_bytes() == &[0; 32] {
             return Err(INPUT);

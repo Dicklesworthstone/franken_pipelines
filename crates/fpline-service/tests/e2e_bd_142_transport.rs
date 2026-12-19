@@ -4,7 +4,10 @@ mod month_replay;
 
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_coupon::testlog::{ValidationContext, hash_binary_file, validate_log_bytes};
-use fpline_envelope::json::{Value as J, encode, parse};
+use fpline_envelope::{
+    Envelope,
+    json::{MAX_BYTES, Value as J, encode, parse},
+};
 use fpline_fa_bridge::{ChartOfAccounts, EntryClass, month};
 use fpline_service::station_capture::StationSeries;
 use fpline_units::Rational;
@@ -108,12 +111,13 @@ fn read_station_month(
     key: &month::SigningKey,
 ) {
     use month::FuelState::{Priced, Unapproved, Withdrawn};
-    let mut parts = packet.split(|&b| b == b'\n');
-    let raw = parts.next().unwrap();
-    let paper = parse(parts.next().unwrap()).unwrap();
-    let detail = parse(parts.next().unwrap()).unwrap();
-    assert!(parts.next().is_none());
-    let series = StationSeries::read(raw, expected, key, &paper, &detail).unwrap();
+    let n = packet.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let (line, source) = packet.split_at(n);
+    assert!(!source.contains(&b'\n'));
+    let paper = parse(source).unwrap();
+    let series = StationSeries::read_export(line, expected, key, &paper).unwrap();
+    let mut data = Envelope::decode_line(line).unwrap().into_spec().data;
+    let detail = data.remove("station_detail").unwrap();
     let boundary = &series.boundaries["sys_clock"];
     assert_eq!(boundary.tracker, "trk_billing");
     assert_eq!(boundary.inventory_change_dth, Rational::from_integer(5000));
@@ -178,7 +182,7 @@ fn read_station_month(
             Some("station and transport evidence differ")
         );
     };
-    let J::Object(mut export) = parse(raw).unwrap() else {
+    let J::Object(mut export) = data.remove("outbox").unwrap() else {
         panic!()
     };
     let mut changed = export.clone();
@@ -393,11 +397,13 @@ fn check_transport_journal(
 #[ignore = "called for each signed export by bd142_transport.py"]
 fn read_transport_month() {
     let arg = |name| std::env::var(name).unwrap();
-    let mut raw = Vec::new();
+    // One bounded CLI result and, for stations only, the retained workpaper.
+    let mut packet = Vec::new();
     std::io::stdin()
-        .take(1_048_577)
-        .read_to_end(&mut raw)
+        .take((2 * MAX_BYTES + 1) as u64)
+        .read_to_end(&mut packet)
         .unwrap();
+    assert!(packet.len() <= 2 * MAX_BYTES);
     let world = WorldId::parse(&arg("BD142_WORLD")).unwrap();
     let recorded = arg("BD142_RECORDED");
     let expected = month::Expected {
@@ -424,11 +430,13 @@ fn read_transport_month() {
         .ok()
         .unwrap();
     if step.starts_with("base.station.") || step.starts_with("station.") {
-        read_station_month(&step, &raw, &expected, &key);
+        read_station_month(&step, &packet, &expected, &key);
         println!("BD142_MONTH_VERIFIED");
         return;
     }
-    let checked = month::verify(&raw, &expected, &chart, &key).unwrap();
+    let checked = fpline_service::books_export::verify(&packet, &expected, &chart, &key).unwrap();
+    let reply = Envelope::decode_line(&packet).unwrap();
+    let raw = encode(&reply.data()["outbox"]).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
     let selected = checked.approvals.last().unwrap();
     assert_eq!(selected.workpaper_digest, expected.workpaper);
@@ -1496,6 +1504,45 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "run.end",
     ];
     assert_eq!(rows.len(), expected.len());
+    // A re-read must actually send the earlier pin. Equality of the two
+    // exports alone would also pass if the caller forgot the selector.
+    let by_step: BTreeMap<_, _> = rows
+        .iter()
+        .map(|row| (row.get("step").unwrap().as_str().unwrap(), row))
+        .collect();
+    for (first, again) in [
+        ("tracker.credit", "tracker.prefix"),
+        ("tracker.zero.replay", "tracker.zero.restart"),
+        ("refund.export", "refund.original.restart"),
+        ("refund.retired", "refund.retired.restart"),
+        ("zero.signed", "zero.old"),
+        ("zero.signed", "zero.old.restart"),
+        ("zero.current", "zero.current.restart"),
+    ] {
+        let pin = by_step[first]
+            .get("inputs")
+            .unwrap()
+            .get("signed_month")
+            .unwrap();
+        let row = by_step[again];
+        assert_eq!(
+            row.get("inputs").unwrap().get("signed_month"),
+            Some(pin),
+            "{again}"
+        );
+        let digest = pin.as_str().unwrap().strip_prefix("blake3:").unwrap();
+        let Some(fpline_formats::testlog::Value::Array(argv)) =
+            row.get("exec").unwrap().get("argv")
+        else {
+            panic!("missing CLI arguments at {again}")
+        };
+        let pins: Vec<_> = argv
+            .windows(2)
+            .filter(|pair| pair[0].as_str() == Some("--outbox-digest"))
+            .map(|pair| pair[1].as_str().unwrap())
+            .collect();
+        assert_eq!(pins, [digest], "{again}");
+    }
     for (row, step) in rows.iter().zip(expected) {
         assert_eq!(row.get("step").and_then(|v| v.as_str()), Some(step));
         assert_eq!(

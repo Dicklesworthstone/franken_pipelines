@@ -264,10 +264,24 @@ pin with `561 StaleAnchor` and returns no export. Compare the two
 approvals before accepting a new pin. Omitting the option selects the
 installed version for that workpaper and cut.
 
-Each document string contains the exact signed UTF-8 bytes. A trusted local
-consumer uses `fpline_fa_bridge::month::verify` with the pinned digest, scope,
-chart and separately held signer key. Never put the key in requests or logs.
-The result remains synthetic and `ShadowUncertified`.
+Save the complete JSON response, including its final newline. An offline
+consumer with the `m1` feature can pass those bytes directly to
+`fpline_service::books_export::verify(&line, &expected, &chart, &key)`.
+Build `month::Expected` from the retained selection and the independently
+known world, book, legal entity and period. Supply the chart and signer key
+locally. Never put the key in requests or logs.
+
+The reader requires a single successful export for that world and cut.
+It checks an attached station report against the signed approval before
+returning the journal. Use `StationSeries::read_export` with the approved
+workpaper to check the station calculations too. The installation's
+`package_digest` can change after a correction. The signed month authenticates
+the selected history only and grants no current service permissions.
+
+Consumers that already hold the canonical `outbox` bytes can continue to
+use `fpline_fa_bridge::month::verify`. Each document string contains the
+exact signed UTF-8 bytes. Both readers return the same synthetic,
+`ShadowUncertified` fold.
 
 The reader checks the book, legal entity and chart against
 `registries/books.toml` even when a cut has no postings. Ordinary keys use
