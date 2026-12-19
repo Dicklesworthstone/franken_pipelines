@@ -23,6 +23,7 @@ use crate::toml_lite::{self, Value};
 mod core_evidence;
 mod dsr_evidence;
 mod dsr_lanes;
+mod formats_evidence;
 mod profile_receipts;
 
 pub(crate) const EXPECTED_CARGO_DENY_VERSION: &str = "0.20.2";
@@ -101,6 +102,7 @@ pub(crate) struct LaneReceipt {
     pub(crate) roster_digest: String,
     dsr_config_digest: Option<String>,
     core_summary_digest: Option<String>,
+    formats_summary_digest: Option<String>,
     pub(crate) checks: BTreeMap<String, String>,
     pub(crate) check_layers_receipt_digest: Option<String>,
     profile_receipts: Option<profile_receipts::Evidence>,
@@ -1347,6 +1349,10 @@ pub(crate) fn render_lane_receipt_json(r: &LaneReceipt) -> String {
         dsr_frag.push_str(",\"core_summary_digest\":");
         dsr_frag.push_str(&jstr(digest));
     }
+    if let Some(digest) = &r.formats_summary_digest {
+        dsr_frag.push_str(",\"formats_summary_digest\":");
+        dsr_frag.push_str(&jstr(digest));
+    }
     let provenance = if r.dsr_config_digest.is_some() { "dsr_reported" } else { provenance };
     format!(
         "{{\"schema\":\"fpline.ci_lane_receipt/1\",\"receipt_kind\":\"lane\",\"evidence_class\":{},\"lane_id\":{},\"target\":{},\"mode\":{},\"toolchain\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"declared_profiles\":{}{resolved_frag},\"runner_operator\":{},\"runner_model_family\":{},\"covered_build\":{},\"roster_admitted\":{},\"roster_digest\":{},\"results_provenance\":\"{provenance}\",\"checks\":{{{}}}{layers_frag}{profile_frag}{dsr_frag},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"verdict\":{},\"diagnostic\":{}}}",
@@ -1406,7 +1412,7 @@ fn crc32c_reference(bytes: &[u8]) -> String {
     format!("0x{:08x}", !crc)
 }
 
-fn read_formats_output_digest(root: &Path, lane_path: &Path, lane: &LaneReceipt) -> Result<String, String> {
+fn read_formats_evidence(root: &Path, lane_path: &Path, lane: &LaneReceipt) -> Result<(String, Option<String>), String> {
     if !EXPECTED_LANES.iter().any(|(id, ..)| *id == lane.lane_id) {
         return Err(format!("ci_formats_receipt_lane: unknown lane {:?}", lane.lane_id));
     }
@@ -1458,7 +1464,12 @@ fn read_formats_output_digest(root: &Path, lane_path: &Path, lane: &LaneReceipt)
     if receipt.get("formats_output_digest").and_then(Json::as_str) != Some(digest.as_str()) {
         return Err(error("formats output digest disagrees with the encoded output manifest"));
     }
-    Ok(digest)
+    let summary = if lane.dsr_config_digest.is_some() && lane.verdict != "FAIL" {
+        Some(formats_evidence::verify(root, &path, lane, &raw, outputs).map_err(|e| error(&e))?)
+    } else {
+        None
+    };
+    Ok((digest, summary))
 }
 
 fn read_verified_lane_receipt(root: &Path, path: &Path) -> Result<(String, LaneReceipt), Vec<String>> {
@@ -1491,10 +1502,11 @@ fn read_verified_lane_receipt(root: &Path, path: &Path) -> Result<(String, LaneR
             return Err(vec![format!("ci_layers_receipt_digest ({}): check-layers receipt digest mismatch", path.display())]);
         }
     }
-    if lane.evidence_class == "live_ci" && let Some(expected) = &lane.formats_output_digest
-        && read_formats_output_digest(root, path, &lane).map_err(|error| vec![error])? != *expected
-    {
-        return Err(vec![format!("ci_formats_receipt_digest ({}): formats artifact differs from lane receipt", path.display())]);
+    if lane.evidence_class == "live_ci" && let Some(expected) = &lane.formats_output_digest {
+        let (output, summary) = read_formats_evidence(root, path, &lane).map_err(|error| vec![error])?;
+        if output != *expected || summary != lane.formats_summary_digest {
+            return Err(vec![format!("ci_formats_receipt_digest ({}): formats artifact differs from lane receipt", path.display())]);
+        }
     }
     Ok((raw, lane))
 }
@@ -1609,13 +1621,16 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
     };
     let exact_digest = read_digest("exact_digest");
     let bitwise_portable_digest = read_digest("bitwise_portable_digest");
-    let core_summary_digest = if dsr_config_digest.is_some() && verdict != "FAIL" {
-        read_digest("core_summary_digest")
+    let (core_summary_digest, formats_summary_digest) = if dsr_config_digest.is_some() && verdict != "FAIL" {
+        (read_digest("core_summary_digest"), read_digest("formats_summary_digest"))
     } else {
         if obj.contains_key("core_summary_digest") {
             errs.push(format!("ci_core_evidence ({label}): unexpected core summary pin"));
         }
-        None
+        if obj.contains_key("formats_summary_digest") {
+            errs.push(format!("ci_formats_receipt_digest ({label}): unexpected formats summary pin"));
+        }
+        (None, None)
     };
     let formats_output_digest = match obj.get("formats_output_digest") {
         Some(Json::Str(digest)) if is_valid_blake3_digest(digest) => Some(digest.clone()),
@@ -1710,7 +1725,7 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
     Ok(LaneReceipt {
         evidence_class, lane_id, target, mode, toolchain, candidate_rev, plan_rev,
         stack_lock_digest, declared_profiles, resolved_profiles: Some(resolved_profiles),
-        runner_operator, runner_model_family, covered_build, roster_admitted, roster_digest, dsr_config_digest, core_summary_digest,
+        runner_operator, runner_model_family, covered_build, roster_admitted, roster_digest, dsr_config_digest, core_summary_digest, formats_summary_digest,
         checks, check_layers_receipt_digest, profile_receipts, exact_digest, bitwise_portable_digest, formats_output_digest, verdict,
         diagnostic: obj.get("diagnostic").and_then(Json::as_str).map(str::to_owned),
     })
@@ -1822,7 +1837,7 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
         resolved_profiles: Some(vec!["m0".into(), "m0-kill-fsql".into()]),
         runner_operator: "owner".into(), runner_model_family: "gemini".into(),
         covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)), dsr_config_digest: None,
-        core_summary_digest: None,
+        core_summary_digest: None, formats_summary_digest: None,
         checks, check_layers_receipt_digest: None, profile_receipts: None,
         exact_digest: Some(format!("blake3:{}", "4".repeat(64))), bitwise_portable_digest: Some(format!("blake3:{}", "5".repeat(64))),
         formats_output_digest: Some(blake3::prefixed_digest(b"synthetic BD-013 formats output")),
@@ -2217,7 +2232,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 runner_operator: operator, runner_model_family: model,
                 covered_build: gate.derived_covered || declared_covered.unwrap_or(false),
                 roster_admitted: gate.admitted, roster_digest: gate.roster_digest, dsr_config_digest,
-                core_summary_digest: None,
+                core_summary_digest: None, formats_summary_digest: None,
                 checks, check_layers_receipt_digest: None, profile_receipts, exact_digest, bitwise_portable_digest,
                 formats_output_digest: vals.get("--formats-output-digest").cloned(), verdict: final_v.into(),
                 diagnostic: vals.get("--diagnostic").filter(|detail| !detail.is_empty()).cloned()
@@ -2230,8 +2245,11 @@ pub fn run(args: &[String]) -> ExitCode {
                         Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
                     }
                 }
-                match read_formats_output_digest(&root, &out_p, &r) {
-                    Ok(digest) => r.formats_output_digest = Some(digest),
+                match read_formats_evidence(&root, &out_p, &r) {
+                    Ok((digest, summary)) => {
+                        r.formats_output_digest = Some(digest);
+                        r.formats_summary_digest = summary;
+                    }
                     Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
                 }
             }
@@ -2770,6 +2788,7 @@ mod tests {
                 lane.covered_build = true;
                 lane.dsr_config_digest = Some(dsr_lanes::verify_config(&root.join(dsr_lanes::config_path(mode)), mode).unwrap());
                 lane.core_summary_digest = Some(blake3::prefixed_digest(b"core summary fixture"));
+                lane.formats_summary_digest = Some(blake3::prefixed_digest(b"formats summary fixture"));
                 for name in dsr_lanes::REQUIRED_STEPS {
                     lane.checks.insert((*name).into(), "PASS".into());
                 }

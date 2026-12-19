@@ -54,6 +54,8 @@ After roster admission the driver builds the M0 daemon for the lane's target and
 
 Keep each lane's `<lane_id>-checks.kv` at the evidence root. Inside `<lane_id>-bd012/`, retain `ka-sub-12.txt` and `ka-sub-12.bin` from the independent rerun. Each transcript identifies the lane and candidate and must contain exactly one successful probe report. The verifier hashes the 10,000 ordered nine-byte records with BLAKE3 and SHA-256 and checks both against the candidate's golden manifest. A legacy archive with shared filenames needs a fresh run because extracting all four would overwrite earlier results.
 
+Keep the three original files in each `<lane_id>-formats/` directory together. The lane's `formats_summary_digest` pins `testlog-summary.json`, which identifies the run and exact bytes of `testlog.ndjson`. The final codec step binds `receipt.json` before its trailing newline. The verifier checks all 15 steps and recomputes the expected encoder outputs from the 11 quantity records, the protocol sample and the version 3 dispatch record. Regenerate older lanes that lack the summary pin.
+
 Use the xtask binary collected from the Darwin build to verify the populated directory on the same candidate checkout.
 
 ```sh

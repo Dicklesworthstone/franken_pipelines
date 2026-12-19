@@ -354,6 +354,153 @@ def core_fixture(directory: Path, lane: dict, manifest_pin: str) -> bytes:
     return (tl.canonical_json(summary) + "\n").encode()
 
 
+def codec_outputs(root: Path) -> dict:
+    goldens = root / "fixtures/golden/formats"
+    qty = bytearray(b"fpline.bd013.fmt_qty_1_v1/1\0")
+    quantities = sorted((goldens / "fmt-qty-1/v1").glob("*.bin"))
+    assert len(quantities) == 11
+    for path in quantities:
+        for data in (path.stem.encode(), path.read_bytes()):
+            qty.extend(struct.pack("<Q", len(data)))
+            qty.extend(data)
+    return {
+        "schema": "fpline.bd013_encoded_outputs/1",
+        "fmt_qty_1_v1": tl.blake3_bytes(bytes(qty)),
+        "fmt_testlog_1_v1": tl.blake3_file(str(goldens / "fmt-testlog-1/v1/protocol.ndjson")),
+        "kit_dispatch_v3": tl.blake3_file(str(goldens / "kit-dispatch/v3.bin")),
+    }
+
+
+def codec_fixture(stage: Path, receipt: dict, manifest: str) -> tuple[bytes, bytes]:
+    """Synthetic protocol input for the parser. No encoder is run by this fixture."""
+    candidate = receipt["candidate_rev"]
+    binary = tl.blake3_bytes(b"BD-008 synthetic codec probe fixture")
+    fixture = tl.TestlogWriter("BD-013", REPO_ROOT, SCRIPT_PATH, "m0", {
+        "commit": tl.blake3_bytes(candidate.encode()), "fixtures": manifest,
+        "registry": lanes_digest, "stack_lock": receipt["stack_lock_digest"],
+        "mutation_library": manifest, "bin:fpline_formats_test": binary,
+    }, candidate)
+    # The fixture describes the target in its receipt, independent of which
+    # machine runs the parser tests. The outer testlog retains the real host.
+    fixture.records[0]["observed"]["v"]["determinism_lane"]["v"] = receipt["lane_machine"]
+    for step, probe in (
+        ("goldens.manifest_and_governance", None),
+        ("mutation.fpln_codec_separate_24h_receipt_false", None),
+        ("crc32c.rfc3720_independent_oracle", "crc32c_vectors"),
+        ("qty.fmt_qty_1_v1_goldens_roundtrip", "qty_goldens"),
+        ("dispatch.n_and_n_minus_1_and_archived", "kit_dispatch"),
+        ("testlog.fmt_testlog_1_v1_protocol", "testlog_v1"),
+        ("mutation.crc_bitflip", "mutations"),
+        ("mutation.truncated", "mutations"),
+        ("mutation.bad_magic", "mutations"),
+        ("mutation.unsupported_version", "mutations"),
+        ("mutation.oversized_length", "mutations"),
+        ("mutation.trailing_bytes_and_duplicate_key", "mutations"),
+        ("mutation.canonical_float_nan_and_neg_zero", "mutations"),
+        ("fuzz.fpln_codec_seeded_smoke", "fuzz_smoke"),
+        ("lane.emit_and_validate_receipt", None),
+    ):
+        execution = None
+        if probe:
+            execution = dict(bin="fpline_formats_test", bin_digest=binary,
+                             argv=["fpline_formats_test", "--exact", f"bd013_probe_{probe}", "--ignored", "--nocapture"],
+                             env={}, exit=0, signal=None, outcome="exit_no_envelope", envelope_digest=None,
+                             envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
+        pins = {}
+        if step == "lane.emit_and_validate_receipt":
+            pins["lane_receipt"] = tl.blake3_bytes(tl.canonical_json(receipt).encode())
+        fault = (dict(library=manifest, trial=len(fixture.records), control="codec",
+                      **{"class": "synthetic.codec"}) if step.startswith("mutation.") else None)
+        value = {"t": "str", "v": "synthetic BD-008 fixture"}
+        if probe == "fuzz_smoke":
+            value = tl.capture_typed_value({"cases": 5000, "crashes": 0})
+        elif step == "lane.emit_and_validate_receipt":
+            value = tl.capture_typed_value({"lane": receipt["lane_machine"], "errors": 0, "verdict": "PASS"})
+        fixture.emit(step=step, inputs=pins, expected={**value, "src": "spec:BD-008/fixture"},
+                     observed=value, cmp_op="eq", verdict="PASS", decision="caught" if fault else "accepted",
+                     reason=None, refusal=None, fault=fault, exec_rec=execution, elapsed_ms=0.0)
+    summary = fixture.finish_and_write(str(stage))
+    summary.update(candidate_rev=candidate, lane_id=receipt["lane_id"])
+    return (tl.canonical_json(summary) + "\n").encode(), stage.read_bytes()
+
+
+def check_codec_binding(checkout: Path, receipts: Path, inputs: dict, summary: bytes, log: bytes) -> None:
+    lane = receipts / "L3.json"
+    directory = receipts / "L3-formats"
+    report = directory / "testlog-summary.json"
+    records = directory / "testlog.ndjson"
+    receipt = directory / "receipt.json"
+    original = receipt.read_bytes()
+    trial = 58
+
+    def reject(name, detail):
+        nonlocal trial
+        pins = {p.name: tl.blake3_file(str(p)) for p in (lane, report, records, receipt) if p.exists()}
+        run_step(step=f"mutation.dsr_formats_{name}",
+                 argv=["check-ci", "--root", str(checkout), "--validate-receipt", str(lane), "--json"],
+                 inputs={**inputs, **pins}, expect_rc=1, expected_src="BD-008/dsr-codec-binding",
+                 fault={"class": "dsr_formats_evidence", "library": fixtures_mf_digest, "trial": trial,
+                        "control": "check-ci::validate-receipt"},
+                 extra_check=lambda _o, _e, p: (
+                     any(d.startswith(("ci_formats_receipt", "ci_receipt_digest")) and detail in d
+                         for d in (p or {}).get("diagnostics", [])),
+                     f"expected codec rejection for {detail}: {p}"))
+        trial += 1
+
+    def encode(value):
+        return (tl.canonical_json(value) + "\n").encode()
+
+    reject("missing_summary", "testlog-summary.json")
+    report.write_bytes(summary)
+    reject("missing_log", "testlog.ndjson")
+    records.write_bytes(log)
+    raw = lane.read_bytes()
+    unpinned = json.loads(raw)
+    del unpinned["formats_summary_digest"]
+    lane.write_bytes(encode(unpinned))
+    reject("missing_pin", "formats_summary_digest")
+    lane.write_bytes(raw)
+    for key in ("fmt_qty_1_v1", "fmt_testlog_1_v1", "kit_dispatch_v3"):
+        wrong = json.loads(original)
+        outputs = wrong["encoded_outputs"]
+        outputs[key] = tl.blake3_bytes(key.encode())
+        wrong["formats_output_digest"] = tl.blake3_bytes(tl.canonical_json(dict(sorted(outputs.items()))).encode())
+        receipt.write_bytes(encode(wrong))
+        reject(key, f"{key} disagrees with golden bytes")
+    receipt.write_bytes(original[:-1] + b" \n")
+    reject("receipt_bytes", "codec receipt mismatch")
+    receipt.write_bytes(original)
+    records.write_bytes((receipts / "L4-formats" / records.name).read_bytes())
+    reject("log_swap", "codec summary or log mismatch")
+    records.write_bytes(log)
+    report.write_bytes(encode(dict(json.loads(summary), candidate_rev="c" * 40)))
+    reject("stale", "codec summary or log mismatch")
+    report.write_bytes(encode(dict(json.loads(summary), trace_digest=tl.blake3_bytes(b"other trace"))))
+    reject("repin", "formats artifact differs")
+    # Update the inner hash as well, so the verifier has to inspect the actual rows.
+    for name, index, path, value, detail in (
+        ("machine", 0, ("observed", "v", "determinism_lane", "v"), "x86_64-linux", "codec machine or profile mismatch"),
+        ("lock", 0, ("inputs", "stack_lock"), tl.blake3_bytes(b"other lock"), "codec inputs mismatch"),
+        ("duplicate", 4, ("step",), "crc32c.rfc3720_independent_oracle", "invalid codec step qty."),
+        ("failed_probe", 5, ("exec", "exit"), 1, "invalid codec probe kit_dispatch"),
+        ("missed", 7, ("decision",), "missed", "invalid codec step mutation.crc_bitflip"),
+        ("smoke", 14, ("observed", "v", "cases", "v"), "0", "codec smoke counts mismatch"),
+        ("counts", -1, ("observed", "pass"), "14", "codec terminal counts mismatch"),
+    ):
+        rows = [json.loads(line) for line in log.splitlines()]
+        target = rows[index]
+        for part in path[:-1]:
+            target = target[part]
+        assert target[path[-1]] != value
+        target[path[-1]] = value
+        changed = b"".join(map(encode, rows))
+        records.write_bytes(changed)
+        report.write_bytes(encode(dict(json.loads(summary), log_digest=tl.blake3_bytes(changed))))
+        reject(name, detail)
+    records.write_bytes(log)
+    report.write_bytes(summary)
+
+
 def check_archive_layout(receipts: Path, inputs: dict) -> None:
     """Round-trip all four fixture archives into a single collision-free inventory."""
     started = time.monotonic_ns()
@@ -436,6 +583,12 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     runs = {}
     digest_by_lane = {}
     core = {}
+    codec = {}
+    manifest_pin = tl.blake3_file(str(checkout / "fixtures/golden/formats/manifest.json"))
+    outputs = codec_outputs(checkout)
+    output_pin = tl.blake3_bytes(tl.canonical_json(dict(sorted(outputs.items()))).encode())
+    assert output_pin != FORMATS_OUT_DIGEST
+    inputs.update(formats_manifest=manifest_pin, formats_output=output_pin)
     for mode, run_id in [("debug", "9462bd5b-10d8-44d1-a918-121868bf8ef1"), ("release", "c30b0499-55f2-4283-9ec3-cbe7a169b900")]:
         tool = f"franken_pipelines-ci-{mode}"
         manifest = {
@@ -459,7 +612,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
                 "roster_admitted": True, "roster_digest": roster_digest, "results_provenance": "dsr_reported",
                 "dsr_config_digest": dsr_inputs[f"dsr_{mode}"], "checks": dict.fromkeys(REQUIRED_14_CHECKS + native_checks, "PASS"),
                 "profile_receipts": profile_evidence, "exact_digest": exact, "bitwise_portable_digest": bitwise,
-                "formats_output_digest": FORMATS_OUT_DIGEST, "verdict": "PASS", "diagnostic": None,
+                "formats_output_digest": output_pin, "verdict": "PASS", "diagnostic": None,
             }
             gate_dir = receipts / f"{lane_id}-profile-gates"
             gate_dir.mkdir(parents=True)
@@ -471,8 +624,14 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
             formats_receipt.update(schema="fpline.bd013_lane_receipt/2", corpus_digest=corpus_digest,
                                    crc32c_check="0xe3069283", crc32c_iscsi_read10="0xd9963a56",
                                    lane_machine="x86_64-linux" if is_linux else "aarch64-darwin",
-                                   encoded_outputs=FORMATS_OUTPUTS_FIXTURE)
-            (formats_dir / "receipt.json").write_text(tl.canonical_json(formats_receipt), encoding="utf-8")
+                                   encoded_outputs=outputs)
+            (formats_dir / "receipt.json").write_text(tl.canonical_json(formats_receipt) + "\n", encoding="utf-8")
+            summary, log = codec_fixture(workdir / f"{lane_id}-codec.ndjson", formats_receipt, manifest_pin)
+            codec[lane_id] = (summary, log)
+            lane["formats_summary_digest"] = tl.blake3_bytes(summary)
+            if lane_id != "L3":
+                (formats_dir / "testlog-summary.json").write_bytes(summary)
+                (formats_dir / "testlog.ndjson").write_bytes(log)
             core_dir = receipts / f"{lane_id}-bd012"
             core[lane_id] = core_fixture(core_dir, lane, fixture_ka_pin)
             lane["core_summary_digest"] = tl.blake3_bytes(core[lane_id])
@@ -581,6 +740,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
         path.write_bytes(altered)
         reject_core(case_id, trial, detail)
         path.write_bytes(clean)
+    check_codec_binding(checkout, receipts, inputs, *codec["L3"])
     check_archive_layout(receipts, inputs)
     case("negative.missing_dsr_run_manifest", 31, "ci_dsr_manifest_read", "manifest.json", missing_debug)
     manifest_path.write_text(tl.canonical_json(manifest), encoding="utf-8")
@@ -619,6 +779,21 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
                  and any(d.startswith("ci_core_evidence ") and "log_digest mismatch" in d for d in p.get("diagnostics", [])),
                  f"expected swapped L3 log to disqualify aggregate: {p}"))
     core_log.write_bytes(clean_log)
+
+    codec_log = receipts / "L3-formats" / "testlog.ndjson"
+    codec_log.write_bytes(codec["L4"][1])
+    run_step(step="mutation.dsr_formats_blocks_aggregate", argv=argv, expect_rc=1,
+             inputs={**inputs, **documents(), "codec_log": tl.blake3_file(str(codec_log))},
+             expected_src="BD-008/dsr-codec-binding",
+             fault={"class": "dsr_formats_evidence", "library": fixtures_mf_digest, "trial": 75,
+                    "control": "check-ci::aggregate-receipts"},
+             extra_check=lambda _o, _e, p: (
+                 (p or {}).get("qualified") is False and p.get("verdict") == "FAIL"
+                 and p.get("lanes_missing") == ["L3"]
+                 and any(d.startswith("ci_formats_receipt ") and "codec summary or log mismatch" in d
+                         for d in p.get("diagnostics", [])),
+                 f"expected swapped L3 codec log to disqualify aggregate: {p}"))
+    codec_log.write_bytes(codec["L3"][1])
 
     linux_env, darwin_env = manifest["build_environments"]
     linux_artifact, darwin_artifact = manifest["artifacts"]

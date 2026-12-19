@@ -57,8 +57,8 @@ fn e2e_bd_008_ci_lanes() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 89 && total_lines >= 91,
-        "expected >= 89 passed BD-008 steps (>= 91 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 107 && total_lines >= 109,
+        "expected >= 107 passed BD-008 steps (>= 109 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -77,6 +77,24 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"aggregate.dsr_fixture_profiles_active\"",
         "\"step\":\"aggregate.dsr_manifest_binds_lane\"",
         "\"step\":\"aggregate.lane_archives\"",
+        "\"step\":\"mutation.dsr_formats_missing_summary\"",
+        "\"step\":\"mutation.dsr_formats_missing_log\"",
+        "\"step\":\"mutation.dsr_formats_missing_pin\"",
+        "\"step\":\"mutation.dsr_formats_fmt_qty_1_v1\"",
+        "\"step\":\"mutation.dsr_formats_fmt_testlog_1_v1\"",
+        "\"step\":\"mutation.dsr_formats_kit_dispatch_v3\"",
+        "\"step\":\"mutation.dsr_formats_receipt_bytes\"",
+        "\"step\":\"mutation.dsr_formats_log_swap\"",
+        "\"step\":\"mutation.dsr_formats_stale\"",
+        "\"step\":\"mutation.dsr_formats_repin\"",
+        "\"step\":\"mutation.dsr_formats_machine\"",
+        "\"step\":\"mutation.dsr_formats_smoke\"",
+        "\"step\":\"mutation.dsr_formats_lock\"",
+        "\"step\":\"mutation.dsr_formats_duplicate\"",
+        "\"step\":\"mutation.dsr_formats_failed_probe\"",
+        "\"step\":\"mutation.dsr_formats_missed\"",
+        "\"step\":\"mutation.dsr_formats_counts\"",
+        "\"step\":\"mutation.dsr_formats_blocks_aggregate\"",
         "\"step\":\"mutation.dsr_core_missing\"",
         "\"step\":\"mutation.dsr_core_missing_output\"",
         "\"step\":\"mutation.dsr_core_wrong_golden\"",
