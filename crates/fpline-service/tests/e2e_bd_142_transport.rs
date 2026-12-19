@@ -212,6 +212,83 @@ fn read_station_month(
     }
 }
 
+// Use the daemon's nonzero -> zero -> nonzero history. Its middle cut
+// already reversed the journal entry, so an explicit withdrawal has the
+// same journal and final trial. Only the adoption distinguishes the two
+// cases below. Give each observation a distinct, increasing anchor.
+fn withdrawal_before_reinstatement(
+    mut month: BTreeMap<String, J>,
+    recorded: &str,
+    corrected_share: Option<usize>,
+) -> BTreeMap<String, J> {
+    let Some(J::Array(cuts)) = month.get_mut("vintages") else {
+        panic!()
+    };
+    let last = recorded
+        .strip_prefix("anc_")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!(last >= 3);
+    for (index, number) in [(1, last - 2), (2, last - 1)] {
+        let J::Object(cut) = &mut cuts[index] else {
+            panic!()
+        };
+        let anchor = format!("anc_{number:016}");
+        cut.insert("recorded".into(), J::string(&anchor));
+        let Some(J::Object(pin)) = cut.get_mut("billing") else {
+            panic!()
+        };
+        pin.insert(
+            "anchor_digest".into(),
+            J::string(hash(anchor.as_bytes()).to_hex()),
+        );
+        pin.insert("anchor".into(), J::string(anchor));
+    }
+    let J::Object(cut) = &mut cuts[2] else {
+        panic!()
+    };
+    let Some(J::Object(status)) = cut.get_mut("transport") else {
+        panic!()
+    };
+    status.insert("close-tracker".into(), J::string("withdrawn"));
+    assert!(cut.remove("tracker_inputs").is_some());
+    let mut source = cut.remove("tracker_billing").unwrap();
+    let J::Object(data) = &mut source else {
+        panic!()
+    };
+    data.insert("eligible".into(), J::Bool(false));
+    let Some(J::Array(rows)) = data.get_mut("agreements") else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let J::Object(share) = row else { panic!() };
+        assert!(share.remove("true_up").is_some());
+        share.insert("state".into(), J::string("missing_true_up"));
+        if corrected_share == Some(index) {
+            let Some(J::Array(changes)) = share.get_mut("adoptions") else {
+                panic!()
+            };
+            assert!(changes.is_empty());
+            changes.push(J::Object(BTreeMap::from([
+                ("ppa_ref".into(), J::string("ppa_a")),
+                ("source_vintage".into(), J::string("clm_mar_v2")),
+                ("receipt".into(), J::string(hash(b"adopted").to_hex())),
+            ])));
+        }
+    }
+    let Some(J::Object(pin)) = cut.get_mut("billing") else {
+        panic!()
+    };
+    pin.insert(
+        "input".into(),
+        J::string(hash(&encode(&source).unwrap()).to_hex()),
+    );
+    cut.insert("withdrawal_billing".into(), source);
+    month
+}
+
 // Read the real synthetic daemon's signed month with the independent
 // consumer. Its key stays in the fixture data directory, outside the
 // request, the driver, the log and the daemon's exported bytes.
@@ -226,7 +303,7 @@ fn read_transport_month() {
         .unwrap();
     let world = WorldId::parse(&arg("BD142_WORLD")).unwrap();
     let recorded = arg("BD142_RECORDED");
-    let mut expected = month::Expected {
+    let expected = month::Expected {
         digest: Digest::parse_hex(&arg("BD142_DIGEST")).unwrap(),
         world: &world,
         book: "bk_gas",
@@ -403,7 +480,7 @@ fn read_transport_month() {
     } else if step == "plant.export" {
         assert!(fuel.iter().all(|s| *s == month::FuelState::NoTransport));
     }
-    let mut reject = |mut changed: BTreeMap<String, J>| {
+    let reissue = |mut changed: BTreeMap<String, J>| {
         assert!(changed.remove("manifest_mac").is_some());
         let mut unsigned = J::Object(changed);
         let tag = month::sign_manifest(
@@ -415,10 +492,16 @@ fn read_transport_month() {
             panic!()
         };
         fields.insert("manifest_mac".into(), J::string(tag));
-        let bad = encode(&unsigned).unwrap();
-        expected.digest = hash(&bad);
+        let bytes = encode(&unsigned).unwrap();
+        let pin = month::Expected {
+            digest: hash(&bytes),
+            ..expected
+        };
+        month::verify(&bytes, &pin, &chart, &key)
+    };
+    let reject = |changed| {
         assert_eq!(
-            month::verify(&bad, &expected, &chart, &key).err(),
+            reissue(changed).err(),
             Some("inconsistent transport approval")
         );
     };
@@ -609,6 +692,22 @@ fn read_transport_month() {
             reject(candidate);
         }
     } else if step == "tracker.reinstated" {
+        let restored = reissue(withdrawal_before_reinstatement(
+            export.clone(),
+            &recorded,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(restored.fuel_history[2], month::FuelState::Withdrawn);
+        assert_eq!(restored.fuel_history[3], fuel[3]);
+        assert_eq!(restored.fold.fold_digest, checked.fold.fold_digest);
+        for index in 0..2 {
+            reject(withdrawal_before_reinstatement(
+                export.clone(),
+                &recorded,
+                Some(index),
+            ));
+        }
         // The first two prices cover both shares. Changing the assignment
         // at reinstatement does not change the boundary, price or posting.
         let mut candidate = export.clone();

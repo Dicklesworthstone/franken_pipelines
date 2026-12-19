@@ -47,6 +47,16 @@ pub struct Adoption {
     pub receipt: Digest,
 }
 
+impl Adoption {
+    fn read(change: &V) -> Checked<Self> {
+        Ok(Self {
+            ppa_ref: field(change, "ppa_ref")?.into(),
+            source_vintage: field(change, "source_vintage")?.into(),
+            receipt: digest(change, "receipt")?,
+        })
+    }
+}
+
 pub(super) fn check_posting(entry: &PostEntry, gross: i128) -> Checked<()> {
     if gross <= 0 || entry.lines.len() != 2 {
         return Err(TRANSPORT);
@@ -107,16 +117,12 @@ fn bills(row: &V, total: i128) -> Checked<Vec<Bill>> {
             }
             None
         } else {
-            let change = &changes[i - 1];
+            let change = Adoption::read(&changes[i - 1])?;
             let ppa_ref = field(bill, "ppa_ref")?;
-            if ppa_ref != field(change, "ppa_ref")? || !adopted.insert(ppa_ref) {
+            if ppa_ref != change.ppa_ref || !adopted.insert(ppa_ref) {
                 return Err(TRANSPORT);
             }
-            Some(Adoption {
-                ppa_ref: ppa_ref.into(),
-                source_vintage: field(change, "source_vintage")?.into(),
-                receipt: digest(change, "receipt")?,
-            })
+            Some(change)
         };
         sum = sum.checked_add(delta_cents).ok_or(TRANSPORT)?;
         bills.push(Bill {
@@ -229,14 +235,35 @@ fn changed_close(original: &V, close: &V, unqualified: bool) -> Checked<bool> {
 }
 
 impl<'a> Billing<'a> {
-    pub(super) fn coverage(&self) -> Checked<BTreeMap<&'a str, &'a str>> {
+    // Each meter snapshot is a prefix of the same ledger, even when a
+    // withdrawal predates the first paid bill. Compare by agreement, since
+    // two agreements can legitimately share one physical correction.
+    pub(super) fn coverage(
+        &self,
+        history: &mut BTreeMap<&'a str, Vec<Adoption>>,
+    ) -> Checked<BTreeMap<&'a str, &'a str>> {
         let mut by_agreement = BTreeMap::new();
         for row in list(self.source, "agreements")? {
-            if by_agreement
-                .insert(field(row, "agreement")?, field(row, "boundary")?)
-                .is_some()
-            {
+            let id = field(row, "agreement")?;
+            if by_agreement.insert(id, field(row, "boundary")?).is_some() {
                 return Err(TRANSPORT);
+            }
+            let prior = history.entry(id).or_default();
+            let changes = list(row, "adoptions")?;
+            if changes.len() < prior.len() {
+                return Err(TRANSPORT);
+            }
+            let mut refs = BTreeSet::new();
+            for (i, change) in changes.iter().enumerate() {
+                if !refs.insert(field(change, "ppa_ref")?) {
+                    return Err(TRANSPORT);
+                }
+                let observed = Adoption::read(change)?;
+                match prior.get(i) {
+                    Some(old) if old != &observed => return Err(TRANSPORT),
+                    Some(_) => {}
+                    None => prior.push(observed),
+                }
             }
         }
         Ok(by_agreement)
@@ -275,12 +302,8 @@ impl<'a> Billing<'a> {
             {
                 return Err(TRANSPORT);
             }
-            for adoption in list(row, "adoptions")? {
-                field(adoption, "ppa_ref")?;
-                field(adoption, "source_vintage")?;
-                digest(adoption, "receipt")?;
-                superseded = true;
-            }
+            // coverage checked every receipt and its agreement's history.
+            superseded |= !list(row, "adoptions")?.is_empty();
             if let Some(event) = event {
                 if state == "missing_true_up"
                     || field(event, "basis")? != "original_close"
@@ -432,6 +455,54 @@ pub(super) fn verify(
 mod tests {
     use super::*;
     use crate::month::parse;
+
+    #[test]
+    fn adoption_prefix_is_per_agreement_and_survives_reordering() {
+        let change = |name: &str, vintage: &str, receipt: &[u8]| {
+            V::Object(vec![
+                ("ppa_ref".into(), V::string(name)),
+                ("source_vintage".into(), V::string(vintage)),
+                ("receipt".into(), V::string(hash(receipt).to_hex())),
+            ])
+        };
+        let first = change("one", "v1", b"one");
+        let second = change("two", "v2", b"two");
+        let share = |id: &str, corrections| {
+            V::Object(vec![
+                ("agreement".into(), V::string(id)),
+                ("boundary".into(), V::string("east")),
+                ("adoptions".into(), V::Array(corrections)),
+            ])
+        };
+        let source = |rows| V::Object(vec![("agreements".into(), V::Array(rows))]);
+        let original = source(vec![share("a", vec![first.clone()]), share("b", vec![])]);
+        let check = |a: Vec<V>| -> Checked<usize> {
+            let next = source(vec![share("b", vec![first.clone()]), share("a", a)]);
+            let mut history = BTreeMap::new();
+            for input in [&original, &next] {
+                Billing {
+                    source: input,
+                    system: "SYS-A",
+                    meter_plan: hash(b"plan"),
+                    input: hash(&encode_sorted(input).unwrap()),
+                }
+                .coverage(&mut history)?;
+            }
+            Ok(history["a"].len())
+        };
+        assert_eq!(check(vec![first.clone()]), Ok(1));
+        assert_eq!(check(vec![first.clone(), second.clone()]), Ok(2));
+        for bad in [
+            vec![],
+            vec![second, first.clone()],
+            vec![first.clone(), first.clone()],
+            vec![change("other", "v1", b"one")],
+            vec![change("one", "v3", b"one")],
+            vec![change("one", "v1", b"changed")],
+        ] {
+            assert_eq!(check(bad), Err(TRANSPORT));
+        }
+    }
 
     #[test]
     fn withdrawal_replays_the_close_instead_of_trusting_a_balance_flag() {

@@ -351,7 +351,12 @@ a price. The same recorded anchor always identifies the same billing
 input. A price, withdrawal or settlement must use the same or a later
 billing anchor than the last one consumed in the month. Carrying a
 withdrawal forward without new evidence cannot make an older price
-eligible again. Repricing at the same anchor remains valid.
+eligible again. Each billing input must preserve the ordered correction
+history for every agreement, including adoptions first seen in an unpaid
+withdrawal. A later input may append corrections. It cannot drop one or
+change its reference, source vintage or receipt. Repricing at the same
+anchor remains valid. A missing true-up may return if the agreement
+still has no adopted corrections and the original close qualifies.
 `VerifiedApproval::billing_input_digest` identifies the input on every
 approval that consumed it.
 

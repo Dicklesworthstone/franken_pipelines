@@ -575,6 +575,7 @@ fn verify_transport(
     let mut fuel_history = Vec::with_capacity(vintages.len());
     let mut priced_source = None;
     let mut billing_scope = None;
+    let mut adoptions = BTreeMap::new();
     let mut receipts = BTreeMap::new();
     let mut start = 0;
     for vintage in vintages {
@@ -671,7 +672,8 @@ fn verify_transport(
         // One workpaper chain uses one plan. A later approval cannot
         // drop just one share while retaining its boundary's full price.
         if let Some(b) = &billing {
-            let scope = (b.system, b.meter_plan, b.coverage().map_err(|_| TRANSPORT)?);
+            let coverage = b.coverage(&mut adoptions).map_err(|_| TRANSPORT)?;
+            let scope = (b.system, b.meter_plan, coverage);
             if billing_scope.as_ref().is_some_and(|old| old != &scope) {
                 return Err(TRANSPORT);
             }
@@ -1519,6 +1521,30 @@ mod tests {
                 }
                 _ => panic!("wrong approval history at cut {end}"),
             }
+        }
+        // A missing preparation may return, as above. A recorded meter
+        // adoption cannot vanish, even across ledger-only carries.
+        let mut share = fuel_share("sa_A", "sys_clock", "a", "130200");
+        let V::Object(fields) = &mut share else {
+            panic!()
+        };
+        fields.iter_mut().find(|(k, _)| k == "adoptions").unwrap().1 =
+            V::Array(vec![V::Object(vec![
+                ("ppa_ref".into(), V::string("ppa_a")),
+                ("source_vintage".into(), V::string("march_2")),
+                ("receipt".into(), V::string(hash(b"adopted").to_hex())),
+            ])]);
+        let revised = fuel_input(&["sys_clock"], vec![share]);
+        let mut revised_history = vec![zero.clone(), cut(Some(&revised), r#""withdrawn""#)];
+        for _ in 0..=8 {
+            let accepted = verify_transport(&revised_history, &[], "2027-03", "sim").unwrap();
+            assert_eq!(accepted.fuel.last(), Some(&FuelState::Withdrawn));
+            revised_history.push(zero.clone());
+            assert_eq!(
+                verify_transport(&revised_history, &[], "2027-03", "sim"),
+                Err(TRANSPORT)
+            );
+            *revised_history.last_mut().unwrap() = carried.clone();
         }
         // A new cash status or a repeated price digest cannot retire the gas.
         for source in [&priced, &stale] {
