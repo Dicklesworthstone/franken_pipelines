@@ -194,6 +194,53 @@ fn check_opening_evidence(
     reject(partial);
 }
 
+fn residual_summary(series: &StationSeries, report: &J) -> J {
+    let mut summaries = Map::new();
+    for (boundary, balance) in &series.boundaries {
+        let totals = balance.residual_totals().unwrap();
+        assert_eq!(
+            totals.excess_dth.checked_sub(totals.shortfall_dth).unwrap(),
+            balance.unallocated_dth
+        );
+        let mut differences = Vec::new();
+        for r in &balance.residuals {
+            // Follow the checked window pin back to the original meter evidence.
+            let source = r.source_digest.to_hex();
+            let window = rows(field(report, "windows"))
+                .iter()
+                .find(|w| word(w, "source") == source)
+                .unwrap();
+            assert_eq!(word(window, "boundary"), boundary);
+            assert_eq!(word(window, "station"), r.station);
+            assert_eq!(word(window, "day"), r.day.to_string());
+            assert_eq!(quantity(window, "unallocated"), r.unallocated_dth);
+            assert_ne!(r.unallocated_dth, Q::ZERO);
+            assert_eq!(quantity(window, "balance_variance"), r.variance_dth_squared);
+            differences.push(obj([
+                ("station", J::string(&r.station)),
+                ("day", J::string(r.day.to_string())),
+                ("dth", J::string(format_rational(r.unallocated_dth))),
+                (
+                    "variance",
+                    J::string(format_rational(r.variance_dth_squared)),
+                ),
+            ]));
+        }
+        summaries.insert(
+            boundary.clone(),
+            obj([
+                ("excess_dth", J::string(format_rational(totals.excess_dth))),
+                (
+                    "shortfall_dth",
+                    J::string(format_rational(totals.shortfall_dth)),
+                ),
+                ("windows", J::Array(differences)),
+            ]),
+        );
+    }
+    J::Object(summaries)
+}
+
 fn check_shared_boundary(
     series: &StationSeries,
     export: &J,
@@ -862,6 +909,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
     let mut signed_month = None;
     let mut report_pins = Vec::new();
     let mut openings = Vec::new();
+    let mut residuals = None;
     let mut day = None;
     for (index, cut) in cuts.iter().enumerate() {
         let mut get = req.clone();
@@ -925,6 +973,10 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         assert_eq!(series.meter_plan_digest, pin);
         assert_eq!(series.month.approvals, verified.approvals);
         assert_eq!(series.month.fold, verified.fold);
+        let summary = residual_summary(&series, &report);
+        if last {
+            residuals = Some(summary);
+        }
         if previous.is_some() {
             // In this sequence the second January approval falls strictly
             // between the two February approvals (or after the only one).
@@ -963,6 +1015,26 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         }
         if word(input, "name") == "shared_boundary" {
             check_shared_boundary(&series, out, &report, paper, &expected, signer);
+        }
+        if word(input, "name") == "offsetting_windows" {
+            // A reissued report erases four differences. The boundary net,
+            // even by station or by day, and all journal totals still match.
+            let mut altered = report.clone();
+            let Some(J::Array(windows)) = map(&mut altered).get_mut("windows") else {
+                panic!()
+            };
+            for w in windows {
+                assert_ne!(word(w, "unallocated"), "0");
+                map(w).insert("unallocated".into(), J::string("0"));
+            }
+            reject_reissued_report(
+                out.clone(),
+                altered,
+                paper,
+                &expected,
+                signer,
+                "station boundary mismatch",
+            );
         }
         let read = |source: &J, detail: &J| {
             StationDay::read(&raw, &expected, signer.as_bytes(), source, detail)
@@ -1160,6 +1232,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
             "observed",
             obj([
                 ("station", station),
+                ("residuals", residuals.unwrap()),
                 ("trial", J::Object(amounts)),
                 ("expense", field(costs, "expense_cents").clone()),
                 ("cuts", J::unsigned(cuts.len() as u64)),
@@ -1720,6 +1793,7 @@ fn replay_station_windows() {
     );
     assert_eq!(steps[88], "shared_boundary");
     assert_eq!(steps[89], "month_pair");
-    assert_eq!(steps.len(), 90);
+    assert_eq!(&steps[90..], ["balanced_windows", "offsetting_windows"]);
+    assert_eq!(steps.len(), 92);
     assert_eq!(entries.len(), steps.len() + 2);
 }

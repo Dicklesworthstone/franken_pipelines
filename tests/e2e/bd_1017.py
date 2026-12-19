@@ -402,6 +402,41 @@ def operating_cases(terms):
         }
 
 
+def shared_case(name, receipts):
+    # Two stations on one tracker. West buys half a Dth on day one.
+    # Its quarter cent remains outstanding on day two.
+    packet, root, writes = package("spring")
+    packet["name"] = name
+    for route in root["fleet"]:
+        route.update(boundary="boundary_joint", tracker="tracker_joint")
+    root["windows"][2]["purchased_gas"] = "1/2"
+    for ticket, amount in zip(writes[::len(AXES)], receipts, strict=True):
+        ticket["qty_mantissa"] = str(amount)
+    root["windows"].reverse()
+    readings = {r["claim_id"]: F(r["qty_mantissa"]) for r in writes}
+    expected, control = oracle(root, readings)
+    packet["revisions"] = [approval(packet["period"], root, writes, 0, expected, control)]
+    packet["plan"] = meter_plan(packet, ["east", "west"])
+    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+    return name, packet, dict(expected, cuts=1)
+
+
+def residual_summary(station):
+    result = {key: {"excess_dth": F(0), "shortfall_dth": F(0), "windows": []}
+              for key in station["boundaries"]}
+    for row in station["windows"]:
+        delta = F(row["unallocated"])
+        if delta:
+            group = result[row["boundary"]]
+            group["excess_dth" if delta > 0 else "shortfall_dth"] += abs(delta)
+            group["windows"].append({"station": row["station"], "day": row["day"],
+                                     "dth": str(delta), "variance": row["balance_variance"]})
+    for group in result.values():
+        for key in ("excess_dth", "shortfall_dth"):
+            group[key] = str(group[key])
+    return result
+
+
 def cases():
     denied = dict(missing="missing station observation", price="missing or invalid station price",
         basis="incompatible station basis or quality", repeated="incomplete or duplicate station interval",
@@ -569,20 +604,7 @@ def cases():
         yield name, packet, dict(refused=denied[name]) if name in denied else expected
     yield from capture_cases()
 
-    # Two metered stations share a single commercial tracker. West buys
-    # half a Dth on day one. Its quarter cent remains outstanding on day two.
-    packet, root, writes = package("spring")
-    packet["name"] = "shared_boundary"
-    for route in root["fleet"]:
-        route.update(boundary="boundary_joint", tracker="tracker_joint")
-    root["windows"][2]["purchased_gas"] = "1/2"
-    root["windows"].reverse()
-    readings = {r["claim_id"]: F(r["qty_mantissa"]) for r in writes}
-    expected, control = oracle(root, readings)
-    packet["revisions"] = [approval(packet["period"], root, writes, 0, expected, control)]
-    packet["plan"] = meter_plan(packet, ["east", "west"])
-    packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
-    yield packet["name"], packet, dict(expected, cuts=1)
+    yield shared_case("shared_boundary", (1099, 1099, 1102, 1102))
 
     # Equal stocks at both stations make a cross-station substitution
     # invisible to a quantity-only reconciliation.
@@ -601,13 +623,15 @@ def cases():
         station: {"point": points_for(station)["inventory_change"], "day": "2026-01-31",
                   "claim": f"clm_{station}202601313", "closing": "50"} for station in ("east", "west")}
     yield packet["name"], packet, dict(expected, cuts=1)
+    yield shared_case("balanced_windows", (1099, 1099, 1099, 1099))
+    yield shared_case("offsetting_windows", (1102, 1096, 1096, 1102))
 
 
 def check_relations(positive):
     """Cross-check literal physical and economic answers before running the probe."""
     (base, save, repriced, maintenance, spring, autumn, permutation, revision,
      zero, fresh, joined, unrelated, outside, carried, alias, alias_revision, replacement, independent,
-     reaffirmed, rebased, shared, pair) = positive
+     reaffirmed, rebased, shared, pair, balanced, offsetting) = positive
     def first(r):
         return r["station"]["windows"][0]
 
@@ -630,6 +654,14 @@ def check_relations(positive):
             and pair["trial"]["854"] == joined["trial"]["854"]):
         raise ValueError("month pair inventory or retained fuel mismatch")
     joint = shared["station"]["boundaries"]["boundary_joint"]
+    clean = residual_summary(balanced["station"])["boundary_joint"]
+    mixed = residual_summary(offsetting["station"])["boundary_joint"]
+    if not (balanced["trial"] == offsetting["trial"] == shared["trial"]
+            and balanced["station"]["boundaries"] == offsetting["station"]["boundaries"]
+            and clean == {"excess_dth": "0", "shortfall_dth": "0", "windows": []}
+            and mixed["excess_dth"] == mixed["shortfall_dth"] == "6"
+            and [w["dth"] for w in mixed["windows"]] == ["3", "-3", "-3", "3"]):
+        raise ValueError("offsetting station imbalances lost")
     windows = shared["station"]["windows"]
     if not (joint == {"tracker": "tracker_joint", "receipts": "4402", "deliveries": "4000", "fuel": "400",
                       "inventory_change": "-8", "loss": "4", "unallocated": "6", "retained": "795/2",
@@ -697,6 +729,8 @@ def main():
                            replay_argv=["bash", "tests/e2e/bd_1017.sh"])
     cmd = [probe, "--ignored", "--exact", "station_reader", "--nocapture", "--test-threads=1"]
     for name, packet, expected in entries:
+        if "station" in expected:
+            expected = dict(expected, residuals=residual_summary(expected["station"]))
         raw = encode(packet)
         started = time.monotonic_ns()
         run = subprocess.run(cmd, input=raw, capture_output=True, timeout=120, check=False)

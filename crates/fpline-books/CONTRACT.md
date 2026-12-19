@@ -490,6 +490,11 @@ use fpline_service::station_capture::StationSeries;
 let series = StationSeries::read_export(&line, &scope, &key, &paper)?;
 let joint = series.boundaries.get("boundary_joint").ok_or("missing boundary")?;
 let gas = series.month.fold.balance("GasCo", "854", "USD");
+let totals = joint.residual_totals()?;
+for difference in &joint.residuals {
+    println!("{} {} {} Dth", difference.station, difference.day,
+             fpline_units::rational::format_rational(difference.unallocated_dth));
+}
 ```
 
 Each boundary reports the signed inventory change, losses, unallocated
@@ -507,6 +512,20 @@ Account 854 receives 1,001 cents. The outstanding quarter cent is the
 sum of each station's **last** gas carry. Adding every day's carry
 would count outstanding balances twice. The unexplained 6 Dth remain
 outside both purchases and retained fuel.
+
+Use `joint.residuals.is_empty()` to check whether every station and day
+balances. The signed net `unallocated_dth` alone can hide discrepancies.
+In the `offsetting_windows` example, east has +3 and −3 Dth on successive
+days. West has −3 and +3 Dth on those same days. Each station and each
+day nets to zero. The four differences still total 6 Dth of excess
+receipts and 6 Dth of shortfalls. `residual_totals()` returns both as
+nonnegative amounts in `excess_dth` and `shortfall_dth`.
+
+Each difference includes the window's balance variance in Dth squared.
+Match its `source_digest` to `source` in the selected report's `windows`
+to inspect the four meter tickets. These differences stay unallocated
+and have no effect on charges. If a gross total exceeds the arithmetic
+range, the individual differences remain readable.
 
 ### Check opening stock against the previous month
 

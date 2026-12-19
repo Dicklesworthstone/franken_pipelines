@@ -256,6 +256,26 @@ pub struct InventoryClose {
     pub anchor_digest: Digest,
 }
 
+/// One station-day imbalance after accounting for measured inventory change
+/// and declared loss. A positive amount means receipts exceed known uses.
+#[derive(Debug, Eq, PartialEq)]
+pub struct StationResidual {
+    pub station: String,
+    pub day: CivilDate,
+    pub unallocated_dth: Q,
+    pub variance_dth_squared: Q,
+    /// The verified window's source, binding its workpaper and meter tickets.
+    pub source_digest: Digest,
+}
+
+/// Nonnegative quantities on each side of the balance. Neither is revenue,
+/// fuel available for allocation or a cash charge.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResidualTotals {
+    pub excess_dth: Q,
+    pub shortfall_dth: Q,
+}
+
 /// Quantities and charges across all stations on one tracker. Carry values
 /// sum the final outstanding remainder of each station, never daily balances.
 #[derive(Debug, Eq, PartialEq)]
@@ -266,7 +286,10 @@ pub struct BoundaryBalance {
     pub fuel_dth: Q,
     pub inventory_change_dth: Q,
     pub loss_dth: Q,
+    /// Signed net. Check `residuals.is_empty()` for window-by-window balance.
     pub unallocated_dth: Q,
+    /// Nonzero differences in the verified report's station and day order.
+    pub residuals: Vec<StationResidual>,
     pub variance_dth_squared: Q,
     pub purchased_dth: Q,
     pub retained_dth: Q,
@@ -274,6 +297,26 @@ pub struct BoundaryBalance {
     pub gas_cents: i128,
     pub gas_carry_cents: Q,
     pub costs: OperatingCosts,
+}
+
+impl BoundaryBalance {
+    /// Keep offsetting differences visible. Compute on demand so an overflow
+    /// in a gross total cannot hide otherwise readable individual windows.
+    pub fn residual_totals(&self) -> Checked<ResidualTotals> {
+        let mut totals = ResidualTotals {
+            excess_dth: Q::ZERO,
+            shortfall_dth: Q::ZERO,
+        };
+        for residual in &self.residuals {
+            let q = residual.unallocated_dth;
+            if q.is_positive() {
+                totals.excess_dth = totals.excess_dth.checked_add(q).map_err(|_| RANGE)?;
+            } else {
+                totals.shortfall_dth = totals.shortfall_dth.checked_sub(q).map_err(|_| RANGE)?;
+            }
+        }
+        Ok(totals)
+    }
 }
 
 fn boundary_balances(detail: &J, last: &str) -> Checked<BTreeMap<String, BoundaryBalance>> {
@@ -292,6 +335,7 @@ fn boundary_balances(detail: &J, last: &str) -> Checked<BTreeMap<String, Boundar
                 inventory_change_dth: quantity(row, "inventory_change")?,
                 loss_dth: quantity(row, "loss")?,
                 unallocated_dth: quantity(row, "unallocated")?,
+                residuals: Vec::new(),
                 variance_dth_squared: quantity(row, "balance_variance")?,
                 purchased_dth: quantity(row, "purchased")?,
                 retained_dth: quantity(row, "retained")?,
@@ -312,6 +356,16 @@ fn boundary_balances(detail: &J, last: &str) -> Checked<BTreeMap<String, Boundar
     };
     for row in windows {
         let b = out.get_mut(text(row, "boundary")?).ok_or(INPUT)?;
+        let unallocated_dth = quantity(row, "unallocated")?;
+        if unallocated_dth != Q::ZERO {
+            b.residuals.push(StationResidual {
+                station: text(row, "station")?.into(),
+                day: text(row, "day")?.parse().map_err(|_| INPUT)?,
+                unallocated_dth,
+                variance_dth_squared: quantity(row, "balance_variance")?,
+                source_digest: pin(row, "source")?,
+            });
+        }
         let post = |old: i128, key| old.checked_add(cents(row, key)?).ok_or(RANGE);
         let add = |old: Q, key| old.checked_add(quantity(row, key)?).map_err(|_| RANGE);
         b.gas_cents = post(b.gas_cents, "gas_cents")?;
@@ -658,8 +712,7 @@ mod tests {
     const CLAIM: &str = "clm_east202602010";
     const POINT: &str = "pt_syn_PT-100";
 
-    #[test]
-    fn outstanding_remainders_count_once_per_station() {
+    fn joint_report() -> J {
         let field = |key: &str, value: &str| (key.to_owned(), J::string(value));
         let joint = J::Object(BTreeMap::from([
             field("tracker", "tracker_joint"),
@@ -684,6 +737,12 @@ mod tests {
                 field("station", station),
                 field("day", day),
                 field("boundary", "joint"),
+                field("unallocated", if station == "west" { "3" } else { "0" }),
+                field("balance_variance", "1"),
+                field(
+                    "source",
+                    &hash(format!("{station}/{day}").as_bytes()).to_hex(),
+                ),
                 field("gas_cents", gas),
                 field("gas_carry", carry),
                 field("retained_value_cents", retained),
@@ -693,36 +752,84 @@ mod tests {
                 field("maintenance_cents", "500"),
             ]))
         };
-        let mut windows = vec![
+        let windows = vec![
             row("east", "2026-03-07", "400", "1/2", "79299/2"),
             row("east", last, "401", "0", "79299/2"),
             row("west", "2026-03-07", "200", "1/4", "159399/4"),
             row("west", last, "0", "1/4", "40050"),
         ];
-        let report = |rows| {
-            J::Object(BTreeMap::from([
-                (
-                    "boundaries".into(),
-                    J::Object(BTreeMap::from([("joint".into(), joint.clone())])),
-                ),
-                ("windows".into(), J::Array(rows)),
-            ]))
-        };
+        J::Object(BTreeMap::from([
+            (
+                "boundaries".into(),
+                J::Object(BTreeMap::from([("joint".into(), joint)])),
+            ),
+            ("windows".into(), J::Array(windows)),
+        ]))
+    }
+
+    #[test]
+    fn outstanding_remainders_count_once_per_station() {
+        fn windows(report: &mut J) -> &mut [J] {
+            let J::Object(data) = report else { panic!() };
+            let Some(J::Array(rows)) = data.get_mut("windows") else {
+                panic!()
+            };
+            rows
+        }
+        let last = "2026-03-08";
+        let mut report = joint_report();
         for _ in 0..4 {
-            let totals = boundary_balances(&report(windows.clone()), last).unwrap();
+            let totals = boundary_balances(&report, last).unwrap();
             let b = &totals["joint"];
             assert_eq!(b.gas_cents, 1001);
             assert_eq!(b.gas_carry_cents, Q::new(1, 4).unwrap());
             assert_eq!(b.retained_value_cents, Q::new(795 * 801, 4).unwrap());
             assert_eq!(b.costs.power_cents, 6);
             assert_eq!(b.costs.power_carry_cents, Q::ZERO);
-            windows.rotate_left(1);
+            assert_eq!(b.residuals.len(), 2);
+            assert!(b.residuals.iter().all(|r| r.station == "west"));
+            assert_eq!(b.residual_totals().unwrap().excess_dth, b.unallocated_dth);
+            windows(&mut report).rotate_left(1);
         }
-        let J::Object(first) = &mut windows[0] else {
+        let J::Object(first) = &mut windows(&mut report)[0] else {
             panic!()
         };
         first.insert("gas_cents".into(), J::string(i128::MAX.to_string()));
-        assert_eq!(boundary_balances(&report(windows), last), Err(RANGE));
+        assert_eq!(boundary_balances(&report, last), Err(RANGE));
+    }
+
+    #[test]
+    fn offsetting_windows_retain_both_sides_and_report_gross_overflow() {
+        let mut b = boundary_balances(&joint_report(), "2026-03-08")
+            .unwrap()
+            .remove("joint")
+            .unwrap();
+        assert_eq!(b.residuals.len(), 2);
+        assert_eq!(b.residuals[0].day.to_string(), "2026-03-07");
+        assert_eq!(b.residuals[0].source_digest, hash(b"west/2026-03-07"));
+        assert_eq!(b.residuals[1].variance_dth_squared, Q::ONE);
+        b.unallocated_dth = Q::ZERO;
+        for numerator in -16..=16 {
+            b.residuals[0].unallocated_dth = Q::new(numerator, 7).unwrap();
+            b.residuals[1].unallocated_dth = Q::new(-numerator, 7).unwrap();
+            let totals = b.residual_totals().unwrap();
+            assert_eq!(totals.excess_dth, Q::new(numerator.abs(), 7).unwrap());
+            assert_eq!(totals.shortfall_dth, totals.excess_dth);
+        }
+        for amount in [i128::MAX, -i128::MAX] {
+            for r in &mut b.residuals {
+                r.unallocated_dth = Q::from_integer(amount);
+            }
+            assert_eq!(b.residual_totals(), Err(RANGE));
+        }
+        b.residuals.clear();
+        assert_eq!(
+            b.residual_totals().unwrap(),
+            ResidualTotals {
+                excess_dth: Q::ZERO,
+                shortfall_dth: Q::ZERO,
+            }
+        );
     }
 
     #[test]
