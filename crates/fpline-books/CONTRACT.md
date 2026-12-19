@@ -459,9 +459,25 @@ correction's evidence does not invalidate an intact earlier prefix.
 ### Follow a decision into a signed month
 
 An authentic outbox document can remain in the archive after a correction
-reverses its charge. For a decision from `decision_evidence::Scope::replay`
-or `ServiceNode::replay_retained_decision`, use the selected month's full
-signed outbox and independently supplied scope, chart and signing key.
+reverses its charge. To check the charge against the service retaining the
+measurements, supply the authorized decision history up to the desired
+cut. The last revision in that prefix selects the decision.
+
+```rust
+let mut retained = node.retained_decision(&scope, &packets, &cuts)?;
+let trace = retained.trace_month(request, &expected, &chart, &key)?;
+```
+
+Use an operator's `books.slot.show` request with exactly `book`, `period`,
+`outbox_at` and `approved_digest`. These must match the independent
+`month::Expected` selection. The service checks the meter vintages and
+their stored evidence, then reads the installed Books prefix on that
+same node. A stale cut, missing permission or mismatched export fails
+the trace. A request for an earlier decision needs its own prefix.
+
+For offline analysis, supply the selected month's full signed outbox,
+scope, chart and verification key. This verifies the supplied bytes
+without checking the current service installation.
 
 ```rust
 let trace = decision.trace_signed_month(&signed_month, &expected, &chart, &key)?;
@@ -482,6 +498,8 @@ it with 3,200 cents. The earlier decision still traces at the earlier cut.
 `awaiting_outbox` retains the allocations whose dispatch is explicitly
 pending. A claimed document that is absent or superseded fails the entire
 trace. An approval with a Trench anchor cannot postdate the decision.
+Every anchor shared with an earlier decision revision must match both
+its publication number and its digest.
 For ledger-only approvals the caller selects the cutoff by digest.
 Keep the decision's disclosure label and ceiling with the trace. A shadow
 request alone establishes neither a downstream FA entry nor a certificate.

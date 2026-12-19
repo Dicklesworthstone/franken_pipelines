@@ -403,16 +403,20 @@ fn retained(input: &V, templates: &[V], pins: &[V]) -> Result<V, &'static str> {
         admissions.push(sources);
     }
     drop(node);
-    let node = open();
+    let mut node = open();
     let gas_day = day("2026-03-07");
     let scope = Scope {
         world: &world,
-        book: "BOOK1",
+        book: if input.get("books").is_some() {
+            "bk_gas"
+        } else {
+            "BOOK1"
+        },
         fork: "fork1",
         day: &gas_day,
         basis: "dry1",
     };
-    let cuts: Vec<_> = admissions
+    let mut cuts: Vec<_> = admissions
         .into_iter()
         .enumerate()
         .map(|(i, sources)| Admission {
@@ -422,6 +426,17 @@ fn retained(input: &V, templates: &[V], pins: &[V]) -> Result<V, &'static str> {
         })
         .collect();
     let bytes: Vec<_> = packets.iter().map(Vec::as_slice).collect();
+    if input.get("books").is_some() {
+        if input.get("mode").and_then(V::as_str) == Some("stale_meter") {
+            let old = bind(&templates[0], &anchors[1], None);
+            cuts[0].anchor = &anchors[1];
+            cuts[0].revision_digest = hash(&old);
+            scope.replay(&[&old], &cuts[..1]).unwrap();
+            node.retained_decision(&scope, &[&old], &cuts[..1])?;
+            panic!("retained decision accepted a superseded meter");
+        }
+        return replay_months(input, &scope, &bytes, &mut cuts, Some(&mut node));
+    }
     let result = round_trip(input, &scope, &bytes, &cuts, Some(&node))?;
     // Re-pinning an older ticket at the newer anchor is valid offline,
     // but the retained ledger knows that it has been superseded.
@@ -561,6 +576,19 @@ struct Export {
     digest: Digest,
 }
 
+fn install(node: &mut ServiceNode, input: &V, signer: Digest, local: bool) {
+    let (body, digest) = if local && input.get("installed").is_some() {
+        ("installed", "installed_pin")
+    } else {
+        ("books", "package_pin")
+    };
+    let package = encode_sorted(input.get(body).unwrap()).unwrap();
+    let pin = Digest::parse_hex(input.get(digest).unwrap().as_str().unwrap()).unwrap();
+    assert_eq!(hash(&package), pin);
+    node.install_books_replay(&package, pin, *signer.as_bytes())
+        .unwrap();
+}
+
 // Ask the service for its ordinary receipts and independently fetch both
 // signed prefixes. Never copy the link under test out of the signed bytes.
 fn exports(input: &V, world: &WorldId, signer: Digest) -> Vec<Export> {
@@ -581,11 +609,7 @@ fn exports(input: &V, world: &WorldId, signer: Digest) -> Vec<Export> {
         None,
     )
     .unwrap();
-    let package = encode_sorted(input.get("books").unwrap()).unwrap();
-    let pin = Digest::parse_hex(input.get("package_pin").unwrap().as_str().unwrap()).unwrap();
-    assert_eq!(hash(&package), pin);
-    node.install_books_replay(&package, pin, *signer.as_bytes())
-        .unwrap();
+    install(&mut node, input, signer, false);
     let credential = node.sessions_mut().issue(
         "reader",
         [ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead].into(),
@@ -652,10 +676,14 @@ fn replay_months(
     scope: &Scope<'_>,
     packets: &[&[u8]],
     cuts: &mut [Admission<'_>],
+    mut retained: Option<&mut ServiceNode>,
 ) -> Result<V, &'static str> {
     let mode = input.get("mode").unwrap().as_str().unwrap();
     let signer = hash(b"decision monthly signer");
     let journal = exports(input, scope.world, signer);
+    if let Some(node) = retained.as_deref_mut() {
+        install(node, input, signer, true);
+    }
     let templates = scope.replay(packets, cuts).unwrap();
     let mut previous = None;
     let mut linked = Vec::new();
@@ -736,8 +764,67 @@ fn replay_months(
         } else {
             signer
         };
-        let result =
-            revision.trace_signed_month(&selected.bytes, &expected, &chart, key.as_bytes())?;
+        let mut local;
+        let result = if let Some(node) = retained.as_deref_mut() {
+            // Both packages have valid signatures, the same world, chart,
+            // signer and cents. Only the second local approval differs.
+            if mode == "foreign" {
+                let offline = revision
+                    .trace_signed_month(&selected.bytes, &expected, &chart, key.as_bytes())
+                    .unwrap();
+                assert_eq!(offline.postings.len(), 1);
+            }
+            let mut roles = std::collections::BTreeSet::from([ServiceRoleCap::PublicRead]);
+            if mode != "public" {
+                roles.insert(ServiceRoleCap::OperatorRead);
+            }
+            let credential = node.sessions_mut().issue(
+                "reader",
+                roles,
+                CallerSurface::InteractiveHuman,
+                "fplined",
+                501,
+            );
+            let req = ServiceRequest {
+                credential,
+                peer_uid: 501,
+                audience: "fplined".into(),
+                verb: if mode == "verb" {
+                    "books.book.list"
+                } else {
+                    "books.slot.show"
+                }
+                .into(),
+                args: BTreeMap::from([
+                    ("period".into(), J::string("2026-03")),
+                    ("book".into(), J::string("bk_gas")),
+                    ("outbox_at".into(), J::string(&selected.recorded)),
+                    (
+                        "approved_digest".into(),
+                        J::string(if mode == "selector" {
+                            journal[1].paper.to_hex()
+                        } else {
+                            selected.paper.to_hex()
+                        }),
+                    ),
+                ]),
+                idempotency_key: None,
+            };
+            local = node.retained_decision(scope, &bytes[..=i], &cuts[..=i])?;
+            assert_eq!(local.explanation().canonical, revision.canonical);
+            assert_eq!(local.explanation().anchor, cuts[i].anchor.digest());
+            assert!(!local.explanation().label.is_public());
+            assert_eq!(local.explanation().ceiling, Ceiling::Uncalibrated);
+            let read = local.trace_month(req, &expected, &chart, key.as_bytes());
+            match (mode, i) {
+                ("foreign", 0) => assert!(read.is_ok(), "the original approval still matches"),
+                ("foreign", 1) => assert_eq!(read.as_ref().err().copied(), Some("stale")),
+                _ => {}
+            }
+            read?
+        } else {
+            revision.trace_signed_month(&selected.bytes, &expected, &chart, key.as_bytes())?
+        };
         assert_eq!(result.label, &revision.label);
         assert_eq!(result.ceiling, revision.ceiling);
         let [posting] = result.postings.as_slice() else {
@@ -778,6 +865,7 @@ fn replay_months(
         ]));
         proofs.push(object([
             ("body", V::string(posting.body_digest.to_hex())),
+            ("anchor", V::string(revision.anchor.to_hex())),
             ("revision", V::string(revision.revision_digest.to_hex())),
             ("month", V::string(result.digest.to_hex())),
             ("trace", trace_digest(revision)),
@@ -861,7 +949,7 @@ fn replay(input: &V) -> Result<V, &'static str> {
         .collect::<Vec<_>>();
     let bytes = bytes.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if input.get("books").is_some() {
-        return replay_months(input, &scope, &bytes, &mut cuts);
+        return replay_months(input, &scope, &bytes, &mut cuts, None);
     }
     round_trip(input, &scope, &bytes, &cuts, None)
 }
@@ -1076,7 +1164,7 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
-        &steps[98..],
+        &steps[98..110],
         [
             "month_active",
             "month_permuted",
@@ -1093,16 +1181,31 @@ fn replay_decision_revisions() {
         ]
     );
     assert_eq!(
+        &steps[110..],
+        [
+            "installed_active",
+            "installed_foreign",
+            "installed_public",
+            "installed_selector",
+            "installed_verb",
+            "installed_wrong_pin",
+            "installed_wrong_key",
+            "installed_stale_meter",
+            "installed_partial",
+        ]
+    );
+    assert_eq!(
         refused,
         [
             &steps[9..70],
             &steps[73..81],
             &steps[82..92],
             &steps[93..98],
-            &steps[100..109]
+            &steps[100..109],
+            &steps[111..118],
         ]
         .concat()
     );
-    assert_eq!(steps.len(), 110);
+    assert_eq!(steps.len(), 119);
     assert_eq!(rows.len(), steps.len() + 2);
 }

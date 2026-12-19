@@ -133,23 +133,29 @@ def revision(n, predecessor, fractional=False):
     return packet, answer
 
 
-def service_inputs(first, second, a, b, fractional=False):
+def service_packets(first, second, fractional=False):
     """Predict four real writer frames independently of the daemon's clock."""
-    packets, answers = deepcopy(([first, second], [a, b]))
-    for i, (packet, answer) in enumerate(zip(packets, answers)):
+    packets = deepcopy([first, second])
+    for i, packet in enumerate(packets):
         # Each pair of measurements is followed by a physical close, which
         # advances both the measurement log and the close obligation.
         for row in [packet["scope"], *packet["sources"], *packet["destinations"]]:
             row["world"] = "sho.deplocal.1"
         packet.update(anchor=None, predecessor=None)
-        answer.update(anchor=None, digest=None, previous=None)
         for j, row in enumerate(packet["sources"]):
             point, units = row["id"], F(row["dth"])
             scale = 3 if fractional and point == "N" else 2
             check(row["cas"] == meter_root(point, i+1, units, scale), "retained meter root")
             check(row["content"] == measurement(point, i+1, units, scale=scale), "retained frame")
             row["recorded"] = str(3*i+j+1)
-    return dict(retained=True, packets=packets, pins=[tl.blake3_hex(encode(p)) for p in packets]), answers
+    return {"retained": True, "packets": packets, "pins": [tl.blake3_hex(encode(p)) for p in packets]}
+
+
+def service_inputs(first, second, a, b, fractional=False):
+    answers = deepcopy([a, b])
+    for answer in answers:
+        answer.update(anchor=None, digest=None, previous=None)
+    return service_packets(first, second, fractional), answers
 
 
 def trace_digest(packet):
@@ -525,10 +531,11 @@ def cases():
         yield "evidence_" + fault, request, {"refused": "cas"}, "sources.cas"
 
 
-def monthly_cases():
+def monthly_cases(retained=False):
     """Two approved compressor invoices. Each replaces the preceding charge in full."""
     check(tl.blake3_file(str(FIXTURE)) == PIN, "tax input changed")
     tax = json.loads(FIXTURE.read_bytes())["gas"]
+    world = "sho.deplocal.1" if retained else WORLD
     for partial in (False, True):
         papers, packets, expected = [], [], []
         for i in range(2):
@@ -552,7 +559,7 @@ def monthly_cases():
             costs = {"policy": "pol_gas_operations_v1", "income_before_cents": "2000000",
                      "income_tax_cents": "100000", "other_tax_scope": None, "items": documents,
                      "controls": {"om-transmission": str(charge), "om-ag": "50", "payroll-accrual": "1000"}}
-            paper = approve({"book": "bk_gas", "world": WORLD, "period": "2026-03", "generation": i,
+            paper = approve({"book": "bk_gas", "world": world, "period": "2026-03", "generation": i,
                              "replaces": papers[-1]["approved_digest"] if papers else None,
                              "locator": f"wkp_compressor_{i}", "ledger": h(f"ledger{i}"),
                              "policy": "pol_compressor", "tax": tax, "operating_accruals": costs,
@@ -566,13 +573,32 @@ def monthly_cases():
                             missing={"at": "outbox", "reason": "awaiting_dispatch"})
             packets.append(packet)
             expected.append({"generation": str(i), "count": "1", "cents": str(charge),
-                             "key": f"fpline1:{WORLD}:fa.om-transmission:bk_gas:GasCo.gas:PM2026-03:g{i}",
+                             "key": f"fpline1:{world}:fa.om-transmission:bk_gas:GasCo.gas:PM2026-03:g{i}",
                              "edges": "2" if partial else "4", "dth": str(dth),
                              "pending": str(dth) if partial else "0"})
-        books = {"schema": "fpline.books-replay/1", "world": WORLD,
+        books = {"schema": "fpline.books-replay/1", "world": world,
                  "months": [{"book": "bk_gas", "period": "2026-03", "vintages": papers}]}
         request = {"books": books, "package_pin": tl.blake3_hex(encode(books)),
                    "packets": packets, "pins": [tl.blake3_hex(encode(p)) for p in packets]}
+        if retained:
+            request.update(service_packets(*packets))
+            if partial:
+                yield "installed_partial", dict(request, mode="partial"), {"months": expected}, "installed.partial"
+                continue
+            yield "installed_active", dict(request, mode="active"), {"months": expected}, "installed.active"
+            # The first paper matches. Change only the second ledger and
+            # approve it again, keeping both invoices and the signer.
+            installed = deepcopy(books)
+            other = installed["months"][0]["vintages"]
+            other[1] = approve(dict(other[1]["workpaper"], ledger=h("different ledger")))
+            foreign = dict(request, mode="foreign", installed=installed, installed_pin=tl.blake3_hex(encode(installed)))
+            yield "installed_foreign", foreign, {"refused": "stale"}, "installed.foreign"
+            for mode, fault in [
+                ("public", "authorization"), ("selector", "selection"), ("verb", "selection"),
+                ("wrong_pin", "month pin"), ("wrong_key", "document authentication"), ("stale_meter", "stale"),
+            ]:
+                yield "installed_" + mode, dict(request, mode=mode), {"refused": fault}, "installed." + mode
+            continue
         if partial:
             yield "month_partial", dict(request, mode="partial"), {"months": expected}, "month.partial"
             continue
@@ -591,7 +617,7 @@ def monthly_cases():
 
 
 def check_month_trace(packet, result, inputs):
-    """Only the two body pins depend on the signed journal's predecessor chain."""
+    """Rebuild both allocations using the published anchors and ordered journal pins."""
     previous = None
     proofs = result.pop("proofs", [])
     if len(proofs) != len(packet["packets"]):
@@ -601,6 +627,11 @@ def check_month_trace(packet, result, inputs):
         for k, fields in [("sources", ["id"]), ("destinations", ["id"]), ("links", ["from", "to"])]:
             canonical[k].sort(key=lambda row: tuple(row[f] for f in fields))
         canonical["predecessor"] = previous
+        if packet.get("retained"):
+            canonical["anchor"] = proof["anchor"]
+            inputs[f"cut_{i}"] = "blake3:" + proof["anchor"]
+        elif proof["anchor"] != canonical["anchor"]:
+            return False
         for row in canonical["destinations"]:
             if packet["mode"] != "partial" or row["id"] == "A":
                 row.update(outbox=proof["body"], missing={"at": "entry", "reason": "pending"})
@@ -609,7 +640,7 @@ def check_month_trace(packet, result, inputs):
             return False
         for k in ("body", "month", "revision", "trace"):
             inputs[f"{k}_{i}"] = "blake3:" + proof[k]
-    return proofs[0]["body"] != proofs[1]["body"] and proofs[0]["month"] != proofs[1]["month"]
+    return all(proofs[0][k] != proofs[1][k] for k in ("body", "month", "anchor"))
 
 
 def reader():
@@ -631,6 +662,8 @@ def refusal(field):
         return dict(code="FPLINE-REF-101", title="AllocationIncomplete")
     if field == "world":
         return dict(code="FPLINE-REF-305", title="WorldMismatch")
+    if field == "authorization":
+        return {"code": "FPLINE-REF-306", "title": "RoleNotHeld"}
     if field == "basis":
         return dict(code="FPLINE-REF-180", title="BasisMismatch")
     if field in ("anchor", "future", "stale", "cut"):
@@ -639,7 +672,7 @@ def refusal(field):
 
 
 probe, digest = reader()
-entries = [*cases(), *monthly_cases()]
+entries = [*cases(), *monthly_cases(), *monthly_cases(retained=True)]
 pins = dict(registry=tl.blake3_file(str(ROOT / "registries/gates.toml")),
             stack_lock=tl.blake3_file(str(ROOT / "franken-stack.lock")),
             fixtures=tl.blake3_file(__file__), script=tl.blake3_file(str(ROOT / "tests/e2e/bd_1007.sh")),
@@ -674,6 +707,8 @@ for name, packet, expected, kind in entries:
     if "books" in packet:
         inputs["tax"] = PIN
         inputs["package"] = "blake3:" + packet["package_pin"]
+        if "installed_pin" in packet:
+            inputs["installed"] = "blake3:" + packet["installed_pin"]
         inputs["oracle"] = tl.blake3_file(str(ROOT / "tests/e2e/bd142_books.py"))
         if "months" in actual and not check_month_trace(packet, actual, inputs):
             actual["invalid_trace"] = True

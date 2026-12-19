@@ -8,6 +8,7 @@
 //! These internal values are not cleared for export.
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
+use fpline_envelope::{ExitCode, JsonValue as J};
 use fpline_fa_bridge::{
     ChartOfAccounts, OutboxDocument, OutboxKey, PostEntry,
     month::{self, SigningKey},
@@ -59,6 +60,25 @@ fn check_meter_root(v: &MeasVintageDelta) -> Checked<()> {
 }
 
 impl crate::ServiceNode {
+    /// Select the last revision of this authorized prefix for a Books read.
+    /// Keep the node borrowed so a second installation cannot be substituted
+    /// between checking the original meter records and reading the journal.
+    pub fn retained_decision(
+        &mut self,
+        scope: &Scope<'_>,
+        packets: &[&[u8]],
+        cuts: &[Admission<'_>],
+    ) -> Checked<RetainedDecision<'_>> {
+        let decision = self
+            .replay_retained_decision(scope, packets, cuts)?
+            .pop()
+            .ok_or("coverage")?;
+        Ok(RetainedDecision {
+            node: self,
+            decision,
+        })
+    }
+
     /// Check an already authorized input against retained ledger and CAS
     /// records. A repaired suffix or a later meter vintage at this cut makes
     /// an otherwise well-formed offline explanation inadmissible.
@@ -224,7 +244,9 @@ pub struct Explanation {
     world: WorldId,
     book: String,
     period: Month,
-    publication: (u64, Digest),
+    // Only this revision's prefix, including any earlier cuts independently
+    // pinned by the caller. An earlier approval can still have a live slot.
+    publications: Vec<(u64, Digest)>,
     rows: Vec<Allocation>,
 }
 
@@ -246,6 +268,66 @@ pub struct DecisionMonth<'a> {
     pub ceiling: Ceiling,
     pub postings: Vec<DecisionPosting<'a>>,
     pub awaiting_outbox: Vec<&'a Allocation>,
+}
+
+/// An already authorized decision, tied to the service retaining its meters.
+/// Books access still requires the reader's ordinary operator session.
+pub struct RetainedDecision<'node> {
+    node: &'node mut crate::ServiceNode,
+    decision: Explanation,
+}
+
+impl RetainedDecision<'_> {
+    pub fn explanation(&self) -> &Explanation {
+        &self.decision
+    }
+
+    /// Read only the requested approval through the normal Books handler.
+    /// The expected export digest and verification key are independent of
+    /// the service response. Nothing falls back to an offline export.
+    pub fn trace_month(
+        &mut self,
+        request: crate::ServiceRequest,
+        expected: &month::Expected<'_>,
+        chart: &ChartOfAccounts,
+        key: &SigningKey,
+    ) -> Checked<DecisionMonth<'_>> {
+        self.decision.check_month_scope(expected)?;
+        let paper = expected.workpaper.to_hex();
+        let selection = [
+            ("book", expected.book),
+            ("period", expected.period),
+            ("outbox_at", expected.recorded),
+            ("approved_digest", paper.as_str()),
+        ];
+        if request.verb != "books.slot.show"
+            || request.idempotency_key.is_some()
+            || request.args.len() != selection.len()
+            || selection
+                .iter()
+                .any(|(k, v)| request.args.get(*k).and_then(J::as_str) != Some(*v))
+        {
+            return Err("selection");
+        }
+        let reply = self.node.dispatch(request);
+        match reply.exit {
+            ExitCode::Ok => {}
+            ExitCode::Authorization => return Err("authorization"),
+            ExitCode::Conflict => return Err("stale"),
+            _ => return Err("books"),
+        }
+        let data = reply.envelope.data();
+        if data.get("synthetic") != Some(&J::Bool(true))
+            || data.get("basis_state").and_then(J::as_str) != Some("ShadowUncertified")
+            || data.get("outbox_digest").and_then(J::as_str)
+                != Some(expected.digest.to_hex().as_str())
+        {
+            return Err("month pin");
+        }
+        let raw = fpline_envelope::json::encode(data.get("outbox").ok_or("books")?)
+            .map_err(|_| "month encoding")?;
+        self.decision.trace_signed_month(&raw, expected, chart, key)
+    }
 }
 
 impl Explanation {
@@ -278,6 +360,19 @@ impl Explanation {
         })
     }
 
+    fn check_month_scope(&self, expected: &month::Expected<'_>) -> Checked<()> {
+        if expected.world != &self.world {
+            return Err("world");
+        }
+        if expected.book != self.book {
+            return Err("book");
+        }
+        if expected.period != self.period.to_string() {
+            return Err("period");
+        }
+        Ok(())
+    }
+
     /// Verify a complete Books month against independent pins before
     /// following any links. A superseded document remains authentic but
     /// cannot supply a charge at this cut. Use its earlier signed prefix
@@ -291,15 +386,7 @@ impl Explanation {
         chart: &ChartOfAccounts,
         key: &SigningKey,
     ) -> Checked<DecisionMonth<'_>> {
-        if expected.world != &self.world {
-            return Err("world");
-        }
-        if expected.book != self.book {
-            return Err("book");
-        }
-        if expected.period != self.period.to_string() {
-            return Err("period");
-        }
+        self.check_month_scope(expected)?;
         let verified = month::verify(raw, expected, chart, key)?;
         let mut pending = BTreeMap::<Digest, Vec<&Allocation>>::new();
         let mut awaiting_outbox = Vec::new();
@@ -312,7 +399,7 @@ impl Explanation {
         let mut postings = Vec::new();
         for approval in &verified.approvals {
             if let Some(pin) = approval.anchor_digest {
-                check_publication(self.publication, &approval.recorded, pin)?;
+                check_publication(&self.publications, &approval.recorded, pin)?;
             }
             // An unchanged live slot may have been issued before the final
             // approval. Check the paper and mandate that actually issued it.
@@ -410,12 +497,17 @@ impl Explanation {
     }
 }
 
-fn check_publication((cut, digest): (u64, Digest), recorded: &str, pin: Digest) -> Checked<()> {
+fn check_publication(publications: &[(u64, Digest)], recorded: &str, pin: Digest) -> Checked<()> {
     let serial = fpline_ledger::anchor::anchor_number(recorded).ok_or("anchor")?;
-    if serial > cut {
+    if serial > publications.last().ok_or("anchor")?.0 {
         return Err("future");
     }
-    if (serial == cut) != (pin == digest) {
+    // A publication before the decision may fall between two revisions.
+    // If either its serial or digest is known, both must identify that cut.
+    if publications
+        .iter()
+        .any(|&(n, digest)| (serial == n) != (pin == digest))
+    {
         return Err("anchor");
     }
     Ok(())
@@ -766,7 +858,7 @@ impl Scope<'_> {
         let mut identity = None;
         let mut seen = BTreeSet::new();
         let mut versions = History::default();
-        let mut last_number = None;
+        let mut publications = Vec::with_capacity(cuts.len());
         let mut label = Label::public();
         let mut ceiling = Ceiling::Measured;
         let day = self.day.date();
@@ -803,12 +895,10 @@ impl Scope<'_> {
             // same two context heads. Only the service counter orders them.
             let number =
                 fpline_ledger::anchor::anchor_number(&cut.anchor.anchor_id).ok_or("anchor")?;
-            if last_number
-                .replace(number)
-                .is_some_and(|last| last >= number)
-            {
+            if publications.last().is_some_and(|&(last, _)| last >= number) {
                 return Err("cut");
             }
+            publications.push((number, anchor));
             let predecessor = optional_digest(&root, "predecessor")?;
             if predecessor != previous {
                 return Err(if predecessor.is_none() {
@@ -849,7 +939,7 @@ impl Scope<'_> {
                 world: self.world.clone(),
                 book: self.book.into(),
                 period,
-                publication: (number, anchor),
+                publications: publications.clone(),
                 rows: allocations,
             });
             previous = Some(revision_digest);
@@ -1069,7 +1159,7 @@ mod tests {
         let other = hash(b"another publication");
         for n in 1..=64 {
             let admit = |number: u64, pin| {
-                check_publication((n, current), &format!("anc_{number:016}"), pin)
+                check_publication(&[(n, current)], &format!("anc_{number:016}"), pin)
             };
             assert_eq!(admit(n, current), Ok(()));
             assert_eq!(admit(n - 1, other), Ok(()));
@@ -1078,9 +1168,25 @@ mod tests {
             assert_eq!(admit(n + 1, other), Err("future"));
         }
         assert_eq!(
-            check_publication((1, current), "anc_1", current),
+            check_publication(&[(1, current)], "anc_1", current),
             Err("anchor")
         );
+    }
+
+    #[test]
+    fn later_decisions_remember_the_identity_of_every_prior_cut() {
+        let mut cuts = Vec::new();
+        for i in 1..=64_u64 {
+            cuts.push((2 * i, hash(&i.to_le_bytes())));
+            for &(n, pin) in &cuts {
+                let at = |serial, d| check_publication(&cuts, &format!("anc_{serial:016}"), d);
+                let between = hash(b"intervening publication");
+                assert_eq!(at(n, pin), Ok(()));
+                assert_eq!(at(n - 1, between), Ok(()));
+                assert_eq!(at(n, between), Err("anchor"));
+                assert_eq!(at(n - 1, pin), Err("anchor"));
+            }
+        }
     }
 
     #[test]
