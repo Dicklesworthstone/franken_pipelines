@@ -22,7 +22,7 @@ fn contract_examples_and_aggregate_inputs() {
         common::format_non_pass_steps(&log)
     );
     let (passed, lines) = common::assert_testlog_pass(&log);
-    assert_eq!((passed, lines), (17, 19));
+    assert_eq!((passed, lines), (24, 26));
     let raw = std::fs::read_to_string(log).unwrap();
     let rows: Vec<_> = raw
         .lines()
@@ -53,6 +53,13 @@ fn contract_examples_and_aggregate_inputs() {
             "mutation.service",
             "mutation.prover",
             "mutation.combined",
+            "mutation.expansion.key_world",
+            "mutation.expansion.key_hash",
+            "mutation.expansion.key_time",
+            "mutation.expansion.ingest_hash",
+            "mutation.expansion.ingest_time",
+            "mutation.expansion.ingest_key",
+            "mutation.expansion.survey_cut",
             "names",
             "scope",
             "primary",

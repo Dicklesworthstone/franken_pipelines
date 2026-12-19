@@ -25,6 +25,15 @@ CASES = {
     "service": (1167, "VERB-NONCANON", 'Run `fpline survey coverage show main --company-id C001060 --year 2025 --as-of "$CUT"`'),
     "prover": (74, "CRATE-NONCANON", "`fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas`."),
 }
+EXPANSIONS = {
+    "key_world": ("cli", "key=$(printf ", "WORLD"),
+    "key_hash": ("cli", "key=$(printf ", "sha"),
+    "key_time": ("cli", "key=$(printf ", "OBSERVED"),
+    "ingest_hash": ("cli", "  --staged-rss-sha256 ", "sha"),
+    "ingest_time": ("cli", "  --staged-rss-sha256 ", "OBSERVED"),
+    "ingest_key": ("cli", "  --key ", "key"),
+    "survey_cut": ("service", "fpline survey coverage show ", "CUT"),
+}
 
 
 def one_line(doc, prefix):
@@ -51,31 +60,53 @@ def authz(doc):
             and argv[-1].split(":") == ["fpline1", "sim.w7kq2ma.3e81c0d9", "withdraw", "SYS-A", argv[3], "NT", "g0"])
 
 
+def expanded_words(line, bindings):
+    # Only the simple shell words used here. shlex.split alone turns '$CUT'
+    # and "$CUT" into the same token. Never execute a command from Markdown.
+    words = []
+    for word in re.split(r"[ \t]+", line):
+        variable = re.fullmatch(r'"\$([A-Za-z_][A-Za-z_0-9]*)"', word)
+        if variable and variable[1] in bindings:
+            words.append(bindings[variable[1]])
+        elif re.fullmatch(r"""(['"]?)[a-zA-Z0-9_%:./-]+\1""", word):
+            words.append(word.strip("'\""))
+        else:
+            return None
+    return words
+
+
 def cli(doc):
-    # Never execute Markdown. Parse the documented format and pass only data to printf.
     key_line = one_line(doc, "key=$(printf ")
-    argv = shlex.split(key_line.removeprefix("key=$(").removesuffix(")"))
-    if argv != ["printf", "%s:%s:raw:ecollection:%s.%s:NT:g0", "fpline1", "$WORLD", "$sha", "$OBSERVED"]:
+    if not key_line.endswith(")"):
         return False
+    recipe = key_line.removeprefix("key=$(").removesuffix(")")
     command = one_line(doc.replace("\\\n", ""), "fpline --json filing ingest --record-kind ecollection_rss")
-    if shlex.split(command)[5:] != ["ecollection_rss", "--staged-rss-sha256", "$sha",
-                                     "--retrieved-at-unix-secs", "$OBSERVED", "--key", "$key"]:
-        return False
     fixture = hashlib.sha256(RSS.read_bytes()).hexdigest()
     for world in ("sho.deplocal.1", "sho.local.2"):
         for sha in (fixture, hashlib.sha256(b"second input").hexdigest()):
             for stamp in ("1796256000", "1796256001"):
-                actual = subprocess.check_output(["bash", "-c", 'printf "$@"', "bd994",
-                                                  argv[1], "fpline1", world, sha, stamp], text=True)
+                bindings = {"WORLD": world, "sha": sha, "OBSERVED": stamp}
+                argv = expanded_words(recipe, bindings)
+                if argv != ["printf", "%s:%s:raw:ecollection:%s.%s:NT:g0", "fpline1", world, sha, stamp]:
+                    return False
+                actual = subprocess.check_output(["bash", "-c", 'printf "$@"', "bd994", *argv[1:]], text=True)
                 if actual.split(":") != ["fpline1", world, "raw", "ecollection", sha + "." + stamp, "NT", "g0"]:
+                    return False
+                bindings["key"] = actual
+                if expanded_words(command, bindings) != [
+                    "fpline", "--json", "filing", "ingest", "--record-kind", "ecollection_rss",
+                    "--staged-rss-sha256", sha, "--retrieved-at-unix-secs", stamp, "--key", actual,
+                ]:
                     return False
     return f"fpline1:sho.deplocal.1:raw:ecollection:{fixture}.1796256000:NT:g0" in doc
 
 
 def service(doc):
-    call = shlex.split(one_line(doc, "fpline survey coverage show "))
+    command = one_line(doc, "fpline survey coverage show ")
+    prefix = "fpline survey coverage show main --company-id C001060 --year 2025 --as-of".split()
     return ("fpline survey coverage show <system>" in doc and "operator access" in doc
-            and call == "fpline survey coverage show main --company-id C001060 --year 2025 --as-of $CUT".split())
+            and all(expanded_words(command, {"CUT": cut}) == [*prefix, cut]
+                    for cut in ("anc_0000000000000001", "anc_0000000000000002")))
 
 
 def prover(doc):
@@ -99,7 +130,7 @@ def main():
     xtask = os.environ["XTASK_BIN"]
     inputs = {f"bin:{name}": tl.blake3_file(str(path)) for name, path in (
         ("xtask", xtask), ("plan_lint", LINT), ("plan_render", LINT.with_name("plan_render.py")))}
-    cases_digest = tl.blake3_bytes(tl.canonical_json(CASES).encode())
+    cases_digest = tl.blake3_bytes(tl.canonical_json([CASES, EXPANSIONS]).encode())
     inputs.update(stack_lock=tl.blake3_file("franken-stack.lock"),
                   registry=tl.blake3_file("planning/draft/REGISTRIES.md"),
                   fixtures=cases_digest, mutation_library=cases_digest, driver=tl.blake3_file(__file__),
@@ -111,11 +142,11 @@ def main():
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
     writer = tl.TestlogWriter("BD-994", str(ROOT), str(E2E / "bd-994.sh"), "bootstrap-xtask", inputs, label)
 
-    def record(step, ok, elapsed, detail, *, pins=None, execution=None, trial=None):
+    def record(step, ok, elapsed, detail, *, pins=None, execution=None, trial=None, control="plan_lint"):
         fault = None
         if trial is not None:
             fault = dict(library=cases_digest, trial=trial, **{"class": "contract.drift"},
-                         control="plan_lint" if ok else "missed")
+                         control=control if ok else "missed")
         if not ok:
             print(f"{step}: {detail}", file=sys.stderr)
         writer.emit(step=step, inputs=pins or {}, gate="GATE-PLAN-LINT-01", stage="M0",
@@ -156,6 +187,29 @@ def main():
         record("mutation." + name, status == 1 and actual == expected, (time.monotonic() - start) * 1000,
                {"exit": status, "expected": expected, "found": actual}, trial=trial,
                pins={"mutation_library": cases_digest, "bin:plan_lint": inputs["bin:plan_lint"]})
+
+    for trial, (site, (name, prefix, variable)) in enumerate(EXPANSIONS.items(), len(CASES) + 1):
+        start = time.monotonic()
+        path = Path(f"crates/fpline-{name}/CONTRACT.md")
+        doc = path.read_text()
+        check = cli if name == "cli" else service
+        token = f'"${variable}"'
+        replacements = {"single": f"'${variable}'", "escaped": f'"\\${variable}"', "bare": f"${variable}"}
+        rejected = []
+        try:
+            line = one_line(doc, prefix)
+            if line.count(token) == 1 and check(doc):
+                for kind, replacement in replacements.items():
+                    changed = doc.replace(line, line.replace(token, replacement), 1)
+                    if changed != doc and not check(changed):
+                        rejected.append(kind)
+        except (ValueError, IndexError, KeyError, OSError, subprocess.CalledProcessError):
+            # A malformed baseline or a broken probe is a failed control.
+            rejected = []
+        record("mutation.expansion." + site, rejected == list(replacements),
+               (time.monotonic() - start) * 1000, {"source": str(path), "rejected": rejected},
+               trial=trial, control="expanded_words",
+               pins={"contract": tl.blake3_file(str(path)), "mutation_library": cases_digest})
 
     args = ["check-names", "--root", ".", "--budgets", "registries/budgets.toml",
             "--crosswalk", "data/golden/bd-006/crosswalk-42.1.toml", "--json"]
