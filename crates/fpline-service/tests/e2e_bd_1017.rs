@@ -1081,7 +1081,22 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
         let read = |source: &J, detail: &J| {
             StationDay::read(&raw, &expected, signer.as_bytes(), source, detail)
         };
-        if last && (compare_day || matches!(word(input, "name"), "revision" | "fresh_quote")) {
+        if last && let Some(select) = input.get("select") {
+            assert_eq!(
+                read(paper, &station).unwrap_err(),
+                "expected one station gas day"
+            );
+            let name = word(select, "station");
+            let date = word(select, "day");
+            let selected = series.station_day(name, date.parse().unwrap())?;
+            let source = rows(field(&report, "windows"))
+                .iter()
+                .find(|w| word(w, "station") == name && word(w, "day") == date)
+                .unwrap();
+            assert_eq!(selected.window_digest().to_hex(), word(source, "source"));
+            day = Some(selected.clone());
+        } else if last && (compare_day || matches!(word(input, "name"), "revision" | "fresh_quote"))
+        {
             day = Some(StationDay::read_export(
                 &line,
                 &expected,
@@ -1488,6 +1503,79 @@ fn retention(first: &StationDay, second: &StationDay, terms: &J, pins: &[J]) -> 
     ])
 }
 
+fn fleet_capture(
+    first: &StationDay,
+    second: &StationDay,
+    contract: Alternatives,
+    pins: &[J],
+) -> Result<J, &'static str> {
+    let detail = first.compare_operating_costs(second, contract)?;
+    let result = detail.outcome;
+    assert_eq!(pins.len(), 8);
+    for (arm, signed, group) in [
+        (first, result.baseline_digest, &pins[..4]),
+        (second, result.action_digest, &pins[4..]),
+    ] {
+        assert!(
+            group
+                .iter()
+                .all(|p| word(p, "signed_month") == signed.to_hex())
+        );
+        assert_eq!(
+            group
+                .iter()
+                .filter(|p| word(p, "source") == arm.window_digest().to_hex())
+                .count(),
+            1
+        );
+    }
+    assert_eq!(detail.change.maintenance_cents, 1500);
+    assert_eq!(detail.change.labor_cents, 0);
+    if detail.exact_cost_cents == Q::from_integer(1500) {
+        assert_eq!(first.compare(second, contract).unwrap(), result);
+    } else {
+        assert_eq!(
+            first.compare(second, contract),
+            Err("unmatched station comparison")
+        );
+    }
+    let retention = first.compare_clause(
+        second,
+        contract.effective..contract.end_exclusive,
+        Clause::Retention {
+            fraction: Q::new(1, 11).unwrap(),
+        },
+        contract.cents_per_dth,
+    )?;
+    assert_eq!(retention.booked_saving_cents, result.booked_saving_cents);
+    assert_eq!(retention.carry_delta_cents, result.carry_delta_cents);
+    assert_eq!(retention.effects.credit_dth, Q::ZERO);
+    let q = |n| J::string(format_rational(n));
+    Ok(obj([
+        ("saved_dth", q(result.fixed.saved_dth)),
+        ("booked", J::string(result.booked_saving_cents.to_string())),
+        ("carry_delta", q(result.carry_delta_cents)),
+        (
+            "power_delta",
+            J::string(detail.change.power_cents.to_string()),
+        ),
+        ("power_carry_delta", q(detail.change.power_carry_cents)),
+        ("fixed", q(result.fixed.exact_owner_net_cents)),
+        ("preferred", preference(result.fixed.owner_preference())),
+        ("tracker", q(result.tracker.exact_owner_net_cents)),
+        ("credit_dth", q(result.tracker.credit_dth)),
+        ("shipper", q(result.tracker.exact_shipper_value_cents)),
+        (
+            "retention_owner",
+            q(retention.effects.exact_owner_net_cents),
+        ),
+        (
+            "recovery_delta_dth",
+            q(retention.effects.recovery_delta_dth),
+        ),
+    ]))
+}
+
 // The fixed bill exposes the full change in expense. The tracker allocates
 // that same benefit between the owner and the shipper, without posting it again.
 fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
@@ -1508,6 +1596,11 @@ fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
         fixed_owner_share: quantity(terms, "owner_share"),
         provisional_dth: quantity(terms, "provisional"),
     };
+    if input.get("select").is_some() {
+        let observed = fleet_capture(&first, &second, contract, &pins)
+            .unwrap_or_else(|reason| obj([("refused", J::string(reason))]));
+        return Ok(obj([("observed", observed), ("pins", J::Array(pins))]));
+    }
     let operating = terms.get("operating") == Some(&J::Bool(true));
     let strict = first.compare(&second, contract);
     let detailed = first.compare_operating_costs(&second, contract);
@@ -1994,7 +2087,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(
-        &steps[95..],
+        &steps[95..107],
         [
             "retention_save",
             "retention_negative",
@@ -2010,7 +2103,22 @@ fn replay_station_windows() {
             "retention_power",
         ]
     );
-    assert_eq!(&denied[51..], &steps[96..100]);
-    assert_eq!(steps.len(), 107);
+    assert_eq!(&denied[51..55], &steps[96..100]);
+    assert_eq!(
+        &steps[107..],
+        [
+            "fleet_fixed",
+            "fleet_wrong_station",
+            "fleet_wrong_day",
+            "fleet_wrong_retained",
+            "fleet_wrong_pair",
+            "fleet_low",
+            "fleet_tie",
+            "fleet_high",
+            "fleet_power"
+        ]
+    );
+    assert_eq!(&denied[55..], &steps[108..112]);
+    assert_eq!(steps.len(), 116);
     assert_eq!(entries.len(), steps.len() + 2);
 }

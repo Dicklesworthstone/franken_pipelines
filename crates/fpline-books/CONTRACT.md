@@ -680,8 +680,33 @@ even when receipts and deliveries move together and the posting amounts
 stay unchanged. The service still verifies the stored objects and their
 writer provenance when it serves the cut.
 
-Each run must cover one station and one gas day with fully purchased
-fuel. The runs must share the physical and commercial scope and the
+The `StationDay` readers require a single station and gas day. For a fleet
+or a longer interval, read each complete export with `StationSeries` and
+select the same station and date from both verified reports.
+
+```rust
+let before = base_series.station_day("east", day)?;
+let after = action_series.station_day("east", day)?;
+let change = before.compare_operating_costs(after, terms)?;
+```
+
+Use `before.window_digest()` and `after.window_digest()` to locate the
+two `source` values in the signed reports. Selecting a day never changes
+the month digests. An absent station or date fails the lookup. Each
+selected day requires fully purchased fuel. Earlier days can include
+retained gas. Only their purchases enter the supplier invoice.
+
+Daily gas and power charges are differences of cumulative rounded invoices
+for the same station. Each day's remainder is the closing balance less
+the opening balance. For example, in `fleet_tie` both arms use 1 kWh at
+1½ cents on the second day. The earlier power costs are 1½ and 2 cents.
+The second day therefore posts 1 cent in the baseline and 2 in the
+intervention. At 150 cents per Dth, the 10 Dth saving covers the extra
+1,500 cents of maintenance exactly. A booked loss of 1 cent plus a
+1-cent carry adjustment gives a tie. Another station on the same tracker
+adds 9,000 cents of maintenance to the fleet and leaves this decision unchanged.
+
+The runs must share the physical and commercial scope and the
 dated price document. Service, delivery, inventory endpoints, quality
 and other losses must agree. A fleet total, an in-kind allocation or a
 nonzero residual cannot establish savings here. When two approvals cite

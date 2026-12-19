@@ -490,6 +490,76 @@ def retention_cases():
                 yield "retention_" + fault, altered, {"refused": "unmatched station comparison"}
 
 
+def fleet_capture_cases():
+    """Compare only east's second day. Earlier fuel includes shipper gas."""
+    def arm(action, price, power):
+        packet, root, writes = package("spring")
+        packet["name"] = "fleet_action" if action else "fleet_base"
+        packet["select"] = {"station": "east", "day": root["last"]}
+        first, east, _, west = root["windows"]
+        # Different opening invoice balances on the same two accounts.
+        first.update(purchased_gas="2" if action else "1", power_kwh="4/3" if action else "1",
+                     source=h(packet["name"] + " opening"))
+        target = ARMS["save" if action else "baseline"]
+        east.update(purchased_gas=target["fuel"], closing=east["opening"], loss="0",
+                    maintenance_cents="2000" if action else "500", power_kwh=power,
+                    source=h(packet["name"] + " east " + power))
+        east["prices"].update(gas=price, quote=h(east["day"] + price))
+        # A real expense on the other station must not enter east's result.
+        west.update(purchased_gas="100", closing=west["opening"], loss="0",
+                    maintenance_cents="9500" if action else "500",
+                    source=h(packet["name"] + " west"))
+        west["prices"] = deepcopy(east["prices"])
+        for route in root["fleet"]:
+            route.update(boundary="boundary_joint", tracker="tracker_joint")
+        tickets = {r["claim_id"]: r for r in writes}
+        for axis, value in zip(AXES, [target["receipts"], target["delivered"], target["fuel"], "0"], strict=True):
+            tickets[east["meters"][axis]["claim"]]["qty_mantissa"] = value
+        tickets[west["meters"]["receipts"]["claim"]]["qty_mantissa"] = "1100"
+        tickets[west["meters"]["inventory_change"]["claim"]]["qty_mantissa"] = "0"
+        if action:
+            root["fleet"].reverse()
+            root["windows"].reverse()
+        readings = {k: F(r["qty_mantissa"]) for k, r in tickets.items()}
+        packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
+        packet["plan"] = meter_plan(packet, ["east", "west"])
+        packet["plan_digest"] = tl.blake3_hex(encode(packet["plan"]))
+        return packet
+
+    for case, price, power in [("fixed", "400", "1"), ("low", "28499/190", "1"),
+                               ("tie", "150", "1"), ("high", "28501/190", "1"),
+                               ("power", "150", "4/3")]:
+        base = arm(False, price, "1")
+        action = arm(True, price, power)
+        action["comparison"] = {"baseline": base, "effective": "2026-03-08", "end_exclusive": "2026-03-09",
+                                "owner_share": "1", "provisional": "100", "price": price}
+        # Price today's gas directly. Independently difference the two
+        # rounded supplier invoices and the two electricity invoices.
+        rate = F(price)
+        opening = F(801, 2)
+        base_gas = round(opening + 100 * rate) - round(opening)
+        new_gas = round(801 + 90 * rate) - 801
+        electricity = F(3, 2) * F(power)
+        power_delta = round(2 + electricity) - 2 - (3 - round(F(3, 2)))
+        cost = 1500 + electricity - F(3, 2)
+        exact = 10 * rate - cost
+        booked = base_gas - new_gas - 1500 - power_delta
+        yield "fleet_" + case, action, {
+            "saved_dth": "10", "booked": str(booked), "carry_delta": str(exact - booked),
+            "power_delta": str(power_delta), "power_carry_delta": str(cost - 1500 - power_delta),
+            "fixed": str(exact), "tracker": str(-cost), "credit_dth": "10", "shipper": str(10 * rate),
+            "preferred": "intervention" if exact > 0 else "baseline" if exact < 0 else "tie",
+            "retention_owner": str(100 * rate / 11 - cost), "recovery_delta_dth": "-10/11"}
+        if case == "fixed":
+            for fault, change, reason in [
+                    ("station", {"station": "absent"}, "missing station gas day"),
+                    ("day", {"day": "2026-03-09"}, "missing station gas day"),
+                    ("retained", {"day": "2026-03-07"}, "comparison requires purchased fuel"),
+                    ("pair", {"station": "west"}, "unmatched station comparison")]:
+                altered = dict(action, select=dict(action["select"], **change))
+                yield "fleet_wrong_" + fault, altered, {"refused": reason}
+
+
 def shared_case(name, receipts):
     # Two stations on one tracker. West buys half a Dth on day one.
     # Its quarter cent remains outstanding on day two.
@@ -763,6 +833,7 @@ def cases():
     yield ending_case("ending_purchased", 100)
     yield ending_case("ending_retained", 0)
     yield from retention_cases()
+    yield from fleet_capture_cases()
 
 
 def check_relations(positive):

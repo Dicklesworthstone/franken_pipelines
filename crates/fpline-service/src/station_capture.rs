@@ -49,7 +49,8 @@ pub struct Comparison {
     pub tracker: Effects,
 }
 
-/// Posted non-gas accounts and the unposted remainder of account 855.
+/// Posted non-gas accounts and the change in the remainder of account 855
+/// over the selected day or series.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OperatingCosts {
     pub labor_cents: i128,
@@ -108,7 +109,7 @@ pub struct ClauseComparison {
     pub effects: Effects,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Scope {
     world: WorldId,
     entity: String,
@@ -125,9 +126,10 @@ struct Scope {
 
 /// One selected approval. Construction checks the signed month and both
 /// separately retained inputs before making the arm available for comparison.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StationDay {
     digest: Digest,
+    window_digest: Digest,
     scope: Scope,
     day: CivilDate,
     service: String,
@@ -156,14 +158,11 @@ fn text<'a>(row: &'a J, name: &str) -> Checked<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or(INPUT)
 }
-fn one<'a>(row: &'a J, name: &str) -> Checked<&'a J> {
+fn rows<'a>(row: &'a J, name: &str) -> Checked<&'a [J]> {
     let J::Array(values) = get(row, name)? else {
         return Err(INPUT);
     };
-    let [only] = values.as_slice() else {
-        return Err("expected one station gas day");
-    };
-    Ok(only)
+    Ok(values)
 }
 fn pin(row: &J, name: &str) -> Checked<Digest> {
     Digest::parse_hex(text(row, name)?).map_err(|_| INPUT)
@@ -185,26 +184,53 @@ fn cents(row: &J, name: &str) -> Checked<i128> {
         .filter(|n| *n >= 0 && n.to_string() == raw)
         .ok_or(MONEY)
 }
-// Independent of the journal. A matching sum is insufficient at an exact
-// half-cent, where moving a cent and negating the carry changes the tie.
-fn check_bill(quantity: Q, rate: Q, booked: i128, carry: Q) -> Checked<()> {
-    if !rate.is_positive() || quantity.numerator() < 0 {
-        return Err(MONEY);
-    }
-    let exact = quantity.checked_mul(rate).map_err(|_| RANGE)?;
-    if exact
-        .round(RoundingMode::HalfEven)
-        .map_err(|_| RANGE)?
-        .value
-        != booked
-        || Q::from_integer(booked)
-            .checked_add(carry)
+
+// Round at the station's cumulative invoice boundary. At a half-cent the
+// parity of earlier posted cents matters even with no opening remainder.
+#[derive(Clone, Copy)]
+struct Invoice {
+    exact: Q,
+    posted: i128,
+    remainder: Q,
+}
+
+impl Invoice {
+    const EMPTY: Self = Self {
+        exact: Q::ZERO,
+        posted: 0,
+        remainder: Q::ZERO,
+    };
+
+    // Return only today's movement in the outstanding remainder.
+    fn charge(&mut self, quantity: Q, rate: Q, booked: i128, carry: Q) -> Checked<Q> {
+        if !rate.is_positive() || quantity.numerator() < 0 {
+            return Err(MONEY);
+        }
+        let exact = quantity
+            .checked_mul(rate)
+            .and_then(|q| self.exact.checked_add(q))
+            .map_err(|_| RANGE)?;
+        let posted = self.posted.checked_add(booked).ok_or(RANGE)?;
+        if exact
+            .round(RoundingMode::HalfEven)
             .map_err(|_| RANGE)?
-            != exact
-    {
-        return Err(MONEY);
+            .value
+            != posted
+            || Q::from_integer(posted)
+                .checked_add(carry)
+                .map_err(|_| RANGE)?
+                != exact
+        {
+            return Err(MONEY);
+        }
+        let movement = carry.checked_sub(self.remainder).map_err(|_| RANGE)?;
+        *self = Self {
+            exact,
+            posted,
+            remainder: carry,
+        };
+        Ok(movement)
     }
-    Ok(())
 }
 
 // The supplier saving less the action cost must agree independently with
@@ -269,6 +295,8 @@ pub struct StationSeries {
     pub month: month::Verified,
     pub boundaries: BTreeMap<String, BoundaryBalance>,
     inventory: crate::books::InventoryCut,
+    // Preserve in-kind days in coverage without treating them as purchases.
+    days: BTreeMap<(String, CivilDate), Option<StationDay>>,
 }
 
 /// The closing stock is an absolute quantity in the approved workpaper.
@@ -602,6 +630,16 @@ fn check_transport(paper: &J, verified: &month::Verified, detail: &J, plan: Dige
 }
 
 impl StationSeries {
+    /// Select one fully purchased gas day from the verified month. Other
+    /// stations and dates cannot substitute for a missing measurement.
+    pub fn station_day(&self, station: &str, day: CivilDate) -> Checked<&StationDay> {
+        self.days
+            .get(&(station.into(), day))
+            .ok_or("missing station gas day")?
+            .as_ref()
+            .ok_or("comparison requires purchased fuel")
+    }
+
     /// Reconcile the fleet against the selected approval's net trial balances.
     /// Only the active true-ups contribute to 854. Neither a superseded price
     /// nor an agreement sharing a tracker adds another charge.
@@ -689,17 +727,25 @@ impl StationSeries {
         check_transport(paper, &verified, detail, meter_plan_digest)?;
         let inventory =
             crate::books::accruals::verify_station_series(&verified, expected, paper, detail)?;
+        let days = StationDay::index(expected, source, detail, meter_plan_digest)?;
         Ok(Self {
             digest: expected.digest,
             meter_plan_digest,
             month: verified,
             boundaries: boundary_balances(detail, text(source, "last")?)?,
             inventory,
+            days,
         })
     }
 }
 
 impl StationDay {
+    /// The signed report's source digest for this window, including its
+    /// meter tickets. The comparison retains both full month digests.
+    pub fn window_digest(&self) -> Digest {
+        self.window_digest
+    }
+
     /// Read one complete FMT-ENV-1 line from `books slot show` with
     /// `--station-detail`. Keep the approved paper, expected pins and
     /// local signing key independent of the service reply.
@@ -724,24 +770,65 @@ impl StationDay {
         detail: &J,
     ) -> Checked<Self> {
         let series = StationSeries::read(signed, expected, key, paper, detail)?;
-        let source = get(paper, "station_windows")?;
-        let route = one(source, "fleet")?;
-        let row = one(source, "windows")?;
-        let window = one(detail, "windows")?;
+        if series.days.len() != 1 {
+            return Err("expected one station gas day");
+        }
+        series
+            .days
+            .into_values()
+            .next()
+            .flatten()
+            .ok_or("comparison requires purchased fuel")
+    }
+
+    fn index(
+        expected: &month::Expected<'_>,
+        source: &J,
+        detail: &J,
+        plan: Digest,
+    ) -> Checked<BTreeMap<(String, CivilDate), Option<Self>>> {
+        // replay_report has already checked unique, complete coverage and
+        // report order. The approved inputs themselves can be permuted.
+        let mut routes = BTreeMap::new();
+        for route in rows(source, "fleet")? {
+            routes.insert(text(route, "station")?, route);
+        }
+        let mut inputs = BTreeMap::new();
+        for row in rows(source, "windows")? {
+            inputs.insert((text(row, "station")?, text(row, "day")?), row);
+        }
+        let mut invoices = BTreeMap::new();
+        let mut days = BTreeMap::new();
+        for window in rows(detail, "windows")? {
+            let station = text(window, "station")?;
+            let day = text(window, "day")?;
+            let route = *routes.get(station).ok_or(SCOPE)?;
+            let row = inputs.remove(&(station, day)).ok_or(SCOPE)?;
+            let accounts = invoices.entry(station).or_insert([Invoice::EMPTY; 2]);
+            let arm = Self::from_window(expected, detail, plan, route, row, window, accounts)?;
+            days.insert((station.into(), day.parse().map_err(|_| INPUT)?), arm);
+        }
+        Ok(days)
+    }
+
+    fn from_window(
+        expected: &month::Expected<'_>,
+        detail: &J,
+        plan: Digest,
+        route: &J,
+        row: &J,
+        window: &J,
+        accounts: &mut [Invoice; 2],
+    ) -> Checked<Option<Self>> {
         let quote = get(row, "prices")?;
         let day = text(window, "day")?;
         let station = text(window, "station")?;
         if text(row, "day")? != day
             || text(quote, "day")? != day
-            || text(source, "first")? != day
-            || text(source, "last")? != day
             || text(row, "station")? != station
             || ["station", "boundary", "tracker"]
                 .iter()
                 .any(|k| route.get(k) != window.get(k))
-            || ["basis", "composition", "quality", "service"]
-                .iter()
-                .any(|k| source.get(k) != detail.get(k))
             || ["quality", "composition"]
                 .iter()
                 .any(|k| row.get(k) != detail.get(k))
@@ -753,22 +840,29 @@ impl StationDay {
             return Err(SCOPE);
         }
         let fuel = quantity(window, "fuel")?;
-        if quantity(window, "purchased")? != fuel
-            || quantity(row, "purchased_gas")? != fuel
-            || quantity(window, "retained")? != Q::ZERO
-        {
-            return Err("comparison requires purchased fuel");
+        let purchased = quantity(window, "purchased")?;
+        if quantity(row, "purchased_gas")? != purchased {
+            return Err(SCOPE);
         }
         let gas = cents(window, "gas_cents")?;
         let power = cents(window, "power_cents")?;
         let labor = cents(window, "labor_cents")?;
         let maintenance = cents(window, "maintenance_cents")?;
         let price = quantity(quote, "gas")?;
-        let carry = quantity(window, "gas_carry")?;
-        check_bill(fuel, price, gas, carry)?;
+        let [gas_invoice, power_invoice] = accounts;
+        let carry = gas_invoice.charge(purchased, price, gas, quantity(window, "gas_carry")?)?;
         let power_kwh = quantity(row, "power_kwh")?;
-        let power_carry = quantity(window, "power_carry")?;
-        check_bill(power_kwh, quantity(quote, "power")?, power, power_carry)?;
+        let power_carry = power_invoice.charge(
+            power_kwh,
+            quantity(quote, "power")?,
+            power,
+            quantity(window, "power_carry")?,
+        )?;
+        // A partial purchase contributes to the next invoice even though it
+        // cannot itself support a full operator-funded comparison.
+        if purchased != fuel || quantity(window, "retained")? != Q::ZERO {
+            return Ok(None);
+        }
         let J::Number(minutes) = get(row, "labor_minutes")? else {
             return Err(INPUT);
         };
@@ -786,10 +880,11 @@ impl StationDay {
         let (source, record) = crate::books::station_record(row)?;
         let arm = Self {
             digest: expected.digest,
+            window_digest: pin(window, "source")?,
             scope: Scope {
                 world: expected.world.clone(),
                 entity: expected.entity.into(),
-                plan: series.meter_plan_digest,
+                plan,
                 station: station.into(),
                 points,
                 boundary: text(window, "boundary")?.into(),
@@ -824,7 +919,7 @@ impl StationDay {
         if arm.gas_day().residual().map_err(|_| INPUT)? != quantity(window, "unallocated")? {
             return Err(INPUT);
         }
-        Ok(arm)
+        Ok(Some(arm))
     }
 
     fn gas_day(&self) -> GasDay<'_> {
@@ -1315,7 +1410,40 @@ mod tests {
     }
 
     #[test]
+    fn daily_charges_keep_invoice_parity_and_only_the_change_in_carry() {
+        let half = Q::new(1, 2).unwrap();
+        let minus_half = Q::new(-1, 2).unwrap();
+        for prior in 0..=100 {
+            let mut bill = Invoice::EMPTY;
+            assert_eq!(
+                bill.charge(Q::from_integer(prior), Q::ONE, prior, Q::ZERO),
+                Ok(Q::ZERO)
+            );
+            // The same half-cent of new energy can post zero or one.
+            let first = prior % 2;
+            let delta = if first == 0 { half } else { minus_half };
+            let opposite = delta.checked_neg().unwrap();
+            assert_eq!(bill.charge(Q::ONE, half, 1 - first, opposite), Err(MONEY));
+            assert_eq!(bill.charge(Q::ONE, half, first, delta), Ok(delta));
+            assert_eq!(bill.charge(Q::ONE, half, 1 - first, Q::ZERO), Ok(opposite));
+            assert_eq!(bill.posted, prior + 1);
+        }
+        let mut bill = Invoice::EMPTY;
+        assert_eq!(bill.charge(Q::ONE, half, 0, half), Ok(half));
+        assert_eq!(
+            bill.charge(Q::ONE, Q::ONE, 2, minus_half),
+            Ok(Q::from_integer(-1))
+        );
+        assert_eq!(bill.charge(Q::ONE, Q::ONE, 0, half), Ok(Q::ONE));
+        assert_eq!(bill.charge(Q::ONE, Q::ONE, i128::MAX, Q::ZERO), Err(RANGE));
+    }
+
+    #[test]
     fn matching_invoice_plus_carry_cannot_reverse_half_even() {
+        let check_bill = |quantity, rate, booked, carry| {
+            let mut invoice = Invoice::EMPTY;
+            invoice.charge(quantity, rate, booked, carry).map(|_| ())
+        };
         let half = Q::new(1, 2).unwrap();
         for n in 0..=100 {
             let measured = Q::from_integer(2 * n + 1);
