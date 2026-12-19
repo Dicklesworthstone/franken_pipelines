@@ -348,8 +348,12 @@ and agreement assignments must agree across prices, withdrawals and
 payments. A withdrawal needs a missing true-up, an adopted correction
 or a changed or unqualified meter close. A new bill alone cannot retire
 a price. The same recorded anchor always identifies the same billing
-input. `VerifiedApproval::billing_input_digest` identifies that input
-on every approval that consumed it.
+input. A price, withdrawal or settlement must use the same or a later
+billing anchor than the last one consumed in the month. Carrying a
+withdrawal forward without new evidence cannot make an older price
+eligible again. Repricing at the same anchor remains valid.
+`VerifiedApproval::billing_input_digest` identifies the input on every
+approval that consumed it.
 
 The reader checks the document digest, system, period, tracker and true-up
 root. Repricing the same true-up must preserve its boundary, clause and

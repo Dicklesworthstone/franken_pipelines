@@ -312,11 +312,15 @@ fn approval_evidence(
         {
             return Err(TRANSPORT);
         }
-        if station.is_some()
-            && old.station_detail_digest.is_some()
-            && counter(&old.recorded).is_some_and(|prior| prior > number)
-        {
-            return Err("stale station cut");
+        // Ledger-only approvals carry no anchor. They cannot reset the
+        // evidence order for either independent source.
+        if counter(&old.recorded).is_some_and(|prior| prior > number) {
+            if station.is_some() && old.station_detail_digest.is_some() {
+                return Err("stale station cut");
+            }
+            if input.is_some() && old.billing_input_digest.is_some() {
+                return Err(TRANSPORT);
+            }
         }
     }
     Ok((Some(pin), station.map(|(_, detail)| detail), input))
@@ -1025,6 +1029,60 @@ mod tests {
             approval_evidence(&cut(pin), recorded, &ledger, &[changed]),
             Err(TRANSPORT)
         );
+    }
+
+    #[test]
+    fn billing_order_survives_ledger_only_approvals() {
+        let input = hash(b"billing");
+        let approval = |generation: usize, anchor: Option<&str>| {
+            let ledger = hash(format!("ledger {generation}").as_bytes());
+            VerifiedApproval {
+                generation,
+                approval: format!("approval_{generation}"),
+                workpaper: format!("wkp_{generation}"),
+                workpaper_digest: hash(format!("paper {generation}").as_bytes()),
+                replaces: generation
+                    .checked_sub(1)
+                    .map(|n| hash(format!("paper {n}").as_bytes())),
+                policy: "pol_first".into(),
+                ledger,
+                effective_date: CivilDate::new(2025, 5, 31).unwrap(),
+                recorded: anchor.map_or_else(|| ledger.to_hex(), str::to_owned),
+                anchor_digest: anchor.map(|s| hash(s.as_bytes())),
+                station_detail_digest: None,
+                billing_input_digest: anchor.map(|_| input),
+                document_range: 0..0,
+                active_keys: BTreeSet::new(),
+            }
+        };
+        // Include the length change where lexical order would be wrong.
+        for first in [10_u64, 9_999_999_999_999_999, 10_000_000_000_000_000] {
+            let mut history = vec![approval(0, Some(&format!("anc_{first:016}")))];
+            for generation in 1..=4 {
+                for next in [first - 1, first, first + 1] {
+                    let recorded = format!("anc_{next:016}");
+                    let pin = hash(recorded.as_bytes());
+                    let cut = V::Object(vec![(
+                        "billing".into(),
+                        V::Object(vec![
+                            ("anchor".into(), V::string(&recorded)),
+                            ("anchor_digest".into(), V::string(pin.to_hex())),
+                            ("system".into(), V::string("sys_A")),
+                            ("meter_plan".into(), V::string(hash(b"plan").to_hex())),
+                            ("input".into(), V::string(input.to_hex())),
+                        ]),
+                    )]);
+                    let result =
+                        approval_evidence(&cut, &recorded, &hash(b"end").to_hex(), &history);
+                    if next < first {
+                        assert_eq!(result, Err(TRANSPORT));
+                    } else {
+                        assert_eq!(result, Ok((Some(pin), None, Some(input))));
+                    }
+                }
+                history.push(approval(generation, None));
+            }
+        }
     }
 
     fn price(boundary: &str, tracker: &str, closing: &str, rate: &str, signed: i128) -> V {

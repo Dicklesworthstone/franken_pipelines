@@ -757,6 +757,7 @@ fn replay_month(
                 value,
                 &paper,
                 transport.as_ref(),
+                &archive,
                 &mut intake.collections,
                 &mut adjustments,
             )?;

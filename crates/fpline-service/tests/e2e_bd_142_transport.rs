@@ -530,6 +530,30 @@ fn read_transport_month() {
             reject(candidate);
         }
         if step == "tracker.zero.replay" {
+            // Swap only the two anchor identities. The selected ledger,
+            // both input digests and all tax receipts stay intact. Even
+            // with a fresh signature the withdrawal now predates its price.
+            let mut reversed = export.clone();
+            let Some(J::Array(cuts)) = reversed.get_mut("vintages") else {
+                panic!()
+            };
+            for (index, other) in [(1, 2), (2, 1)] {
+                let anchor = &checked.approvals[other];
+                let J::Object(row) = &mut cuts[index] else {
+                    panic!()
+                };
+                row.insert("recorded".into(), J::string(&anchor.recorded));
+                let Some(J::Object(billing)) = row.get_mut("billing") else {
+                    panic!()
+                };
+                billing.insert("anchor".into(), J::string(&anchor.recorded));
+                billing.insert(
+                    "anchor_digest".into(),
+                    J::string(anchor.anchor_digest.unwrap().to_hex()),
+                );
+            }
+            reject(reversed);
+
             let mut candidate = export.clone();
             let J::Object(retired) = &vintages[2] else {
                 panic!()
@@ -841,7 +865,10 @@ fn read_transport_month() {
         "refund.retired" | "refund.retired.restart" => {
             summary.insert("close-refund".into(), J::string("unapproved"));
         }
-        "tracker.zero.original" | "tracker.zero.retired" | "tracker.zero.replay" => {
+        "tracker.zero.original"
+        | "tracker.zero.retired"
+        | "tracker.zero.replay"
+        | "tracker.zero.restart" => {
             summary.insert("close-tracker".into(), J::string("unapproved"));
         }
         _ => {
@@ -998,6 +1025,10 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "tracker.zero.original",
         "tracker.zero.retired",
         "tracker.zero.replay",
+        "reject.tracker.stale.direct",
+        "reject.tracker.stale.carry",
+        "reject.tracker.stale.twice",
+        "tracker.zero.restart",
         "station.preview",
         "station.withdraw",
         "station.carry",

@@ -1395,7 +1395,8 @@ def main():
             cut, credit, cents_per_dth="1/1000000", accounts=[]))
         retired = paper(None, first_zero, tracker_valuation=retire)
         replayed = paper(None, retired)
-        launch("zero-without-key", [preview, first_zero, retired, replayed])
+        zero_chain = [preview, first_zero, retired, replayed]
+        launch("zero-without-key", zero_chain)
         labels = ["unapproved", {"sys_clock": "0"}, "withdrawn", "withdrawn"]
 
         def zero_labels(data, count):
@@ -1410,14 +1411,24 @@ def main():
                          and tl.blake3_hex(encode(withdrawn)) == retire["input_digest"] == cuts[2]["billing"]["input"]
                          and all(row["state"] == "missing_true_up" and "true_up" not in row
                                  for row in withdrawn["agreements"])))
-                    and priced_cut(data, [preview, first_zero, retired, replayed][:count], credit,
+                    and priced_cut(data, zero_chain[:count], credit,
                                    [None, 0, None, None][:count], shared_inputs)
                     and len(doc["documents"]) == count
                     and all(":fa.close-adit:" in d["key"] for d in doc["documents"]))
 
         cli("tracker.zero.original", export_cut(first_zero), predicate=lambda d: zero_labels(d, 2))
         cli("tracker.zero.retired", export_cut(retired), predicate=lambda d: zero_labels(d, 3))
-        cli("tracker.zero.replay", export_cut(replayed), predicate=lambda d: zero_labels(d, 4))
+        carried_export = cli("tracker.zero.replay", export_cut(replayed), predicate=lambda d: zero_labels(d, 4))
+
+        # The original cut is individually authentic. It cannot restore
+        # 42347550 cents after a withdrawal, even across unpriced carries.
+        for name, history in (("direct", zero_chain[:3]), ("carry", zero_chain),
+                              ("twice", zero_chain + [paper(None, replayed)])):
+            restored = paper(None, history[-1], tracker_valuation=valuation(cut, credit))
+            launch("reject.tracker.stale." + name, history + [restored], "transport correction regresses evidence")
+        launch("zero-restart", zero_chain)
+        cli("tracker.zero.restart", export_cut(replayed), predicate=lambda d: zero_labels(d, 4)
+            and d["outbox"] == carried_export["outbox"] and d["outbox_digest"] == carried_export["outbox_digest"])
 
         first_station = station_vintage(preview, daily, anchor=before_credit)
         priced_station = station_vintage(over, daily, first_station)

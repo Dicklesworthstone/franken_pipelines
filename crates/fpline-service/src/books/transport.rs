@@ -8,6 +8,7 @@ use fpline_envelope::json;
 use fpline_fa_bridge::{OutboxKey, OutboxLog, Side};
 use fpline_formats::outbox::UsdTransfer;
 use fpline_ledger::ContextId;
+use fpline_ledger::anchor::anchor_number;
 use fpline_units::rational::{format_rational, parse_rational_str};
 use std::fmt::Write;
 
@@ -33,13 +34,17 @@ impl Cut {
         })
     }
 
-    fn check_progress(&self, node: &ServiceNode, old: &Self) -> Checked<()> {
-        let before = node
-            .anchor_at(&old.anchor)
-            .ok_or("missing previous anchor")?;
+    fn check_progress(&self, node: &ServiceNode, old: &str) -> Checked<()> {
+        let before = node.anchor_at(old).ok_or("missing previous anchor")?;
         let after = node
             .anchor_at(&self.anchor)
             .ok_or("missing transport anchor")?;
+        // Two publications can have the same measurement and posting heads.
+        if anchor_number(old).ok_or("missing previous anchor")?
+            > anchor_number(&self.anchor).ok_or("missing transport anchor")?
+        {
+            return Err("transport correction regresses evidence");
+        }
         for ctx in [ContextId::CellMeas, ContextId::CellPost] {
             if before.contexts.get(&ctx).map_or(0, |h| h.seq)
                 > after.contexts.get(&ctx).map_or(0, |h| h.seq)
@@ -456,6 +461,7 @@ impl Binding {
         value: &J,
         paper: &Workpaper,
         prior: Option<&Self>,
+        archive: &export::Archive,
         seen: &mut Collections,
         adjustments: &mut adjustment::History,
     ) -> Checked<Self> {
@@ -473,7 +479,9 @@ impl Binding {
         let pricing = r.get("tracker_valuation");
         let payment = (r["settlement"] != J::Null).then_some(&r["settlement"]);
         let cut = payment.or(pricing).map(Cut::read).transpose()?;
-        if let (Some(new), Some(old)) = (&cut, prior.and_then(|p| p.cut.as_ref())) {
+        if let Some(new) = &cut
+            && let Some(old) = archive.last_billing_anchor()
+        {
             new.check_progress(node, old)?;
         }
         let snapshot = node

@@ -64,6 +64,15 @@ pub(super) struct Archive {
 }
 
 impl Archive {
+    // A carry has no new billing input. The last price, withdrawal or
+    // settlement still constrains the next approval that consumes one.
+    pub(super) fn last_billing_anchor(&self) -> Option<&str> {
+        self.cuts
+            .iter()
+            .rev()
+            .find_map(|cut| cut.billing.as_ref().map(|b| b.anchor.as_str()))
+    }
+
     // The newest earlier approval supplies linepack. If all approvals are
     // later, return the first so an adjoining series can reject a future cut.
     pub(super) fn station_at(&self, number: u64) -> Option<&station::Snapshot> {
