@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction as F
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -632,7 +633,77 @@ def decision_case():
     return packet["name"], packet, dict(expected, cuts=1)
 
 
-def decision_pins(packet, result, inputs):
+def decision_capture():
+    """Compare two independently closed stations with matching commercial terms."""
+    price = 400
+    cost = int(REFERENCE["scope"]["owner_cost_cents"])
+    quote = h("February 2 compressor capture at 400 cents")
+
+    def arm(role, target):
+        _, packet, _ = decision_case()
+        packet["name"] = "decision_" + role
+        rev, = packet["revisions"]
+        root, writes = rev["paper"]["station_windows"], rev["batch"]
+        for row in root["windows"]:
+            if row["day"] == root["last"]:
+                row["prices"].update(gas=str(price), quote=quote)
+                row["source"] = h(role + " " + row["station"] + " " + quote)
+        east = root["windows"][1]
+        east.update(purchased_gas=target["fuel"], maintenance_cents=str(500 + (cost if role == "intervention" else 0)))
+        writes[4]["qty_mantissa"] = target["receipts"]
+        writes[6]["qty_mantissa"] = target["fuel"]
+        readings = {t["claim_id"]: F(t["qty_mantissa"]) for t in writes}
+        packet["revisions"] = [approval(packet["period"], root, writes, 0, *oracle(root, readings))]
+
+        template = packet["decisions"]["approved"]
+        template["scope"]["arm"] = role
+        source, = template["sources"]
+        source.update(dth=target["fuel"], cas=meter_root(writes[6]))
+        if role == "intervention":
+            # Carry the lower evidence ceiling of the derived intervention.
+            source["origin"] = "derived"
+        parties = zip(template["destinations"], template["links"], [F(2, 5), F(3, 5)], strict=True)
+        for dest, link, fraction in parties:
+            dest["price"] = quote
+            dest["dth"] = link["dth"] = str(fraction * int(target["fuel"]))
+        decisions = {}
+        for rule in ("fixed", "tracker", "retention", "short", "future"):
+            decision = deepcopy(template)
+            for dest in decision["destinations"]:
+                dest["clause"] = rule  # Bound to the selected legal body before admission.
+            decisions[rule] = decision
+        if role == "intervention":
+            for case, change in [("mixed", {"clause": "tracker"}), ("changed", {"agreement": "firmC"}),
+                                 ("dates", {"until": "2026-02-28"})]:
+                decisions[case] = deepcopy(decisions["fixed"])
+                decisions[case]["destinations"][1].update(change)
+            decisions["action"] = deepcopy(decisions["fixed"])
+            decisions["action"]["scope"]["action"] = "unrelated"
+        packet["decisions"] = decisions
+        return packet
+
+    before, after = ARMS["baseline"], ARMS["save"]
+    action = arm("intervention", after)
+    saved = int(before["fuel"]) - int(after["fuel"])
+    provisional = 100
+    action["comparison"] = {"baseline": arm("baseline", before), "price": str(price), "provisional": str(provisional)}
+    assert int(before["fuel"]) == provisional
+    due = provisional - int(after["fuel"])
+    expected = {}
+    for name, rule, credit in [("fixed", "contract_fixed", 0), ("tracker", "tracker_with_true_up", due)]:
+        net = (saved - credit) * price - cost
+        expected[name] = {
+            "rule": rule, "saved_dth": str(saved), "bill_delta_dth": "0", "due_dth": str(credit),
+            "credit_dth": str(credit), "cost": str(cost), "owner": str(net), "shipper": str(credit * price),
+            "preferred": "intervention" if net > 0 else "baseline" if net < 0 else "tie"}
+    expected.update(substitution="fuel clause", mixed="fuel clause", changed="fuel agreements",
+                    dates="fuel agreements", action="decision pair", reverse="decision pair",
+                    price="unmatched station comparison", retention="fuel rule", short="fuel authority",
+                    future="future", missing="fuel provisional", unbalanced="unmatched station comparison")
+    return "decision_capture", action, expected
+
+
+def decision_pins(packet, result, inputs, prefix="decision_"):
     """Rebuild every reviewed packet using the returned close and the original station receipts."""
     proof = result["decision_pins"]
     paper = deepcopy(packet["revisions"][0]["paper"])
@@ -652,6 +723,8 @@ def decision_pins(packet, result, inputs):
             return False
         source["content"] = ticket["frame"]
         for row in decision["destinations"]:
+            if "clause_fixed" in proof:
+                row["clause"] = proof["clause_" + row["clause"]]
             if row["workpaper"] is None:
                 row["workpaper"] = proof["paper"]
                 row["outbox"] = proof["payroll-accrual" if name == "payroll" else "om-transmission"]
@@ -659,8 +732,40 @@ def decision_pins(packet, result, inputs):
             return False
     for key, value in proof.items():
         if key != "recorded":
-            inputs["decision_" + key.replace("-", "_")] = "blake3:" + value
+            inputs[prefix + key.replace("-", "_")] = "blake3:" + value
     return True
+
+
+def capture_pins(packet, result, inputs):
+    """Reconstruct each revision against its own four windows and one shared authority set."""
+    left, right = result["baseline_pins"], result["decision_pins"]
+    scope = packet["decisions"]["fixed"]["scope"]
+    clauses = {
+        "fixed": ("contract_fixed", "Fixed delivered bill. Operator purchases all fuel without sharing."),
+        "tracker": ("tracker_with_true_up", "Recover 100 Dth provisionally. Return the entire excess once at settlement."),
+        "retention": ("fixed_retention", "Retain one eleventh of receipts.")}
+    names = {*clauses, "short", "future"}
+    if set(result["authorities"]) != names or len({left["clause_" + n] for n in names}) != len(names):
+        return False
+    for name, body in result["authorities"].items():
+        key = "clause_" + name
+        rule, source = clauses.get(name, clauses["tracker"])
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        mapping = hashlib.sha256(f"{source} => {rule}".encode()).hexdigest()
+        anchor = "anc_9999999999999999" if name == "future" else "anc_0000000000000001"
+        if (left[key] != right[key] or left[key] != tl.blake3_hex(encode(body))
+                or body["schema"] != "fpline.capture-attribution/1" or body["world"] != scope["world"]
+                or body["term"] != "fuel" or body["class"] != rule or body["anchor"] != anchor
+                or body["legal_status"] != "final_without_review" or body["legal_sequence"] != 1
+                or body["source_sha256"] != digest or body["span_sha256"] != digest
+                or body["interpretation_sha256"] != mapping or body["from_unix_secs"] != int(scope["start"])
+                or body["until_unix_secs"] != int(scope["end"]) - int(name == "short")):
+            return False
+    pins = result["pins"]
+    return (len(pins) == 8
+            and decision_pins(packet["comparison"]["baseline"], {"decision_pins": left, "pins": pins[:4]},
+                              inputs, "baseline_decision_")
+            and decision_pins(packet, {"decision_pins": right, "pins": pins[4:]}, inputs))
 
 
 def shared_case(name, receipts):
@@ -938,6 +1043,7 @@ def cases():
     yield from retention_cases()
     yield from fleet_capture_cases()
     yield decision_case()
+    yield decision_capture()
 
 
 def check_relations(positive):
@@ -1118,6 +1224,8 @@ def main():
                 actual = dict(result=actual, meter_roots=observed_roots, expected_meter_roots=wanted)
         if "decisions" in packet and "decision" in actual and not decision_pins(packet, result, inputs):
             actual = {"result": actual, "mismatch": "decision evidence"}
+        if name == "decision_capture" and "fixed" in actual and not capture_pins(packet, result, inputs):
+            actual = {"result": actual, "mismatch": "paired decision evidence"}
         ok = actual == expected and denied == expected_refusal and rc == 0
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),

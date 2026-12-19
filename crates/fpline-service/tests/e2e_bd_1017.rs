@@ -12,12 +12,14 @@ use fpline_formats::{json::Value as V, testlog, trench_m1::MeasVintageDelta};
 use fpline_ledger::{Anchor, ContextId};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
-    decision_evidence::{Admission, EvidenceRef, Measurement, Scope, Stage},
+    decision_evidence::{Admission, EvidenceRef, FuelArm, Measurement, Scope, Stage},
     station_capture::{Alternatives, StationDay, StationExpenses, StationSeries},
 };
 use fpline_tariff::capture::compressor::{
     BreakEven, Clause, GasDay, OwnerPreference, Terms, compare,
 };
+use fpline_tariff::capture::{CaptureAttribution, Interpretation, Rule};
+use fpline_time::TimeInterval;
 use fpline_units::{
     Rational as Q, RoundingMode,
     rational::{format_rational, parse_rational_str},
@@ -744,11 +746,152 @@ struct DecisionCut<'a> {
     paper: &'a J,
 }
 
+// Independent synthetic contracts, each selected from its own admitted
+// history. Keep the words, mapping and status witness distinct.
+fn fuel_authority(
+    world: &WorldId,
+    period: TimeInterval,
+    rule: Rule,
+    anchor: &str,
+) -> CaptureAttribution {
+    use fpline_claim::*;
+    use fpline_time::{AvailabilityTime, LegalTime, SupportedTime, TimeEvidence, TimeSource};
+    use fpline_units::RuntimeId;
+
+    let id = |s: &str| ScopeId::parse(s).unwrap();
+    let sha = |s: &str| {
+        let bytes = fpline_core::hash::sha256_bytes(s.as_bytes());
+        SourceSha256::parse_hex(&Digest::from_bytes(bytes).to_hex()).unwrap()
+    };
+    let clause = match rule {
+        Rule::ContractFixed => "Fixed delivered bill. Operator purchases all fuel without sharing.",
+        Rule::Tracker => {
+            "Recover 100 Dth provisionally. Return the entire excess once at settlement."
+        }
+        Rule::FixedRetention => "Retain one eleventh of receipts.",
+        _ => panic!("no synthetic contract"),
+    };
+    let source = sha(clause);
+    let instrument = id("synthetic-fuel");
+    let at = period.start().checked_add_seconds(-86400).unwrap();
+    let published = at.checked_add_seconds(1).unwrap();
+    let available = AvailabilityTime::at(published);
+    let act = RecordedIssuerAct::from_admitted(
+        IssuerAct {
+            actor: id("supplier"),
+            role: id("transporter"),
+            world: world.clone(),
+            at,
+            receipt: hash(clause.as_bytes()),
+            origin: IssuerActOrigin::Simulated,
+        },
+        SupportedTime::at(at),
+    )
+    .unwrap();
+    let restrictions = SourceRestrictions {
+        label: Label::public(),
+        rights: RightsManifest::default(),
+    };
+    let fact = LegalFact::from_admitted_act(
+        LegalFactSpec {
+            kind: LegalKind::TariffRecord,
+            issuer: Issuer::Transporter(id("GasCo")),
+            instrument: LegalInstrument {
+                identity: instrument.clone(),
+                version: id("v1"),
+                locator: "item/1".into(),
+            },
+            act,
+            payload: LegalPayload::clause("item/1".into(), source).unwrap(),
+            time: LegalTime::new(
+                SupportedTime::at(at),
+                period,
+                available,
+                TimeEvidence::new(TimeSource::Filing, published, Some(0)).unwrap(),
+            ),
+            status: LegalStatus::Final {
+                judicial_review_pending: false,
+            },
+            retroactivity: Retroactivity::None,
+            jurisdiction: Jurisdiction::Ica,
+            record_support: None,
+            conditions: BTreeSet::new(),
+            refund_conditions: BTreeSet::new(),
+            provenance: RecordProvenance {
+                sources: BTreeSet::from([source]),
+                ..RecordProvenance::default()
+            },
+            input_restrictions: BTreeMap::from([(RecordInputId::Source(source), restrictions)]),
+            confidentiality: Label::public(),
+            rights: RightsManifest::default(),
+            existence: Existence::ContentOnly,
+        },
+        &Label::public(),
+    )
+    .unwrap();
+    let history = LegalHistory::from_admitted(vec![AdmittedLegalVersion {
+        fact,
+        admitted_sequence: 1,
+        ordinal: 0,
+        available_to_decider: available,
+        witness: LegalWitness {
+            digest: hash(format!("final status for {clause}").as_bytes()),
+            invalidated_at_sequence: None,
+        },
+    }])
+    .unwrap();
+    let cut = QueryCut::new(RuntimeId::parse(anchor).unwrap(), 1, period.start()).unwrap();
+    let viewer = ViewerContext::from_resolved(
+        world.clone(),
+        Recipient::Principal(id("operator")),
+        id("fuel-review"),
+        cut.at(),
+    );
+    let policy =
+        DisclosurePolicy::new(1, vec![(world.clone(), Label::public())], vec![], vec![]).unwrap();
+    let usage = DisclosureUse {
+        venue: DisclosureVenue::Internal(id("valuation")),
+        form: DisclosureForm::TypedValue,
+        sources: BTreeMap::new(),
+    };
+    let context = ViewContext {
+        viewer: &viewer,
+        policy: &policy,
+        usage: &usage,
+    };
+    let Projected::Visible(Ok(selected)) = history
+        .project_interval(world, period, &cut, &context)
+        .unwrap()
+    else {
+        panic!("expected an admitted synthetic clause")
+    };
+    CaptureAttribution::from_selection(
+        Interpretation {
+            term: id("fuel"),
+            rule,
+            fact: selected.segments()[0].view().id(),
+            instrument,
+            source,
+            span: source,
+            mapping: sha(&format!("{clause} => {}", rule.class())),
+        },
+        &selected,
+        None,
+    )
+    .unwrap()
+}
+
+struct FuelScenario<'a> {
+    clauses: &'a BTreeMap<&'static str, CaptureAttribution>,
+    arms: BTreeMap<String, FuelArm>,
+}
+
 fn trace_fuel(
     node: &mut ServiceNode,
     get: &ServiceRequest,
     templates: &J,
     cut: DecisionCut<'_>,
+    mut scenario: Option<&mut FuelScenario<'_>>,
 ) -> (J, J) {
     let day = fpline_time::chicago::resolve_chicago_gas_day("2026-02-02".parse().unwrap())
         .unwrap()
@@ -815,6 +958,12 @@ fn trace_fuel(
             panic!()
         };
         for dest in destinations {
+            if let Some(scenario) = &scenario {
+                let name = word(dest, "clause");
+                let pin = J::string(hash(scenario.clauses[name].body()).to_hex());
+                pins.insert(format!("clause_{name}"), pin.clone());
+                map(dest).insert("clause".into(), pin);
+            }
             if field(dest, "workpaper") == &J::Null {
                 map(dest).insert("workpaper".into(), pins["paper"].clone());
                 map(dest).insert("outbox".into(), J::string(body));
@@ -823,11 +972,21 @@ fn trace_fuel(
         let bytes = encode(&packet).unwrap();
         let revision_digest = hash(&bytes);
         pins.insert(case.clone(), J::string(revision_digest.to_hex()));
+        let intervention = word(field(&packet, "scope"), "arm") == "intervention";
         let source = Measurement {
             frame,
             recorded,
-            label: Label::new([Restriction::Internal]).unwrap(),
-            ceiling: Ceiling::Measured,
+            label: Label::new([if intervention {
+                Restriction::NonPublicTf
+            } else {
+                Restriction::Internal
+            }])
+            .unwrap(),
+            ceiling: if intervention {
+                Ceiling::Reported
+            } else {
+                Ceiling::Measured
+            },
         };
         let admission = Admission {
             anchor: cut.anchor,
@@ -859,6 +1018,17 @@ fn trace_fuel(
                 .err(),
             Some("selection")
         );
+        if let Some(scenario) = scenario.as_deref_mut() {
+            let arm = decision
+                .into_fuel_arm(get.clone(), cut.expected, key, cut.paper)
+                .unwrap();
+            let window = J::string(arm.window_digest().to_hex());
+            if let Some(previous) = pins.insert("window".into(), window.clone()) {
+                assert_eq!(previous, window);
+            }
+            assert!(scenario.arms.insert(case.clone(), arm).is_none());
+            continue;
+        }
         let result = match decision.trace_station_fuel(get.clone(), cut.expected, key, cut.paper) {
             Err(reason) => J::string(reason),
             Ok(trace) => {
@@ -914,7 +1084,11 @@ fn trace_fuel(
     (J::Object(observed), J::Object(pins))
 }
 
-fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'static str> {
+fn run_case(
+    input: &J,
+    compare_day: bool,
+    mut scenario: Option<&mut FuelScenario<'_>>,
+) -> Result<(J, Option<StationDay>), &'static str> {
     let world = WorldId::parse(word(input, "world")).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "station-{}-{}",
@@ -1233,6 +1407,7 @@ fn run_case(input: &J, compare_day: bool) -> Result<(J, Option<StationDay>), &'s
                     expected: &expected,
                     receipts: &view["receipts"],
                 },
+                scenario.as_deref_mut(),
             ));
         }
         if last {
@@ -1800,12 +1975,159 @@ fn fleet_capture(
     ]))
 }
 
+fn decision_capture(base: &J, action: &J, terms: &J) -> Result<J, &'static str> {
+    let price = quantity(terms, "price");
+    let provisional = quantity(terms, "provisional");
+    let world = WorldId::parse(word(base, "world")).unwrap();
+    let day = fpline_time::chicago::resolve_chicago_gas_day("2026-02-02".parse().unwrap())
+        .unwrap()
+        .1;
+    let period = day.span();
+    let early = TimeInterval::new(
+        period.start(),
+        period.end().checked_add_seconds(-1).unwrap(),
+    )
+    .unwrap();
+    let cut = "anc_0000000000000001";
+    let clauses = BTreeMap::from([
+        (
+            "fixed",
+            fuel_authority(&world, period, Rule::ContractFixed, cut),
+        ),
+        (
+            "tracker",
+            fuel_authority(&world, period, Rule::Tracker, cut),
+        ),
+        (
+            "retention",
+            fuel_authority(&world, period, Rule::FixedRetention, cut),
+        ),
+        ("short", fuel_authority(&world, early, Rule::Tracker, cut)),
+        (
+            "future",
+            fuel_authority(&world, period, Rule::Tracker, "anc_9999999999999999"),
+        ),
+    ]);
+    let mut before = FuelScenario {
+        clauses: &clauses,
+        arms: BTreeMap::new(),
+    };
+    let mut after = FuelScenario {
+        clauses: &clauses,
+        arms: BTreeMap::new(),
+    };
+    let (left, _) = run_case(base, false, Some(&mut before))?;
+    let (right, _) = run_case(action, false, Some(&mut after))?;
+    let mut observed = Map::new();
+    let other_world = WorldId::parse("sim.wabcdef.01234567").unwrap();
+    assert!(
+        clauses["fixed"]
+            .single_cut_for(&other_world, period)
+            .is_none()
+    );
+    for name in ["fixed", "tracker"] {
+        let recovery = (name == "tracker").then_some(provisional);
+        let result =
+            before.arms[name].compare(&after.arms[name], &clauses[name], price, recovery)?;
+        assert_eq!(result.authority, clauses[name].decision_reference());
+        assert_eq!(
+            result.label,
+            Label::new([Restriction::Internal, Restriction::NonPublicTf]).unwrap()
+        );
+        assert_eq!(result.ceiling, Ceiling::Reported);
+        let comparison = result.comparison;
+        for (arm, revision, month) in [
+            (&left, result.baseline_revision, comparison.baseline_digest),
+            (
+                &right,
+                result.intervention_revision,
+                comparison.action_digest,
+            ),
+        ] {
+            assert_eq!(revision.to_hex(), word(field(arm, "decision_pins"), name));
+            let pins = rows(field(arm, "pins"));
+            assert_eq!(pins.len(), 4);
+            assert!(
+                pins.iter()
+                    .all(|pin| word(pin, "signed_month") == month.to_hex())
+            );
+        }
+        let e = comparison.effects;
+        let q = |amount| J::string(format_rational(amount));
+        observed.insert(
+            name.into(),
+            obj([
+                ("rule", J::string(clauses[name].rule().class())),
+                ("saved_dth", q(e.saved_dth)),
+                ("bill_delta_dth", q(e.recovery_delta_dth)),
+                ("due_dth", q(e.tracker_due_dth)),
+                ("credit_dth", q(e.credit_dth)),
+                ("cost", q(e.owner_cost_cents)),
+                ("owner", q(e.exact_owner_net_cents)),
+                ("shipper", q(e.exact_shipper_value_cents)),
+                ("preferred", preference(e.owner_preference())),
+            ]),
+        );
+    }
+    let first = &before.arms;
+    let second = &after.arms;
+    let mut reject = |name: &str, a: &FuelArm, b: &FuelArm, contract: &str, rate, recovery| {
+        let refusal = a
+            .compare(b, &clauses[contract], rate, recovery)
+            .unwrap_err();
+        observed.insert(name.into(), J::string(refusal));
+    };
+    let (fixed, changed) = (&first["fixed"], &second["fixed"]);
+    for name in ["mixed", "changed", "dates", "action"] {
+        reject(name, fixed, &second[name], "fixed", price, None);
+    }
+    reject("reverse", changed, fixed, "fixed", price, None);
+    reject(
+        "price",
+        fixed,
+        changed,
+        "fixed",
+        price.checked_add(Q::ONE).unwrap(),
+        None,
+    );
+    let (tracker, settled) = (&first["tracker"], &second["tracker"]);
+    reject("substitution", tracker, settled, "fixed", price, None);
+    reject("missing", tracker, settled, "tracker", price, None);
+    reject(
+        "unbalanced",
+        tracker,
+        settled,
+        "tracker",
+        price,
+        Some(provisional.checked_add(Q::ONE).unwrap()),
+    );
+    for name in ["retention", "short", "future"] {
+        let recovery = (name != "retention").then_some(provisional);
+        reject(name, &first[name], &second[name], name, price, recovery);
+    }
+    let authorities = clauses
+        .iter()
+        .map(|(name, cat)| ((*name).to_owned(), parse(cat.body()).unwrap()))
+        .collect();
+    let pins = [rows(field(&left, "pins")), rows(field(&right, "pins"))].concat();
+    Ok(obj([
+        ("observed", J::Object(observed)),
+        ("pins", J::Array(pins)),
+        ("baseline_pins", field(&left, "decision_pins").clone()),
+        ("decision_pins", field(&right, "decision_pins").clone()),
+        ("authorities", J::Object(authorities)),
+    ]))
+}
+
 // The fixed bill exposes the full change in expense. The tracker allocates
 // that same benefit between the owner and the shipper, without posting it again.
 fn capture(input: &J, terms: &J) -> Result<J, &'static str> {
     let baseline = field(terms, "baseline");
-    let (base, first) = run_case(baseline, true)?;
-    let (action, second) = run_case(input, true)?;
+    if input.get("decisions").is_some() {
+        return decision_capture(baseline, input, terms);
+    }
+    let (base, first) = run_case(baseline, true, None)?;
+    let (action, second) = run_case(input, true, None)?;
     let price = quantity(terms, "price");
     let (first, second) = (first.unwrap(), second.unwrap());
     let pins = [rows(field(&base, "pins")), rows(field(&action, "pins"))].concat();
@@ -2100,7 +2422,7 @@ fn station_reader() {
     let input = parse(&raw).unwrap();
     let response = match input.get("comparison") {
         Some(terms) => capture(&input, terms),
-        None => run_case(&input, false).map(|(result, _)| result),
+        None => run_case(&input, false, None).map(|(result, _)| result),
     }
     .unwrap_or_else(|e| obj([("observed", obj([("refused", J::string(e))]))]));
     println!(
@@ -2343,7 +2665,7 @@ fn replay_station_windows() {
         ]
     );
     assert_eq!(&denied[55..], &steps[108..112]);
-    assert_eq!(&steps[116..], ["decision_fuel"]);
-    assert_eq!(steps.len(), 117);
+    assert_eq!(&steps[116..], ["decision_fuel", "decision_capture"]);
+    assert_eq!(steps.len(), 118);
     assert_eq!(entries.len(), steps.len() + 2);
 }

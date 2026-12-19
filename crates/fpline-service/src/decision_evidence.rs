@@ -6,7 +6,7 @@
 //! edge must be an exact multiple of its own meter's settlement quantum.
 //! All views, including reverse lookups, retain the joined disclosure label.
 //! These internal values are not cleared for export.
-use crate::station_capture::{FuelInvoice, StationDay, StationSeries};
+use crate::station_capture::{ClauseComparison, FuelInvoice, StationDay, StationSeries};
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue as J};
@@ -18,7 +18,8 @@ use fpline_formats::json::{self, Value as V};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_ledger::{Anchor, ContextId, GasAllocationCheck, verify_gas_allocation};
 use fpline_object::merkle::build_merkle_layout;
-use fpline_time::{CivilDate, GasDay, Month};
+use fpline_tariff::capture::{CaptureAttribution, Rule, compressor::Clause};
+use fpline_time::{CivilDate, GasDay, Instant, Month};
 use fpline_units::{
     Rational, RoundingMode, UnitError,
     rational::{format_rational, parse_rational_str},
@@ -218,6 +219,8 @@ pub struct Allocation {
     pub destination: String,
     pub agreement: String,
     pub tracker: String,
+    pub effective: CivilDate,
+    pub until: CivilDate,
     /// Physical Dth, independent of the source meter's decimal scale.
     pub dth: Rational,
     /// One settlement count is 10^-meter_scale Dth at this source.
@@ -246,6 +249,10 @@ pub struct Explanation {
     book: String,
     period: Month,
     day: GasDay,
+    observed_at: Instant,
+    fork: String,
+    action: String,
+    arm: String,
     asset: String,
     boundary: String,
     basis: String,
@@ -280,6 +287,117 @@ pub struct DecisionMonth<'a> {
 pub struct DecisionFuel<'a> {
     pub day: StationDay,
     pub month: DecisionMonth<'a>,
+}
+
+/// A retained decision and its verified station purchase. Keep both private
+/// so a caller cannot substitute another day's invoices or change an arm.
+pub struct FuelArm {
+    decision: Explanation,
+    day: StationDay,
+}
+
+/// Internal synthetic valuation. The decision pins identify the two
+/// allocations. The comparison carries both signed month digests.
+#[derive(Debug)]
+pub struct FuelValuation {
+    pub baseline_revision: Digest,
+    pub intervention_revision: Digest,
+    pub authority: fpline_formats::decision_header::CaptureAttribution,
+    pub label: Label,
+    pub ceiling: Ceiling,
+    pub comparison: ClauseComparison,
+}
+
+impl FuelArm {
+    pub fn window_digest(&self) -> Digest {
+        self.day.window_digest()
+    }
+
+    /// BD-1008 assumes one reviewed, synthetic fuel term across all
+    /// agreements. Each allocation must cite the exact attribution body.
+    /// The caller supplies the independently authorized legal selection and
+    /// the provisional Dth from the contract (only for a full true-up).
+    pub fn compare(
+        &self,
+        intervention: &Self,
+        authority: &CaptureAttribution,
+        approved_cents_per_dth: Rational,
+        provisional_dth: Option<Rational>,
+    ) -> Checked<FuelValuation> {
+        let (base, action) = (&self.decision, &intervention.decision);
+        if base.arm != "baseline"
+            || action.arm != "intervention"
+            || base.action != action.action
+            || base.fork != action.fork
+            || base.book != action.book
+            || base.day != action.day
+            || base.world != action.world
+            || !matches!(base.world, WorldId::Sim { .. })
+        {
+            return Err("decision pair");
+        }
+        let cut = authority
+            .single_cut_for(&base.world, base.day.span())
+            .filter(|_| authority.term().as_str() == "fuel")
+            .ok_or("fuel authority")?;
+        let serial = fpline_ledger::anchor::anchor_number(cut.anchor().as_str()).ok_or("anchor")?;
+        let pin = hash(authority.body());
+        for decision in [base, action] {
+            if serial > decision.publications.last().ok_or("anchor")?.0
+                || cut.at() > decision.observed_at
+            {
+                return Err("future");
+            }
+            if decision.rows.iter().any(|row| row.clause != pin) {
+                return Err("fuel clause");
+            }
+        }
+        if mandates(&base.rows) != mandates(&action.rows) {
+            return Err("fuel agreements");
+        }
+        let clause = fuel_clause(authority.rule(), provisional_dth)?;
+        let date = base.day.date();
+        let comparison = self.day.compare_clause(
+            &intervention.day,
+            date..date.checked_add_days(1).map_err(|_| "gas_day")?,
+            clause,
+            approved_cents_per_dth,
+        )?;
+        Ok(FuelValuation {
+            baseline_revision: base.revision_digest,
+            intervention_revision: action.revision_digest,
+            authority: authority.decision_reference(),
+            label: base.label.join(&action.label).map_err(|_| "label")?,
+            ceiling: base.ceiling.min(action.ceiling),
+            comparison,
+        })
+    }
+}
+
+// The compressor ledger checks that a common provisional amount balances
+// the baseline. Inferring it from the invoice would make that check vacuous.
+fn fuel_clause(rule: Rule, provisional_dth: Option<Rational>) -> Checked<Clause> {
+    match (rule, provisional_dth) {
+        (Rule::ContractFixed, None) => Ok(Clause::Fixed {
+            owner_share: Rational::ONE,
+        }),
+        (Rule::Tracker, Some(provisional)) => Ok(Clause::Tracker { provisional }),
+        (Rule::ContractFixed | Rule::Tracker, _) => Err("fuel provisional"),
+        _ => Err("fuel rule"),
+    }
+}
+
+fn mandates(rows: &[Allocation]) -> BTreeSet<(&str, &str, CivilDate, CivilDate)> {
+    rows.iter()
+        .map(|r| {
+            (
+                r.agreement.as_str(),
+                r.tracker.as_str(),
+                r.effective,
+                r.until,
+            )
+        })
+        .collect()
 }
 
 /// An already authorized decision, tied to the service retaining its meters.
@@ -325,6 +443,22 @@ impl RetainedDecision<'_> {
             paper,
             &detail.ok_or("station detail")?,
         )
+    }
+
+    /// Finish one arm before opening the other installation. Only the
+    /// retained operator read can produce an arm for a paired valuation.
+    pub fn into_fuel_arm(
+        mut self,
+        request: crate::ServiceRequest,
+        expected: &month::Expected<'_>,
+        key: &SigningKey,
+        paper: &J,
+    ) -> Checked<FuelArm> {
+        let day = self.trace_station_fuel(request, expected, key, paper)?.day;
+        Ok(FuelArm {
+            decision: self.decision,
+            day,
+        })
     }
 
     fn read_month(
@@ -1046,6 +1180,10 @@ impl Scope<'_> {
                 book: self.book.into(),
                 period,
                 day: self.day.clone(),
+                observed_at: cut.anchor.record_time.observed_at(),
+                fork: self.fork.into(),
+                action: text(header, "action")?.into(),
+                arm: text(header, "arm")?.into(),
                 asset: text(header, "asset")?.into(),
                 boundary: text(header, "boundary")?.into(),
                 basis: self.basis.into(),
@@ -1219,6 +1357,8 @@ impl Scope<'_> {
                 destination: to.into(),
                 agreement: text(dest, "agreement")?.into(),
                 tracker: text(dest, "tracker")?.into(),
+                effective: date(dest, "effective")?,
+                until: date(dest, "until")?,
                 dth,
                 meter_scale: reading.scale,
                 origin: reading.origin,
@@ -1264,6 +1404,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fuel_rules_preserve_approved_recovery_without_guessing_terms() {
+        assert!(matches!(
+            fuel_clause(Rule::ContractFixed, None),
+            Ok(Clause::Fixed { owner_share }) if owner_share == Rational::ONE
+        ));
+        assert_eq!(
+            fuel_clause(Rule::Tracker, None).unwrap_err(),
+            "fuel provisional"
+        );
+        for n in 0..=100 {
+            let amount = Rational::new(n, 7).unwrap();
+            assert!(matches!(
+                fuel_clause(Rule::Tracker, Some(amount)),
+                Ok(Clause::Tracker { provisional }) if provisional == amount
+            ));
+            assert_eq!(
+                fuel_clause(Rule::ContractFixed, Some(amount)).unwrap_err(),
+                "fuel provisional"
+            );
+            for rule in [Rule::FixedRetention, Rule::PassThrough, Rule::CosEmbedded] {
+                assert_eq!(fuel_clause(rule, Some(amount)).unwrap_err(), "fuel rule");
+            }
+        }
+    }
+
+    #[test]
     fn every_fuel_share_needs_the_same_ticket_and_authorized_quote() {
         let invoice = FuelInvoice {
             dth: Rational::ONE,
@@ -1285,6 +1451,8 @@ mod tests {
             destination: id.into(),
             agreement: id.into(),
             tracker: invoice.tracker.into(),
+            effective: "2026-02-01".parse().unwrap(),
+            until: "2026-03-01".parse().unwrap(),
             dth: Rational::new(ticks, 100).unwrap(),
             meter_scale: 2,
             clause: hash(id.as_bytes()),

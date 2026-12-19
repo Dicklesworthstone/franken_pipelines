@@ -456,6 +456,12 @@ impl CaptureAttribution {
     pub fn interval(&self) -> TimeInterval {
         self.interval
     }
+    /// A consumer applying one rule must not pick a convenient segment of
+    /// a schedule, cross worlds or extrapolate beyond the selection.
+    pub fn single_cut_for(&self, world: &WorldId, period: TimeInterval) -> Option<&QueryCut> {
+        (!self.segmented && self.world == *world && self.interval.contains_interval(period))
+            .then_some(&self.cut)
+    }
     pub fn fact(&self) -> LegalFactId {
         self.fact
     }

@@ -543,6 +543,41 @@ The combined 854 debit for both stations and both days is 80,501 cents.
 Use the daily invoice once across the two agreements. The split describes
 physical quantities and grants no authority to divide the money.
 
+### Compare decisions under the cited fuel clause
+
+For a synthetic BD-1008 decision, select each arm through its own
+`retained_decision` and operator request. Pass the independently reviewed
+`CaptureAttribution` for the synthetic `fuel` term and the approved
+replacement price in cents per Dth. Supply `None` for fixed terms or
+`Some(provisional_dth)` for a tracker. The tracker must independently
+balance the baseline before the comparison can proceed.
+
+```rust
+let before = baseline.into_fuel_arm(base_request, &base_month, &base_key, &base_paper)?;
+let after = intervention.into_fuel_arm(new_request, &new_month, &new_key, &new_paper)?;
+let value = before.compare(&after, &capture, price, recovery)?;
+let preference = value.comparison.effects.owner_preference();
+```
+
+Every destination's `clause` is the BLAKE3 digest of `capture.body()`.
+Both arms must cover the same agreements, trackers and mandate dates.
+Use `baseline` and `intervention` on the same action and fork. One rule
+must cover the whole Chicago gas day in that simulated world. The legal
+selection cannot postdate either decision. The caller remains responsible
+for the interpretation, the authorized legal history and its disclosure
+rights. Keep the joined meter label and lower evidence ceiling with the
+result. The result records both revisions, both signed months and the
+tariff citation. It cannot authorize a transfer.
+
+The `decision_capture` example holds deliveries at 1,000 Dth and reduces
+receipts from 1,100 to 1,090 Dth. At 400 cents per Dth the 10 Dth saving
+covers the extra 1,500 cents of maintenance under a fixed contract without
+sharing. The owner gains 2,500 cents. Under a full true-up the common
+provisional recovery equals baseline fuel, 100 Dth. The shipper gets one
+10 Dth credit worth 4,000 cents and the owner loses 1,500 cents. For a
+sharing rider or retention fraction, use `compare_clause` below for
+sensitivity analysis. The decision reader refuses to infer those terms.
+
 ### Reconcile an approved fleet
 
 Use `StationSeries` from `fpline_service::station_capture` with the `m1`
