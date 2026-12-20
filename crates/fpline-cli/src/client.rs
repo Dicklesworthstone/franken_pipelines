@@ -2733,6 +2733,7 @@ fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Optio
     if scope.get("book")?.as_str()? != book
         || scope.get("entity")?.as_str()? != entity
         || data.get("period")?.as_str()? != period
+        || data.get("currency")?.as_str()? != "USD"
         || !matches!(data.get("untrusted"), Some(JsonValue::Array(rows)) if rows.is_empty())
         || ["outbox", "outbox_digest", "station_detail"].iter().any(|k| data.contains_key(*k))
     {
@@ -3512,6 +3513,7 @@ mod tests {
                 ("approval".into(), JsonValue::string("approved_new")),
                 ("replaces".into(), JsonValue::string(if fault == "wrong_prior" { &pin } else { &ledger })),
                 ("postings".into(), JsonValue::Array(vec![])),
+                ("accounts".into(), if fault == "bad_accounts" { JsonValue::Null } else { JsonValue::Array(vec![]) }),
             ]));
             let mut fields = BTreeMap::from([
                 ("world".into(), JsonValue::string("sim.w7kq2ma.3e81c0d9")),
@@ -3519,6 +3521,7 @@ mod tests {
                 ("basis_state".into(), JsonValue::string("ShadowUncertified")),
                 ("package_digest".into(), JsonValue::string("f".repeat(64))),
                 ("scope".into(), scope),
+                ("currency".into(), JsonValue::string(if fault == "currency" { "CAD" } else { "USD" })),
                 ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
                 ("workpaper_digest".into(), JsonValue::string(&pin)),
                 ("workpaper".into(), JsonValue::string("wkp_new")),
@@ -3547,7 +3550,7 @@ mod tests {
             // discovery and must never borrow its successor's identity.
             for (label, at, paper, export) in [
                 ("Original · new receipts 0 · active 0", first, &ledger, "c".repeat(64)),
-                ("Correction 1 · workpaper wkp_new · approval approved_new · new receipts 0 · active 0",
+                ("Correction 1 · workpaper wkp_new · approval approved_new · new receipts 0 · active 0 · no account changes",
                  anchor, &pin, "d".repeat(64)),
             ] {
                 assert_eq!(lines.next(), Some(label));
@@ -3565,8 +3568,8 @@ mod tests {
             assert!(lines.next().is_none());
         }
         for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner",
-            "period", "stray", "missing_export", "duplicate_export", "bad_export",
-            "missing_original", "wrong_prior", "missing_correction", "stale_current"] {
+            "period", "currency", "stray", "missing_export", "duplicate_export", "bad_export",
+            "missing_original", "wrong_prior", "missing_correction", "bad_accounts", "stale_current"] {
             assert!(exchange(&discovery, discovery_wire(fault)).is_none(), "{fault}");
         }
         for kind in ["station", "billing", "ledger", "combined"] {

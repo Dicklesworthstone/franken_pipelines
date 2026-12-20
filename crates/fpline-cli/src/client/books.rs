@@ -92,6 +92,7 @@ pub(super) fn check_history(
         }
         let mut paper = None;
         let mut postings = None;
+        let mut accounts = None;
         if let Some(prior) = previous {
             let J::Object(change) = corrections.get(generation.checked_sub(1)?)? else {
                 return None;
@@ -107,6 +108,10 @@ pub(super) fn check_history(
                 return None;
             };
             postings = Some(rows.iter());
+            let J::Array(rows) = change.get("accounts")? else {
+                return None;
+            };
+            accounts = Some(rows.as_slice());
         }
         if generation + 1 == cuts.len() {
             let latest = identity(data)?;
@@ -149,21 +154,19 @@ pub(super) fn check_history(
             ledgers.insert(recorded);
         }
         let added = before - pending.len();
-        let live = journal
-            .slots
-            .values()
-            .filter(|(_, key)| key.is_some())
-            .count();
+        let live = journal.slots.values().filter(|s| s.key.is_some()).count();
+        write!(guide, " · new receipts {added} · active {live}").ok()?;
+        journal.finish_approval(accounts, &mut guide)?;
         write!(
             guide,
-            " · new receipts {added} · active {live}\n  fpline books slot show \
+            "\n  fpline books slot show \
             --book {book} --period {period} --outbox-at {recorded} \
             --approved-digest {pin} --outbox-digest {export} --human"
         )
         .ok()?;
         previous = Some(digest);
     }
-    let live: BTreeSet<_> = journal.slots.values().filter_map(|(_, key)| *key).collect();
+    let live: BTreeSet<_> = journal.slots.values().filter_map(|s| s.key).collect();
     (pending.next().is_none() && live.into_iter().map(Some).eq(active.iter().map(J::as_str)))
         .then_some(guide)
 }
@@ -173,7 +176,156 @@ struct Journal<'a> {
     head: Option<&'a str>,
     bodies: BTreeSet<&'a str>,
     // A withdrawal clears the live key but still consumes a generation.
-    slots: BTreeMap<&'a str, (usize, Option<&'a str>)>,
+    slots: BTreeMap<&'a str, Slot<'a>>,
+    balances: BTreeMap<&'a str, Balance<'a>>,
+}
+
+#[derive(Default)]
+struct Slot<'a> {
+    next: usize,
+    key: Option<&'a str>,
+    legs: Vec<Leg<'a>>,
+}
+
+type Dimensions<'a> = BTreeMap<&'static str, &'a str>;
+
+struct Leg<'a> {
+    account: &'a str,
+    dimensions: Dimensions<'a>,
+    net: i128,
+}
+
+#[derive(Default)]
+struct Balance<'a> {
+    before: i128,
+    change: i128,
+    allocations: BTreeMap<Dimensions<'a>, i128>,
+}
+
+fn unsigned(value: &J) -> Option<i128> {
+    let text = value.as_str()?;
+    let n = text.parse::<i128>().ok()?;
+    (n >= 0 && text == n.to_string()).then_some(n)
+}
+
+fn name(value: &J) -> Option<&str> {
+    value.as_str().filter(|s| scope_id(s))
+}
+
+// A simple transfer exposes two accounts. Capital and operating receipts
+// expose individual legs. Refunds group several agreements by shipper.
+fn receipt_legs<'a>(row: &'a Fields, kind: &str, cents: i128) -> Option<Vec<Leg<'a>>> {
+    let mut legs = Vec::new();
+    if matches!(kind, "rev-usage" | "rev-firm") {
+        let J::Object(split) = row.get("by_agreement_cents")? else {
+            return None;
+        };
+        if split.is_empty()
+            || split
+                .values()
+                .try_fold(0_i128, |n, v| n.checked_add(unsigned(v)?))?
+                != cents
+        {
+            return None;
+        }
+    }
+    if cents == 0 {
+        return ["debit", "credit", "legs", "refund_provision"]
+            .iter()
+            .all(|k| !row.contains_key(*k))
+            .then_some(legs);
+    }
+    let dimensions: &[&str] = match kind {
+        "capex" | "inservice" | "close-afudc" => &["project"],
+        "om-transmission" | "om-ag" | "payroll-accrual" | "close-advalorem" => {
+            &["cost_center", "party"]
+        }
+        "close-depr" => &[],
+        _ => return transfer_legs(row, kind, cents),
+    };
+    let J::Array(lines) = row.get("legs")? else {
+        return None;
+    };
+    if lines.len() > 32
+        || ["debit", "credit", "refund_provision"]
+            .iter()
+            .any(|k| row.contains_key(*k))
+    {
+        return None;
+    }
+    let (mut debit, mut credit) = (0_i128, 0_i128);
+    for line in lines {
+        let amount = unsigned(line.get("amount_cents")?).filter(|n| *n > 0)?;
+        let net = match line.get("side")?.as_str()? {
+            "debit" => {
+                debit = debit.checked_add(amount)?;
+                amount
+            }
+            "credit" => {
+                credit = credit.checked_add(amount)?;
+                -amount
+            }
+            _ => return None,
+        };
+        let mut split = Dimensions::new();
+        for key in ["cost_center", "party", "project"] {
+            if dimensions.contains(&key) {
+                split.insert(key, name(line.get(key)?)?);
+            } else if line.get(key).is_some() {
+                return None;
+            }
+        }
+        legs.push(Leg {
+            account: name(line.get("account")?)?,
+            dimensions: split,
+            net,
+        });
+    }
+    (debit == cents && credit == cents).then_some(legs)
+}
+
+fn transfer_legs<'a>(row: &'a Fields, kind: &str, cents: i128) -> Option<Vec<Leg<'a>>> {
+    let mut legs = Vec::new();
+    let debit = name(row.get("debit")?)?;
+    let credit = name(row.get("credit")?)?;
+    if row.contains_key("legs")
+        || debit == credit
+        || row.contains_key("refund_provision") != (kind == "close-refund")
+    {
+        return None;
+    }
+    let mut pair = |amount: i128, dimensions: Dimensions<'a>| {
+        legs.push(Leg {
+            account: debit,
+            dimensions: dimensions.clone(),
+            net: amount,
+        });
+        legs.push(Leg {
+            account: credit,
+            dimensions,
+            net: -amount,
+        });
+    };
+    if let Some(provision) = row.get("refund_provision") {
+        let J::Object(items) = provision.get("items")? else {
+            return None;
+        };
+        let mut total = 0_i128;
+        for item in items.values() {
+            let amount = unsigned(item.get("total_cents")?).filter(|n| *n > 0)?;
+            total = total.checked_add(amount)?;
+            pair(
+                amount,
+                Dimensions::from([("party", name(item.get("shipper")?)?)]),
+            );
+        }
+        if total != cents {
+            return None;
+        }
+    } else {
+        pair(cents, Dimensions::new());
+    }
+    Some(legs)
 }
 
 impl<'a> Journal<'a> {
@@ -189,9 +341,11 @@ impl<'a> Journal<'a> {
         let key = row.get("key")?.as_str()?;
         let (slot, generation) = key.rsplit_once(":g")?;
         let mut parts = slot.split(':');
-        if parts.next()? != "fpline1"
-            || parts.next()? != world
-            || parts.next()?.strip_prefix("fa.")?.is_empty()
+        if parts.next()? != "fpline1" || parts.next()? != world {
+            return None;
+        }
+        let kind = parts.next()?.strip_prefix("fa.")?;
+        if kind.is_empty()
             || parts.next()? != book
             || parts
                 .next()?
@@ -203,7 +357,11 @@ impl<'a> Journal<'a> {
         {
             return None;
         }
-        let (next, live) = self.slots.entry(slot).or_default();
+        let Slot {
+            next,
+            key: live,
+            legs,
+        } = self.slots.entry(slot).or_default();
         let body = row.get("body_digest")?.as_str()?;
         if generation != next.to_string()
             || !books_pin(body.strip_prefix("blake3:")?)
@@ -212,13 +370,10 @@ impl<'a> Journal<'a> {
         {
             return None;
         }
-        let amount = row.get("amount_cents")?.as_str()?;
-        let cents = amount.parse::<i128>().ok()?;
-        if cents < 0
-            || amount != cents.to_string()
-            || row
-                .get("supersedes")
-                .is_some_and(|target| live.is_none() || target.as_str() != *live)
+        let cents = unsigned(row.get("amount_cents")?)?;
+        if row
+            .get("supersedes")
+            .is_some_and(|target| live.is_none() || target.as_str() != *live)
         {
             return None;
         }
@@ -239,10 +394,87 @@ impl<'a> Journal<'a> {
                 return None;
             }
         }
+        // Reverse the exact old allocation, even if the new gross amount
+        // is unchanged. A withdrawal contributes only the reversal.
+        let fresh = receipt_legs(row, kind, cents)?;
+        let old = std::mem::replace(legs, fresh);
+        let reversals = old.iter().map(|leg| (leg, -leg.net));
+        let additions = legs.iter().map(|leg| (leg, leg.net));
+        for (leg, net) in reversals.chain(additions) {
+            let balance = self.balances.entry(leg.account).or_default();
+            balance.change = balance.change.checked_add(net)?;
+            if !leg.dimensions.is_empty() {
+                let n = balance
+                    .allocations
+                    .entry(leg.dimensions.clone())
+                    .or_default();
+                *n = n.checked_add(net)?;
+            }
+        }
         *live = (cents != 0).then_some(key);
         *next += 1;
         self.head = Some(body);
         Some(())
+    }
+
+    // Only print the independently reconstructed amounts, and only when
+    // every row in the public projection agrees, in canonical order.
+    fn finish_approval(&mut self, accounts: Option<&[J]>, guide: &mut String) -> Option<()> {
+        let mut rows = accounts.unwrap_or_default().iter();
+        if let Some(changes) = accounts {
+            guide.push_str(if changes.is_empty() {
+                " · no account changes"
+            } else {
+                "\n  Net debit changes in USD cents"
+            });
+        }
+        for (account, balance) in &mut self.balances {
+            let before = balance.before;
+            let change = std::mem::take(&mut balance.change);
+            let after = before.checked_add(change)?;
+            balance.before = after;
+            let mut allocations = std::mem::take(&mut balance.allocations);
+            allocations.retain(|_, n| *n != 0);
+            if accounts.is_none() || (change == 0 && allocations.is_empty()) {
+                continue;
+            }
+            let row = rows.next()?;
+            let J::Array(split) = row.get("allocations")? else {
+                return None;
+            };
+            if row.get("account")?.as_str()? != *account
+                || row.get("before_cents")?.as_str()? != before.to_string()
+                || row.get("change_cents")?.as_str()? != change.to_string()
+                || row.get("after_cents")?.as_str()? != after.to_string()
+                || split.len() != allocations.len()
+            {
+                return None;
+            }
+            write!(
+                guide,
+                "\n    {account} · {before} to {after} (change {change})"
+            )
+            .ok()?;
+            for (allocation, (dims, delta)) in split.iter().zip(allocations) {
+                let J::Object(fields) = allocation.get("dimensions")? else {
+                    return None;
+                };
+                if fields.len() != dims.len()
+                    || allocation.get("change_cents")?.as_str()? != delta.to_string()
+                {
+                    return None;
+                }
+                guide.push_str(" ·");
+                for (key, value) in dims {
+                    if fields.get(key)?.as_str()? != value {
+                        return None;
+                    }
+                    write!(guide, " {key} {value}").ok()?;
+                }
+                write!(guide, " {delta}").ok()?;
+            }
+        }
+        rows.next().is_none().then_some(())
     }
 }
 
@@ -254,6 +486,26 @@ mod tests {
 
     fn key(n: usize) -> String {
         format!("fpline1:{WORLD}:fa.rev-usage:bk_gas:GasCo.gas:PM2026-02:g{n}")
+    }
+
+    fn movement(account: &str, before: i128, after: i128, allocations: Vec<J>) -> J {
+        J::Object(Fields::from([
+            ("account".into(), J::string(account)),
+            ("before_cents".into(), J::string(before.to_string())),
+            (
+                "change_cents".into(),
+                J::string((after - before).to_string()),
+            ),
+            ("after_cents".into(), J::string(after.to_string())),
+            ("allocations".into(), J::Array(allocations)),
+        ]))
+    }
+
+    fn revenue(before: i128, after: i128) -> J {
+        J::Array(vec![
+            movement("131", before, after, vec![]),
+            movement("489.2", -before, -after, vec![]),
+        ])
     }
 
     // The workpaper and receipt counters deliberately diverge at the
@@ -285,6 +537,13 @@ mod tests {
                 row.extend([
                     ("key".into(), J::string(key(n))),
                     (
+                        "by_agreement_cents".into(),
+                        J::Object(Fields::from([(
+                            "sa_A".into(),
+                            J::string(if i == 1 { "0" } else { "1" }),
+                        )])),
+                    ),
+                    (
                         "amount_cents".into(),
                         J::string(if i == 1 { "0" } else { "1" }),
                     ),
@@ -294,6 +553,9 @@ mod tests {
                 head = body;
                 if i == 1 {
                     row.insert("withdraws".into(), J::string(key(0)));
+                } else {
+                    row.insert("debit".into(), J::string("131"));
+                    row.insert("credit".into(), J::string("489.2"));
                 }
                 receipts.push(J::Object(row));
                 let (action, target) = match i {
@@ -313,6 +575,14 @@ mod tests {
                     ("generation".into(), J::unsigned(i as u64)),
                     ("replaces".into(), pin(i)),
                     ("postings".into(), J::Array(postings)),
+                    (
+                        "accounts".into(),
+                        match i {
+                            1 => revenue(1, 0),
+                            3 => revenue(0, 1),
+                            _ => J::Array(vec![]),
+                        },
+                    ),
                 ]);
                 corrections.push(J::Object(change));
             }
@@ -337,6 +607,199 @@ mod tests {
         check_history(data, cuts, "bk_gas", "GasCo", "2026-02").is_some()
     }
 
+    fn receipt(kind: &str, generation: usize, amount: i128) -> Fields {
+        Fields::from([
+            (
+                "key".into(),
+                J::string(key(generation).replace("rev-usage", kind)),
+            ),
+            ("amount_cents".into(), J::string(amount.to_string())),
+            (
+                "body_digest".into(),
+                J::string(format!("blake3:{:064x}", generation + 1)),
+            ),
+            (
+                "predecessor".into(),
+                J::string(if generation == 0 {
+                    "genesis".into()
+                } else {
+                    format!("blake3:{generation:064x}")
+                }),
+            ),
+        ])
+    }
+
+    fn reconcile(receipts: &[Fields], changes: &[J]) -> Option<String> {
+        let mut journal = Journal::default();
+        let mut guide = String::new();
+        for (index, receipt) in receipts.iter().enumerate() {
+            journal.apply(receipt, None, WORLD, "bk_gas", "GasCo", "2026-02")?;
+            let accounts = if index == 0 {
+                None
+            } else {
+                let J::Array(rows) = changes.get(index - 1)? else {
+                    return None;
+                };
+                Some(rows.as_slice())
+            };
+            journal.finish_approval(accounts, &mut guide)?;
+        }
+        Some(guide)
+    }
+
+    #[test]
+    fn every_intermediate_change_matters_even_when_the_final_balance_is_unchanged() {
+        for original in [1_i128, 4_200_000_000, 1 << 80] {
+            for revised in [2_i128, 5_600_000_000, 1 << 81] {
+                let receipts = [original, revised, original]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let mut row = receipt("rev-usage", i, n);
+                        row.extend([
+                            ("debit".into(), J::string("131")),
+                            ("credit".into(), J::string("489.2")),
+                            (
+                                "by_agreement_cents".into(),
+                                J::Object(Fields::from([(
+                                    "sa_A".into(),
+                                    J::string(n.to_string()),
+                                )])),
+                            ),
+                        ]);
+                        row
+                    })
+                    .collect::<Vec<_>>();
+                let changes = [revenue(original, revised), revenue(revised, original)];
+                let guide = reconcile(&receipts, &changes).unwrap();
+                let first = guide
+                    .find(&format!("131 · {original} to {revised}"))
+                    .unwrap();
+                let second = guide
+                    .find(&format!("131 · {revised} to {original}"))
+                    .unwrap();
+                assert!(first < second);
+                for field in [
+                    "account",
+                    "before_cents",
+                    "change_cents",
+                    "after_cents",
+                    "allocations",
+                ] {
+                    let mut tampered = changes.clone();
+                    let J::Array(accounts) = &mut tampered[0] else {
+                        panic!()
+                    };
+                    let J::Object(first) = &mut accounts[0] else {
+                        panic!()
+                    };
+                    first.insert(field.into(), J::string("0"));
+                    assert!(reconcile(&receipts, &tampered).is_none(), "{field}");
+                }
+            }
+        }
+    }
+
+    fn allocation(key: &str, id: &str, delta: i128) -> J {
+        J::Object(Fields::from([
+            (
+                "dimensions".into(),
+                J::Object(Fields::from([(key.into(), J::string(id))])),
+            ),
+            ("change_cents".into(), J::string(delta.to_string())),
+        ]))
+    }
+
+    #[test]
+    fn flat_capital_totals_still_show_both_projects_and_refuse_a_swapped_split() {
+        let capex = |i, project: &str, credit: &str| {
+            let mut row = receipt("capex", i, 50);
+            let leg = |account, side, cents| {
+                J::Object(Fields::from([
+                    ("account".into(), J::string(account)),
+                    ("side".into(), J::string(side)),
+                    ("project".into(), J::string(project)),
+                    ("amount_cents".into(), J::string(cents)),
+                ]))
+            };
+            row.insert(
+                "legs".into(),
+                J::Array(vec![
+                    leg("107", "debit", "50"),
+                    leg("131", "credit", credit),
+                ]),
+            );
+            row
+        };
+        let split = |n: i128| {
+            vec![
+                allocation("project", "extension", n),
+                allocation("project", "mains", -n),
+            ]
+        };
+        let correct = [J::Array(vec![
+            movement("107", 50, 50, split(50)),
+            movement("131", -50, -50, split(-50)),
+        ])];
+        let receipts = [capex(0, "mains", "50"), capex(1, "extension", "50")];
+        let guide = reconcile(&receipts, &correct).unwrap();
+        assert!(
+            guide.contains("107 · 50 to 50 (change 0) · project extension 50 · project mains -50")
+        );
+        assert!(
+            guide
+                .contains("131 · -50 to -50 (change 0) · project extension -50 · project mains 50")
+        );
+        assert!(reconcile(&receipts, &[J::Array(vec![])]).is_none());
+        let swapped = [capex(0, "extension", "50"), capex(1, "mains", "50")];
+        assert!(reconcile(&swapped, &correct).is_none());
+        for amount in [
+            "49",
+            "050",
+            "+50",
+            "-50",
+            "0",
+            "170141183460469231731687303715884105728",
+        ] {
+            assert!(reconcile(&[capex(0, "mains", amount)], &[]).is_none());
+        }
+        assert!(reconcile(&[capex(0, "mains\n", "50")], &[]).is_none());
+    }
+
+    #[test]
+    fn a_refund_withdrawal_reverses_all_agreements_of_the_original_shipper() {
+        let mut reserve = receipt("close-refund", 0, 708);
+        let bill = |n| {
+            J::Object(Fields::from([
+                ("shipper".into(), J::string("ship_one")),
+                ("total_cents".into(), J::string(n)),
+            ]))
+        };
+        let items = J::Object(Fields::from([
+            ("sa_A".into(), bill("608")),
+            ("sa_B".into(), bill("100")),
+        ]));
+        reserve.extend([
+            ("debit".into(), J::string("496")),
+            ("credit".into(), J::string("229")),
+            (
+                "refund_provision".into(),
+                J::Object(Fields::from([("items".into(), items)])),
+            ),
+        ]);
+        let mut withdrawal = receipt("close-refund", 1, 0);
+        withdrawal.insert("withdraws".into(), reserve["key"].clone());
+        let correct = [J::Array(vec![
+            movement("229", -708, 0, vec![allocation("party", "ship_one", 708)]),
+            movement("496", 708, 0, vec![allocation("party", "ship_one", -708)]),
+        ])];
+        let mut receipts = [reserve, withdrawal];
+        let guide = reconcile(&receipts, &correct).unwrap();
+        assert!(guide.contains("229 · -708 to 0 (change 708) · party ship_one 708"));
+        receipts[0].insert("amount_cents".into(), J::string("707"));
+        assert!(reconcile(&receipts, &correct).is_none());
+    }
+
     #[test]
     fn each_command_names_its_approval_and_counts_only_its_new_receipts() {
         let (data, cuts) = history(5);
@@ -351,12 +814,32 @@ mod tests {
             } else {
                 format!("Correction {i}")
             };
+            let unchanged = if matches!(i, 2 | 4) {
+                " · no account changes"
+            } else {
+                ""
+            };
             assert_eq!(
                 lines.next().unwrap(),
                 format!(
-                    "{label} · workpaper wkp_{i} · approval approved_{i} · new receipts {new} · active {live}"
+                    "{label} · workpaper wkp_{i} · approval approved_{i} · new receipts {new} · active {live}{unchanged}"
                 )
             );
+            if matches!(i, 1 | 3) {
+                let (before, after) = if i == 1 { (1, 0) } else { (0, 1) };
+                assert_eq!(lines.next(), Some("  Net debit changes in USD cents"));
+                for (account, sign) in [("131", 1), ("489.2", -1)] {
+                    assert_eq!(
+                        lines.next().unwrap(),
+                        format!(
+                            "    {account} · {} to {} (change {})",
+                            before * sign,
+                            after * sign,
+                            (after - before) * sign
+                        )
+                    );
+                }
+            }
             assert_eq!(
                 lines.next().unwrap(),
                 format!(
@@ -460,12 +943,24 @@ mod tests {
                 J::string(key(0).replace("bk_gas", "bk_oil")),
             ),
             ("receipts", 0, "ledger", J::string("f".repeat(64))),
+            ("receipts", 0, "credit", J::string("489.1")),
+            (
+                "receipts",
+                0,
+                "by_agreement_cents",
+                J::Object(Fields::new()),
+            ),
             ("receipts", 1, "withdraws", J::string(key(2))),
             ("receipts", 1, "amount_cents", J::string("1")),
             ("receipts", 2, "predecessor", J::string("genesis")),
             ("receipts", 2, "key", J::string(key(0))),
             ("receipts", 3, "approval", J::string("another")),
             ("corrections", 0, "postings", J::Array(vec![])),
+            ("corrections", 0, "accounts", J::Array(vec![])),
+            ("corrections", 0, "accounts", revenue(2, 1)),
+            ("corrections", 1, "accounts", revenue(1, 0)),
+            ("corrections", 2, "accounts", revenue(0, 2)),
+            ("corrections", 3, "accounts", revenue(1, 2)),
             ("corrections", 1, "generation", J::unsigned(1)),
             ("corrections", 1, "replaces", J::string("e".repeat(64))),
             ("corrections", 1, "ledger", J::string("e".repeat(64))),
