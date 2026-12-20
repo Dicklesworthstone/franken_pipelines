@@ -1854,6 +1854,9 @@ def main():
                    "Workpaper correction 1", "cost_center cc_station party vendor_parts 500",
                    "232 · -20000 to -19500 (change 500)", "project mains -20000000", "project extension 20000000"))
         cli("plant.slot.history", ["books", "slot", "show"] + suffix,
+            human=("approved workpapers 2 · shadow receipts 16 · 8 active",
+                   "101 · 200000000 to 200000000 (change 0) · project extension 20000000 · project mains -20000000",
+                   "232 · -20000 to -19500 (change 500) · cost_center cc_station party vendor_parts 500"),
             predicate=lambda d: d["corrections"] == plant_status["corrections"] and d["receipts"] == plant_slots["receipts"]
             and len(d["outbox_cuts"]) == len(plant)
             and d["outbox_cuts"][-1] == dict(outbox_at=corrected["workpaper"]["ledger"],
@@ -2161,7 +2164,14 @@ def main():
                    for b, n in corrections))
         change_status = cli("adjustment.close", status, human=label,
                             predicate=lambda d: adjustment_status(d, revised, proof_change))
-        change_slots = cli("adjustment.slots", ["books", "slot", "show", *suffix], human=label,
+        # The last cut has no refund left. Discovery must show the earlier
+        # provision, its withdrawal and both intermediate fuel valuations.
+        change_slots = cli("adjustment.slots", ["books", "slot", "show", *suffix],
+                           human=(*label, "approved workpapers 5 · shadow receipts 19 · 3 active",
+                                  "229 · 0 to -2000658 (change -2000658) · party ship_one -2000658",
+                                  "229 · -2000658 to 0 (change 2000658) · party ship_one 2000658",
+                                  "182.3 · 93164610 to 71681610 (change -21483000)",
+                                  "131 · 634880000 to 634830000 (change -50000)"),
                            predicate=lambda d: d["adjustment_close"] == proof_change
                            and d["corrections"] == change_status["corrections"])
         cli("adjustment.question", ask_close, human=(*label, "adjustment close incomplete"),

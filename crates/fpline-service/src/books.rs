@@ -611,23 +611,13 @@ impl ServiceNode {
                     "active_keys".into(),
                     J::Array(f.active_keys.iter().map(J::string).collect()),
                 );
-                if p.transport.is_some()
-                    || p.capital.is_some()
-                    || p.releases.is_some()
-                    || p.costs.is_some()
-                {
-                    format!(
-                        "{} shadow receipts, {} active",
-                        p.receipts.len(),
-                        f.active_keys.len()
-                    )
-                } else {
-                    format!(
-                        "{} approved tax workpaper vintages, {} active",
-                        p.receipts.len(),
-                        f.active_keys.len()
-                    )
-                }
+                // An approval can issue many receipts or none at all.
+                format!(
+                    "approved workpapers {} · shadow receipts {} · {} active",
+                    p.history.corrections.len() + 1,
+                    p.receipts.len(),
+                    f.active_keys.len()
+                )
             }
             "books.trial_balance.show" => {
                 let mut rows = vec![];
@@ -1063,7 +1053,8 @@ impl ServiceNode {
             };
             summary.push_str(&text);
         }
-        if data.contains_key("corrections") {
+        // Slot discovery prints every change next to its export command.
+        if verb != "books.slot.show" && data.contains_key("corrections") {
             summary.push_str(&p.history.latest_summary);
         }
         if let Some(c) = &p.comparison

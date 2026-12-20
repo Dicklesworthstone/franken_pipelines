@@ -249,6 +249,11 @@ with a command to retrieve that exact signed export. Reuse the same connection
 and credentials. The CLI leaves those options out of the displayed commands.
 Each row counts receipts added by that approval and slots active immediately
 after it. An approval can add no receipts and still have its own export.
+The summary counts approved workpapers, shadow receipts and active slots
+separately. Each correction shows the signed net debit changes in USD
+cents above its command. Read the rows in order to see changes that a
+later workpaper reversed. A transfer between projects, cost centers or
+payees appears even if the account total stayed flat.
 If the original approval posted no receipts and a correction followed, run
 the original command to see its workpaper and approval. Stdout remains one
 JSON envelope for both discovery and retrieval.
@@ -329,8 +334,12 @@ The CLI follows the corrections back to the first advertised workpaper
 and checks the receipts in journal order. A workpaper with no postings
 still needs its own export choice. A withdrawal removes its target from
 `active_keys` and consumes a generation. A later reinstatement takes the
-next generation. The CLI rejects the reply if the resulting keys differ
-from the advertised inventory.
+next generation. The CLI reverses the prior receipt's legs and applies
+the replacement, including the project, cost center and shipper splits.
+It checks the resulting keys against the advertised inventory and each
+correction against the account balances and allocation changes before
+printing any commands. This checks the consistency of the discovery
+reply. Use the signed export and independent key for authentication.
 For a selected export the CLI checks the same scope, recorded cut,
 approved digest, checksum, requested export pin and signature format.
 A station or billing anchor must match the reply

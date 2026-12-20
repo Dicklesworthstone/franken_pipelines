@@ -1155,9 +1155,20 @@ def question_matches(env, qid, month, registry_digest, anchor):
 
 def export_commands(stderr, month, cuts):
     """Only pass exact, ordered February selectors to the test CLI, never a shell."""
-    commands = [line.split() for line in stderr.decode("utf-8").splitlines()
-                if line.lstrip().startswith("fpline ")]
-    if len(commands) != len(cuts) or len(cuts) != len(month["vintages"]):
+    lines = stderr.decode("utf-8").splitlines()
+    indices = [i for i, line in enumerate(lines) if line.lstrip().startswith("fpline ")]
+    commands = [lines[i].split() for i in indices]
+    if len(commands) != 2 or len(commands) != len(cuts) or len(cuts) != len(month["vintages"]):
+        return []
+    # The two movements must travel with the second command, once each.
+    correction = month["vintages"][1]
+    start = (f"Correction 1 · workpaper {correction['workpaper']['locator']} · approval {correction['approval']}"
+             " · new receipts 1 · active 1")
+    amounts = ["  Net debit changes in USD cents",
+               "    254 · -4200000000 to -5600000000 (change -1400000000)",
+               "    282 · 4200000000 to 5600000000 (change 1400000000)"]
+    if (lines[indices[0]+1:indices[1]] != [start, *amounts]
+            or any(lines.count(line) != 1 for line in amounts)):
         return []
     for words, v, cut in zip(commands, month["vintages"], cuts, strict=True):
         pin = cut["outbox_digest"]
@@ -1235,7 +1246,7 @@ def main():
                        for v in month["vintages"] if "regulatory_origin" in v["workpaper"]}
 
             def check(verb, step, test, month=None, fault=None, gate="KA-FA-03", expected_error=None,
-                      replay=None, **opts):
+                      replay=None, human=(), **opts):
                 words = ["books", *verb.split(".")]
                 if month:
                     words += ["--book", month["book"], "--period", month["period"]]
@@ -1244,7 +1255,7 @@ def main():
                 wire = "books." + verb.replace("-", "_")
                 stderr = bytearray()
                 rc, env, _, execution, ms = client.invoke(op, words, wire, {}, None,
-                    extra_cli=["--human"] if replay is not None else None, stderr_out=stderr)
+                    extra_cli=["--human"] if human or replay is not None else None, stderr_out=stderr)
                 ok = (len(env["flags"]) == 10 and all(v is False for v in env["flags"].values())
                       and env["verb"] == wire)
                 if fault:
@@ -1263,6 +1274,9 @@ def main():
                         ok = ok and "receipts" in data and "lines" in data and data["account"] == opts["account"]
                     ok = (ok and rc == 0 and env["refusal"] is None and env["event"] == "result"
                           and (not month or bound(data, month, pin, sources)) and test(data))
+                    if human:
+                        message = stderr.decode("utf-8")
+                        ok = ok and all(text in message for text in human)
                     if ok and replay is not None:
                         replay[:] = export_commands(stderr, month, data["outbox_cuts"])
                         ok = bool(replay)
@@ -1395,13 +1409,15 @@ def main():
                 check("slot.check", "reg.apr.withdraw", lambda d: d["active_keys"] == []
                       and len(d["receipts"]) == 2 and d["receipts"][1]["withdraws"] == d["receipts"][0]["key"]
                       and d["receipts"][0]["regulatory"]["release_cents"] == "2000000000"
-                      and d["receipts"][1]["regulatory"]["release_cents"] == "0", apr)
+                      and d["receipts"][1]["regulatory"]["release_cents"] == "0", apr,
+                      human=("approved workpapers 2 · shadow receipts 2 · 0 active",))
                 check("trial-balance.explain", "reg.apr.lines", lambda d:
                       [(l["side"], l["amount_cents"], l["reversed"]) for l in d["lines"]]
                       == [("debit", "2000000000", False), ("credit", "2000000000", True)], apr, account="254")
                 check("slot.show", "reg.may.zero", lambda d: d["active_keys"] == d["receipts"] == []
                       and d["regulatory"]["items"]["rga_order"]["installment"] == 3
-                      and d["regulatory"]["opening_cents"] == d["regulatory"]["closing_cents"] == "4600000000", may)
+                      and d["regulatory"]["opening_cents"] == d["regulatory"]["closing_cents"] == "4600000000", may,
+                      human=("approved workpapers 1 · shadow receipts 0 · 0 active", "new receipts 0 · active 0"))
                 check("trial-balance.show", "reg.may.balance", lambda d: d["accounts"] == [], may)
                 check("slot.check", "reg.jun.final", lambda d: d["regulatory"]["closing_cents"] == "0"
                       and d["regulatory"]["release_cents"] == "4600000000", jun)
