@@ -142,7 +142,7 @@ def cases():
                       anchor=r["ledger"], digest=r["body_digest"]) for r in oracle.receipts]
         trial = {r["account"]: dict(debit=r["debit_cents"], credit=r["credit_cents"]) for r in oracle.accounts}
         register = str(sum(map(len, oracle.explanations.values())))
-        yield name, packet, dict(slots=slots, trial=trial, register=register,
+        yield name, packet, dict(slots=slots, trial=trial, register=register, lines=oracle.lines,
                                  active=oracle.active_keys, fold=oracle.digest, approvals=approvals)
         if end > 1 and name != "permutation":
             # For tax and May, save the real single-approval installation.
@@ -151,7 +151,7 @@ def cases():
                      else dict(packet, approved=vintages[0]["approved_digest"],
                                recorded=vintages[0]["workpaper"]["ledger"]))
             extensions.append(("extend." + name, dict(packet, earlier=prior),
-                               dict(corrections=oracle.corrections, fold=oracle.digest)))
+                               dict(corrections=oracle.corrections, fold=oracle.digest, lines=oracle.lines)))
         if name == "correction":
             corrected = packet
         if name == "empty_reapproved":
@@ -180,7 +180,7 @@ def cases():
                   approved=third["approved_digest"], recorded=third["workpaper"]["ledger"])
     for start, earlier in enumerate((originals["2024-02"], corrected)):
         yield f"extend.from_{start}", dict(latest, earlier=earlier), dict(
-            corrections=oracle.corrections[start:], fold=oracle.digest)
+            corrections=oracle.corrections[start:], fold=oracle.digest, lines=oracle.lines)
     for fault, refusal in [
         ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
         ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),

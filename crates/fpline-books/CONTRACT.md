@@ -355,6 +355,19 @@ whole journal after applying them. Use `verified.approval_for_key(key)`
 to find the issuing workpaper for an exact journal key, including one
 later superseded or withdrawn.
 
+Use `verified.explain_account("254")?` on the verified export to see gross
+debits and credits and the lines in register order. A fully reversed
+account retains its activity. Only an account with no activity returns
+`None`. Each line links the approval that caused the change to the
+workpaper and signed posting it used. On a reversal, `row.log_index`
+identifies the correcting document, while `row.source_log_index` and
+`row.source_line_index` select the original document and leg. These
+zero-based positions are derived during replay. Read the effective
+side from `row` and the original side, citation and memo from
+`source_line`. The lookup checks gross totals against the trial balance.
+It does not reauthenticate an edited in-memory result or change the
+`ShadowUncertified` basis.
+
 For example, the synthetic April 2025 correction withdraws an earlier
 regulatory release. The reader retains both the original receipt and
 the withdrawal. In May the scheduled amount is already zero. Approving

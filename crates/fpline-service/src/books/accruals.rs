@@ -591,32 +591,36 @@ pub(super) fn explain(
     receipts: &[J],
     row: &mut Map,
 ) -> Checked<()> {
-    let receipt = |key: &str| {
-        receipts
-            .iter()
-            .find(|r| r.get("key").and_then(J::as_str) == Some(key))
-            .ok_or(MISMATCH)
-    };
+    let event = receipts.get(line.log_index).ok_or(MISMATCH)?;
+    if event.get("key").and_then(J::as_str) != Some(line.key.as_str()) {
+        return Err(MISMATCH);
+    }
     let source_key = if line.reversed {
-        receipt(&line.key)?
+        event
             .get("supersedes")
             .and_then(J::as_str)
             .ok_or(MISMATCH)?
     } else {
         &line.key
     };
-    let source = receipt(source_key)?;
+    let source = receipts.get(line.source_log_index).ok_or(MISMATCH)?;
     let legs = array(source.get("legs").ok_or(MISMATCH)?)?;
-    let leg = legs
-        .iter()
-        .find(|leg| {
-            leg.get("account").and_then(J::as_str) == Some(line.account.as_str())
-                && ["party", "cost_center"].iter().all(|name| {
-                    leg.get(name).and_then(J::as_str)
-                        == line.dimensions.get(*name).map(String::as_str)
-                })
+    let leg = legs.get(line.source_line_index).ok_or(MISMATCH)?;
+    let side = if (line.side == Side::Debit) != line.reversed {
+        "debit"
+    } else {
+        "credit"
+    };
+    if source.get("key").and_then(J::as_str) != Some(source_key)
+        || leg.get("account").and_then(J::as_str) != Some(line.account.as_str())
+        || leg.get("side").and_then(J::as_str) != Some(side)
+        || leg.get("amount_cents") != Some(&money(line.minor))
+        || ["party", "cost_center"].iter().any(|name| {
+            leg.get(name).and_then(J::as_str) != line.dimensions.get(*name).map(String::as_str)
         })
-        .ok_or(MISMATCH)?;
+    {
+        return Err(MISMATCH);
+    }
     row.insert("source_key".into(), J::string(source_key));
     row.insert(
         "source_workpaper_digest".into(),

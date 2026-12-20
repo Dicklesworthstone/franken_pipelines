@@ -61,7 +61,7 @@ def balance(data, *settled, fuel=(), refunds=(), vintages=None, depreciation=(),
         for k, (dr, cr, net) in sorted(expected.items())]
 
 
-def revenue_ok(data, agreements, generation=0):
+def revenue_ok(data, agreements, generation=0, *, usage_generation=None):
     """Rebuild the approved collection from the bill commands, including zero deltas."""
     rows = {}
     for name, (bill, original, changes, paid) in agreements.items():
@@ -77,7 +77,8 @@ def revenue_ok(data, agreements, generation=0):
                           collections={k: str(v) for k, v in paid.items()})
     amounts = {key: str(sum(int(row[key]) for row in rows.values()))
                for key in ("original_cents", "adjustment_cents", "firm_cents", "usage_cents", "total_cents")}
-    keys = {f"rev-{kind}": f'fpline1:{data["world"]}:fa.rev-{kind}:bk_gas:GasCo.gas:PM2027-03:g{generation}'
+    generations = {"firm": generation, "usage": generation if usage_generation is None else usage_generation}
+    keys = {f"rev-{kind}": f'fpline1:{data["world"]}:fa.rev-{kind}:bk_gas:GasCo.gas:PM2027-03:g{generations[kind]}'
             for kind in ("firm", "usage") if int(amounts[kind + "_cents"])}
     return data.get("transport_revenue") == dict(amounts, by_agreement=rows, active_keys=keys)
 
@@ -86,8 +87,14 @@ def revenue_lines(data, account, amounts):
     """Track each superseded allocation through its reversing leg, in posting order."""
     receipts = {row["key"]: row for row in data["receipts"]}
     expected = []
-    for g, (firm, usage) in enumerate(amounts):
-        for kind, n, prior in (("firm", firm, amounts[g-1][0]), ("usage", usage, amounts[g-1][1])):
+    generations = {"firm": 0, "usage": 0}
+    previous = (0, 0)
+    for firm, usage in amounts:
+        for kind, n, prior in (("firm", firm, previous[0]), ("usage", usage, previous[1])):
+            if not n and not prior:
+                continue
+            g = generations[kind]
+            generations[kind] += 1
             prefix = f'fpline1:{data["world"]}:fa.rev-{kind}:bk_gas:GasCo.gas:PM2027-03:g'
             key = prefix + str(g)
             receipt = receipts[key]
@@ -99,6 +106,10 @@ def revenue_lines(data, account, amounts):
                 expected.append((key, key, False, n))
             elif receipt["withdraws"] != prefix + str(g-1) or {"debit", "credit"}.intersection(receipt):
                 return False
+        previous = firm, usage
+    if any(sum(f":fa.rev-{kind}:" in key for key in receipts) != count
+           for kind, count in generations.items()):
+        return False
     return (data["account"] == account and len(data["lines"]) == len(expected)
             and all(line["key"] == key and line["source_key"] == source
                     and line["source_workpaper_digest"] == receipts[source]["workpaper_digest"]
@@ -1063,7 +1074,7 @@ def main():
             # Retain the original installation, not a historical read from
             # the new package. The report and key never go into the log.
             paid_frame = line, digest, recorded, approved
-        elif step in ("zero.current", "zero.current.restart"):
+        elif step in ("zero.current", "zero.current.restart", "zero.restored", "zero.restored.restart"):
             prior, pin, anchor, paper = paid_frame
             proof["prior_signed_month"] = "blake3:" + pin
             line += prior
@@ -2333,6 +2344,48 @@ def main():
             d["stage"] == "provisional" and "adjustment_close" not in d
             and d["corrections"][-2]["adjustment_digest"] == one_cent["delta_digest"]
             and "adjustment_digest" not in d["corrections"][-1] and d["corrections"][-1]["accounts"] == [])
+
+        # Return above the half-cent threshold with a distinct measured total.
+        # The intervening second zero replaced firm revenue but issued no usage
+        # receipt. The next usage key is g2, while the next firm key is g3.
+        source = "clm_mar_v3"
+        stage(1, 0, 475000, source, 3)
+        proposed = rpc("prover.ppa.prepare", dict(point_or_meter="PT-100", production_month=month,
+                       source_vintage=source, expect_predecessor="clm_mar_v2"),
+                       f"fpline1:{world}:ppa:CTR-42:PT-100.{source}:{month}:g0")
+        rpc("meas.vintage.commit", {"ppa_ref": proposed["ppa_ref"]})
+        back = cli("zero.change.3", bill + ["sa_A", "--adjustment-of", original["reference"],
+                   "--source-vintage", source], key=akey.replace(":sa_A:", f":sa_A.ppa.{source}:"),
+                   predicate=lambda d: d["lines"]["usage_cents"] == "1"
+                   and d["cumulative"]["usage_cents"] == "1" and d["ppa_ref"] == proposed["ppa_ref"])
+        returned = cli("zero.return", status, predicate=lambda d: state(d, "prepared", eligible=True)
+                       and d["transport"]["settlement_state"] == "stale" and "transport_revenue" not in d)
+        restored = paper(settlement(returned, 620000001, "cash_restored"), reconfirmed)
+        series = [seed, paid, final, reconfirmed, restored]
+        launch("usage-restored", series)
+        restored_bills = {"sa_A": (original, 620000001, changes + [(back, 1)], {"cash_restored": 620000001})}
+        cli("zero.restored.balance", trial_balance, predicate=lambda d:
+            balance(d, 620000001, 620000000, 620000000, 620000001)
+            and revenue_ok(d, restored_bills, 3, usage_generation=2))
+        cli("zero.restored.explain", revenue_command, predicate=lambda d:
+            revenue_lines(d, "489.2", [(620000000, n) for n in (1, 0, 0, 1)]))
+
+        def restored_matches(data):
+            out = data["outbox"]
+            frames = out["documents"]
+            cuts = out["vintages"]
+            return (len(cuts) == 5 and [cut["digest"] for cut in cuts] == [v["approved_digest"] for v in series]
+                    and len(frames) == 12 and frames[:7] == final_export["outbox"]["documents"]
+                    and [f["key"] for f in frames if ":fa.rev-usage:" in f["key"]] ==
+                        [f"fpline1:{world}:fa.rev-usage:bk_gas:GasCo.gas:PM2027-03:g{g}" for g in range(3)]
+                    and json.loads(frames[-1]["document"])["body"]["entry_class"]["kind"] == "Original"
+                    and settlement_matches(cuts[-1], returned, restored["workpaper"]["transport"]["settlement"]))
+
+        reissued = cli("zero.restored", export_cut(restored), predicate=restored_matches)
+        launch("usage-restored-restart", series)
+        signed("zero.prior", final, "0", final_export)
+        cli("zero.restored.restart", export_cut(restored, reissued), predicate=lambda d:
+            restored_matches(d) and d["outbox"] == reissued["outbox"])
 
         # At the exclusive instant just PT-100 is late. Its dispute must
         # survive the refusal without rewriting any effective ticket.

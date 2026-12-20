@@ -561,6 +561,58 @@ fn change_journal(out: &mut J, fault: &str, chart: &ChartOfAccounts, secret: &st
     assert_ne!(&before, &*out, "fault did not change the journal: {fault}");
 }
 
+// Reassemble the journal using only per-account queries. The Python oracle
+// builds the expected sequence independently from workpaper amounts.
+fn account_lines(verified: &month::Verified) -> J {
+    assert!(verified.explain_account("absent").unwrap().is_none());
+    let mut ordered = BTreeMap::new();
+    for (key, total) in &verified.fold.trial_balance {
+        let account = verified.explain_account(&key.account).unwrap().unwrap();
+        assert_eq!(&account.balance, total);
+        let mut last = None;
+        for line in account.lines {
+            assert!(last.is_none_or(|i| i < line.register_index));
+            last = Some(line.register_index);
+            let row = line.row;
+            let source = line.source_line;
+            let dimensions = row
+                .dimensions
+                .iter()
+                .map(|(k, v)| (k.clone(), J::string(v)))
+                .collect();
+            let projected = obj([
+                ("key", J::string(&row.key)),
+                ("outbox", J::string(&row.outbox_id)),
+                ("approval", J::string(&line.approval.approval)),
+                (
+                    "source_key",
+                    J::string(line.source_document.body.key.as_str()),
+                ),
+                ("source_approval", J::string(&line.source_approval.approval)),
+                (
+                    "source_workpaper_digest",
+                    J::string(line.source_approval.workpaper_digest.to_hex()),
+                ),
+                ("source_line", J::string(row.source_line_index.to_string())),
+                ("account", J::string(&row.account)),
+                ("side", J::string(row.side.as_str())),
+                ("source_side", J::string(source.side.as_str())),
+                ("reversed", J::Bool(row.reversed)),
+                ("amount_cents", J::string(row.minor.to_string())),
+                ("dimensions", J::Object(dimensions)),
+                (
+                    "citation",
+                    source.ecfr_citation.as_deref().map_or(J::Null, J::string),
+                ),
+                ("memo", source.memo.as_deref().map_or(J::Null, J::string)),
+            ]);
+            assert!(ordered.insert(line.register_index, projected).is_none());
+        }
+    }
+    assert!(ordered.keys().copied().eq(0..verified.fold.register.len()));
+    J::Array(ordered.into_values().collect())
+}
+
 // Change the outer response while keeping the selected signed bytes intact.
 fn check_frame(
     reply: &Envelope,
@@ -571,7 +623,7 @@ fn check_frame(
 ) {
     let read = |line: &[u8]| fpline_service::books_export::verify(line, expected, chart, key);
     let line = reply.encode_line().unwrap();
-    let saved = read(&line).unwrap();
+    let mut saved = read(&line).unwrap();
     assert_eq!(saved.approvals, verified.approvals);
     assert_eq!(saved.documents, verified.documents);
     assert_eq!(saved.fold, verified.fold);
@@ -623,6 +675,26 @@ fn check_frame(
             Envelope::decode_line(&bytes).unwrap();
         }
         assert!(read(&bytes).is_err(), "{section}.{field}");
+    }
+    // Distinct from wire authentication above, check failures on inconsistent
+    // in-memory references even if the displayed net is unchanged.
+    if let Some(i) = saved.fold.register.iter().position(|r| r.reversed) {
+        let row = saved.fold.register[i].clone();
+        saved.fold.register[i].source_log_index = row.log_index;
+        assert!(saved.explain_account(&row.account).is_err());
+        saved.fold.register[i].source_log_index = row.source_log_index;
+        saved.fold.register[i].source_line_index = usize::MAX;
+        assert!(saved.explain_account(&row.account).is_err());
+        saved.fold.register[i] = row.clone();
+        let (_, total) = saved
+            .fold
+            .trial_balance
+            .iter_mut()
+            .find(|(k, _)| k.account == row.account)
+            .unwrap();
+        total.debit_minor += 1;
+        total.credit_minor += 1;
+        assert!(saved.explain_account(&row.account).is_err());
     }
 }
 
@@ -694,6 +766,7 @@ fn compare_exports(
     );
     Ok(obj([
         ("corrections", J::Array(extension.corrections)),
+        ("lines", account_lines(&extension.month)),
         ("fold", J::string(extension.month.fold.fold_digest)),
     ]))
 }
@@ -1026,6 +1099,7 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         }
     }
     assert_eq!(slots.len(), verified.documents.len());
+    let lines = account_lines(&verified);
     let fold = verified.fold;
     Ok(obj([
         ("slots", J::Array(slots)),
@@ -1035,6 +1109,7 @@ fn exercise(input: &J) -> Result<J, &'static str> {
             J::Array(fold.active_keys.iter().map(J::string).collect()),
         ),
         ("register", J::string(fold.register.len().to_string())),
+        ("lines", lines),
         ("fold", J::string(fold.fold_digest)),
         ("trial", out.get("trial_cents").unwrap().clone()),
     ]))

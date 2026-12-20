@@ -736,6 +736,7 @@ class ExpectedFold(NamedTuple):
     accounts: list
     corrections: list
     explanations: dict
+    lines: list
 
 
 def snapshot(active_legs):
@@ -789,6 +790,8 @@ def oracle_fold(month, sources=None, *, operating_entries=None):
     before = Counter()
     explanations = {}
     approved_by_key = {}
+    issued_by_key = {}
+    trace = []
     for v in month["vintages"]:
         p = v["workpaper"]
         postings = []
@@ -876,12 +879,20 @@ def oracle_fold(month, sources=None, *, operating_entries=None):
                 receipt.update(slot=slot, withdraws=previous)
             receipts.append(receipt)
             approved_by_key[key] = v["approved_digest"]
+            issued_by_key[key] = v["approval"]
             for reverse, rows in [(True, prior.get(slot, [])), (False, legs)]:
-                for line in rows:
+                for leg_index, line in enumerate(rows):
                     account = line["account"]
                     value = int(line["amount"].split()[0].replace(".", ""))
                     index = int(line["side"] == "credit") ^ int(reverse)
                     source = previous if reverse else key
+                    trace.append(dict(
+                        key=key, outbox="obx_" + digest[7:23], approval=v["approval"],
+                        source_key=source, source_approval=issued_by_key[source],
+                        source_workpaper_digest=approved_by_key[source], source_line=str(leg_index),
+                        account=account, side=("debit", "credit")[index], source_side=line["side"],
+                        reversed=reverse, amount_cents=str(value), dimensions=line["dimensions"],
+                        citation=line["ecfr_citation"], memo=line["memo"]))
                     explanations.setdefault(account, []).append(dict(
                         key=key, source_key=source, source_workpaper_digest=approved_by_key[source],
                         side=("debit", "credit")[index], amount_cents=str(value),
@@ -923,7 +934,7 @@ def oracle_fold(month, sources=None, *, operating_entries=None):
         wire += size(i) + b"".join(map(field, columns)) + cents(value) + size(len(dims))
         wire += b"".join(field(k) + field(v) for k, v in sorted(dims.items())) + bytes([reverse])
     return ExpectedFold(chart, tl.blake3_bytes(bytes(wire)), receipts, sorted(active.values()),
-                        accounts, corrections, explanations)
+                        accounts, corrections, explanations, trace)
 
 
 def bound(d, month, pin, sources=None):

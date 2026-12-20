@@ -58,7 +58,13 @@ impl TrialBalanceRow {
 /// One ordered posting register row produced by `ShadowExecutor::fold`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegisterRow {
+    /// Applied document that made this row effective.
     pub log_index: usize,
+    /// Applied document and zero-based posting line supplying the amount.
+    /// On a reversal these refer to the prior live entry. Both indices are
+    /// derived from the signed journal and do not change the v1 fold wire.
+    pub source_log_index: usize,
+    pub source_line_index: usize,
     pub outbox_id: String,
     pub key: String,
     pub entity: String,
@@ -126,7 +132,9 @@ impl<'a> ShadowExecutor<'a> {
         signing_secret: &str,
     ) -> Result<ShadowFold, BridgeError> {
         let mut seen_digests: BTreeMap<String, String> = BTreeMap::new();
-        let mut applied_entries: BTreeMap<String, PostEntry> = BTreeMap::new();
+        // Keep the original applied ordinal with the borrowed posting.
+        // Duplicate documents do not advance that ordinal.
+        let mut applied_entries: BTreeMap<&str, (usize, &PostEntry)> = BTreeMap::new();
         let mut applied_keys: Vec<String> = Vec::new();
         let mut applied_digests: Vec<String> = Vec::new();
         let mut active_keys: BTreeSet<String> = BTreeSet::new();
@@ -159,9 +167,15 @@ impl<'a> ShadowExecutor<'a> {
                     "effective_date period `{eff_period}` does not match key period `{period}`"
                 )));
             }
-            let period_status = self.periods.get(&period).copied().unwrap_or(PeriodStatus::Open);
+            let period_status = self
+                .periods
+                .get(&period)
+                .copied()
+                .unwrap_or(PeriodStatus::Open);
             match &doc.body.entry_class {
-                EntryClass::Original | EntryClass::Withdrawal { .. } | EntryClass::Supersession { .. }
+                EntryClass::Original
+                | EntryClass::Withdrawal { .. }
+                | EntryClass::Supersession { .. }
                     if period_status == PeriodStatus::Closed =>
                 {
                     return Err(BridgeError::ClosedPeriodOriginal { period });
@@ -183,8 +197,9 @@ impl<'a> ShadowExecutor<'a> {
                         BridgeError::InvalidInput("missing PostEntry on Original/Adjusting".into())
                     })?;
                     self.validate_entry(entry)?;
-                    apply_entry(applied_ord, doc, entry, false, &mut tb, &mut register)?;
-                    applied_entries.insert(key_str.clone(), entry.clone());
+                    let source = (applied_ord, entry);
+                    apply_entry(applied_ord, doc, source, &mut tb, &mut register)?;
+                    applied_entries.insert(doc.body.key.as_str(), source);
                     active_keys.insert(key_str.clone());
                     slots.insert(slot, (0, Some(key_str.clone())));
                 }
@@ -195,8 +210,9 @@ impl<'a> ShadowExecutor<'a> {
                         BridgeError::InvalidInput("missing PostEntry on Original/Adjusting".into())
                     })?;
                     self.validate_entry(entry)?;
-                    apply_entry(applied_ord, doc, entry, false, &mut tb, &mut register)?;
-                    applied_entries.insert(key_str.clone(), entry.clone());
+                    let source = (applied_ord, entry);
+                    apply_entry(applied_ord, doc, source, &mut tb, &mut register)?;
+                    applied_entries.insert(doc.body.key.as_str(), source);
                     active_keys.insert(key_str.clone());
                     slots.insert(slot, (generation, Some(key_str.clone())));
                 }
@@ -208,31 +224,35 @@ impl<'a> ShadowExecutor<'a> {
                 (EntryClass::Withdrawal { target_key, .. }, Some((prev_gen, Some(live))))
                     if prev_gen.checked_add(1) == Some(generation) && live == *target_key =>
                 {
-                    let prev_entry = applied_entries.get(target_key).ok_or_else(|| {
+                    let prev_entry = applied_entries.get(target_key.as_str()).ok_or_else(|| {
                         BridgeError::InvalidGenTransition(format!(
                             "withdrawal target `{target_key}` missing from fold"
                         ))
                     })?;
-                    apply_entry(applied_ord, doc, prev_entry, true, &mut tb, &mut register)?;
+                    apply_entry(applied_ord, doc, *prev_entry, &mut tb, &mut register)?;
                     active_keys.remove(target_key);
                     slots.insert(slot, (generation, None));
                 }
                 (EntryClass::Supersession { supersedes_key, .. }, Some((prev_gen, Some(live))))
                     if prev_gen.checked_add(1) == Some(generation) && live == *supersedes_key =>
                 {
-                    let prev_entry = applied_entries.get(supersedes_key).ok_or_else(|| {
-                        BridgeError::InvalidGenTransition(format!(
-                            "supersession target `{supersedes_key}` missing from fold"
-                        ))
-                    })?;
+                    let prev_entry =
+                        applied_entries
+                            .get(supersedes_key.as_str())
+                            .ok_or_else(|| {
+                                BridgeError::InvalidGenTransition(format!(
+                                    "supersession target `{supersedes_key}` missing from fold"
+                                ))
+                            })?;
                     let replacement = doc.body.entry.as_ref().ok_or_else(|| {
                         BridgeError::InvalidInput("missing PostEntry on Supersession".into())
                     })?;
                     self.validate_entry(replacement)?;
-                    apply_entry(applied_ord, doc, prev_entry, true, &mut tb, &mut register)?;
+                    apply_entry(applied_ord, doc, *prev_entry, &mut tb, &mut register)?;
                     active_keys.remove(supersedes_key);
-                    apply_entry(applied_ord, doc, replacement, false, &mut tb, &mut register)?;
-                    applied_entries.insert(key_str.clone(), replacement.clone());
+                    let source = (applied_ord, replacement);
+                    apply_entry(applied_ord, doc, source, &mut tb, &mut register)?;
+                    applied_entries.insert(doc.body.key.as_str(), source);
                     active_keys.insert(key_str.clone());
                     slots.insert(slot, (generation, Some(key_str.clone())));
                 }
@@ -346,12 +366,12 @@ impl<'a> ShadowExecutor<'a> {
 fn apply_entry(
     log_index: usize,
     doc: &OutboxDocument,
-    entry: &PostEntry,
-    reversed: bool,
+    (source_log_index, entry): (usize, &PostEntry),
     tb: &mut BTreeMap<TrialBalanceKey, TrialBalanceRow>,
     register: &mut Vec<RegisterRow>,
 ) -> Result<(), BridgeError> {
-    for line in &entry.lines {
+    let reversed = source_log_index != log_index;
+    for (source_line_index, line) in entry.lines.iter().enumerate() {
         let effective_side = if reversed {
             match line.side {
                 Side::Debit => Side::Credit,
@@ -371,7 +391,9 @@ fn apply_entry(
                 row.debit_minor = row
                     .debit_minor
                     .checked_add(line.amount.minor())
-                    .ok_or_else(|| BridgeError::Arithmetic("trial balance debit overflow".into()))?;
+                    .ok_or_else(|| {
+                        BridgeError::Arithmetic("trial balance debit overflow".into())
+                    })?;
             }
             Side::Credit => {
                 row.credit_minor = row
@@ -384,6 +406,8 @@ fn apply_entry(
         }
         register.push(RegisterRow {
             log_index,
+            source_log_index,
+            source_line_index,
             outbox_id: doc.outbox_id.clone(),
             key: doc.body.key.as_str().to_owned(),
             entity: line.entity.clone(),

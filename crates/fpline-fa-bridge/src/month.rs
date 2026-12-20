@@ -79,6 +79,24 @@ pub struct VerifiedApproval {
     pub active_keys: BTreeSet<String>,
 }
 
+/// Gross USD activity in register order at the selected shadow cut.
+pub struct AccountExplanation<'a> {
+    pub balance: crate::TrialBalanceRow,
+    pub lines: Vec<ExplainedLine<'a>>,
+}
+
+/// A reversal is authorized by one approval and undoes a line from another.
+/// The register side is effective. The source line retains the original side,
+/// citation, memo and allocation, including when the new entry has no lines.
+pub struct ExplainedLine<'a> {
+    pub register_index: usize,
+    pub row: &'a crate::RegisterRow,
+    pub approval: &'a VerifiedApproval,
+    pub source_document: &'a OutboxDocument,
+    pub source_approval: &'a VerifiedApproval,
+    pub source_line: &'a crate::PostingLine,
+}
+
 impl Verified {
     /// Find the approval that issued this exact key, even after a correction
     /// or withdrawal. An unchanged live slot keeps its original approval.
@@ -87,9 +105,85 @@ impl Verified {
             .documents
             .iter()
             .position(|d| d.body.key.as_str() == key)?;
+        self.approval_at(i)
+    }
+
+    fn approval_at(&self, i: usize) -> Option<&VerifiedApproval> {
         self.approvals
             .iter()
             .find(|cut| cut.document_range.contains(&i))
+    }
+
+    /// Follow each register line to the exact signed leg it applied or
+    /// reversed. A fully reversed account still has activity. An account
+    /// absent at this cut returns `Ok(None)`. Use on the result of `verify`
+    /// before modifying its public fields. This does not reauthenticate it.
+    pub fn explain_account(&self, account: &str) -> Checked<Option<AccountExplanation<'_>>> {
+        const BAD: &str = "inconsistent account history";
+        let mut lines = Vec::new();
+        let mut gross = crate::TrialBalanceRow::default();
+        for (register_index, row) in self.fold.register.iter().enumerate() {
+            if row.account != account {
+                continue;
+            }
+            let doc = self.documents.get(row.log_index).ok_or(BAD)?;
+            let source = self.documents.get(row.source_log_index).ok_or(BAD)?;
+            let leg = source
+                .body
+                .entry
+                .as_ref()
+                .and_then(|entry| entry.lines.get(row.source_line_index))
+                .ok_or(BAD)?;
+            let source_key = if row.reversed {
+                match &doc.body.entry_class {
+                    crate::EntryClass::Withdrawal { target_key, .. } => target_key,
+                    crate::EntryClass::Supersession { supersedes_key, .. } => supersedes_key,
+                    _ => return Err(BAD),
+                }
+            } else {
+                &row.key
+            };
+            if doc.body.key.as_str() != row.key
+                || doc.outbox_id != row.outbox_id
+                || source.body.key.as_str() != source_key
+                || leg.account != row.account
+                || leg.entity != row.entity
+                || leg.amount.minor() != row.minor
+                || leg.dimensions != row.dimensions
+                || (leg.side != row.side) != row.reversed
+            {
+                return Err(BAD);
+            }
+            let total = match row.side {
+                Side::Debit => &mut gross.debit_minor,
+                Side::Credit => &mut gross.credit_minor,
+            };
+            *total = total.checked_add(row.minor).ok_or(BAD)?;
+            lines.push(ExplainedLine {
+                register_index,
+                row,
+                approval: self.approval_at(row.log_index).ok_or(BAD)?,
+                source_document: source,
+                source_approval: self.approval_at(row.source_log_index).ok_or(BAD)?,
+                source_line: leg,
+            });
+        }
+        // Each verified month covers exactly one legal entity and USD.
+        let balance = self
+            .fold
+            .trial_balance
+            .iter()
+            .find(|(k, _)| k.account == account);
+        match balance {
+            None if lines.is_empty() => Ok(None),
+            Some((_, total)) if !lines.is_empty() && gross == *total => {
+                Ok(Some(AccountExplanation {
+                    balance: gross,
+                    lines,
+                }))
+            }
+            _ => Err(BAD),
+        }
     }
 }
 
@@ -1398,6 +1492,83 @@ mod tests {
             description: "Synthetic compressor fuel deferral".into(),
             source_workflow: Some("Accrue".into()),
             lines: vec![line(Side::Credit, credit), line(Side::Debit, debit)],
+        }
+    }
+
+    #[test]
+    fn repeated_inputs_do_not_shift_the_source_of_equal_legs_or_reversals() {
+        use crate::{EntryClass, OutboxBody, OutboxKey};
+        let chart = ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_201.toml"
+        ))
+        .unwrap();
+        let executor = ShadowExecutor::new(&chart, BTreeMap::new());
+        let key = |n| {
+            format!(
+                "fpline1:sim.w7kq2ma.3e81c0d9:fa.close-tracker:bk_gas:GasCo.east:PM2027-03:g{n}"
+            )
+        };
+        let mut documents = Vec::new();
+        for (i, class) in [
+            EntryClass::Original,
+            EntryClass::Supersession {
+                supersedes_key: key(0),
+                reason: "corrected".into(),
+            },
+            EntryClass::Withdrawal {
+                target_key: key(1),
+                reason: "withdrawn".into(),
+            },
+            EntryClass::Original,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = (i != 2).then(|| {
+                let mut e = posting("854", "254", 125);
+                e.lines.extend(posting("854", "254", 125).lines);
+                for (j, line) in e.lines.iter_mut().enumerate() {
+                    line.memo = Some(format!("source {i} leg {j}"));
+                }
+                e
+            });
+            documents.push(
+                OutboxDocument::seal(
+                    OutboxBody {
+                        key: OutboxKey::parse(&key(i)).unwrap(),
+                        principal_scope: "synthetic-books".into(),
+                        preparer: "fplined-books".into(),
+                        effective_date: crate::parse_civil_date_strict("2027-03-31").unwrap(),
+                        entry_class: class,
+                        evidence_refs: vec![format!("approval:paper_{i}")],
+                        workpaper: None,
+                        entry,
+                    },
+                    "unit test",
+                )
+                .unwrap(),
+            );
+        }
+        let fold = executor.fold(&documents, "unit test").unwrap();
+        assert_eq!(fold.register.len(), 20);
+        let blocks = [(0, 0), (1, 0), (1, 1), (2, 1), (3, 3)];
+        for (i, row) in fold.register.iter().enumerate() {
+            let (issued, source) = blocks[i / 4];
+            assert_eq!(
+                (row.log_index, row.source_log_index, row.source_line_index),
+                (issued, source, i % 4)
+            );
+            assert_eq!(row.reversed, issued != source);
+        }
+        for mask in 0_u8..16 {
+            let mut replay = Vec::new();
+            for (i, doc) in documents.iter().enumerate() {
+                replay.push(doc.clone());
+                if mask & (1 << i) != 0 {
+                    replay.push(doc.clone());
+                }
+            }
+            assert_eq!(executor.fold(&replay, "unit test").unwrap(), fold);
         }
     }
 

@@ -437,7 +437,8 @@ fn read_transport_month() {
     let (line, prior) = packet.split_at(packet.iter().position(|&b| b == b'\n').unwrap() + 1);
     let checked = fpline_service::books_export::verify(line, &expected, &chart, &key).unwrap();
     let reply = Envelope::decode_line(line).unwrap();
-    if step.starts_with("zero.current") {
+    let restored = step.starts_with("zero.restored");
+    if step.starts_with("zero.current") || restored {
         let earlier = month::Expected {
             digest: Digest::parse_hex(&arg("BD142_PRIOR_DIGEST")).unwrap(),
             recorded: &arg("BD142_PRIOR_RECORDED"),
@@ -449,22 +450,24 @@ fn read_transport_month() {
         )
         .unwrap();
         assert_eq!(extended.month.fold, checked.fold);
-        let [change] = extended.corrections.as_slice() else {
-            panic!("one correction")
+        let movements = |correction: &J, expected: &[(&str, &str)]| {
+            let Some(J::Array(accounts)) = correction.get("accounts") else {
+                panic!()
+            };
+            let changes: Vec<_> = accounts
+                .iter()
+                .map(|row| {
+                    (
+                        row.get("account").unwrap().as_str().unwrap(),
+                        row.get("change_cents").unwrap().as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(changes, expected);
         };
-        let Some(J::Array(accounts)) = change.get("accounts") else {
-            panic!()
-        };
-        let changes: Vec<_> = accounts
-            .iter()
-            .map(|row| {
-                (
-                    row.get("account").unwrap().as_str().unwrap(),
-                    row.get("change_cents").unwrap().as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(changes, [("131", "-1"), ("489.2", "1")]);
+        assert_eq!(extended.corrections.len(), if restored { 3 } else { 1 });
+        let change = &extended.corrections[0];
+        movements(change, &[("131", "-1"), ("489.2", "1")]);
         let Some(J::Array(postings)) = change.get("postings") else {
             panic!()
         };
@@ -477,6 +480,63 @@ fn read_transport_month() {
             withdrawal.get("prior_key").and_then(J::as_str),
             checked.settlements[0].usage_key.as_deref()
         );
+        let paid = &checked.settlements[0];
+        let usage = paid.usage_key.as_deref().unwrap();
+        let revenue = checked.explain_account("489.2").unwrap().unwrap();
+        let undo = revenue
+            .lines
+            .iter()
+            .find(|l| l.row.reversed && l.source_document.body.key.as_str() == usage)
+            .unwrap();
+        assert_eq!(
+            withdrawal.get("key").and_then(J::as_str),
+            Some(undo.row.key.as_str())
+        );
+        assert_eq!(undo.source_approval.approval, paid.approval);
+        assert_ne!(undo.approval.approval, undo.source_approval.approval);
+        assert_eq!(undo.source_line.side.as_str(), "credit");
+        assert_eq!(undo.row.side.as_str(), "debit");
+        assert_eq!(undo.row.minor, 1);
+        if restored {
+            let [_, zero, confirmed, last] = checked.settlements.as_slice() else {
+                panic!("expected four paid approvals")
+            };
+            assert!(zero.usage_key.is_none() && confirmed.usage_key.is_none());
+            assert_eq!(undo.approval.approval, zero.approval);
+            movements(&extended.corrections[1], &[]);
+            movements(&extended.corrections[2], &[("131", "1"), ("489.2", "-1")]);
+            let Some(J::Array(postings)) = extended.corrections[2].get("postings") else {
+                panic!()
+            };
+            let restart = postings.last().unwrap();
+            let new_key = last.usage_key.as_deref().unwrap();
+            assert!(new_key.ends_with(":g2"));
+            assert!(last.firm_key.as_deref().unwrap().ends_with(":g3"));
+            assert_eq!(restart.get("key").and_then(J::as_str), Some(new_key));
+            assert_eq!(restart.get("prior_key"), Some(&J::Null));
+            assert_eq!(restart.get("action").and_then(J::as_str), Some("post"));
+            let credit = revenue.lines.last().unwrap();
+            assert_eq!(credit.row.key, new_key);
+            assert_eq!(credit.source_document.body.key.as_str(), new_key);
+            assert_eq!(credit.source_approval.approval, last.approval);
+            assert!(!credit.row.reversed);
+            assert_eq!(credit.row.side.as_str(), "credit");
+            assert_eq!(credit.row.minor, 1);
+            let agreement = &last.agreements["sa_A"];
+            assert_eq!(agreement.collections["cash_restored"], 620000001);
+            assert_eq!(
+                agreement
+                    .bills
+                    .iter()
+                    .map(|b| b.delta_cents)
+                    .collect::<Vec<_>>(),
+                [620000001, -1, 0, 1]
+            );
+            assert_eq!(
+                last.meter_closes[&agreement.boundary].residual_dth,
+                Rational::from_integer(-5000)
+            );
+        }
     } else {
         assert!(prior.is_empty(), "unexpected extra CLI frame");
     }
@@ -1621,6 +1681,13 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         "zero.current.restart",
         "zero.restart",
         "zero.reconfirmed",
+        "zero.change.3",
+        "zero.return",
+        "zero.restored.balance",
+        "zero.restored.explain",
+        "zero.restored",
+        "zero.prior",
+        "zero.restored.restart",
         "window.cutoff",
         "window.late",
         "window.dispute",
@@ -1638,7 +1705,12 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         .unwrap()
         .get("signed_month")
         .unwrap();
-    for step in ["zero.current", "zero.current.restart"] {
+    for step in [
+        "zero.current",
+        "zero.current.restart",
+        "zero.restored",
+        "zero.restored.restart",
+    ] {
         assert_eq!(
             by_step[step]
                 .get("inputs")
@@ -1655,6 +1727,8 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         ("zero.signed", "zero.old"),
         ("zero.signed", "zero.old.restart"),
         ("zero.current", "zero.current.restart"),
+        ("zero.current", "zero.prior"),
+        ("zero.restored", "zero.restored.restart"),
     ] {
         let pin = by_step[first]
             .get("inputs")

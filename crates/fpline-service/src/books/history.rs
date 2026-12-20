@@ -259,6 +259,10 @@ impl History {
         } else {
             line.log_index
         };
+        // Trial reconstructed the live slots independently of the executor.
+        if line.source_log_index != index {
+            return Err(MISMATCH);
+        }
         let source = receipts.get(index).ok_or(MISMATCH)?;
         if let Some(split) = source.get("by_agreement_cents") {
             row.insert("by_agreement_cents".into(), split.clone());
