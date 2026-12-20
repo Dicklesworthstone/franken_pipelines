@@ -12,6 +12,7 @@ use std::time::Duration;
 use fpline_verbs::Refusal;
 use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
 
+mod books;
 mod freight_csv;
 
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -2728,9 +2729,11 @@ fn books_reply_entity(envelope: &Envelope, book: &str) -> Option<&'static str> {
 fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Option<()> {
     let data = envelope.data();
     let scope = data.get("scope")?;
+    let entity = books_reply_entity(envelope, book)?;
     if scope.get("book")?.as_str()? != book
-        || scope.get("entity")?.as_str()? != books_reply_entity(envelope, book)?
+        || scope.get("entity")?.as_str()? != entity
         || data.get("period")?.as_str()? != period
+        || !matches!(data.get("untrusted"), Some(JsonValue::Array(rows)) if rows.is_empty())
         || ["outbox", "outbox_digest", "station_detail"].iter().any(|k| data.contains_key(*k))
     {
         return None;
@@ -2739,6 +2742,7 @@ fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Optio
     let mut approvals = std::collections::BTreeSet::new();
     let mut exports = std::collections::BTreeSet::new();
     for cut in cuts {
+        if !matches!(cut, JsonValue::Object(fields) if fields.len() == 3) { return None; }
         let at = cut.get("outbox_at")?.as_str()?;
         let pin = cut.get("approved_digest")?.as_str()?;
         let export = cut.get("outbox_digest")?.as_str()?;
@@ -2749,7 +2753,8 @@ fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Optio
             return None;
         }
     }
-    (cuts.last()?.get("approved_digest")? == data.get("workpaper_digest")?).then_some(())
+    if cuts.last()?.get("approved_digest")? != data.get("workpaper_digest")? { return None; }
+    books::check_history(data, cuts, book, entity, period)
 }
 
 // Each fplined connection carries exactly one request and one LF-terminated
@@ -3494,6 +3499,7 @@ mod tests {
             let mut cuts = vec![selection(anchor, &ledger), selection(anchor, &pin)];
             match fault {
                 "empty" => cuts.clear(),
+                "missing_original" => { cuts.remove(0); }
                 "duplicate" => cuts[0] = selection(&ledger, &pin),
                 "stale" => cuts.reverse(),
                 "bad_anchor" => cuts[0] = selection("anc_1", &ledger),
@@ -3506,6 +3512,16 @@ mod tests {
                 ("book".into(), JsonValue::string(if fault == "book" { "bk_oil" } else { "bk_gas" })),
                 ("entity".into(), JsonValue::string(if fault == "owner" { "OilCo" } else { "GasCo" })),
             ]));
+            // A correction with no journal entries still has a predecessor.
+            let correction = JsonValue::Object(BTreeMap::from([
+                ("generation".into(), JsonValue::unsigned(1)),
+                ("workpaper_digest".into(), JsonValue::string(&pin)),
+                ("workpaper".into(), JsonValue::string("wkp_new")),
+                ("ledger".into(), JsonValue::string("1".repeat(64))),
+                ("approval".into(), JsonValue::string("approved_new")),
+                ("replaces".into(), JsonValue::string(if fault == "wrong_prior" { &pin } else { &ledger })),
+                ("postings".into(), JsonValue::Array(vec![])),
+            ]));
             let mut fields = BTreeMap::from([
                 ("world".into(), JsonValue::string("sim.w7kq2ma.3e81c0d9")),
                 ("synthetic".into(), JsonValue::Bool(true)),
@@ -3514,8 +3530,16 @@ mod tests {
                 ("scope".into(), scope),
                 ("period".into(), JsonValue::string(if fault == "period" { "2026-01" } else { "2026-02" })),
                 ("workpaper_digest".into(), JsonValue::string(&pin)),
+                ("workpaper".into(), JsonValue::string("wkp_new")),
+                ("ledger".into(), JsonValue::string("1".repeat(64))),
+                ("approval".into(), JsonValue::string("approved_new")),
+                ("receipts".into(), JsonValue::Array(vec![])),
+                ("active_keys".into(), JsonValue::Array(vec![])),
+                ("corrections".into(), JsonValue::Array(vec![correction])),
                 ("outbox_cuts".into(), JsonValue::Array(cuts)),
             ]);
+            if fault == "missing_correction" { fields.remove("corrections"); }
+            if fault == "stale_current" { fields.insert("approval".into(), JsonValue::string("approved_old")); }
             if fault == "stray" { fields.insert("outbox_digest".into(), JsonValue::string(&pin)); }
             wire(&Envelope::result(discovery.verb, None, Mode::Gym, fields).unwrap(), 0)
         };
@@ -3523,7 +3547,8 @@ mod tests {
             assert!(exchange(&discovery, discovery_wire(valid)).is_some(), "{valid}");
         }
         for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner",
-            "period", "stray", "missing_export", "duplicate_export", "bad_export"] {
+            "period", "stray", "missing_export", "duplicate_export", "bad_export",
+            "missing_original", "wrong_prior", "missing_correction", "stale_current"] {
             assert!(exchange(&discovery, discovery_wire(fault)).is_none(), "{fault}");
         }
         for kind in ["station", "billing", "ledger", "combined"] {

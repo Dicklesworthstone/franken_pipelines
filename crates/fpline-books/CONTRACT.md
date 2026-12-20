@@ -294,6 +294,12 @@ On discovery the CLI checks the requested book and period, the registered
 entity and the synthetic world's compatibility with the reply mode. Each advertised
 cut needs a distinct workpaper digest and a distinct export digest.
 The last must identify the current workpaper. Repricing can reuse an anchor.
+The CLI follows the corrections back to the first advertised workpaper
+and checks the receipts in journal order. A workpaper with no postings
+still needs its own export choice. A withdrawal removes its target from
+`active_keys` and consumes a generation. A later reinstatement takes the
+next generation. The CLI rejects the reply if the resulting keys differ
+from the advertised inventory.
 For a selected export the CLI checks the same scope, recorded cut,
 approved digest, checksum, requested export pin and signature format.
 A station or billing anchor must match the reply
