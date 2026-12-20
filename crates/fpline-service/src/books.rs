@@ -25,6 +25,7 @@ mod replay;
 mod station;
 pub(crate) mod transport;
 pub(crate) mod windows;
+pub(crate) use history::signed_corrections;
 pub(crate) use refund::RefundQuote;
 pub(crate) use station::{InventoryCut, station_record};
 type Checked<T> = Result<T, &'static str>;

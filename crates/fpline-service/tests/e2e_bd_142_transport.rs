@@ -397,7 +397,7 @@ fn check_transport_journal(
 #[ignore = "called for each signed export by bd142_transport.py"]
 fn read_transport_month() {
     let arg = |name| std::env::var(name).unwrap();
-    // One bounded CLI result and, for stations only, the retained workpaper.
+    // One bounded CLI result plus a station paper or the earlier paid result.
     let mut packet = Vec::new();
     std::io::stdin()
         .take((2 * MAX_BYTES + 1) as u64)
@@ -434,8 +434,52 @@ fn read_transport_month() {
         println!("BD142_MONTH_VERIFIED");
         return;
     }
-    let checked = fpline_service::books_export::verify(&packet, &expected, &chart, &key).unwrap();
-    let reply = Envelope::decode_line(&packet).unwrap();
+    let (line, prior) = packet.split_at(packet.iter().position(|&b| b == b'\n').unwrap() + 1);
+    let checked = fpline_service::books_export::verify(line, &expected, &chart, &key).unwrap();
+    let reply = Envelope::decode_line(line).unwrap();
+    if step.starts_with("zero.current") {
+        let earlier = month::Expected {
+            digest: Digest::parse_hex(&arg("BD142_PRIOR_DIGEST")).unwrap(),
+            recorded: &arg("BD142_PRIOR_RECORDED"),
+            workpaper: Digest::parse_hex(&arg("BD142_PRIOR_APPROVED")).unwrap(),
+            ..expected
+        };
+        let extended = fpline_service::books_export::verify_extension(
+            prior, &earlier, line, &expected, &chart, &key,
+        )
+        .unwrap();
+        assert_eq!(extended.month.fold, checked.fold);
+        let [change] = extended.corrections.as_slice() else {
+            panic!("one correction")
+        };
+        let Some(J::Array(accounts)) = change.get("accounts") else {
+            panic!()
+        };
+        let changes: Vec<_> = accounts
+            .iter()
+            .map(|row| {
+                (
+                    row.get("account").unwrap().as_str().unwrap(),
+                    row.get("change_cents").unwrap().as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(changes, [("131", "-1"), ("489.2", "1")]);
+        let Some(J::Array(postings)) = change.get("postings") else {
+            panic!()
+        };
+        let withdrawal = postings.last().unwrap();
+        assert_eq!(
+            withdrawal.get("action").and_then(J::as_str),
+            Some("withdraw")
+        );
+        assert_eq!(
+            withdrawal.get("prior_key").and_then(J::as_str),
+            checked.settlements[0].usage_key.as_deref()
+        );
+    } else {
+        assert!(prior.is_empty(), "unexpected extra CLI frame");
+    }
     let raw = encode(&reply.data()["outbox"]).unwrap();
     assert_eq!(checked.fold.basis_state().as_str(), "ShadowUncertified");
     let selected = checked.approvals.last().unwrap();
@@ -1589,6 +1633,20 @@ fn transport_settlement_replays_the_full_compensating_chain() {
         .iter()
         .map(|row| (row.get("step").unwrap().as_str().unwrap(), row))
         .collect();
+    let original = by_step["zero.signed"]
+        .get("inputs")
+        .unwrap()
+        .get("signed_month")
+        .unwrap();
+    for step in ["zero.current", "zero.current.restart"] {
+        assert_eq!(
+            by_step[step]
+                .get("inputs")
+                .unwrap()
+                .get("prior_signed_month"),
+            Some(original)
+        );
+    }
     for (first, again) in [
         ("tracker.credit", "tracker.prefix"),
         ("tracker.zero.replay", "tracker.zero.restart"),

@@ -1031,9 +1031,12 @@ def main():
             args["correction_reason"] = "restated daily receipts"
         return rpc("meas.vintage.commit", args)
 
+    paid_frame = None
+
     def read_month(step, words, data, line, station_paper):
+        nonlocal paid_frame
         # Keep the independent Python digest check, but give the offline
-        # reader the original CLI frame. Only the paper travels separately.
+        # reader the original CLI frame and the separately retained inputs.
         raw = json.dumps(data["outbox"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         digest = (words[words.index("--outbox-digest")+1] if "--outbox-digest" in words
                   else data["outbox_digest"])
@@ -1048,16 +1051,26 @@ def main():
             return False
         proof["month_reader"] = inputs["month_reader"]
         proof["signed_month"] = "blake3:" + digest
+        recorded = words[words.index("--outbox-at")+1]
+        approved = words[words.index("--approved-digest")+1]
+        env = dict(os.environ, BD142_WORLD=world, BD142_DIGEST=digest, BD142_STEP=step,
+                   BD142_RECORDED=recorded, BD142_APPROVED=approved)
         if station_paper is not None:
             report = encode(data["station_detail"])
             proof["station_detail"] = tl.blake3_bytes(report)
             line += encode(station_paper)
+        elif step == "zero.signed":
+            # Retain the original installation, not a historical read from
+            # the new package. The report and key never go into the log.
+            paid_frame = line, digest, recorded, approved
+        elif step in ("zero.current", "zero.current.restart"):
+            prior, pin, anchor, paper = paid_frame
+            proof["prior_signed_month"] = "blake3:" + pin
+            line += prior
+            env.update(BD142_PRIOR_DIGEST=pin, BD142_PRIOR_RECORDED=anchor, BD142_PRIOR_APPROVED=paper)
         run = subprocess.run([str(probe), "--ignored", "--exact", "read_transport_month",
                               "--nocapture", "--test-threads=1"],
-                             cwd=root / "data", input=line, timeout=45, capture_output=True,
-                             env=dict(os.environ, BD142_WORLD=world, BD142_DIGEST=digest, BD142_STEP=step,
-                                      BD142_RECORDED=words[words.index("--outbox-at")+1],
-                                      BD142_APPROVED=words[words.index("--approved-digest")+1]))
+                             cwd=root / "data", input=line, timeout=45, capture_output=True, env=env)
         return run.returncode == 0 and run.stdout.count(b"BD142_MONTH_VERIFIED") == 1
 
     def cli(step, words, *, key=None, expect=None, user=None, predicate=None, human=(), absent=(), verify=None,
@@ -1091,6 +1104,7 @@ def main():
              refusal={k: refusal[k] for k in ("code", "title")} if refusal else None)
         proof.pop("month_reader", None)
         proof.pop("signed_month", None)
+        proof.pop("prior_signed_month", None)
         proof.pop("station_detail", None)
         return data
 

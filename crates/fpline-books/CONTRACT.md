@@ -288,6 +288,27 @@ workpaper to check the station calculations too. The installation's
 `package_digest` can change after a correction. The signed month authenticates
 the selected history only and grants no current service permissions.
 
+### Compare a correction with a saved export
+
+Retain the earlier CLI response and its independent selection before
+accepting a corrected month. Pass both complete responses to
+`fpline_service::books_export::verify_extension(&earlier_line, &earlier_expected, &later_line, &later_expected, &chart, &key)`.
+The reader authenticates each export and requires the same world, book,
+entity and period. The later export must preserve every earlier approval
+and signed receipt in order and add at least one approval. Reissuing an
+earlier approval under a new ID fails this check even when neither export
+contains a posting. A repeated selection or a rollback also fails.
+
+On success, `month` contains the full later shadow fold. `corrections`
+contains only the intervening workpapers in `books slot show` order,
+including their posting keys, reversal targets and account changes by
+dimension. For example, a net debit that moves from $42 million to
+$56 million and back produces two changes of opposite sign. Starting at
+the second approval returns just the decrease. An approval with no new
+receipts still has a correction row with empty postings and accounts.
+
+### Inspect the signed journal
+
 Consumers that already hold the canonical `outbox` bytes can continue to
 use `fpline_fa_bridge::month::verify`. Each document string contains the
 exact signed UTF-8 bytes. Both readers return the same synthetic,

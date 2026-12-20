@@ -101,6 +101,8 @@ def cases():
     may["vintages"].append(approve(dict(original["workpaper"], generation=1,
         replaces=original["approved_digest"], locator="wkp_reg_may_reapproved",
         ledger=tl.blake3_hex(b"May reapproval"))))
+    extensions = []
+    originals = {}
     for name, payload, period, end in [
         ("original", tax, "2024-02", 1), ("correction", tax, "2024-02", 2),
         ("capital", cap, "2024-02", 2), ("permutation", shuffled, "2024-02", 2),
@@ -120,6 +122,7 @@ def cases():
             earlier = deepcopy(payload)
             next(m for m in earlier["months"] if m["period"] == period)["vintages"] = vintages
             packet["before_correction"] = dict(packet, package=earlier, pin=tl.blake3_hex(encode(earlier)))
+            originals[period] = packet["before_correction"]
         sources = {v["workpaper"]["locator"]: v for m in payload["months"] for v in m["vintages"]}
         approvals = []
         start = 0
@@ -141,6 +144,14 @@ def cases():
         register = str(sum(map(len, oracle.explanations.values())))
         yield name, packet, dict(slots=slots, trial=trial, register=register,
                                  active=oracle.active_keys, fold=oracle.digest, approvals=approvals)
+        if end > 1 and name != "permutation":
+            # For tax and May, save the real single-approval installation.
+            # Other schedules depend on surrounding months in the package.
+            prior = (originals[period] if name in ("correction", "empty_reapproved")
+                     else dict(packet, approved=vintages[0]["approved_digest"],
+                               recorded=vintages[0]["workpaper"]["ledger"]))
+            extensions.append(("extend." + name, dict(packet, earlier=prior),
+                               dict(corrections=oracle.corrections, fold=oracle.digest)))
         if name == "correction":
             corrected = packet
         if name == "empty_reapproved":
@@ -155,6 +166,21 @@ def cases():
             release = packet
         if name == "operating":
             operating = packet
+    yield from extensions
+    # Return from $56M to $42M. Looking only at the first and last net
+    # balances would lose both adjustments and both reversal targets.
+    revised = deepcopy(tax)
+    feb, = revised["months"]
+    first, second = feb["vintages"]
+    third = approve(dict(first["workpaper"], locator="wkp_reinstated", generation=2,
+                         replaces=second["approved_digest"], ledger=tl.blake3_hex(b"third approval")))
+    feb["vintages"].append(third)
+    oracle = oracle_fold(feb)
+    latest = dict(corrected, package=revised, pin=tl.blake3_hex(encode(revised)),
+                  approved=third["approved_digest"], recorded=third["workpaper"]["ledger"])
+    for start, earlier in enumerate((originals["2024-02"], corrected)):
+        yield f"extend.from_{start}", dict(latest, earlier=earlier), dict(
+            corrections=oracle.corrections[start:], fold=oracle.digest)
     for fault, refusal in [
         ("public", "unauthorized"), ("stale", "stale"), ("partial", "incomplete selector"),
         ("missing", "receipt interval"), ("duplicate", "duplicate receipt"),
@@ -215,6 +241,15 @@ def cases():
         assert replacement["pin"] != source["pin"]
         yield name, dict(source, fault=name, replacement=replacement), {
             "refused": "stale", "diagnostic": {"code": "FPLINE-REF-561", "title": "StaleAnchor"}}
+        yield "extend." + name, dict(source, **replacement, earlier=originals[source["period"]]), {
+            "refused": "changed earlier approval"}
+    for name, earlier, later, reason in [
+        ("repeat", corrected, corrected, "not a later approval"),
+        ("rollback", corrected, originals["2024-02"], "not a later approval"),
+        ("period", originals["2024-02"], empty, "different books month"),
+        ("book", oil, corrected, "different books month"),
+    ]:
+        yield "extend." + name, dict(later, earlier=earlier), {"refused": reason}
     for name in ("pin_zero", "pin_type", "pin_upper", "pin_lone"):
         yield name, dict(corrected, fault=name), {
             "refused": "incomplete selector", "diagnostic": {"code": "FPLINE-REF-201", "title": "InvalidArg"}}
@@ -259,6 +294,10 @@ def main():
                       source="blake3:" + packet["approved"], package="blake3:" + packet["pin"])
         if "before_correction" in packet:
             inputs["prior_package"] = "blake3:" + packet["before_correction"]["pin"]
+        if "earlier" in packet:
+            prior = packet["earlier"]
+            inputs.update(prior_package="blake3:" + prior["pin"], prior_cutoff="blake3:" + prior["recorded"],
+                          prior_source="blake3:" + prior["approved"])
         if "replacement" in packet:
             inputs["replacement_package"] = "blake3:" + packet["replacement"]["pin"]
         ok = actual == expected and rc == 0

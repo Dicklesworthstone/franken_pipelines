@@ -626,6 +626,78 @@ fn check_frame(
     }
 }
 
+fn compare_exports(
+    earlier: &J,
+    reply: &Envelope,
+    expected: &Expected<'_>,
+    chart: &ChartOfAccounts,
+    key: &month::SigningKey,
+) -> Result<J, &'static str> {
+    use fpline_service::books_export::{verify, verify_extension};
+    let world = WorldId::parse(word(earlier.get("package").unwrap(), "world")).unwrap();
+    let (previous, digest) = fetch(earlier, &world, *key).unwrap();
+    let book = word(earlier, "book");
+    let prior = Expected {
+        digest,
+        world: &world,
+        entity: if book == "bk_gas" { "GasCo" } else { "OilCo" },
+        book,
+        period: word(earlier, "period"),
+        recorded: word(earlier, "recorded"),
+        workpaper: Digest::parse_hex(word(earlier, "approved")).unwrap(),
+    };
+    let before = previous.encode_line().unwrap();
+    let after = reply.encode_line().unwrap();
+    // Each selection is real and individually valid, including the two
+    // installations that disagree on an approval with no journal lines.
+    let oil;
+    let prior_chart = if book == "bk_oil" {
+        oil = ChartOfAccounts::from_toml(include_str!(
+            "../../../registries/charts/ferc_part_352.toml"
+        ))
+        .unwrap();
+        &oil
+    } else {
+        chart
+    };
+    let first = verify(&before, &prior, prior_chart, key).unwrap();
+    let last = verify(&after, expected, chart, key).unwrap();
+    let extension = verify_extension(&before, &prior, &after, expected, chart, key)?;
+    assert_eq!(extension.month.fold, last.fold);
+    assert_eq!(extension.month.approvals, last.approvals);
+    assert!(
+        extension
+            .month
+            .fold
+            .register
+            .starts_with(&first.fold.register)
+    );
+    assert_eq!(
+        extension.month.approvals.len(),
+        first.approvals.len() + extension.corrections.len()
+    );
+    let wrong = Expected {
+        digest: hash(b"wrong earlier pin"),
+        ..prior
+    };
+    assert_eq!(
+        verify_extension(&before, &wrong, &after, expected, chart, key).err(),
+        Some("month pin")
+    );
+    let wrong = Expected {
+        digest: hash(b"wrong later pin"),
+        ..*expected
+    };
+    assert_eq!(
+        verify_extension(&before, &prior, &after, &wrong, chart, key).err(),
+        Some("month pin")
+    );
+    Ok(obj([
+        ("corrections", J::Array(extension.corrections)),
+        ("fold", J::string(extension.month.fold.fold_digest)),
+    ]))
+}
+
 fn exercise(input: &J) -> Result<J, &'static str> {
     let key = hash(b"BD-1010 synthetic signer");
     let world = WorldId::parse(word(input.get("package").unwrap(), "world")).unwrap();
@@ -888,6 +960,9 @@ fn exercise(input: &J) -> Result<J, &'static str> {
         workpaper: Digest::parse_hex(word(input, "approved")).unwrap(),
         recorded,
     };
+    if let Some(earlier) = input.get("earlier") {
+        return compare_exports(earlier, &reply, &expected, &chart, key.as_bytes());
+    }
     let result = month::verify(&raw, &expected, &chart, key.as_bytes());
     if fault != "clean" {
         // Even a self-consistent outer checksum cannot repair a bad month.
@@ -1033,7 +1108,7 @@ fn signed_month() {
     );
     assert_eq!(word("verdict"), "PASS");
     assert_eq!(
-        &steps[..12],
+        &steps[..20],
         [
             "original",
             "correction",
@@ -1046,10 +1121,18 @@ fn signed_month() {
             "oil_pair",
             "oil_decrease",
             "operating",
-            "no_levy"
+            "no_levy",
+            "extend.correction",
+            "extend.capital",
+            "extend.withdrawal",
+            "extend.empty_reapproved",
+            "extend.operating",
+            "extend.no_levy",
+            "extend.from_0",
+            "extend.from_1",
         ]
     );
-    assert_eq!(refused, steps[12..]);
+    assert_eq!(refused, steps[20..]);
     assert_eq!(
         registered,
         [
@@ -1120,7 +1203,13 @@ fn signed_month() {
             "cost_center_mismatch",
             "source_mismatch",
             "pin_reissued",
+            "extend.pin_reissued",
             "empty_reissued",
+            "extend.empty_reissued",
+            "extend.repeat",
+            "extend.rollback",
+            "extend.period",
+            "extend.book",
             "pin_zero",
             "pin_type",
             "pin_upper",
@@ -1130,6 +1219,6 @@ fn signed_month() {
             "canceled_tracker",
         ]
     );
-    assert_eq!(steps.len(), 77);
+    assert_eq!(steps.len(), 91);
     assert_eq!(rows.len(), steps.len() + 2);
 }
