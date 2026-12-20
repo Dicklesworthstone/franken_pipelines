@@ -471,6 +471,8 @@ fn read_transport_month() {
             assert!(checked.fold.active_keys.contains(key.as_ref().unwrap()));
         }
         let a = &paid.agreements["sa_A"];
+        assert_eq!(paid.meter_closes.len(), 1);
+        assert!(paid.meter_closes[&a.boundary].balanced_current_close);
         assert_eq!((a.firm_cents, a.usage_cents), (620000000, 7440000));
         assert_eq!(
             a.collections,
@@ -480,6 +482,7 @@ fn read_transport_month() {
             ])
         );
         let b = &paid.agreements["sa_split"];
+        assert_eq!(b.boundary, a.boundary);
         assert_eq!(
             b.collections,
             BTreeMap::from([("cash_second".into(), 627440000)])
@@ -493,6 +496,22 @@ fn read_transport_month() {
         assert_eq!(last.workpaper_digest, expected.workpaper);
         let before = &first.agreements["sa_A"];
         let after = &last.agreements["sa_A"];
+        // The bill is fully paid at both cuts. The adopted meter changes
+        // have not yet been incorporated in a new provisional statement.
+        let original = &first.meter_closes[&before.boundary];
+        let corrected = &last.meter_closes[&after.boundary];
+        assert!(original.balanced_current_close);
+        assert_eq!(original.residual_dth, Rational::ZERO);
+        assert_eq!(original.closed_tickets, original.current_tickets);
+        assert_eq!(original.billing_close_root, original.close_root);
+        assert_eq!(original.billing_close_root, corrected.billing_close_root);
+        assert_eq!(original.close_root, corrected.close_root);
+        assert_eq!(original.close_seq, corrected.close_seq);
+        assert_eq!(original.closed_tickets, corrected.closed_tickets);
+        assert_ne!(corrected.closed_tickets, corrected.current_tickets);
+        assert!(!corrected.balanced_current_close);
+        // Only March 1 receipts changed, from 480,000 to 430,000 Dth.
+        assert_eq!(corrected.residual_dth, Rational::from_integer(-50_000));
         assert!(first.usage_key.is_some() && last.usage_key.is_none());
         assert_eq!(before.usage_cents, 1);
         assert_eq!(after.usage_cents, 0);
@@ -1015,7 +1034,67 @@ fn read_transport_month() {
             }
             reject(candidate);
         }
-    } else if step == "zero.current" {
+    } else if step.starts_with("zero.current") {
+        // No refund provision or fuel price can catch these. Recompute
+        // the billing digest and the manifest without touching one cent,
+        // any bill, collection, adoption, journal receipt or trial line.
+        for (index, fault) in [
+            (1, "empty"),
+            (1, "unordered"),
+            (2, "extra"),
+            (2, "original"),
+            (2, "statement"),
+            (2, "vintage"),
+            (2, "tickets"),
+            (2, "balance"),
+        ] {
+            let mut candidate = export.clone();
+            let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
+                panic!()
+            };
+            let J::Object(cut) = &mut cuts[index] else {
+                panic!()
+            };
+            let Some(J::Object(inputs)) = cut.get_mut("settlement_inputs") else {
+                panic!()
+            };
+            let source = inputs.get_mut("billing").unwrap();
+            let J::Object(data) = source else { panic!() };
+            let Some(J::Object(boundaries)) = data.get_mut("boundaries") else {
+                panic!()
+            };
+            if fault == "extra" {
+                boundaries.insert("sys_other".into(), boundaries["sys_clock"].clone());
+            } else {
+                let Some(J::Object(close)) = boundaries.get_mut("sys_clock") else {
+                    panic!()
+                };
+                if fault == "empty" {
+                    close.clear();
+                } else {
+                    let other = J::string(hash(b"unrelated").to_hex());
+                    let (name, value) = match fault {
+                        "unordered" => ("ordered_closes", J::Bool(false)),
+                        "original" => ("billing_close_root", other),
+                        "statement" => ("close_root", other),
+                        "vintage" => ("close_vintage", J::unsigned(99)),
+                        "tickets" => ("closed_tickets", other),
+                        "balance" => ("balanced_current_close", J::Bool(true)),
+                        _ => unreachable!(),
+                    };
+                    assert_ne!(close.insert(name.into(), value.clone()).unwrap(), value);
+                }
+            }
+            let digest = J::string(hash(&encode(source).unwrap()).to_hex());
+            let Some(J::Object(binding)) = cut.get_mut("billing") else {
+                panic!()
+            };
+            assert_ne!(
+                binding.insert("input".into(), digest.clone()).unwrap(),
+                digest
+            );
+            reject(candidate);
+        }
         let mut candidate = export.clone();
         let Some(J::Array(cuts)) = candidate.get_mut("vintages") else {
             panic!()

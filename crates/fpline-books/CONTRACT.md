@@ -378,6 +378,22 @@ Each correction must match its adoption. Receipts must cover each
 agreement in full. A later approval can repeat a receipt only for the
 same agreement and amount. Revenue debits 131 and credits 489.2.
 
+For each paid agreement, look up its boundary in
+`VerifiedSettlement::meter_closes`. Agreements on one boundary share a
+single record. The original `billing_close_root` stays fixed across the
+month. A new provisional close advances the ledger sequence and vintage.
+At the same close sequence, the statement and its `closed_tickets`
+remain fixed even as a correction changes `current_tickets`. A correction
+back to the original quantity still has a new ticket vintage. A superseded
+ticket digest or statement cannot become current again.
+
+A bill can be fully paid while corrected tickets await the next close.
+For example, correcting usage from one cent to zero can leave the firm
+charge paid and `balanced_current_close` false. The reader checks the
+ticket digests and exact residual at each cut, including approvals with
+no reserve or fuel price. Fuel pricing and refund accrual still require
+a balanced current close.
+
 Across the whole month, each prepared bill reference and storage root
 identify one agreement, predecessor and signed amount. Repeating a final
 bill preserves its firm and usage split. A reissued preparation can have

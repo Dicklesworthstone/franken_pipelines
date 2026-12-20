@@ -18,8 +18,28 @@ pub struct VerifiedSettlement {
     /// A zero component has no live key at this approval.
     pub firm_key: Option<String>,
     pub usage_key: Option<String>,
+    /// One physical close per boundary, shared by all its agreements.
+    pub meter_closes: BTreeMap<String, VerifiedMeterClose>,
     pub agreements: BTreeMap<String, AgreementSettlement>,
     pub refund: super::RefundState,
+}
+
+/// The bill uses the original close. A later statement or a correction to
+/// the current tickets can change the physical state without changing cash.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedMeterClose {
+    pub billing_close_root: Digest,
+    pub close_root: Digest,
+    pub close_seq: u64,
+    pub close_vintage: u32,
+    pub close_policy: String,
+    pub correction_deadline: fpline_time::CivilDate,
+    pub closed_tickets: Digest,
+    pub current_tickets: Digest,
+    pub residual_dth: Rational,
+    pub balanced_current_close: bool,
+    ordered: bool,
+    qualified: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -249,7 +269,159 @@ pub(super) struct Billing<'a> {
     pub(super) source: &'a V,
     pub(super) system: &'a str,
     pub(super) meter_plan: Digest,
+    pub(super) meter_closes: BTreeMap<String, VerifiedMeterClose>,
     input: Digest,
+}
+
+impl VerifiedMeterClose {
+    fn read(row: &V, qualified: bool) -> Checked<Self> {
+        let count = |key| {
+            let Some(V::Number(raw)) = row.get(key) else {
+                return Err(TRANSPORT);
+            };
+            raw.parse::<u64>()
+                .ok()
+                .filter(|n| n.to_string() == raw.as_str())
+                .ok_or(TRANSPORT)
+        };
+        let pin = |key| super::approval_pin(field(row, key)?).map_err(|_| TRANSPORT);
+        let Some(V::Bool(ordered)) = row.get("ordered_closes") else {
+            return Err(TRANSPORT);
+        };
+        let closed_tickets = pin("closed_tickets")?;
+        let current_tickets = pin("current_tickets")?;
+        let residual_dth = exact(row, "residual_dth")?;
+        let balanced =
+            qualified && closed_tickets == current_tickets && residual_dth == Rational::ZERO;
+        let close_seq = count("close_seq")?;
+        if close_seq == 0
+            || (qualified && !*ordered)
+            || field(row, "settlement_status")? != "provisional"
+            || row.get("balanced_current_close") != Some(&V::Bool(balanced))
+        {
+            return Err(TRANSPORT);
+        }
+        Ok(Self {
+            billing_close_root: pin("billing_close_root")?,
+            close_root: pin("close_root")?,
+            close_seq,
+            close_vintage: count("close_vintage")?.try_into().map_err(|_| TRANSPORT)?,
+            close_policy: field(row, "close_policy")?.into(),
+            correction_deadline: crate::parse_civil_date_strict(field(row, "correction_deadline")?)
+                .map_err(|_| TRANSPORT)?,
+            closed_tickets,
+            current_tickets,
+            residual_dth,
+            balanced_current_close: balanced,
+            ordered: *ordered,
+            qualified,
+        })
+    }
+
+    fn follows(&self, prior: &Self) -> bool {
+        if self.billing_close_root != prior.billing_close_root
+            || self.close_seq < prior.close_seq
+            || (self.current_tickets == prior.current_tickets
+                && self.residual_dth != prior.residual_dth)
+        {
+            return false;
+        }
+        // A ticket can be corrected before a new close is published. Only
+        // the current observation may change at an unchanged close sequence.
+        if self.close_seq == prior.close_seq {
+            return self.close_root == prior.close_root
+                && self.closed_tickets == prior.closed_tickets
+                && self.close_vintage == prior.close_vintage
+                && self.close_policy == prior.close_policy
+                && self.correction_deadline == prior.correction_deadline
+                && self.qualified == prior.qualified
+                && self.ordered == prior.ordered;
+        }
+        self.close_root != prior.close_root
+            && self.close_root != self.billing_close_root
+            && (!self.ordered
+                || (prior.ordered
+                    && self.close_vintage > prior.close_vintage
+                    && self.close_policy == prior.close_policy))
+    }
+}
+
+/// Keep one history per physical boundary, including cuts without payment.
+/// A ticket digest covers its vintage and claim. Even a correction back to
+/// the original quantity must have a new identity.
+#[derive(Default)]
+pub(super) struct MeterHistory {
+    last: Option<VerifiedMeterClose>,
+    statements: BTreeSet<Digest>,
+    tickets: BTreeSet<Digest>,
+}
+
+impl MeterHistory {
+    pub(super) fn record(&mut self, close: VerifiedMeterClose) -> Checked<()> {
+        let prior = self.last.as_ref();
+        if prior.is_some_and(|old| !close.follows(old)) {
+            return Err(TRANSPORT);
+        }
+        let new_statement = prior.is_none_or(|old| old.close_seq != close.close_seq);
+        if new_statement && !self.statements.insert(close.close_root) {
+            return Err(TRANSPORT);
+        }
+        // Only a new statement samples tickets again. A carried statement
+        // still points at the old observation, even after a correction.
+        let mut current = prior.map(|old| old.current_tickets);
+        for pin in new_statement
+            .then_some(close.closed_tickets)
+            .into_iter()
+            .chain([close.current_tickets])
+        {
+            if current != Some(pin) && !self.tickets.insert(pin) {
+                return Err(TRANSPORT);
+            }
+            current = Some(pin);
+        }
+        self.last = Some(close);
+        Ok(())
+    }
+}
+
+// Replay the boundary coverage and status rules from transport_boundary.
+// Paid revenue can have newer tickets than the close. Fuel and provisions
+// independently require a balanced current close.
+fn meter_closes(source: &V) -> Checked<BTreeMap<String, VerifiedMeterClose>> {
+    let Some(V::Object(boundaries)) = source.get("boundaries") else {
+        return Err(TRANSPORT);
+    };
+    let mut states = BTreeMap::new();
+    let mut eligible = true;
+    for share in list(source, "agreements")? {
+        let boundary = field(share, "boundary")?;
+        let state = field(share, "state")?;
+        let qualified = match state {
+            "prepared" | "missing_bill" | "missing_adjustment" | "missing_true_up"
+            | "unsupported_lines" => true,
+            "unqualified_close" => false,
+            _ => return Err(TRANSPORT),
+        };
+        eligible &= state == "prepared";
+        if states
+            .insert(boundary, qualified)
+            .is_some_and(|old| old != qualified)
+        {
+            return Err(TRANSPORT);
+        }
+    }
+    if states.is_empty()
+        || states.len() != boundaries.len()
+        || source.get("eligible") != Some(&V::Bool(eligible))
+    {
+        return Err(TRANSPORT);
+    }
+    let mut closes = BTreeMap::new();
+    for (id, row) in boundaries {
+        let qualified = states.remove(id.as_str()).ok_or(TRANSPORT)?;
+        closes.insert(id.clone(), VerifiedMeterClose::read(row, qualified)?);
+    }
+    Ok(closes)
 }
 
 // Replay transport_boundary's balance rule. The previous price established
@@ -409,7 +581,6 @@ pub(super) fn billing<'a>(vintage: &'a V, world: &str, period: &str) -> Checked<
         || field(source, "production_month")?.strip_prefix("PM") != Some(period)
         || field(source, "system")? != system
         || digest(source, "meter_plan_digest")? != meter_plan
-        || !matches!(source.get("eligible"), Some(V::Bool(_)))
     {
         return Err(TRANSPORT);
     }
@@ -417,6 +588,7 @@ pub(super) fn billing<'a>(vintage: &'a V, world: &str, period: &str) -> Checked<
         source,
         system,
         meter_plan,
+        meter_closes: meter_closes(source)?,
         input,
     })
 }
@@ -436,6 +608,7 @@ pub(super) fn verify(
         source,
         system,
         meter_plan,
+        ref meter_closes,
         input,
     } = *billing;
     if source.get("eligible") != Some(&V::Bool(true))
@@ -510,6 +683,7 @@ pub(super) fn verify(
         meter_plan,
         firm_key: keys.remove("rev-firm"),
         usage_key: keys.remove("rev-usage"),
+        meter_closes: meter_closes.clone(),
         agreements,
         refund,
     })
@@ -556,6 +730,183 @@ mod tests {
     use super::*;
     use crate::month::parse;
 
+    fn paid_close() -> V {
+        let pin = |s: &str| V::string(hash(s.as_bytes()).to_hex());
+        V::Object(vec![
+            ("billing_close_root".into(), pin("original")),
+            ("close_root".into(), pin("original")),
+            ("close_seq".into(), V::unsigned(42)),
+            ("close_vintage".into(), V::unsigned(0)),
+            ("close_policy".into(), V::string("pol_close")),
+            ("correction_deadline".into(), V::string("2027-09-30")),
+            ("settlement_status".into(), V::string("provisional")),
+            ("closed_tickets".into(), pin("tickets")),
+            ("current_tickets".into(), pin("tickets")),
+            ("residual_dth".into(), V::string("0")),
+            ("ordered_closes".into(), V::Bool(true)),
+            ("balanced_current_close".into(), V::Bool(true)),
+        ])
+    }
+
+    fn replace(row: &mut V, field: &str, value: V) {
+        let V::Object(fields) = row else { panic!() };
+        let prior = &mut fields.iter_mut().find(|(key, _)| key == field).unwrap().1;
+        *prior = value;
+    }
+
+    #[test]
+    fn one_paid_close_per_boundary_even_without_a_fuel_price_or_reserve() {
+        let source = |shares, boundaries| {
+            V::Object(vec![
+                ("eligible".into(), V::Bool(true)),
+                ("agreements".into(), V::Array(shares)),
+                ("boundaries".into(), V::Object(boundaries)),
+            ])
+        };
+        let share = |id: &str, boundary: &str| {
+            V::Object(vec![
+                ("agreement".into(), V::string(id)),
+                ("boundary".into(), V::string(boundary)),
+                ("state".into(), V::string("prepared")),
+            ])
+        };
+        let shares = vec![share("a", "east"), share("b", "east")];
+        let east = ("east".into(), paid_close());
+        let west = ("west".into(), paid_close());
+        let accepted = meter_closes(&source(shares.clone(), vec![east.clone()])).unwrap();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted["east"].close_seq, 42);
+        assert_eq!(accepted["east"].closed_tickets, hash(b"tickets"));
+        for boundaries in [
+            vec![],
+            vec![("east".into(), V::Object(vec![]))],
+            vec![west.clone()],
+            vec![east.clone(), west],
+        ] {
+            assert_eq!(
+                meter_closes(&source(shares.clone(), boundaries)),
+                Err(TRANSPORT)
+            );
+        }
+        let V::Object(fields) = paid_close() else {
+            panic!()
+        };
+        for i in 0..fields.len() {
+            let mut incomplete = fields.clone();
+            let (missing, _) = incomplete.remove(i);
+            assert_eq!(
+                meter_closes(&source(
+                    shares.clone(),
+                    vec![("east".into(), V::Object(incomplete))]
+                )),
+                Err(TRANSPORT),
+                "{missing}"
+            );
+        }
+        for (key, value) in [
+            ("ordered_closes", V::Bool(false)),
+            ("settlement_status", V::string("final")),
+            ("close_seq", V::unsigned(0)),
+            ("close_seq", V::string("42")),
+            ("close_vintage", V::unsigned(1_u64 << 32)),
+            ("correction_deadline", V::string("2027-09-31")),
+            ("close_root", V::string("0".repeat(64))),
+            ("billing_close_root", V::string("bad")),
+        ] {
+            let mut row = paid_close();
+            replace(&mut row, key, value);
+            assert_eq!(
+                VerifiedMeterClose::read(&row, true),
+                Err(TRANSPORT),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn tickets_may_change_before_the_next_close_but_the_statement_is_immutable() {
+        let first = VerifiedMeterClose::read(&paid_close(), true).unwrap();
+        for changed in [false, true] {
+            for residual in ["-1/2", "0", "1/2"] {
+                for claimed in [false, true] {
+                    let mut row = paid_close();
+                    if changed {
+                        replace(
+                            &mut row,
+                            "current_tickets",
+                            V::string(hash(b"later").to_hex()),
+                        );
+                    }
+                    replace(&mut row, "residual_dth", V::string(residual));
+                    replace(&mut row, "balanced_current_close", V::Bool(claimed));
+                    let accepted =
+                        VerifiedMeterClose::read(&row, true).is_ok_and(|now| now.follows(&first));
+                    assert_eq!(
+                        accepted,
+                        if changed {
+                            !claimed
+                        } else {
+                            residual == "0" && claimed
+                        }
+                    );
+                }
+            }
+        }
+        for seq in [41, 42, 43] {
+            for vintage in [0, 1, 2] {
+                for same_root in [false, true] {
+                    let mut next = first.clone();
+                    next.close_seq = seq;
+                    next.close_vintage = vintage;
+                    if !same_root {
+                        next.close_root = hash(b"later");
+                    }
+                    assert_eq!(
+                        next.follows(&first),
+                        (seq == 42 && vintage == 0 && same_root)
+                            || (seq == 43 && vintage > 0 && !same_root)
+                    );
+                    next.billing_close_root = hash(b"other original");
+                    assert!(!next.follows(&first));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_close_can_catch_up_but_never_resurrect_a_superseded_ticket_or_statement() {
+        let first = VerifiedMeterClose::read(&paid_close(), true).unwrap();
+        let mut corrected = first.clone();
+        corrected.current_tickets = hash(b"correction");
+        corrected.balanced_current_close = false;
+        let mut history = MeterHistory::default();
+        history.record(first.clone()).unwrap();
+        history.record(corrected.clone()).unwrap();
+        history.record(corrected.clone()).unwrap();
+        assert_eq!(history.record(first.clone()), Err(TRANSPORT));
+
+        let mut closed = corrected.clone();
+        closed.close_seq += 1;
+        closed.close_vintage += 1;
+        closed.close_root = hash(b"second");
+        closed.closed_tickets = corrected.current_tickets;
+        closed.balanced_current_close = true;
+        history.record(closed.clone()).unwrap();
+        let mut next = closed.clone();
+        next.close_seq += 1;
+        next.close_vintage += 1;
+        next.close_root = hash(b"third");
+        history.record(next.clone()).unwrap();
+        next.close_seq += 1;
+        next.close_vintage += 1;
+        next.close_root = closed.close_root;
+        assert_eq!(history.record(next.clone()), Err(TRANSPORT));
+        next.close_root = hash(b"fourth");
+        next.closed_tickets = first.closed_tickets;
+        next.current_tickets = first.current_tickets;
+        assert_eq!(history.record(next), Err(TRANSPORT));
+    }
+
     #[test]
     fn adoption_prefix_is_per_agreement_and_survives_reordering() {
         let change = |name: &str, vintage: &str, receipt: &[u8]| {
@@ -584,6 +935,7 @@ mod tests {
                     source: input,
                     system: "SYS-A",
                     meter_plan: hash(b"plan"),
+                    meter_closes: BTreeMap::new(),
                     input: hash(&encode_sorted(input).unwrap()),
                 }
                 .coverage(&mut history)?;
@@ -606,6 +958,7 @@ mod tests {
                 source: &split,
                 system: "SYS-A",
                 meter_plan: hash(b"plan"),
+                meter_closes: BTreeMap::new(),
                 input: hash(&encode_sorted(&split).unwrap()),
             };
             assert_eq!(cut.coverage(&mut BTreeMap::new()), Err(TRANSPORT));

@@ -17,7 +17,7 @@ mod refund;
 mod schedules;
 mod settlement;
 pub use refund::{RefundItem, RefundState, VerifiedRefund};
-pub use settlement::{Adoption, AgreementSettlement, Bill, VerifiedSettlement};
+pub use settlement::{Adoption, AgreementSettlement, Bill, VerifiedMeterClose, VerifiedSettlement};
 
 pub const SCHEMA: &str = "fpline.signed-month/2";
 
@@ -764,6 +764,7 @@ fn verify_transport(
     let mut priced_source = None;
     let mut paid_source = None;
     let mut billing_scope = None;
+    let mut meter_history = BTreeMap::<String, settlement::MeterHistory>::new();
     let mut adoptions = BTreeMap::new();
     let mut receipts = BTreeMap::new();
     let mut start = 0;
@@ -912,7 +913,7 @@ fn verify_transport(
             Some("unapproved") if was_unapproved("close-tracker") => FuelState::Unapproved,
             Some("withdrawn") if !was_unapproved("close-tracker") => FuelState::Withdrawn,
             None => {
-                let billing = billing.ok_or(TRANSPORT)?;
+                let billing = billing.as_ref().ok_or(TRANSPORT)?;
                 let positions = verify_trackers(
                     inputs.ok_or(TRANSPORT)?,
                     tracker,
@@ -929,6 +930,12 @@ fn verify_transport(
         });
         if !posted.is_empty() {
             return Err(TRANSPORT);
+        }
+        // A ledger-only approval must not reset the last physical evidence.
+        if let Some(b) = billing {
+            for (boundary, close) in b.meter_closes {
+                meter_history.entry(boundary).or_default().record(close)?;
+            }
         }
         previous = Some(status);
     }
@@ -1509,6 +1516,11 @@ mod tests {
             (
                 id.to_string(),
                 V::Object(vec![
+                    ("close_seq".into(), V::unsigned(42)),
+                    ("close_vintage".into(), V::unsigned(0)),
+                    ("close_policy".into(), V::string("pol_close")),
+                    ("correction_deadline".into(), V::string("2027-09-30")),
+                    ("settlement_status".into(), V::string("provisional")),
                     ("ordered_closes".into(), V::Bool(true)),
                     ("balanced_current_close".into(), V::Bool(true)),
                     ("residual_dth".into(), V::string("0")),
@@ -1834,6 +1846,26 @@ mod tests {
                 _ => panic!("wrong approval history at cut {end}"),
             }
         }
+        // A reinstated price can stand alone, but cannot silently switch
+        // the original close across a withdrawal and a ledger-only carry.
+        let rebound = String::from_utf8(encode_sorted(&priced).unwrap())
+            .unwrap()
+            .replace(
+                &hash(b"original close").to_hex(),
+                &hash(b"other close").to_hex(),
+            );
+        let rebound = cut(
+            Some(&parse(rebound.as_bytes()).unwrap()),
+            r#"{"sys_clock":"0"}"#,
+        );
+        assert_ne!(rebound, zero);
+        verify_transport(std::slice::from_ref(&rebound), &[], "2027-03", "sim").unwrap();
+        let mut switched = history;
+        switched[4] = rebound;
+        assert_eq!(
+            verify_transport(&switched, &[], "2027-03", "sim"),
+            Err(TRANSPORT)
+        );
         // A missing preparation may return, as above. A recorded meter
         // adoption cannot vanish, even across ledger-only carries.
         let mut share = fuel_share("sa_A", "sys_clock", "a", "130200");
