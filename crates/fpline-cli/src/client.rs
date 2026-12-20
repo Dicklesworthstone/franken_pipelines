@@ -2726,7 +2726,7 @@ fn books_reply_entity(envelope: &Envelope, book: &str) -> Option<&'static str> {
     (matches.next().is_none() && !entity.is_empty()).then_some(entity)
 }
 
-fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Option<()> {
+fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Option<String> {
     let data = envelope.data();
     let scope = data.get("scope")?;
     let entity = books_reply_entity(envelope, book)?;
@@ -2739,20 +2739,6 @@ fn check_books_discovery(envelope: &Envelope, book: &str, period: &str) -> Optio
         return None;
     }
     let JsonValue::Array(cuts) = data.get("outbox_cuts")? else { return None };
-    let mut approvals = std::collections::BTreeSet::new();
-    let mut exports = std::collections::BTreeSet::new();
-    for cut in cuts {
-        if !matches!(cut, JsonValue::Object(fields) if fields.len() == 3) { return None; }
-        let at = cut.get("outbox_at")?.as_str()?;
-        let pin = cut.get("approved_digest")?.as_str()?;
-        let export = cut.get("outbox_digest")?.as_str()?;
-        // A new price can reuse the same anchor, but it needs its own paper.
-        if !(canonical_anchor_id(at) || books_pin(at)) || !books_pin(pin)
-            || !books_pin(export) || !approvals.insert(pin) || !exports.insert(export)
-        {
-            return None;
-        }
-    }
     if cuts.last()?.get("approved_digest")? != data.get("workpaper_digest")? { return None; }
     books::check_history(data, cuts, book, entity, period)
 }
@@ -2778,7 +2764,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let JsonValue::Object(mut fields) = json::parse(body).ok()? else { return None };
     let JsonValue::Number(code) = fields.remove("exit")? else { return None };
     let exit = ExitCode::try_from(code.parse::<u8>().ok()?).ok()?;
-    let JsonValue::String(human) = fields.remove("human")? else { return None };
+    let JsonValue::String(mut human) = fields.remove("human")? else { return None };
     let value = fields.remove("envelope")?;
     if inv.verb == "books.slot.show" && exit == ExitCode::Ok && value.get("certificate")? != &JsonValue::Null {
         return None;
@@ -2891,9 +2877,12 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
                         return None;
                     }
                 }
+                let JsonValue::Object(row) = cut else { return None };
+                let (locator, approval, _) = books::identity(row)?;
+                human.push_str(&format!("\nSelected workpaper {locator} · approval {approval}"));
             }
             "books.slot.show" => {
-                check_books_discovery(&envelope, requested("book")?, requested("period")?)?;
+                human.push_str(&check_books_discovery(&envelope, requested("book")?, requested("period")?)?);
             }
             "oracle.verify" => {
                 let version = oracle_version(data.get("oracle_version")?)?;
@@ -3396,6 +3385,7 @@ mod tests {
             let approval = if fault == "approval" { "c".repeat(64) } else { pin.clone() };
             let recorded = if kind == "ledger" { ledger.as_str() } else { anchor };
             let mut cut = BTreeMap::from([
+                ("workpaper".into(), JsonValue::string(if fault == "unsafe_id" { "wkp_a\nsecond" } else { "wkp_a" })),
                 ("approval".into(), JsonValue::string(if fault == "reissued" { "approval_b" } else { "approval_a" })),
                 ("recorded".into(), JsonValue::string(if fault == "recorded" { "other" } else { recorded })),
                 ("digest".into(), JsonValue::string(approval)),
@@ -3469,12 +3459,13 @@ mod tests {
         let pinned = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
             "--period", "2026-02", "--station-detail", "--outbox-at", anchor,
             "--approved-digest", &pin, "--outbox-digest", selected]).unwrap().unwrap();
-        assert!(exchange(&pinned, saved).is_some());
+        let selected = exchange(&pinned, saved).unwrap();
+        assert_eq!(selected.human, "message\nSelected workpaper wkp_a · approval approval_a");
         assert!(exchange(&books, month_wire("detail", "reissued")).is_some());
         assert!(exchange(&pinned, month_wire("detail", "reissued")).is_none());
         assert!(exchange(&pinned, month_wire("detail", "outbox")).is_none());
         for fault in ["approval", "period", "outbox", "report", "missing", "anchor",
-                      "zero_package", "discovery_rows", "certificate"] {
+                      "zero_package", "discovery_rows", "certificate", "unsafe_id"] {
             assert!(exchange(&books, month_wire("detail", fault)).is_none(), "{fault}");
         }
         let discovery = parse_daemon_command(&["books", "slot", "show", "--book", "bk_gas",
@@ -3544,7 +3535,34 @@ mod tests {
             wire(&Envelope::result(discovery.verb, None, Mode::Gym, fields).unwrap(), 0)
         };
         for valid in ["reprice", "ledger"] {
-            assert!(exchange(&discovery, discovery_wire(valid)).is_some(), "{valid}");
+            let reply = discovery_wire(valid);
+            let original = reply.get("envelope").unwrap().clone();
+            let outcome = exchange(&discovery, reply).unwrap();
+            assert_eq!(Envelope::decode_line(&outcome.envelope_line).unwrap().to_value().unwrap(), original);
+            let mut lines = outcome.human.lines();
+            assert_eq!(lines.next(), Some("message"));
+            assert!(lines.next().unwrap().contains("sim.w7kq2ma.3e81c0d9"));
+            let first = if valid == "ledger" { ledger.as_str() } else { anchor };
+            // Neither approval posted. The initial cut has no locator in
+            // discovery and must never borrow its successor's identity.
+            for (label, at, paper, export) in [
+                ("Original · new receipts 0 · active 0", first, &ledger, "c".repeat(64)),
+                ("Correction 1 · workpaper wkp_new · approval approved_new · new receipts 0 · active 0",
+                 anchor, &pin, "d".repeat(64)),
+            ] {
+                assert_eq!(lines.next(), Some(label));
+                let mut words = lines.next().unwrap().split_ascii_whitespace();
+                assert_eq!(words.next(), Some("fpline"));
+                assert_eq!(words.next_back(), Some("--human"));
+                let command = parse_daemon_command(&words.collect::<Vec<_>>()).unwrap().unwrap();
+                assert_eq!(command.verb, "books.slot.show");
+                assert_eq!(command.args.len(), 5);
+                for (name, value) in [("book", "bk_gas"), ("period", "2026-02"),
+                    ("outbox_at", at), ("approved_digest", paper.as_str()), ("outbox_digest", export.as_str())] {
+                    assert_eq!(command.args[name].as_str(), Some(value));
+                }
+            }
+            assert!(lines.next().is_none());
         }
         for fault in ["empty", "duplicate", "stale", "bad_anchor", "bad_pin", "zero", "book", "owner",
             "period", "stray", "missing_export", "duplicate_export", "bad_export",

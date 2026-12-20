@@ -309,8 +309,38 @@ fn two_books_twenty_four_tax_periods() {
     );
     assert_eq!(steps, expected);
     assert_eq!(rows.len(), expected.len());
+    // Compare the three actual CLI selectors across restarts, excluding
+    // connection paths and credentials. A common period alone is insufficient.
+    let mut selections = BTreeMap::new();
     for row in &rows {
         let name = row.get("step").and_then(|v| v.as_str()).unwrap();
+        if matches!(
+            name,
+            "adit" | "rediscover" | "export.0" | "export.1" | "reexport.0" | "reexport.1"
+        ) {
+            let Some(fpline_formats::testlog::Value::Array(argv)) =
+                row.get("exec").unwrap().get("argv")
+            else {
+                panic!("missing CLI arguments at {name}")
+            };
+            let words: Vec<_> = argv.iter().map(|v| v.as_str().unwrap()).collect();
+            assert!(words.contains(&"--human"), "{name}");
+            if name.contains("export.") {
+                let pins = ["--outbox-at", "--approved-digest", "--outbox-digest"].map(|flag| {
+                    let mut values = words.windows(2).filter(|pair| pair[0] == flag);
+                    let value = values.next().unwrap()[1];
+                    assert!(values.next().is_none(), "duplicate {flag} at {name}");
+                    value
+                });
+                let digest = row.get("inputs").unwrap().get("signed_month").unwrap();
+                assert_eq!(
+                    digest.as_str().unwrap(),
+                    format!("blake3:{}", pins[2]),
+                    "{name}"
+                );
+                selections.insert(name, pins);
+            }
+        }
         if name.starts_with("ending.") || name.starts_with("reject.base_") {
             assert_eq!(
                 row.get("gate").and_then(|v| v.as_str()),
@@ -338,4 +368,7 @@ fn two_books_twenty_four_tax_periods() {
             );
         }
     }
+    assert_ne!(selections["export.0"], selections["export.1"]);
+    assert_eq!(selections["export.0"], selections["reexport.0"]);
+    assert_eq!(selections["export.1"], selections["reexport.1"]);
 }

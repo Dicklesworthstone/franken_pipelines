@@ -1,16 +1,37 @@
 //! Reconcile the public projections of a Books discovery reply. The CLI has
 //! no signing key. Authentication of the selected month stays with the reader.
-use super::{JsonValue as J, books_pin};
+use super::{JsonValue as J, books_pin, canonical_anchor_id};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 type Fields = BTreeMap<String, J>;
 
-fn identity(row: &Fields) -> Option<(&str, &str, &str)> {
+// Use the same bounded spelling as the signed month's approval IDs.
+fn scope_id(id: &str) -> bool {
+    id.len() <= 256
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub(super) fn identity(row: &Fields) -> Option<(&str, &str, &str)> {
     let locator = row.get("workpaper")?.as_str()?;
     let approval = row.get("approval")?.as_str()?;
     let ledger = row.get("ledger")?.as_str()?;
-    (!locator.strip_prefix("wkp_")?.is_empty() && !approval.is_empty() && books_pin(ledger))
+    (locator.starts_with("wkp_") && scope_id(locator) && scope_id(approval) && books_pin(ledger))
         .then_some((locator, approval, ledger))
+}
+
+fn civil_month(period: &str) -> bool {
+    let Some((year, month)) = period.split_once('-') else {
+        return false;
+    };
+    year.len() == 4
+        && year != "0000"
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && matches!(month.as_bytes(), [b'0', b'1'..=b'9'] | [b'1', b'0'..=b'2'])
 }
 
 // The initial approval has no correction row. Each subsequent one has
@@ -21,7 +42,12 @@ pub(super) fn check_history(
     book: &str,
     entity: &str,
     period: &str,
-) -> Option<()> {
+) -> Option<String> {
+    // These two values enter a copyable command. Even matching request
+    // and reply text must use the canonical, single-word spelling.
+    if !scope_id(book) || !civil_month(period) {
+        return None;
+    }
     let J::Array(corrections) = data.get("corrections")? else {
         return None;
     };
@@ -43,9 +69,27 @@ pub(super) fn check_history(
     let mut locators = BTreeSet::new();
     let mut approvals = BTreeSet::new();
     let mut ledgers = BTreeSet::new();
+    let mut papers = BTreeSet::new();
+    let mut exports = BTreeSet::new();
+    let mut guide =
+        format!("\nApproved exports · {world} · use the same connection and credentials");
     for (generation, cut) in cuts.iter().enumerate() {
+        if !matches!(cut, J::Object(fields) if fields.len() == 3) {
+            return None;
+        }
         let digest = cut.get("approved_digest")?;
+        let pin = digest.as_str()?;
         let recorded = cut.get("outbox_at")?.as_str()?;
+        let export = cut.get("outbox_digest")?.as_str()?;
+        // A new price can reuse the same anchor, but it needs its own paper.
+        if !(canonical_anchor_id(recorded) || books_pin(recorded))
+            || !books_pin(pin)
+            || !books_pin(export)
+            || !papers.insert(pin)
+            || !exports.insert(export)
+        {
+            return None;
+        }
         let mut paper = None;
         let mut postings = None;
         if let Some(prior) = previous {
@@ -70,6 +114,7 @@ pub(super) fn check_history(
                 return None;
             }
         }
+        let before = pending.len();
         while let Some(receipt) = pending.next_if(|r| r.get("workpaper_digest") == Some(digest)) {
             let J::Object(row) = receipt else { return None };
             let issuer = identity(row)?;
@@ -85,6 +130,11 @@ pub(super) fn check_history(
         if postings.is_some_and(|mut rows| rows.next().is_some()) {
             return None;
         }
+        if generation == 0 {
+            guide.push_str("\nOriginal");
+        } else {
+            write!(guide, "\nCorrection {generation}").ok()?;
+        }
         if let Some((locator, approval, ledger)) = paper {
             if !locators.insert(locator)
                 || !approvals.insert(approval)
@@ -93,15 +143,29 @@ pub(super) fn check_history(
             {
                 return None;
             }
+            write!(guide, " · workpaper {locator} · approval {approval}").ok()?;
         } else if books_pin(recorded) {
             // An initial zero-posting cut can still expose its ledger.
             ledgers.insert(recorded);
         }
+        let added = before - pending.len();
+        let live = journal
+            .slots
+            .values()
+            .filter(|(_, key)| key.is_some())
+            .count();
+        write!(
+            guide,
+            " · new receipts {added} · active {live}\n  fpline books slot show \
+            --book {book} --period {period} --outbox-at {recorded} \
+            --approved-digest {pin} --outbox-digest {export} --human"
+        )
+        .ok()?;
         previous = Some(digest);
     }
     let live: BTreeSet<_> = journal.slots.values().filter_map(|(_, key)| *key).collect();
     (pending.next().is_none() && live.into_iter().map(Some).eq(active.iter().map(J::as_str)))
-        .then_some(())
+        .then_some(guide)
 }
 
 #[derive(Default)]
@@ -271,6 +335,65 @@ mod tests {
 
     fn valid(data: &Fields, cuts: &[J]) -> bool {
         check_history(data, cuts, "bk_gas", "GasCo", "2026-02").is_some()
+    }
+
+    #[test]
+    fn each_command_names_its_approval_and_counts_only_its_new_receipts() {
+        let (data, cuts) = history(5);
+        let guide = check_history(&data, &cuts, "bk_gas", "GasCo", "2026-02").unwrap();
+        let mut lines = guide.lines().skip(2);
+        for (i, (new, live)) in [(1, 1), (1, 0), (0, 0), (1, 1), (1, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let label = if i == 0 {
+                "Original".to_owned()
+            } else {
+                format!("Correction {i}")
+            };
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "{label} · workpaper wkp_{i} · approval approved_{i} · new receipts {new} · active {live}"
+                )
+            );
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "  fpline books slot show --book bk_gas --period 2026-02 --outbox-at {:064x} \
+                 --approved-digest {:064x} --outbox-digest {:064x} --human",
+                    i + 11,
+                    i + 1,
+                    i + 21
+                )
+            );
+        }
+        assert_eq!(lines.next(), None);
+    }
+
+    #[test]
+    fn empty_month_does_not_let_unchecked_words_into_a_command() {
+        let (mut data, cuts) = history(1);
+        data.insert("receipts".into(), J::Array(vec![]));
+        data.insert("active_keys".into(), J::Array(vec![]));
+        let guide = |book: &str, period: &str| check_history(&data, &cuts, book, "GasCo", period);
+        assert!(guide("bk_gas", "0001-01").is_some());
+        assert!(guide("bk_gas", "9999-12").is_some());
+        for bad in [
+            "2026-02 --token bad",
+            "2026-01\n",
+            "2026-00",
+            "2026-13",
+            "0000-01",
+            "+026-02",
+        ] {
+            assert!(guide("bk_gas", bad).is_none());
+        }
+        assert!(guide("bk_gas;echo", "2026-02").is_none());
+        for bad in ["bad\ncommand", "bad\u{1b}[A", &"a".repeat(257)] {
+            data.insert("approval".into(), J::string(bad));
+            assert!(!valid(&data, &cuts));
+        }
     }
 
     #[test]

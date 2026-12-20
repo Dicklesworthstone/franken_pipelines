@@ -243,8 +243,18 @@ independent of session and operational keys. Preserve it across restarts.
 It never enters canonical economic results or service replies. An existing
 signer directory with a missing or invalid key stops books startup.
 
-An operator runs `fpline books slot show --book bk_gas --period 2024-02 --json`
-and retains one row of `data.outbox_cuts`. Use its three values together.
+Run `fpline books slot show --book bk_gas --period 2024-02 --human` as an
+operator. The CLI lists the original approval and each correction on stderr,
+with a command to retrieve that exact signed export. Reuse the same connection
+and credentials. The CLI leaves those options out of the displayed commands.
+Each row counts receipts added by that approval and slots active immediately
+after it. An approval can add no receipts and still have its own export.
+If the original approval posted no receipts and a correction followed, run
+the original command to see its workpaper and approval. Stdout remains one
+JSON envelope for both discovery and retrieval.
+
+For scripts, use `--json` and retain one row of `data.outbox_cuts`.
+Use its three values together.
 `outbox_at` names a retained station or transport anchor when available,
 otherwise the ledger vintage. `approved_digest` distinguishes workpapers
 at that cut. `outbox_digest` pins the canonical JSON of the signed

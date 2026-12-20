@@ -1153,6 +1153,23 @@ def question_matches(env, qid, month, registry_digest, anchor):
             and d["revenue_change_cents"] == results[-1]["delta_cents"] == "-73000000")
 
 
+def export_commands(stderr, month, cuts):
+    """Only pass exact, ordered February selectors to the test CLI, never a shell."""
+    commands = [line.split() for line in stderr.decode("utf-8").splitlines()
+                if line.lstrip().startswith("fpline ")]
+    if len(commands) != len(cuts) or len(cuts) != len(month["vintages"]):
+        return []
+    for words, v, cut in zip(commands, month["vintages"], cuts, strict=True):
+        pin = cut["outbox_digest"]
+        if (cut["outbox_at"] != v["workpaper"]["ledger"] or cut["approved_digest"] != v["approved_digest"]
+                or len(pin) != 64 or pin == "0" * 64 or any(c not in "0123456789abcdef" for c in pin)
+                or words != ["fpline", "books", "slot", "show", "--book", month["book"],
+                             "--period", month["period"], "--outbox-at", v["workpaper"]["ledger"],
+                             "--approved-digest", v["approved_digest"], "--outbox-digest", pin, "--human"]):
+            return []
+    return [words[1:] for words in commands]
+
+
 def main():
     import bd_980
 
@@ -1217,14 +1234,17 @@ def main():
             sources = {v["workpaper"]["locator"]: v for month in payload["months"]
                        for v in month["vintages"] if "regulatory_origin" in v["workpaper"]}
 
-            def check(verb, step, test, month=None, fault=None, gate="KA-FA-03", expected_error=None, **opts):
+            def check(verb, step, test, month=None, fault=None, gate="KA-FA-03", expected_error=None,
+                      replay=None, **opts):
                 words = ["books", *verb.split(".")]
                 if month:
                     words += ["--book", month["book"], "--period", month["period"]]
                 for key, value in opts.items():
                     words += ["--" + key, value]
                 wire = "books." + verb.replace("-", "_")
-                rc, env, _, execution, ms = client.invoke(op, words, wire, {}, None)
+                stderr = bytearray()
+                rc, env, _, execution, ms = client.invoke(op, words, wire, {}, None,
+                    extra_cli=["--human"] if replay is not None else None, stderr_out=stderr)
                 ok = (len(env["flags"]) == 10 and all(v is False for v in env["flags"].values())
                       and env["verb"] == wire)
                 if fault:
@@ -1243,6 +1263,9 @@ def main():
                         ok = ok and "receipts" in data and "lines" in data and data["account"] == opts["account"]
                     ok = (ok and rc == 0 and env["refusal"] is None and env["event"] == "result"
                           and (not month or bound(data, month, pin, sources)) and test(data))
+                    if ok and replay is not None:
+                        replay[:] = export_commands(stderr, month, data["outbox_cuts"])
+                        ok = bool(replay)
                 refusal = {k: env["refusal"][k] for k in ("code", "title")} if env.get("refusal") else None
                 emit(step, ok, execution, ms, fault, gate, refusal=refusal)
                 return env.get("data")
@@ -1441,42 +1464,51 @@ def main():
                 return result
             oracle = hand["expected"]
             feb = months[2]
+            commands = []
 
             def read_cut(step, cut, count, *, mismatch=False):
-                words = ["books", "slot", "show", "--book", feb["book"], "--period", feb["period"],
-                         "--outbox-at", cut["outbox_at"], "--approved-digest", cut["approved_digest"],
-                         "--outbox-digest", cut["outbox_digest"]]
-                rc, env, _, execution, ms = client.invoke(op, words, "books.slot.show", {}, None)
+                words = commands[count-1].copy()
+                if mismatch:
+                    words[words.index("--outbox-digest")+1] = cut["outbox_digest"]
+                stderr = bytearray()
+                rc, env, _, execution, ms = client.invoke(op, words, "books.slot.show", {}, None, stderr_out=stderr)
                 data = env["data"]
+                selected = [line for line in stderr.decode("utf-8").splitlines()
+                            if line.startswith("Selected workpaper ")]
                 ok = (env["verb"] == "books.slot.show" and len(env["flags"]) == 10
                       and all(v is False for v in env["flags"].values()))
                 if mismatch:
                     refusal = {k: env["refusal"][k] for k in ("code", "title")}
-                    ok = (ok and rc == 6 and env["event"] == "refusal"
+                    ok = (ok and rc == 6 and env["event"] == "refusal" and not selected
                           and refusal == dict(code="FPLINE-REF-561", title="StaleAnchor")
                           and not {"outbox", "outbox_digest", "station_detail", "receipts",
                                    "active_keys", "outbox_cuts", "fold_digest"}.intersection(data or {}))
                     emit(step, ok, execution, ms, fault="cross_cut", refusal=refusal)
                     return
                 out = data["outbox"]
+                digest = tl.blake3_hex(encode(out))
                 vintages = feb["vintages"][:count]
+                chosen = vintages[-1]
                 expected = oracle_fold(dict(feb, vintages=vintages))
                 ok = (ok and rc == 0 and env["event"] == "result" and env["refusal"] is None
+                      and selected == [f'Selected workpaper {chosen["workpaper"]["locator"]} · approval {chosen["approval"]}']
                       and bd_980.matches(slot_schema, data) and "station_detail" not in data
                       and data["package_digest"] == pin and data["world"] == out["world"] == km.WORLD
-                      and data["outbox_digest"] == cut["outbox_digest"] == tl.blake3_hex(encode(out))
+                      and data["outbox_digest"] == cut["outbox_digest"] == digest
                       and out["fold_digest"] == expected.digest and out["chart_digest"] == expected.chart
                       and out["vintages"][-1]["active_keys"] == expected.active_keys
                       and [(r["digest"], r["recorded"], r["approval"]) for r in out["vintages"]]
                           == [(v["approved_digest"], v["workpaper"]["ledger"], v["approval"]) for v in vintages]
                       and [(r["key"], r["body_digest"], r["predecessor"]) for r in out["documents"]]
                           == [(r["key"], r["body_digest"], r["predecessor"]) for r in expected.receipts])
+                evidence["signed_month"] = "blake3:" + digest
                 emit(step, ok, execution, ms)
+                evidence.pop("signed_month")
                 return out
 
             if name == "restart":
                 trial = check("trial-balance.show", "restart", lambda d: trial_matches(d, feb, oracle), feb)
-                shown = check("slot.show", "rediscover", lambda d: d == retained, feb)
+                shown = check("slot.show", "rediscover", lambda d: d == retained, feb, replay=commands)
                 exports = [read_cut(f"reexport.{i}", row, i+1) for i, row in enumerate(retained["outbox_cuts"])]
                 return trial, shown, exports
             check("book.list", "books", lambda d: d["basis_state"] == "ShadowUncertified"
@@ -1500,7 +1532,7 @@ def main():
                         and fresh["amount_cents"] == oracle["to_254_cents"]
                         and all(fresh[k] == oracle[k] for k in ("prior_cents", "revised_cents", "aram_cents")))
 
-            shown = check("slot.show", "adit", slot, feb)
+            shown = check("slot.show", "adit", slot, feb, replay=commands)
             cuts = shown["outbox_cuts"]
             bd_980.mutate(slot_schema, shown, ("outbox_cuts",), ("outbox_cuts", 0, "outbox_digest"))
             exports = [read_cut(f"export.{i}", row, i+1) for i, row in enumerate(cuts)]
