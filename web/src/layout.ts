@@ -20,23 +20,38 @@ export interface Shell {
   nav: string;
   /** The chapter the page opens at. */
   start?: string;
-  share: { src: string; alt: string };
+  /** Link previews: 1200x630 for most readers, 1200x600 for the ones that crop to 2:1. */
+  share: { src: string; wide: string; alt: string };
   scripts?: string;
+  /** What the counts on the page describe. */
+  stamp: string;
   version: (file: string) => string;
 }
+
+/** The families this project belongs to, linked from the footer. */
+const FAMILY: [name: string, what: string, url: string][] = [
+  ["FrankenAccounting", "Double-entry books that can be verified offline", "https://frankenaccounting.com"],
+  ["FrankenMining", "Mine to mill, with evidence on every number", "https://frankenmining.com"],
+  ["FrankenSim", "One simulator for many kinds of physics", "https://frankensim.org"],
+  ["FrankenRobotics", "A design lab for robots and AI agents", "https://frankenrobotics.com"],
+];
 
 export function shell(o: Shell) {
   const description = escape(o.description ?? tagline);
   const full = escape(o.path === "/" ? o.title : `${o.title} · FrankenPipelines`);
   const missing = o.path === "/404/";
+  const alt = escape(o.share.alt);
   const github = `<a class="btn go" href="${repo}">GitHub${icon("out")}</a>`;
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#050f11"><script>document.documentElement.classList.add("js")</script>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#040b0d"><script>document.documentElement.classList.add("js")</script>
 <title>${full}</title><meta name="description" content="${description}">${missing ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${origin + o.path}">`}
-<meta property="og:type" content="website"><meta property="og:site_name" content="FrankenPipelines"><meta property="og:title" content="${full}"><meta property="og:description" content="${description}"><meta property="og:url" content="${origin + o.path}"><meta property="og:image" content="${origin + o.share.src}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${escape(o.share.alt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${full}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${origin + o.share.src}"><meta name="twitter:image:alt" content="${escape(o.share.alt)}">
+<meta property="og:type" content="website"><meta property="og:site_name" content="FrankenPipelines"><meta property="og:title" content="${full}"><meta property="og:description" content="${description}"><meta property="og:url" content="${origin + o.path}"><meta property="og:image" content="${origin + o.share.src}"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${alt}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${full}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${origin + o.share.wide}"><meta name="twitter:image:alt" content="${alt}">
 <link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="${o.version("/site.css")}">${o.scripts ?? ""}</head>
 <body${o.start ? ` data-start="${o.start}"` : ""}><a class="skip" href="#${o.start ?? "main"}">Skip to content</a>
-<header class="top"><div class="bar"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><nav class="chapters" aria-label="Chapters">${o.nav}</nav><div class="tools">${github}<details class="menu"><summary aria-label="Menu">${icon("menu")}</summary><nav aria-label="Chapters and links">${o.nav}<a class="plain" href="${planUrl}">Read the plan</a><a class="plain" href="${readmeUrl}">README</a>${github}</nav></details></div></div><span class="progress" aria-hidden="true"><i></i></span></header>
+<header class="top"><div class="bar"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><nav class="chapters" aria-label="Chapters">${o.nav}</nav><div class="tools">${missing ? "" : `<button type="button" class="find" data-find aria-haspopup="dialog">${icon("search")}<span>Search</span><kbd>/</kbd></button>`}${github}<details class="menu"><summary aria-label="Menu">${icon("menu")}</summary><nav aria-label="Chapters and links">${o.nav}<a class="plain" href="${planUrl}">Read the plan</a><a class="plain" href="${readmeUrl}">README</a>${github}</nav></details></div></div><span class="progress" aria-hidden="true"><i></i></span></header>
 <main id="main">${o.body}</main>
-<footer class="end"><div class="wrap"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><p>Early implementation, built in the open. Examples on this page use synthetic data. MIT license with an OpenAI/Anthropic rider.</p><nav aria-label="Project links"><a href="${planUrl}">Plan</a><a href="${readmeUrl}">README</a><a href="${repo}">GitHub</a></nav></div></footer></body></html>`;
+<footer class="end"><div class="wrap"><div class="end-about"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><p>An early implementation, built in the open. The examples on this page use synthetic data. MIT license with an OpenAI/Anthropic rider.</p><code class="stamp">${escape(o.stamp)}</code></div>
+<nav aria-label="Chapters"><h2>This page</h2>${o.nav}</nav>
+<nav aria-label="Project"><h2>The project</h2><a href="${repo}">Source code</a><a href="${readmeUrl}">README</a><a href="${planUrl}">The full plan</a><a href="${issuesUrl}">Report a wrong number</a></nav>
+<nav class="family" aria-label="Related projects"><h2>Same family</h2>${FAMILY.map(([name, what, url]) => `<a href="${url}">${name}<small>${what}</small></a>`).join("")}</nav></div></footer>${missing ? "" : `<dialog class="palette" aria-label="Search this page"><form method="dialog"><label class="field">${icon("search")}<span class="sr">Search</span><input type="search" placeholder="Search sections, refusals, questions and crates" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found" aria-autocomplete="list"><button type="submit" aria-label="Close search"><kbd>esc</kbd></button></label></form><ul id="found" role="listbox" aria-label="Results"></ul><p class="count" aria-live="polite"></p></dialog>`}</body></html>`;
 }

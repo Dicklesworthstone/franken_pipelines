@@ -5,7 +5,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { chapters, missing, nav, page } from "./content";
+import { chapters, missing, nav, page, search } from "./content";
+import { revision } from "./data";
 import { origin, shell, tagline, type Shell } from "./layout";
 import { topo } from "./topo";
 
@@ -48,6 +49,8 @@ for (const [font, pkg, file] of [
 const styles = join(root, "src/styles");
 emit("site.css", walk(styles).sort().map((f) => readFileSync(join(styles, f), "utf8")).join("\n"));
 emit("topo.svg", topo());
+const body = page();
+emit("search.json", JSON.stringify(search()));
 
 /* ---------- Scripts ---------- */
 // Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
@@ -58,7 +61,7 @@ const bundle = await Bun.build({
   splitting: true,
   minify: true,
   naming: { entry: "[name].[ext]", chunk: "[name]-[hash].[ext]" },
-  define: { ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")) },
+  define: { ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")), SEARCH_URL: JSON.stringify(version("/search.json")) },
 });
 if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
 for (const file of bundle.outputs) emit(`assets/${file.path.replace(/^\.?\//, "")}`, new Uint8Array(await file.arrayBuffer()));
@@ -66,23 +69,26 @@ for (const file of bundle.outputs) emit(`assets/${file.path.replace(/^\.?\//, ""
 /* ---------- Pages ---------- */
 const plain = (s: string) => s.replace(/\*|`/g, "");
 const share = (name: string, alt: string): Shell["share"] => {
-  const file = [`/media/share/${name}.jpg`, "/media/share/home.jpg"].find((f) => versions.has(f));
-  if (!file) console.warn(`No share image for ${name} yet: run \`bun run share\`.`);
-  return { src: file ? version(file) : "/media/share/home.jpg", alt };
+  const pick = (kind: string) => {
+    const file = [`/media/share/${name}${kind}.jpg`, `/media/share/home${kind}.jpg`].find((f) => versions.has(f));
+    if (!file) console.warn(`No share image for ${name}${kind} yet: run \`bun run share\`.`);
+    return file ? version(file) : "/media/share/home.jpg";
+  };
+  return { src: pick(""), wide: pick("-wide"), alt };
 };
+const stamp = `engine ${revision.hash}, ${revision.date}`;
 const scripts = `<link rel="modulepreload" href="${version("/assets/home.js")}"><script type="module" src="${version("/assets/home.js")}" onerror="document.documentElement.classList.remove('js')"></script><script defer src="${version("/site.js")}"></script>`;
-const body = page();
 const headline = "Pipeline numbers that show their work";
 emit(
   "index.html",
-  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, share: share("home", `A gas pipeline crossing contour-mapped hills, coloured by pressure. ${headline}.`) }),
+  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, stamp, share: share("home", `A gas pipeline crossing contour-mapped hills, colored by pressure, with a tag on each reading saying how it is known. ${headline}.`) }),
 );
 for (const c of chapters)
   emit(
     `${c.id}/index.html`,
-    shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, start: c.id, share: share(c.id, plain(c.title)) }),
+    shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, stamp, start: c.id, share: share(c.id, plain(c.title)) }),
   );
-emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, nav, version, share: share("home", tagline), scripts: `<script defer src="${version("/site.js")}"></script>` }));
+emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, nav, version, stamp, share: share("home", tagline), scripts: `<script defer src="${version("/site.js")}"></script>` }));
 
 emit(
   "sitemap.xml",

@@ -1,6 +1,7 @@
 /** The opening scene: a gas line across contour-mapped country, coloured by its own pressure. */
 import * as THREE from "three";
-import { clamp, coalesce, fmt, loop, mix, range, read, reduced, slot, toggle } from "./lib";
+import { DESKS, type Pin } from "./desks";
+import { clamp, coalesce, fmt, loop, mix, range, read, reduced, seg, slot, toggle } from "./lib";
 import { CELLS, Line, STATIONS } from "./line";
 
 /* ---------- Country ---------- */
@@ -237,10 +238,11 @@ function build(host: HTMLElement): Scene {
 
 /* ---------- Console ---------- */
 
-const PINS = [
-  { cell: 36, label: "Station 3" },
-  { cell: 59, label: "Delivery" },
-];
+interface Shown extends Pin {
+  el: HTMLElement;
+  value: HTMLElement;
+  flag: HTMLElement;
+}
 
 export function hero(root: HTMLElement) {
   const host = slot(root, "scene");
@@ -252,13 +254,23 @@ export function hero(root: HTMLElement) {
     // No WebGL: the still picture stays, and the console works.
   }
   const [pressure, pack, known, time] = [read(root, "pressure"), read(root, "pack"), read(root, "known"), slot(root, "time")];
-  const pins = PINS.map((pin) => {
-    const el = document.createElement("div");
-    el.className = "pin";
-    el.dataset.cell = String(pin.cell);
-    el.innerHTML = `<i></i><div><small>${pin.label}</small><b></b><span class="flag"></span></div>`;
-    if (scene) host.append(el);
-    return { ...pin, el, value: el.querySelector("b")!, flag: el.querySelector(".flag")! };
+  let pins: Shown[] = [];
+  /** Replaces the pins with the ones this reader would look at. */
+  const pinUp = () => {
+    for (const pin of pins) pin.el.remove();
+    pins = (scene ? DESKS[role.value]! : []).map((pin) => {
+      const el = document.createElement("div");
+      el.className = "pin";
+      el.dataset.cell = String(pin.cell);
+      el.innerHTML = `<i></i><div><small>${pin.label}</small><b></b><span class="flag"></span></div>`;
+      host.append(el);
+      return { ...pin, el, value: el.querySelector("b")!, flag: el.querySelector<HTMLElement>(".flag")! };
+    });
+  };
+  const role = seg(root, "role", () => {
+    pinUp();
+    pinned();
+    show();
   });
   let hours = -1; // since the last change; negative before the first
   let blind = 0; // hours without the delivery meter
@@ -280,19 +292,18 @@ export function hero(root: HTMLElement) {
     else known('<span class="flag measured">Measured</span>', "Read from the delivery meter");
     time.textContent = hours < 0 ? "Steady" : reduced ? "After it settles" : settled && hours > 2 ? `Steady again after ${fmt(hours)} hours` : `${fmt(hours)} ${Math.round(hours) === 1 ? "hour" : "hours"} after the change`;
     for (const pin of pins) {
-      const down = pin.cell === 36 && trip.on;
-      const lost = pin.cell === 59 && offline.on;
-      pin.value.textContent = `${lost ? "≈ " : ""}${fmt(line.psig(pin.cell))} psig`;
-      pin.el.toggleAttribute("data-down", down);
-      pin.flag.className = `flag ${down ? "refused" : lost ? "modelled" : "measured"}`;
-      pin.flag.textContent = down ? "Shut down" : lost ? "Modeled" : "Measured";
+      const [value, kind, tag] = pin.read({ line, trip: trip.on, offline: offline.on });
+      pin.value.textContent = value;
+      pin.el.dataset.kind = kind;
+      pin.flag.className = `flag ${kind}`;
+      pin.flag.textContent = tag;
     }
   };
   const pinned = () => {
     if (!scene) return;
     for (const pin of pins) {
       const { x, y } = scene.point(pin.cell);
-      pin.el.toggleAttribute("data-left", x > host.clientWidth - 112);
+      pin.el.toggleAttribute("data-left", x > host.clientWidth - (host.clientWidth < 700 ? 150 : 270));
       pin.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
     }
   };
@@ -350,6 +361,7 @@ export function hero(root: HTMLElement) {
     if (!reduced && matchMedia("(hover: hover)").matches)
       root.addEventListener("pointermove", (e) => scene.aim((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1), { passive: true });
   }
+  pinUp();
   still();
   requestAnimationFrame(() => requestAnimationFrame(() => scene && (root.dataset.live = "")));
 }

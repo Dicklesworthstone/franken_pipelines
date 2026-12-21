@@ -1,60 +1,109 @@
-/** Chapters 01 and 02: what a number loses on its way, the two zeros, building a claim, and the refusal finder. */
-import { $, $$, attempt, coalesce, crates, embedded, esc, Refused, rng, seg, slot } from "../client/lib";
+/** Chapters 01 and 02: what a number loses on its way, the two zeros, building a claim, and the refusals. */
+import { $, $$, attempt, coalesce, crates, embedded, esc, finding, onPick, onWidth, range, Refused, rng, seg, slot } from "../client/lib";
 
 /* ---------- Handoffs ---------- */
 
-const FACTS: [name: string, value: string][] = [
-  ["Meter", "M-12 at PT-240"],
-  ["Gas day", "March 13, 23 hours"],
-  ["Heating value", "1,030 Btu per cubic foot"],
-  ["How it was read", "Measured, with 3 hours estimated"],
-  ["Uncertainty", "± 0.6%"],
-  ["Correction", "Replaces the first reading"],
+const FACTS: [name: string, value: string, colour: string][] = [
+  ["Meter", "M-12 at PT-240", "#ffe04a"],
+  ["Correction", "Replaces the first reading", "#ff9466"],
+  ["Gas day", "March 13, 23 hours", "#ff86b8"],
+  ["Uncertainty", "± 0.6%", "#b8a1ff"],
+  ["How it was read", "3 of 23 hours estimated", "#6bbcff"],
+  ["Heating value", "1,030 Btu per cubic foot", "#3fd9c7"],
 ];
-/** The systems in order, and the facts (by index) each one stops passing on. */
+/** The systems in order, the reader at each, and the facts (by index) it stops passing on. */
 const STOPS: [system: string, reader: string, drops: number[]][] = [
-  ["Meter", "the measurement technician", []],
-  ["Control room", "the controller", [2]],
-  ["Measurement", "the scheduler", [3]],
-  ["Billing", "the shipper", [4]],
-  ["Accounting", "the controller’s office", [1, 5]],
-  ["Annual filing", "the public", [0]],
+  ["Meter", "The measurement technician", []],
+  ["Control room", "The controller", [5]],
+  ["Measurement", "The scheduler", [4]],
+  ["Billing", "The shipper", [3]],
+  ["Accounting", "The controller’s office", [1, 2]],
+  ["Annual filing", "The public", [0]],
 ];
+const LOST_AT = FACTS.map((_, f) => STOPS.findIndex(([, , drops]) => drops.includes(f)));
 
 export function handoffs(fig: HTMLElement) {
-  const stage = slot(fig, "stage");
-  stage.innerHTML = `<ol class="stops">${STOPS.map(([name], i) => `<li><button type="button" data-step="${i}"><i></i>${name}</button></li>`).join("")}</ol><div class="records"><section class="record" data-kind="usual"><h4>The usual record</h4><p class="figure-number">512,340 <small>Dth</small></p><ul>${FACTS.map(([n, v]) => `<li><span>${n}</span><b>${v}</b></li>`).join("")}</ul><p class="tally"></p></section><section class="record" data-kind="claim"><h4>The FrankenPipelines claim</h4><p class="figure-number">512,340 <small>Dth</small><span class="flag measured">Measured, partly estimated</span></p><ul>${FACTS.map(([n, v]) => `<li><span>${n}</span><b>${v}</b></li>`).join("")}</ul><p class="tally"></p></section></div>`;
-  const buttons = $$<HTMLButtonElement>(stage, "[data-step]");
-  const usual = $(stage, '[data-kind="usual"]');
-  const claim = $(stage, '[data-kind="claim"]');
-  const show = (at: number) => {
-    buttons.forEach((b, i) => {
-      b.classList.toggle("past", i < at);
-      if (i === at) b.setAttribute("aria-current", "step");
-      else b.removeAttribute("aria-current");
-    });
-    stage.style.setProperty("--at", String(at / (STOPS.length - 1)));
-    const gone = new Set(STOPS.slice(0, at + 1).flatMap(([, , drops]) => drops));
-    $$(usual, "li").forEach((li, i) => {
-      li.classList.toggle("gone", gone.has(i));
-      $(li, "b").textContent = gone.has(i) ? "not passed on" : FACTS[i]![1];
-    });
-    const left = FACTS.length - gone.size;
-    const reader = STOPS[at]![1];
-    $(usual, ".tally").textContent =
-      left === FACTS.length ? `At the meter, ${reader} knows all six facts.` : left === 0 ? `By now ${reader} gets the number and nothing else.` : `Here ${reader} still knows ${left} of 6.`;
-    $(claim, ".tally").textContent = `All six facts, and a list of the ${at + 1 === 1 ? "one system" : `${at + 1} systems`} that handled it.`;
+  const [stage, reader] = [slot(fig, "stage"), slot(fig, "reader")];
+  let at = 3;
+  let width = 0;
+  const claim = () => lane.value === "claim";
+  const kept = (f: number, stop: number) => claim() || LOST_AT[f]! > stop;
+
+  const draw = () => {
+    if (!width) return;
+    const down = width < 760; // a phone reads the line from top to bottom
+    const [w, h] = down ? [width, 660] : [width, 372];
+    const [first, last] = down ? [48, h - 46] : [218, w - 64];
+    const along = (stop: number) => first + ((last - first) * stop) / (STOPS.length - 1);
+    const lane = (rank: number) => (down ? 116 + rank * 24 : 104 + rank * 25);
+    const p = (t: number, s: number) => (down ? `${s.toFixed(1)} ${t.toFixed(1)}` : `${t.toFixed(1)} ${s.toFixed(1)}`);
+    const rank = (f: number, stop: number) => FACTS.filter((_, g) => g < f && kept(g, stop)).length;
+    const floor = down ? w - 16 : 318;
+
+    const ribbons = FACTS.map(([name, , colour], f) => {
+      let d = "";
+      const end = claim() ? STOPS.length : LOST_AT[f]!;
+      for (let s = 0; s < Math.min(end, STOPS.length) - (claim() ? 1 : 0); s++) {
+        const [a, b] = [along(s), along(s + 1)];
+        const from = lane(rank(f, s));
+        if (s + 1 < end || claim()) {
+          const to = lane(rank(f, s + 1));
+          d += `${d ? "" : `M${p(a, from)}`}C${p(a + (b - a) * 0.5, from)} ${p(a + (b - a) * 0.5, to)} ${p(b, to)}`;
+        }
+      }
+      const live = d ? `<path class="ribbon" d="${d}" stroke="${colour}"/>` : "";
+      if (claim()) return live;
+      // The last leg bends out of the bundle and fades before the next system.
+      const [a, b] = [along(end - 1), along(end)];
+      const from = lane(rank(f, end - 1));
+      const twin = STOPS[end]![2].indexOf(f);
+      const stop = b - (down ? 18 : 20) - twin * (down ? 20 : 34);
+      const low = floor - twin * (down ? 0 : 22);
+      const fall = `M${p(a, from)}C${p(a + (stop - a) * 0.62, from)} ${p(stop, from)} ${p(stop, down ? low - 8 : low - 16)}`;
+      const g = down ? `x1="0" y1="${a}" x2="0" y2="${stop}"` : `x1="${a}" y1="0" x2="${stop}" y2="0"`;
+      return `${live}<linearGradient id="fall${f}" gradientUnits="userSpaceOnUse" ${g}><stop offset="0" stop-color="${colour}"/><stop offset="1" stop-color="${colour}" stop-opacity=".12"/></linearGradient><path class="ribbon" d="${fall}" stroke="url(#fall${f})"/><text class="gone" x="${down ? low : stop + 8}" y="${down ? stop + 14 : low}" text-anchor="end" fill="${colour}">${name}</text>`;
+    }).join("");
+
+    const posts = STOPS.map((_, i) => {
+      const t = along(i);
+      return down
+        ? `<path class="post${i === at ? " on" : ""}" d="M88 ${t}H${lane(FACTS.length - 1) + 14}"/>`
+        : `<path class="post${i === at ? " on" : ""}" d="M${t} 46V${lane(FACTS.length - 1) + 16}"/>`;
+    }).join("");
+    const labels = down
+      ? ""
+      : FACTS.map(([name, value, colour], f) => `<text class="fact" x="${first - 22}" y="${lane(f) + 4}" text-anchor="end"><tspan fill="${colour}">${name}</tspan></text><title>${value}</title>`).join("");
+    const spineS = down ? 96 : 70;
+    stage.innerHTML = `<div class="sankey" style="height:${h}px"><svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${claim() ? "All six facts reach the annual filing" : "Six facts leave the meter and drop away one system at a time until none is left at the annual filing"}">${posts}${ribbons}<path class="spine" d="M${p(along(0), spineS)}L${p(along(5), spineS)}"/>${labels}${down ? "" : `<text class="fact value" x="${first - 22}" y="${spineS + 5}" text-anchor="end">512,340 Dth</text>`}${claim() && !down ? `<text class="gone keep" x="${w - 64}" y="${floor}" text-anchor="end">Nothing dropped</text>` : ""}</svg>${STOPS.map(([name], i) => `<button type="button" data-step="${i}" style="${down ? `top:${along(i)}px` : `left:${along(i)}px`}"${i === at ? ' aria-current="step"' : ""}>${name}</button>`).join("")}</div>`;
   };
+  const show = () => {
+    draw();
+    const [system, who] = STOPS[at]!;
+    const left = FACTS.filter((_, f) => kept(f, at)).length;
+    reader.innerHTML = `<p><small>${system}</small><strong>${who}</strong> ${left === 6 ? "has all six facts" : left ? `still has ${left} of 6` : "gets the number and nothing else"}</p><ul>${FACTS.map(([n, v, c], f) => `<li style="--c:${c}"${kept(f, at) ? "" : ' class="gone"'}><small>${n}</small><b>${kept(f, at) ? v : "not passed on"}</b></li>`).join("")}</ul>`;
+    const where = ["the meter", "the control room", "measurement", "the billing desk", "accounting", "the annual filing"][at]!;
+    finding(fig, claim() ? `Carried as a claim, *6 of 6 facts* reach ${where}` : `${at ? "At" : "Leaving"} ${where}, *${left} of 6 facts* ${left === 1 ? "is" : "are"} left`);
+  };
+  const lane = seg(fig, "lane", show);
   stage.addEventListener("click", (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>("[data-step]");
-    if (b) show(Number(b.dataset.step));
+    if (!b) return;
+    at = Number(b.dataset.step);
+    show();
+    $(stage, `[data-step="${at}"]`).focus({ preventScroll: true });
   });
-  show(3);
+  onWidth(stage, (w) => {
+    width = w;
+    draw();
+  });
+  show();
 }
 
 /* ---------- Two zeros ---------- */
 
 type Mile = { found: number; state: "found" | "clear" | "never" | "old" };
+const STATE_NAMES: Record<Mile["state"], string> = { found: "Anomalies found", clear: "Inspected, none found", old: "Inspected too long ago", never: "Never inspected" };
+
 export function zeros(fig: HTMLElement) {
   const draw = rng(41);
   const miles: Mile[] = Array.from({ length: 48 }, (_, i) => {
@@ -64,76 +113,119 @@ export function zeros(fig: HTMLElement) {
     return { found, state: found ? "found" : "clear" };
   });
   const count = (s: Mile["state"]) => miles.filter((m) => m.state === s).length;
-  const total = miles.reduce((n, m) => n + m.found, 0);
-  const map = slot(fig, "map");
-  map.innerHTML = miles.map((m, i) => `<span class="mile" data-state="${m.state}" title="Mile ${i + 1}"><b>${m.found}</b></span>`).join("");
-  const WORD = { found: "", clear: "none found", never: "never inspected", old: "inspection out of date" };
-  const show = (view: string) => {
-    fig.dataset.view = view;
-    $$(map, ".mile").forEach((el, i) => {
-      const m = miles[i]!;
-      const plain = view === "sheet";
-      $(el, "b").textContent = plain || m.state === "found" || m.state === "clear" ? String(m.found) : m.state === "never" ? "?" : "~";
-      el.title = `Mile ${i + 1}: ${plain ? m.found : m.state === "found" ? `${m.found} found` : WORD[m.state]}`;
-    });
-    const quiet = miles.filter((m) => !m.found).length;
-    slot(fig, "says").innerHTML =
-      view === "sheet"
-        ? `<strong>${total} anomalies, and ${quiet} miles reading 0.</strong> The zeros all look the same.`
-        : `<strong>Of those ${quiet} miles, ${count("clear")} were inspected and clear.</strong> <span class="key never">${count("never")} were never inspected</span> and <span class="key old">${count("old")} were inspected too long ago to rely on</span>.`;
+  const zeroes = miles.filter((m) => !m.found).length;
+  const [map, tally, one] = [slot(fig, "map"), slot(fig, "tally"), slot(fig, "mile")];
+  map.innerHTML = miles
+    .map((m, i) => `<button type="button" class="mile" data-i="${i}" data-state="${m.state}" tabindex="${i ? -1 : 0}"><span>${"<i></i>".repeat(m.found)}</span><em></em><b></b></button>`)
+    .join("");
+  const cells = $$<HTMLButtonElement>(map, ".mile");
+  let plain = true;
+  const says = (i: number) => {
+    const m = miles[i]!;
+    return `Mile ${i + 1}: ${m.found ? `${m.found} ${m.found === 1 ? "anomaly" : "anomalies"}` : plain ? "0" : STATE_NAMES[m.state].toLowerCase()}`;
   };
+  const show = (view: string) => {
+    plain = view === "sheet";
+    fig.dataset.view = view;
+    cells.forEach((el, i) => {
+      const m = miles[i]!;
+      $(el, "b").textContent = plain || m.state === "found" || m.state === "clear" ? String(m.found) : m.state === "never" ? "?" : "~";
+      el.setAttribute("aria-label", says(i));
+    });
+    const parts: [string, string, number][] = plain
+      ? [["found", "More than 0", count("found")], ["zero", "0", zeroes]]
+      : (["found", "clear", "old", "never"] as const).map((s) => [s, STATE_NAMES[s], count(s)]);
+    tally.innerHTML = `<div class="split-bar">${parts.map(([s, , n]) => `<i data-state="${s}" style="flex:${n}"></i>`).join("")}</div><ul>${parts.map(([s, name, n]) => `<li data-state="${s}"><b>${n}</b> ${name}</li>`).join("")}</ul>`;
+    one.textContent = "48 miles of pipe";
+    finding(fig, plain ? `*${zeroes} miles* read 0, and the zeros all look the same` : `Of ${zeroes} zeros, *${count("never") + count("old")}* say nothing about the pipe`);
+  };
+  const point = (e: Event) => {
+    const el = (e.target as Element).closest<HTMLElement>(".mile");
+    if (el) one.textContent = says(Number(el.dataset.i));
+  };
+  map.addEventListener("pointerover", point);
+  map.addEventListener("focusin", point);
+  roving(map, cells, () => 1);
   seg(fig, "view", show);
   show("sheet");
 }
 
+/** One tab stop for a grid of cells; the arrow keys move inside it. */
+function roving(host: HTMLElement, cells: HTMLElement[], columns: () => number) {
+  host.addEventListener("focusin", (e) => {
+    const at = cells.indexOf((e.target as Element).closest<HTMLElement>("button")!);
+    if (at < 0) return;
+    for (const c of cells) if (c.tabIndex === 0) c.tabIndex = -1;
+    cells[at]!.tabIndex = 0;
+  });
+  host.addEventListener("keydown", (e) => {
+    const at = cells.indexOf(document.activeElement as HTMLElement);
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns(), ArrowUp: -columns(), Home: -cells.length, End: cells.length }[e.key];
+    if (at < 0 || !step) return;
+    e.preventDefault();
+    const list = cells.filter((c) => !c.hidden);
+    list[Math.max(0, Math.min(list.length - 1, list.indexOf(cells[at]!) + step))]?.focus();
+  });
+}
+
 /* ---------- Claims ---------- */
 
-const CEILING: Record<string, [flag: string, tag: string, use: string]> = {
-  Measured: ["measured", "Measured", "It can back a bill, an allocation or a filing draft."],
-  Reported: ["reported", "Reported", "It can be quoted as filed, with the filing attached."],
-  ModelledCalibrated: ["modelled", "Modeled and checked", "It can back a forecast in the range the model was checked on."],
-  Uncalibrated: ["modelled", "Unchecked estimate", "It can tell you what to check next."],
-  Assumed: ["assumed", "Assumed", "It can only back a what-if."],
-  Assertion: ["assumed", "Asserted", "It supports nothing on its own."],
-};
-const STATE: Record<string, [title: string, why: string]> = {
-  NotObservable: ["Not observed", "One input was never collected, so there is no number to show. It isn’t zero, and it isn’t an estimate."],
-  Stale: ["Out of date", "One input is past the period it was valid for. The old number is withheld until it’s renewed."],
-  Unknown: ["Unknown", "The inputs don’t support an answer."],
+const SOURCES = ["assumed", "uncalibrated", "calibrated", "reported", "measured"];
+const NAMES = ["Assumed", "Modeled, never checked", "Modeled and checked", "Reported in a filing", "Measured"];
+const CEILINGS = ["Assumed", "Uncalibrated", "ModelledCalibrated", "Reported", "Measured"];
+const RUNGS: [flag: string, tag: string, use: string, short: string][] = [
+  ["assumed", "Assumed", "A what-if", "a what-if"],
+  ["modelled", "Unchecked estimate", "Deciding what to check next", "deciding what to check next"],
+  ["modelled", "Modeled and checked", "A forecast inside the checked range", "a forecast"],
+  ["reported", "Reported", "Quoting it as filed", "quoting what was filed"],
+  ["measured", "Measured", "A bill, an allocation or a filing draft", "a bill or a filing draft"],
+];
+const COLOURS = ["#ffb566", "#b8a1ff", "#a18bff", "#6bbcff", "#52e0a4"];
+const BLOCKED: Record<string, [title: string, why: string, fix: string]> = {
+  NotObservable: ["Not observed", "One input was never collected. That isn’t a zero, and it isn’t an estimate.", "Get the reading, or ask a question that doesn’t need it."],
+  Stale: ["Out of date", "One input is past the period it was valid for, so the old number is withheld.", "Renew the marked input and ask again."],
+  Unknown: ["Unknown", "The inputs don’t support an answer.", "Strengthen the marked input."],
 };
 
 export async function claims(fig: HTMLElement) {
   const engine = await crates();
   const givens = $$(fig, "[data-given]");
-  const card = slot(fig, "card");
+  const [card, wires] = [slot(fig, "card"), slot(fig, "wires")];
   const draw = coalesce(() => {
-    const inputs = givens.map((g) => ({ source: $<HTMLSelectElement>(g, "[data-source]").value, condition: $<HTMLSelectElement>(g, "[data-condition]").value }));
+    const inputs = givens.map((_, i) => ({ source: SOURCES[levels[i]!.value]!, condition: states[i]!.value }));
     const a = engine.evidence(purpose.value, inputs);
-    const order = ["Assertion", "Assumed", "Uncalibrated", "ModelledCalibrated", "Reported", "Measured"];
-    const weakest = Math.min(...a.inputs.map((i) => order.indexOf(i.ceiling)));
-    const mixed = new Set(a.inputs.map((i) => i.ceiling)).size > 1;
+    const ranks = a.inputs.map((x) => CEILINGS.indexOf(x.ceiling));
+    const weakest = Math.min(...ranks);
+    const blocked = inputs.map((x) => x.condition !== "current");
+    const stopped = a.shown !== "value";
+    const limits = inputs.map((_, i) => (stopped ? blocked[i]! || !blocked.some(Boolean) : ranks[i] === weakest && ranks.some((r) => r !== weakest)));
     givens.forEach((g, i) => {
-      const at = a.inputs[i]!.ceiling;
-      const [kind, tag] = CEILING[at]!;
-      const blocked = inputs[i]!.condition !== "current";
-      g.classList.toggle("limits", blocked || (mixed && order.indexOf(at) === weakest && a.shown === "value"));
-      $(g, "[data-verdict]").innerHTML = blocked
-        ? `<span class="flag unseen">${inputs[i]!.condition === "stale" ? "Out of date" : "Not observed"}</span>`
-        : `<span class="flag ${kind}">${tag}</span>`;
+      g.style.setProperty("--c", blocked[i] ? "#ff7474" : (COLOURS[ranks[i]!] ?? "#ffb566"));
+      g.classList.toggle("limits", limits[i]!);
     });
-    if (a.shown === "value") {
-      const [kind, tag, use] = CEILING[a.ceiling]!;
-      const known = a.knowledge === "Known" ? "Known" : "Estimated";
-      card.innerHTML = `<div class="claim-card ${kind}"><small>Energy delivered, March 13</small><p class="figure-number">512,340 <small>Dth</small></p><span class="flag ${kind}">${tag}</span><dl><div><dt>State</dt><dd>${known}</dd></div><div><dt>What it can do</dt><dd>${use}</dd></div><div><dt>Limited by</dt><dd>${mixed ? "The marked input, the weakest of the three" : "All three inputs equally"}</dd></div></dl></div>`;
+    wires.innerHTML = inputs
+      .map((_, i) => {
+        const y = 50 + i * 100;
+        const colour = blocked[i] ? "#ff7474" : (COLOURS[ranks[i]!] ?? "#ffb566");
+        return `<path d="M0 ${y}C55 ${y} 45 150 100 150" stroke="${colour}" class="${limits[i] ? "limits" : ""}${blocked[i] ? " cut" : ""}"/>`;
+      })
+      .join("");
+    const top = CEILINGS.indexOf(a.ceiling);
+    const ladder = `<ol class="rungs">${RUNGS.map(([, tag, use], r) => `<li style="--c:${COLOURS[r]}" class="${!stopped && r <= top ? "on" : ""}${!stopped && r === top ? " top" : ""}"><b>${tag}</b><span>${use}</span></li>`).reverse().join("")}</ol>`;
+    if (!stopped && top >= 0) {
+      const [kind, tag, , short] = RUNGS[top]!;
+      card.innerHTML = `<div class="claim-card ${kind}"><div><small>Energy delivered, March 13</small><p class="figure-number">512,340 <small>Dth</small></p><span class="flag ${kind}">${a.knowledge === "Known" ? "" : "Estimated · "}${tag}</span></div><p class="label">Good enough for</p>${ladder}</div>`;
+      const mixed = ranks.some((r) => r !== weakest);
+      finding(fig, mixed ? `The weakest input holds the whole result to *${short}*` : `All three inputs agree, so the result is good for *${short}*`);
     } else {
-      const [name, why] = STATE[a.blocking ?? "Unknown"] ?? STATE.Unknown!;
-      card.innerHTML = `<div class="claim-card unseen"><small>Energy delivered, March 13</small><p class="figure-number none">${name}</p><span class="flag refused">Refused${a.code ? ` · ${a.code}` : ""}</span><dl><div><dt>Why</dt><dd>${why}</dd></div><div><dt>What to do</dt><dd>${a.blocking === "Stale" ? "Renew the marked input and ask again." : "Get the reading, or ask a question that doesn’t need it."}</dd></div></dl></div>`;
+      const [name, why, fix] = BLOCKED[a.blocking ?? "Unknown"] ?? BLOCKED.Unknown!;
+      card.innerHTML = `<div class="claim-card refused"><div><small>Energy delivered, March 13</small><p class="figure-number none">${name}</p><span class="flag refused">Refused${a.code ? ` · ${a.code}` : ""}</span></div><p>${why} ${fix}</p><p class="label">Good enough for</p>${ladder}</div>`;
+      finding(fig, `The answer is *refused${a.code ? `, ${a.code}` : ""}*, and the marked input says why`);
     }
   });
+  const levels = givens.map((_, i) => range(fig, `level${i}`, (v) => NAMES[v]!, () => draw()));
+  const states = givens.map((_, i) => seg(fig, `state${i}`, () => draw()));
   const purpose = seg(fig, "purpose", draw);
-  for (const s of $$(fig, "select")) s.addEventListener("change", draw);
-  // Open on the point: one weak input among good ones.
-  $<HTMLSelectElement>(givens[1]!, "[data-source]").value = "uncalibrated";
   const first = attempt(() => engine.evidence("physical", [{ source: "measured", condition: "current" }]));
   if (first instanceof Refused) throw first;
   draw();
@@ -142,30 +234,61 @@ export async function claims(fig: HTMLElement) {
 /* ---------- Refusals ---------- */
 
 export function refusals(fig: HTMLElement) {
-  const all = embedded<[code: number, name: string, meaning: string, exit: number][]>(fig, "refusals");
+  const all = embedded<[code: number, name: string, meaning: string, exit: number | string][]>(fig, "refusals");
+  const families = embedded<Record<string, [name: string, colour: string]>>(fig, "families");
   const query = $<HTMLInputElement>(fig, '[data-slot="query"]');
-  const list = slot(fig, "list");
+  const [grid, detail, count] = [slot(fig, "grid"), slot(fig, "detail"), slot(fig, "count")];
   const chips = $$<HTMLButtonElement>(fig, "[data-word]");
-  const spaced = (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2");
-  const show = () => {
-    const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = all.filter(([code, name, meaning]) => {
-      const hay = `${code} ${spaced(name)} ${name} ${meaning}`.toLowerCase();
-      return words.every((w) => hay.includes(w));
-    });
-    for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.word === query.value.trim().toLowerCase()));
-    slot(fig, "count").textContent = words.length ? `${hits.length} of ${all.length} match` : `All ${all.length}, in order`;
-    list.innerHTML = hits.length
-      ? hits.map(([code, name, meaning, exit]) => `<li><b>${code}</b><div><strong>${esc(spaced(name))}</strong><span>${esc(meaning).replace(/`(.+?)`/g, "<code>$1</code>")}</span></div><small>exit ${exit}</small></li>`).join("")
-      : `<li class="none"><div><strong>No refusal mentions that.</strong><span>Try a shorter word, such as “meter” or “rate”.</span></div></li>`;
-    list.scrollTop = 0;
+  grid.innerHTML = Object.entries(families)
+    .map(([f, [name, colour]]) => {
+      const mine = all.filter(([code]) => String(code)[0] === f);
+      return `<section style="--c:${colour}"><h4><code>${f}xx</code>${name}<span>${mine.length}</span></h4><div class="cells">${mine.map(([code, n]) => `<button type="button" data-code="${code}" tabindex="-1" aria-label="${code} ${esc(n)}"></button>`).join("")}</div></section>`;
+    })
+    .join("");
+  const cells = $$<HTMLButtonElement>(grid, "[data-code]");
+  let chosen = 0;
+  const show = (code: number) => {
+    const row = all.find(([c]) => c === code);
+    if (!row) return;
+    chosen = code;
+    const [, name, meaning, exit] = row;
+    const [family, colour] = families[String(code)[0]!]!;
+    for (const c of cells) c.classList.toggle("on", Number(c.dataset.code) === code);
+    detail.style.setProperty("--c", colour);
+    detail.innerHTML = `<small>${family}</small><p class="code-number">${code}</p><strong>${esc(name)}</strong><p>${esc(meaning).replace(/`(.+?)`/g, "<code>$1</code>")}</p><dl><div><dt>Exit code</dt><dd>${esc(String(exit))}</dd></div><div><dt>Look it up</dt><dd><code>fpline explain ${code}</code></dd></div></dl>`;
   };
-  query.addEventListener("input", show);
+  const filter = () => {
+    const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = new Set(all.filter(([code, name, meaning]) => words.every((w) => `${code} ${name} ${name.replaceAll(" ", "")} ${meaning}`.toLowerCase().includes(w))).map(([code]) => code));
+    for (const c of cells) c.classList.toggle("dim", words.length > 0 && !hits.has(Number(c.dataset.code)));
+    for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.word === query.value.trim().toLowerCase()));
+    count.textContent = !words.length ? `All ${all.length} shown` : hits.size ? `${hits.size} of ${all.length} match` : "No refusal mentions that. Try a shorter word.";
+    if (words.length && hits.size && !hits.has(chosen)) show([...hits][0]!);
+  };
+  const point = (e: Event) => {
+    const el = (e.target as Element).closest<HTMLElement>("[data-code]");
+    if (el) show(Number(el.dataset.code));
+  };
+  grid.addEventListener("pointerover", point);
+  grid.addEventListener("focusin", point);
+  grid.addEventListener("click", point);
+  roving(grid, cells, () => {
+    const box = $(grid, ".cells").getBoundingClientRect().width;
+    return Math.max(1, Math.round(box / (cells[1]!.offsetLeft - cells[0]!.offsetLeft || box)));
+  });
+  query.addEventListener("input", filter);
   slot(fig, "chips").addEventListener("click", (e) => {
     const word = (e.target as Element).closest<HTMLElement>("[data-word]")?.dataset.word;
     if (!word) return;
     query.value = query.value === word ? "" : word;
-    show();
+    filter();
   });
-  show();
+  show(206);
+  $(grid, '[data-code="206"]').tabIndex = 0;
+  filter();
+  onPick(fig, (id) => {
+    query.value = "";
+    filter();
+    show(Number(id));
+  });
 }

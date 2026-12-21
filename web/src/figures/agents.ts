@@ -1,12 +1,14 @@
-/** Chapter 07: the response envelope and an approval bound to exact text. */
-import { $, $$, attempt, coalesce, crates, embedded, esc, Refused, seg, slot } from "../client/lib";
+/** Chapter 07: the response envelope, the saved questions, and an approval bound to exact text. */
+import { $, $$, attempt, coalesce, crates, embedded, esc, finding, onPick, Refused, seg, slot } from "../client/lib";
+
+/* ---------- Envelope ---------- */
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 const KEYS: Record<string, string> = {
   verb: "The command that ran",
-  anchor: "The snapshot of the data it read. Ask again with the same anchor and you get the same answer.",
+  anchor: "The snapshot of the data it read. Ask again with the same one and you get the same answer.",
   mode: "Shadow means nothing outside the program was changed",
-  data: "The answer. Text from outside sources is listed under untrusted, so an agent won’t take it for an instruction.",
+  data: "The answer. Text from outside sources is marked untrusted, so an agent won’t take it for an instruction.",
   refusal: "Empty, or a numbered reason with the evidence, the fix and when to retry",
   next_actions: "Commands that make sense next, with their arguments filled in",
   flags: "Claims this software can never make. All false, every time.",
@@ -14,6 +16,11 @@ const KEYS: Record<string, string> = {
   certificate: "A pointer to a proof, when the answer has one",
 };
 const ORDER = ["v", "verb", "anchor", "mode", "event", "data", "refusal", "next_actions", "warnings", "certificate", "flags"];
+const SAYS: Record<string, string> = {
+  result: "An answer carries its *data*, its *snapshot* and *what to run next*",
+  plan: "A plan names the *next command* with its arguments filled in",
+  refusal: "A refusal is a *numbered reason*, with the evidence and the fix",
+};
 
 function paint(v: Json, depth = 0): string {
   const pad = "  ".repeat(depth + 1);
@@ -47,8 +54,9 @@ export function envelope(fig: HTMLElement) {
       .filter(([k]) => k in doc)
       .map(([k, what]) => `<li><button type="button" data-key="${k}"><code>${k}</code><span>${what}</span></button></li>`)
       .join("");
-    json.scrollTop = 0;
     pick(START[kind]!, false);
+    json.scrollTop = Math.max(0, $(json, `[data-key="${START[kind]!}"]`).offsetTop - 60);
+    finding(fig, SAYS[kind]!);
   };
   seg(fig, "kind", show);
   keys.addEventListener("click", (e) => {
@@ -62,26 +70,80 @@ export function envelope(fig: HTMLElement) {
   show("result");
 }
 
+/* ---------- Questions ---------- */
+
+interface Asked {
+  id: string;
+  reader: string;
+  says: string;
+  runs: boolean;
+  milestone: string;
+  steps: string[];
+  refuses: [code: number, name: string][];
+}
+export function questions(fig: HTMLElement) {
+  const all = embedded<Asked[]>(fig, "questions");
+  const [readers, list, recipe] = [slot(fig, "readers"), slot(fig, "list"), slot(fig, "recipe")];
+  const names = [...new Set(all.map((q) => q.reader))].sort((a, b) => all.filter((q) => q.reader === b).length - all.filter((q) => q.reader === a).length);
+  let reader = "Rate analysts";
+  let chosen = "Q-RATES-02";
+  readers.innerHTML = names.map((n) => `<button type="button" class="chip" data-reader="${n}">${n} <b>${all.filter((q) => q.reader === n).length}</b></button>`).join("");
+  const show = () => {
+    for (const b of $$(readers, "button")) b.setAttribute("aria-pressed", String(b.dataset.reader === reader));
+    const mine = all.filter((q) => q.reader === reader);
+    if (!mine.some((q) => q.id === chosen)) chosen = mine[0]!.id;
+    list.innerHTML = mine.map((q) => `<li><button type="button" data-id="${q.id}" aria-pressed="${q.id === chosen}"><span>${esc(q.says)}</span><small>${q.id}${q.runs ? "" : `, planned for ${q.milestone}`}</small></button></li>`).join("");
+    const q = all.find((x) => x.id === chosen)!;
+    recipe.innerHTML = `<div class="recipe"><p class="label">${q.runs ? "Runs" : "Will run"}</p><ol>${q.steps.map((s) => `<li><code>fpline ${esc(s)}</code></li>`).join("")}</ol><p class="label">${q.refuses.length ? "Can be stopped by" : "Has no refusal of its own"}</p><ul>${q.refuses.map(([code, name]) => `<li><b>${code}</b>${esc(name)}</li>`).join("")}</ul></div>`;
+    finding(fig, `${reader}: *${mine.filter((x) => x.runs).length} of ${mine.length}* ${mine.length === 1 ? "question is" : "questions are"} switched on`);
+  };
+  readers.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>("[data-reader]");
+    if (!b) return;
+    reader = b.dataset.reader!;
+    show();
+  });
+  list.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>("[data-id]");
+    if (!b) return;
+    chosen = b.dataset.id!;
+    show();
+    $(list, `[data-id="${chosen}"]`).focus({ preventScroll: true });
+  });
+  show();
+  onPick(fig, (id) => {
+    const q = all.find((x) => x.id === id);
+    if (!q) return;
+    [reader, chosen] = [q.reader, q.id];
+    show();
+  });
+}
+
+/* ---------- Release ---------- */
+
 export async function release(fig: HTMLElement) {
   const engine = await crates();
   const draft = $<HTMLTextAreaElement>(fig, '[data-slot="draft"]');
-  const [print, state] = [slot(fig, "print"), slot(fig, "state")];
+  const [was, now, state, code] = [slot(fig, "approved"), slot(fig, "now"), slot(fig, "state"), slot(fig, "digest")];
   const button = $<HTMLButtonElement>(fig, '[data-do="approve"]');
   let approved = "";
+  /** Sixteen shades, one for each hex digit, laid out eight by eight. */
+  const squares = (digest: string, against = "") =>
+    [...digest].map((c, i) => `<i style="--h:${parseInt(c, 16)}"${against && against[i] !== c ? ' class="off"' : ""}></i>`).join("");
   const draw = coalesce(() => {
-    const now = attempt(() => engine.digest(draft.value));
-    if (now instanceof Refused) return;
-    // Mark the characters that differ from the approved fingerprint.
-    print.innerHTML = [...now].map((c, i) => (approved && approved[i] !== c ? `<u>${c}</u>` : c)).join("");
-    const holds = approved === now;
+    const digest = attempt(() => engine.digest(draft.value));
+    if (digest instanceof Refused) return;
+    const holds = approved === digest;
+    const changed = approved ? [...digest].filter((c, i) => approved[i] !== c).length : 0;
+    was.innerHTML = approved ? squares(approved) : "<i></i>".repeat(64);
+    was.classList.toggle("empty", !approved);
+    now.innerHTML = squares(digest, approved);
+    code.textContent = digest;
     fig.dataset.state = !approved ? "open" : holds ? "approved" : "changed";
-    state.innerHTML = !approved
-      ? "Not approved yet"
-      : holds
-        ? '<span class="flag measured">Approved</span> The fingerprint matches.'
-        : '<span class="flag refused">No longer approved</span> The text has changed since it was signed off.';
+    state.innerHTML = !approved ? "Nobody has signed off on this draft." : holds ? '<span class="flag measured">Approved</span> The two fingerprints match.' : `<span class="flag refused">No longer approved</span> ${changed} of 64 digits differ.`;
     button.textContent = approved && !holds ? "Approve this version" : "Approve this draft";
     button.disabled = holds && approved !== "";
+    finding(fig, !approved ? "The draft is *waiting for approval*" : holds ? "Approved, and the words *haven’t changed*" : `The words changed and *${changed} of 64 digits* changed with them`);
   });
   draft.addEventListener("input", draw);
   button.addEventListener("click", () => {

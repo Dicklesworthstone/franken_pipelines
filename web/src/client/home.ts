@@ -5,6 +5,7 @@ const rates = () => import("../figures/rates");
 const liquids = () => import("../figures/liquids");
 const gasday = () => import("../figures/gasday");
 const agents = () => import("../figures/agents");
+const project = () => import("../figures/status");
 const figures: Record<string, () => Promise<Start>> = {
   handoffs: async () => (await evidence()).handoffs,
   zeros: async () => (await evidence()).zeros,
@@ -22,7 +23,10 @@ const figures: Record<string, () => Promise<Start>> = {
   correction: async () => (await import("../figures/books")).correction,
   envelope: async () => (await agents()).envelope,
   release: async () => (await agents()).release,
+  questions: async () => (await agents()).questions,
   desk: async () => (await import("../figures/gym")).desk,
+  crates: async () => (await project()).crates,
+  jobs: async () => (await project()).jobs,
 };
 
 // A chapter's own address (/rates/ and so on) is the whole page, opened at that chapter. Figures
@@ -102,3 +106,24 @@ const spy = () => {
 };
 addEventListener("scroll", () => (queued ||= requestAnimationFrame(spy)), { passive: true });
 spy();
+
+const palette = document.querySelector<HTMLDialogElement>(".palette");
+if (palette) void import("./search").then((m) => m.search(palette));
+
+// Hands a chapter's address to the phone's share sheet, or copies it.
+document.addEventListener("click", (event) => {
+  const button = (event.target as Element).closest<HTMLElement>("[data-share]");
+  if (!button) return;
+  const url = new URL(button.dataset.share!, location.origin).href;
+  const label = button.querySelector("span")!;
+  const say = (text: string) => {
+    label.textContent = text;
+    setTimeout(() => (label.textContent = "Share this chapter"), 2200);
+  };
+  if (navigator.share && matchMedia("(pointer: coarse)").matches) void navigator.share({ title: button.dataset.title, url }).catch(() => {});
+  else
+    void navigator.clipboard.writeText(url).then(
+      () => say("Link copied"),
+      () => say(url),
+    );
+});

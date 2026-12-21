@@ -1,9 +1,11 @@
 /** Chapter 08: a week on the gas desk. The game is the page's own; the fingerprint is the project's. */
-import { $, crates, fmt, slot, usd } from "../client/lib";
+import { $, crates, finding, fmt, slot, usd } from "../client/lib";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const FULL = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const SHORT = 300; // cents per Dth bought at the last minute
 const LONG = 100; // cents per Dth left over
+const TOP = 70_000; // the top of the chart, Dth
 const burn = (temp: number) => Math.max(8_000, Math.round((20_000 + Math.max(0, 55 - temp) * 900) / 100) * 100);
 const cost = (nominated: number, used: number) => (nominated < used ? (used - nominated) * SHORT : (nominated - used) * LONG);
 
@@ -15,7 +17,7 @@ interface Day {
   print?: string;
 }
 type Player = "you" | "forecast" | "yesterday";
-const NAMES: Record<Player, string> = { you: "You", forecast: "Nominate the forecast", yesterday: "Same as yesterday’s burn" };
+const NAMES: Record<Player, string> = { you: "You", forecast: "Nominate the forecast", yesterday: "Repeat yesterday’s burn" };
 const RULES = { forecast: "Nominating the forecast", yesterday: "Repeating yesterday’s burn" };
 
 /** A normal draw from the browser's own random source, made only when the day is settled. */
@@ -41,31 +43,29 @@ export async function desk(fig: HTMLElement) {
     draw(true);
   };
 
-  const chart = (now: number, nominated: number) => {
-    const top = 70_000;
-    return `<div class="week">${days
+  const chart = (now: number, nominated: number) =>
+    `<div class="week">${days
       .map((d, i) => {
         const settled = d.used !== undefined;
         const yours = settled ? d.yours! : i === now ? nominated : 0;
         const tone = settled ? (d.yours! < d.used! ? "short" : "long") : "";
-        return `<div class="day ${i === now ? "now" : ""} ${tone}"><span class="deg">${settled ? d.actual : d.forecast}°<small>${settled ? "actual" : "forecast"}</small></span><div class="column"><i class="burn" style="--v:${settled ? d.used! / top : burn(d.forecast) / top}" data-kind="${settled ? "used" : "expected"}"></i>${yours ? `<i class="nom" style="--v:${yours / top}"></i>` : ""}</div><b>${DAYS[i]}</b><small class="cost">${settled ? usd(cost(d.yours!, d.used!), 0) : "&nbsp;"}</small></div>`;
+        const low = burn(d.forecast + 5) / TOP;
+        const high = burn(d.forecast - 5) / TOP;
+        return `<div class="day ${i === now ? "now" : ""} ${tone}"><span class="deg">${settled ? d.actual : d.forecast}°<small>${settled ? "actual" : "forecast"}</small></span><div class="column"><i class="burn" style="--v:${settled ? d.used! / TOP : burn(d.forecast) / TOP}" data-kind="${settled ? "used" : "expected"}"></i>${settled ? `<i class="miss" style="--a:${Math.min(d.yours!, d.used!) / TOP};--b:${Math.abs(d.yours! - d.used!) / TOP}"></i>` : `<i class="spread" style="--a:${low};--b:${high - low}"></i>`}${yours ? `<i class="nom" style="--v:${yours / TOP}"></i>` : ""}</div><b>${DAYS[i]}</b><small class="cost">${settled ? usd(cost(d.yours!, d.used!), 0) : "&nbsp;"}</small></div>`;
       })
       .join("")}</div>`;
-  };
-  const board = (done: boolean) => {
+  const board = () => {
     const rows = (Object.keys(NAMES) as Player[]).sort((a, b) => totals[a] - totals[b]);
     const most = Math.max(1, ...Object.values(totals));
-    return `<ol class="board" aria-label="Cost so far">${rows.map((p) => `<li class="${p}" style="--w:${totals[p] / most}"><span>${NAMES[p]}</span><b>${usd(totals[p], 0)}</b></li>`).join("")}</ol>${done ? verdict(rows) : ""}`;
+    return `<ol class="board" aria-label="Cost so far">${rows.map((p) => `<li class="${p}" style="--w:${totals[p] / most}"><span>${NAMES[p]}</span><b>${usd(totals[p], 0)}</b></li>`).join("")}</ol>`;
   };
-  const verdict = (rows: Player[]) => {
+  const verdict = () => {
+    const rows = (Object.keys(NAMES) as Player[]).sort((a, b) => totals[a] - totals[b]);
     const place = rows.indexOf("you");
     const lead = totals[rows[place === 0 ? 1 : 0]!] - totals.you;
-    const rival = RULES[(rows[place === 0 ? 1 : 0] === "yesterday" ? "yesterday" : "forecast")];
-    if (lead === 0)
-      return `<p class="says"><strong>${rival} would have cost the same.</strong> Being short costs three times what being long does. Try leaning a little above the forecast.</p>`;
-    return place === 0
-      ? `<p class="says"><strong>You beat both rules by ${usd(lead, 0)}.</strong> One week is luck as easily as skill, which is why the planned gym runs many worlds before it reports a score.</p>`
-      : `<p class="says"><strong>${rival} beat you by ${usd(-lead, 0)}.</strong> Being short costs three times what being long does. Try leaning a little above the forecast.</p>`;
+    const rival = RULES[rows[place === 0 ? 1 : 0] === "yesterday" ? "yesterday" : "forecast"];
+    finding(fig, lead === 0 ? `${rival} would have *cost the same*` : lead > 0 ? `You beat both rules by *${usd(lead, 0)}*` : `${rival} beat you by *${usd(-lead, 0)}*`);
+    return `<p class="says">${lead > 0 ? "One week is luck as easily as skill. The planned gym runs many worlds before it reports a score." : "Being short costs three times what being long does. Try leaning a little above the forecast."}</p>`;
   };
 
   let nominated = 0;
@@ -74,15 +74,16 @@ export async function desk(fig: HTMLElement) {
     const done = now < 0;
     if (fresh || !done) nominated = done ? 0 : burn(days[now]!.forecast);
     const prior = done ? days.at(-1)! : days[now - 1];
-    game.innerHTML = `<div class="desk"><div class="desk-main">${chart(now, nominated)}<ul class="legend"><li class="k-burn">Gas the plant burned</li><li class="k-expect">Expected from the forecast</li><li class="k-nom">Your nomination</li></ul></div><div class="desk-side">${
+    if (!done) finding(fig, `Day ${now + 1} of 7: *nominate ${FULL[now]}’s gas*`);
+    game.innerHTML = `<div class="desk"><div class="desk-main">${chart(now, nominated)}<ul class="legend"><li class="k-burn">Gas the plant burned</li><li class="k-expect">Expected, with a 5° miss either way</li><li class="k-nom">Your nomination</li></ul></div><div class="desk-side">${
       done
-        ? ""
-        : `<p class="ask-day"><small>${DAYS[now]}</small>Forecast <b>${days[now]!.forecast}°F</b>, usually within 5 degrees. The plant would burn about <b>${fmt(burn(days[now]!.forecast))} Dth</b>.</p><label class="range" data-range="nom"><span><b>Your nomination</b><output></output></span><input type="range" min="10000" max="66000" step="500" value="${Math.round(nominated / 500) * 500}" aria-label="Your nomination"></label><button type="button" class="btn go sm" data-do="lock">Lock it in</button>`
+        ? `${verdict()}<button type="button" class="btn go sm" data-do="again">Play another week</button>`
+        : `<p class="ask-day"><small>${FULL[now]}</small><b>${days[now]!.forecast}°F</b> forecast. The plant would burn about <b>${fmt(burn(days[now]!.forecast))} Dth</b>.</p><label class="range" data-range="nom"><span><b>Your nomination</b><output></output></span><input type="range" min="10000" max="66000" step="500" value="${Math.round(nominated / 500) * 500}" aria-label="Your nomination"></label><button type="button" class="btn go sm" data-do="lock">Lock it in</button>`
     }<p class="locked" aria-live="polite">${
       prior?.print
         ? `${DAYS[days.indexOf(prior)]}: you locked <b>${fmt(prior.yours!)}</b> as <code>${prior.print.slice(0, 10)}…</code>. It was ${prior.actual}° and the plant burned <b>${fmt(prior.used!)}</b>.`
-        : "Short gas costs $3 per Dth. Gas left over costs $1."
-    }</p>${board(done)}${done ? '<button type="button" class="btn sm" data-do="again">Play another week</button>' : ""}</div></div>`;
+        : "The weather is drawn after you lock."
+    }</p>${board()}</div></div>`;
     if (done) return;
     const input = $<HTMLInputElement>(game, "input");
     const out = $<HTMLOutputElement>(game, "output");
@@ -92,7 +93,7 @@ export async function desk(fig: HTMLElement) {
       out.textContent = text;
       input.setAttribute("aria-valuetext", text);
       input.style.setProperty("--p", `${((nominated - 10_000) / 56_000) * 100}%`);
-      $(game, ".day.now .nom").style.setProperty("--v", String(nominated / 70_000));
+      $(game, ".day.now .nom").style.setProperty("--v", String(nominated / TOP));
     };
     input.addEventListener("input", paint);
     paint();

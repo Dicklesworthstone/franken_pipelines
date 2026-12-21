@@ -17,6 +17,17 @@ export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.ma
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
+/** Rewrites a figure's headline. One phrase can be picked out: `the bill is *$150,000* over`. */
+export const finding = (fig: ParentNode, text: string) => {
+  slot(fig, "finding").innerHTML = esc(text).replace(/\*(.+?)\*/g, '<em class="g">$1</em>');
+};
+
+/** Lets the search box open a figure at one record, whether or not the figure has started yet. */
+export function onPick(fig: HTMLElement, pick: (id: string) => void) {
+  if (fig.dataset.pick) pick(fig.dataset.pick);
+  fig.addEventListener("pick", () => pick(fig.dataset.pick!));
+}
+
 /** Grouped digits with a real minus sign. */
 export const fmt = (v: number, digits = 0) =>
   v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).replace("-", "−");
