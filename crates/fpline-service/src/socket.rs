@@ -8,11 +8,11 @@
 //! connected socket supplies the UID and this service fixes the audience.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, Refusal, json};
 use fpline_runtime::unix_peer::blocking_peer_uid;
@@ -23,6 +23,51 @@ use crate::session::SessionCredential;
 /// Default per-peer read/write deadline so a stalled peer cannot wedge the daemon.
 pub const DEFAULT_PEER_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const SERVICE_AUDIENCE: &str = "fplined";
+
+// SO_RCVTIMEO and SO_SNDTIMEO limit individual operations. A peer that
+// trickles bytes or drains a reply slowly must not reset the budget for
+// read_line/write_all (including their retries after an interrupt).
+struct FrameIo<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+fn frame_deadline(timeout: Duration) -> Result<Instant, String> {
+    Instant::now()
+        .checked_add(timeout)
+        .filter(|_| !timeout.is_zero())
+        .ok_or_else(|| "invalid unix socket frame timeout".into())
+}
+
+impl FrameIo<'_> {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for FrameIo<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        let n = self.stream.read(buf)?;
+        // Kernel timers may round up. Never dispatch a late final LF.
+        self.remaining()?;
+        Ok(n)
+    }
+}
+
+impl Write for FrameIo<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 struct SocketCleanupGuard {
     path: PathBuf,
@@ -58,27 +103,28 @@ fn wire_refusal(
     Ok((exit, format!("{human}\nDisposition terminal (FPLINE-REF-{code:03})"), ev))
 }
 
-/// Handle a single request stream with an explicit per-peer read/write timeout.
+/// Bound the entire request and the entire reply separately. Time spent
+/// executing an admitted operation is independent of peer I/O.
 pub fn handle_connection_with_timeout(
     node: &mut ServiceNode,
     mut stream: UnixStream,
     io_timeout: Duration,
 ) -> Result<(), String> {
-    let _ = stream.set_read_timeout(Some(io_timeout));
-    let _ = stream.set_write_timeout(Some(io_timeout));
+    let deadline = frame_deadline(io_timeout)?;
     let peer_uid = match blocking_peer_uid(&mut stream) {
         Ok(uid) => uid,
         Err(_) => {
             let (exit, human, envelope) = wire_authentication_refusal(
                 "The service could not verify the connected process's kernel credentials.",
             )?;
-            return write_wire_reply(&mut stream, exit, human, envelope);
+            return write_wire_reply(&stream, io_timeout, exit, human, envelope);
         }
     };
-    let reader_stream = stream
-        .try_clone()
-        .map_err(|e| format!("clone unix stream: {e}"))?;
-    let mut reader = BufReader::new(reader_stream.take((json::MAX_BYTES as u64) + 1));
+    let request = FrameIo {
+        stream: &stream,
+        deadline,
+    };
+    let mut reader = BufReader::new(request.take((json::MAX_BYTES as u64) + 1));
     let mut line = String::new();
     let n = reader.read_line(&mut line).map_err(|e| format!("read unix socket request: {e}"))?;
     if n == 0 {
@@ -111,7 +157,7 @@ pub fn handle_connection_with_timeout(
             )?,
         }
     };
-    write_wire_reply(&mut stream, exit, human, env_val)
+    write_wire_reply(&stream, io_timeout, exit, human, env_val)
 }
 
 fn wire_authentication_refusal(why: &str) -> Result<(ExitCode, String, JsonValue), String> {
@@ -124,15 +170,20 @@ fn wire_authentication_refusal(why: &str) -> Result<(ExitCode, String, JsonValue
 }
 
 fn write_wire_reply(
-    stream: &mut UnixStream,
+    stream: &UnixStream,
+    io_timeout: Duration,
     exit: ExitCode,
     human: String,
     env_val: JsonValue,
 ) -> Result<(), String> {
     let bytes = encode_wire_reply(exit, &human, env_val)?;
-    stream
+    let mut reply = FrameIo {
+        stream,
+        deadline: frame_deadline(io_timeout)?,
+    };
+    reply
         .write_all(&bytes)
-        .and_then(|()| stream.flush())
+        .and_then(|()| reply.flush())
         .map_err(|e| format!("write unix socket reply: {e}"))?;
     Ok(())
 }
@@ -165,6 +216,8 @@ pub fn serve_unix_socket_with_timeout(
     max_requests: Option<usize>,
     io_timeout: Duration,
 ) -> Result<usize, String> {
+    // Reject an unusable configuration before publishing a dead listener.
+    frame_deadline(io_timeout)?;
     if let Some(parent) = socket_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -311,4 +364,34 @@ fn decode_wire_request(bytes: &[u8], peer_uid: u32) -> Result<ServiceRequest, Wi
         args,
         idempotency_key,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_frame_rejects_ready_bytes_in_both_directions() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let mut frame = FrameIo {
+            stream: &stream,
+            deadline: frame_deadline(Duration::from_secs(3)).unwrap(),
+        };
+        peer.write_all(b"ab").unwrap();
+        let mut byte = [0];
+        frame.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"a");
+        frame.write_all(b"x").unwrap();
+        // Both descriptors are ready, but prior progress may not buy a new
+        // deadline. Verify neither the buffered byte nor the reply changes.
+        frame.deadline = Instant::now();
+        assert_eq!(frame.read_exact(&mut byte).unwrap_err().kind(), ErrorKind::TimedOut);
+        assert_eq!(frame.write_all(b"y").unwrap_err().kind(), ErrorKind::TimedOut);
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"x");
+        (&stream).read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"b");
+    }
 }

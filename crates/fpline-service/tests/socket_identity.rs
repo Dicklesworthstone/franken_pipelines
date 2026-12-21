@@ -17,10 +17,10 @@ use fpline_ledger::ContextId;
 use fpline_runtime::unix_peer::current_process_uid;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, SessionCredential,
-    handle_connection,
+    handle_connection, handle_connection_with_timeout, serve_unix_socket_with_timeout,
 };
 
-fn node() -> (ServiceNode, u32) {
+fn private_dir() -> std::path::PathBuf {
     let mut random = [0u8; 8];
     fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut random))
@@ -31,6 +31,11 @@ fn node() -> (ServiceNode, u32) {
         u64::from_ne_bytes(random),
     ));
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
+
+fn node() -> (ServiceNode, u32) {
+    let path = private_dir();
     // A newly created directory is an independent effective-UID witness for
     // this fixture. Production identity never comes from a data directory.
     let uid = fs::metadata(&path).unwrap().uid();
@@ -177,5 +182,61 @@ fn malformed_legacy_identity_fields_refuse_without_dispatch() {
         assert_eq!(exit, ExitCode::Usage);
         assert_eq!(envelope.refusal().unwrap().code(), 201);
         assert_eq!(node.ledger().head(context), before);
+    }
+}
+
+#[test]
+fn trickled_filing_expires_before_dispatch_and_the_same_complete_frame_commits_once() {
+    let (mut node, uid) = node();
+    let authorized = credential(&mut node, uid, "fplined");
+    let mut req = request(&authorized, "filing.ingest");
+    req.insert(
+        "args".into(),
+        JsonValue::Object(BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_peer_deadline")),
+            ("amount_mantissa".into(), JsonValue::string("12345")),
+        ])),
+    );
+    let before = node.ledger().head(ContextId::CellFil);
+    let (server, mut client) = UnixStream::pair().unwrap();
+    client.write_all(&json::encode(&JsonValue::Object(req.clone())).unwrap()).unwrap();
+    // No individual gap comes close to the frame timeout. Bound the sender
+    // even on a regressed daemon so the old implementation would dispatch.
+    let writer = thread::spawn(move || {
+        for _ in 0..30 {
+            thread::sleep(Duration::from_millis(20));
+            if client.write_all(b" ").is_err() {
+                return;
+            }
+        }
+        let _ = client.write_all(b"\n");
+        let mut reply = Vec::new();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let _ = client.read_to_end(&mut reply);
+        assert!(reply.is_empty(), "expired frame returned a wire outcome");
+    });
+    let result = handle_connection_with_timeout(&mut node, server, Duration::from_millis(200));
+    writer.join().unwrap();
+    assert!(result.unwrap_err().starts_with("read unix socket request:"));
+    assert_eq!(node.ledger().head(ContextId::CellFil), before);
+
+    let (exit, _) = exchange(&mut node, req);
+    assert_eq!(exit, ExitCode::Ok);
+    assert_eq!(node.ledger().head(ContextId::CellFil).seq, before.seq + 1);
+}
+
+#[test]
+fn invalid_deadline_neither_binds_a_listener_nor_dispatches_a_buffered_request() {
+    let (mut node, uid) = node();
+    let authorized = credential(&mut node, uid, "fplined");
+    let req = JsonValue::Object(request(&authorized, "doctor.run"));
+    let path = private_dir().join("bad-frame-timeout.sock");
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        let message = "invalid unix socket frame timeout";
+        assert_eq!(serve_unix_socket_with_timeout(&mut node, &path, Some(0), timeout).unwrap_err(), message);
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(&json::encode(&req).unwrap()).unwrap();
+        client.write_all(b"\n").unwrap();
+        assert_eq!(handle_connection_with_timeout(&mut node, server, timeout).unwrap_err(), message);
     }
 }

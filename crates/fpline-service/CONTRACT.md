@@ -213,6 +213,13 @@ shows both input modes.
 Unix-socket NDJSON requests bearing server-issued `SessionCredential`, peer UID,
 audience, verb ID, JSON argument object, and optional canonical idempotency key.
 
+The daemon allows five seconds by default to receive a complete LF-terminated
+frame. Partial reads share one monotonic deadline. Expiry closes the connection
+before dispatch. After dispatch, writing the entire reply has a fresh budget of
+the same length. A lost reply can follow a committed write, so the caller must
+reuse the original idempotency key on retry. The I/O limits do not measure
+operation latency or qualify SLO-SUB-08.
+
 ### Record an M0 Ratebase verdict
 
 Use one explicit input anchor and candidate commit throughout the run.

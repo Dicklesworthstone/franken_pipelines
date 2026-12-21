@@ -121,6 +121,7 @@ fn e2e_bd_046_fplined_doctor_repair() {
         assert_eq!(record.get("verdict").and_then(Value::as_str), Some("PASS"), "{name}");
         record
     };
+    step("daemon.peer_deadline");
     step("daemon.snapshot_auto");
     step("daemon.page_restart");
     let question = step("daemon.question_cut");

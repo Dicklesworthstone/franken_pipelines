@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import select
 import shlex
 import socket
 import subprocess
@@ -81,6 +82,48 @@ def _candidate_backend(data_dir: Path) -> dict[str, Any]:
 def _short_tmp_parent() -> str | None:
     cur = os.environ.get("TMPDIR", "/tmp")
     return "/tmp" if len(cur) > 70 else None
+
+
+def _queued_read_survives_trickle(sock_path: Path, cred: dict[str, Any], cut: str | None) -> bool:
+    """The second peer must get the retained cut while the first withholds LF."""
+    frame = json.dumps({
+        "credential_id": cred["credential_id"], "token": cred["token"],
+        "verb": "anchor.show", "args": {},
+    }, separators=(",", ":")).encode("utf-8")
+    with socket.socket(socket.AF_UNIX) as slow, socket.socket(socket.AF_UNIX) as queued:
+        slow.settimeout(2)
+        queued.settimeout(2)
+        slow.connect(str(sock_path))
+        slow.sendall(frame)
+        queued.sendall(frame + b"\n")
+        # Feed bytes much more frequently than the five-second I/O budget.
+        # A per-syscall timer never expires here. Bound the negative case too.
+        end = time.monotonic() + 9
+        fragments = 0
+        while time.monotonic() < end:
+            try:
+                if select.select([slow], [], [], 0.25)[0]:
+                    if slow.recv(1):
+                        return False
+                    break
+                slow.sendall(b" ")
+                fragments += 1
+            except (BrokenPipeError, ConnectionResetError):
+                break
+        else:
+            return False
+        with queued.makefile("rb") as reply:
+            line = reply.readline(65537)
+        if fragments < 2 or not line.endswith(b"\n"):
+            return False
+        try:
+            result = json.loads(line)
+        except ValueError:
+            return False
+        envelope = result.get("envelope") if isinstance(result, dict) else None
+        return (isinstance(envelope, dict) and result.get("exit") == 0
+                and envelope.get("event") == "result" and envelope.get("verb") == "anchor.show"
+                and bool(cut) and envelope.get("anchor") == cut)
 
 
 def _ingest_fact(
@@ -258,6 +301,10 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             # 2. Same-UID credential spoof: owner's credential_id paired with operator's token on same UID.
             op_obj = json.loads(op_cred.read_text(encoding="utf-8"))
             owner_obj = json.loads(owner_cred.read_text(encoding="utf-8"))
+            started_ns = time.monotonic_ns()
+            responsive = _queued_read_survives_trickle(sock_path, op_obj, anc)
+            emit_bool("daemon.peer_deadline", responsive, "measured",
+                      (time.monotonic_ns() - started_ns) / 1_000_000.0)
             spoof_obj = dict(owner_obj)
             spoof_obj["token"] = op_obj["token"]
             spoof_cred.write_text(json.dumps(spoof_obj), encoding="utf-8")
