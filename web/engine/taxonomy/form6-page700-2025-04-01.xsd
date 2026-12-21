@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Page 700 concepts of FERC's Form 6 taxonomy, version 2025-04-01, copied from ferc-core_2025-04-01.xsd. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:numeric="http://www.xbrl.org/dtr/type/numeric" xmlns:ferc="http://ferc.gov/form/2025-04-01/ferc" targetNamespace="http://ferc.gov/form/2025-04-01/ferc" elementFormDefault="qualified" attributeFormDefault="unqualified">
+ <xs:element name="AccumulatedNetDeferredEarningsIncludedInRateBase" id="ferc_AccumulatedNetDeferredEarningsIncludedInRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="AdjustedCapitalStructureRatioForLongTermDebtRateOfReturn" id="ferc_AdjustedCapitalStructureRatioForLongTermDebtRateOfReturn" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="AdjustedCapitalStructureRatioForStockholdersEquityRateOfReturn" id="ferc_AdjustedCapitalStructureRatioForStockholdersEquityRateOfReturn" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="AfudcDepreciationExpense" id="ferc_AfudcDepreciationExpense" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="debit"/>
+ <xs:element name="AmortizationOfDeferredEarnings" id="ferc_AmortizationOfDeferredEarnings" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="debit"/>
+ <xs:element name="CompositeTaxRate" id="ferc_CompositeTaxRate" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant"/>
+ <xs:element name="CostOfLongTermDebtCapitalRateOfReturn" id="ferc_CostOfLongTermDebtCapitalRateOfReturn" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="CostOfService" id="ferc_CostOfService" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="debit"/>
+ <xs:element name="DebtComponentReturnOnRateBase" id="ferc_DebtComponentReturnOnRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="DepreciationExpense" id="ferc_DepreciationExpense" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="debit"/>
+ <xs:element name="EquityComponentReturnOnRateBase" id="ferc_EquityComponentReturnOnRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="IncomeTaxAllowance" id="ferc_IncomeTaxAllowance" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="InterstateOperatingRevenues" id="ferc_InterstateOperatingRevenues" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="credit"/>
+ <xs:element name="NumberOfBarrelMilesReceivedAndDeliveredOutInterstate" id="ferc_NumberOfBarrelMilesReceivedAndDeliveredOutInterstate" type="xbrli:integerItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="NumberOfBarrelsReceivedAndDeliveredOutInterstate" id="ferc_NumberOfBarrelsReceivedAndDeliveredOutInterstate" type="numeric:volumeItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="OperatingAndMaintenanceExpenses" id="ferc_OperatingAndMaintenanceExpenses" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration" xbrli:balance="debit"/>
+ <xs:element name="OriginalCostIncludedInRateBase" id="ferc_OriginalCostIncludedInRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="RealCostOfStockholdersEquityRateOfReturn" id="ferc_RealCostOfStockholdersEquityRateOfReturn" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="ReportYear" id="ferc_ReportYear" type="xbrli:integerItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="RespondentLegalName" id="ferc_RespondentLegalName" type="xbrli:stringItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+ <xs:element name="ReturnOnRateBase" id="ferc_ReturnOnRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="TrendedOriginalCostRateBase" id="ferc_TrendedOriginalCostRateBase" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="UnamortizedStartingRateBaseWriteUp" id="ferc_UnamortizedStartingRateBaseWriteUp" type="xbrli:monetaryItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="instant" xbrli:balance="debit"/>
+ <xs:element name="WeightedAverageCostOfCapitalRateOfReturn" id="ferc_WeightedAverageCostOfCapitalRateOfReturn" type="numeric:percentItemType" nillable="true" substitutionGroup="xbrli:item" xbrli:periodType="duration"/>
+</xs:schema>

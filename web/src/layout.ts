@@ -10,7 +10,7 @@ export const issuesUrl = `${repo}/issues`;
 export const mark = `<svg class="mark" viewBox="0 0 40 32" aria-hidden="true"><path class="pipe" d="M3 25.5h34"/><path class="pole" d="M13 25V4"/><path class="pennant" d="M13 4.2h17.5l-4.6 5 4.6 5H13z"/><rect class="pig" x="4" y="23.6" width="7" height="3.8" rx="1.9"/></svg>`;
 
 export const tagline =
-  "An open-source engine for oil and gas pipeline rates, volumes, refunds and accounts. Every number says how it is known and what it can support.";
+  "An open-source engine for oil and gas pipeline rates, volumes, refunds and accounts. It matches FERC’s own oil index review to 15 digits, live in your browser.";
 
 export interface Shell {
   title: string;
@@ -50,8 +50,8 @@ export function shell(o: Shell) {
 <body${o.start ? ` data-start="${o.start}"` : ""}><a class="skip" href="#${o.start ?? "main"}">Skip to content</a>
 <header class="top"><div class="bar"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><nav class="chapters" aria-label="Chapters">${o.nav}</nav><div class="tools">${missing ? "" : `<button type="button" class="find" data-find aria-haspopup="dialog" aria-label="Search">${icon("search")}<span>Search</span><kbd>/</kbd></button>`}${github}<details class="menu"><summary aria-label="Menu">${icon("menu")}</summary><nav aria-label="Chapters and links">${o.nav}<a class="plain" href="${planUrl}">Read the plan</a><a class="plain" href="${readmeUrl}">README</a>${github}</nav></details></div></div><span class="progress" aria-hidden="true"><i></i></span></header>
 <main id="main">${o.body}</main>
-<footer class="end"><div class="wrap"><div class="end-about"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><p>An early implementation, built in the open. The examples on this page use synthetic data. MIT license with an OpenAI/Anthropic rider.</p><code class="stamp">${escape(o.stamp)}</code></div>
+<footer class="end"><div class="wrap"><div class="end-about"><a href="/" class="brand">${mark}<span>FrankenPipelines</span></a><p>Open source and written in Rust. The filings on this page are public FERC records, shown without company names. MIT license with an OpenAI/Anthropic rider.</p><code class="stamp">${escape(o.stamp)}</code></div>
 <nav aria-label="This page"><h2>This page</h2>${o.nav}</nav>
-<nav aria-label="Project"><h2>The project</h2><a href="${repo}">Source code</a><a href="${readmeUrl}">README</a><a href="${planUrl}">The full plan</a><a href="${issuesUrl}">Report a wrong number</a></nav>
+<nav aria-label="Project"><h2>The project</h2><a href="${repo}">Source code</a><a href="${readmeUrl}">README</a><a href="${planUrl}">The full plan</a><a href="${issuesUrl}">Issues</a></nav>
 <nav class="family" aria-label="Related projects"><h2>Same family</h2>${FAMILY.map(([name, what, url]) => `<a href="${url}">${name}<small>${what}</small></a>`).join("")}</nav></div></footer>${missing ? "" : `<dialog class="palette" aria-label="Search this page"><form method="dialog"><label class="field">${icon("search")}<span class="sr">Search</span><input type="search" placeholder="Search sections, refusals, questions and crates" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="found" aria-autocomplete="list"><button type="submit" aria-label="Close search"><kbd>esc</kbd></button></label></form><ul id="found" role="listbox" aria-label="Results"></ul><p class="count" aria-live="polite"></p></dialog>`}</body></html>`;
 }

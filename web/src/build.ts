@@ -32,9 +32,13 @@ const walk = (dir: string, under = ""): string[] =>
   existsSync(dir) ? readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name), `${under}${name}/`) : [under + name])) : [];
 
 /* ---------- Files ---------- */
-const engine = join(root, "engine/dist/engine.wasm");
-if (!existsSync(engine)) throw Error(`${engine} is missing: run \`bun run wasm\` first.`);
-emit("wasm/engine.wasm", readFileSync(engine));
+for (const name of ["engine", "terminal"]) {
+  const module = join(root, `engine/dist/${name}.wasm`);
+  if (!existsSync(module)) throw Error(`${module} is missing: run \`bun run wasm\` first.`);
+  emit(`wasm/${name}.wasm`, readFileSync(module));
+}
+const filings = walk(join(root, "filings")).filter((f) => /\.(json|xml)$/.test(f));
+for (const file of filings) emit(`filings/${file}`, readFileSync(join(root, "filings", file)));
 for (const file of walk(join(root, "static"))) if (!file.startsWith(".")) emit(file, readFileSync(join(root, "static", file)));
 for (const file of walk(join(root, "media"))) if (!file.includes(".DS_Store")) emit(`media/${file}`, readFileSync(join(root, "media", file)));
 for (const [font, pkg, file] of [
@@ -61,7 +65,12 @@ const bundle = await Bun.build({
   splitting: true,
   minify: true,
   naming: { entry: "[name].[ext]", chunk: "[name]-[hash].[ext]" },
-  define: { ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")), SEARCH_URL: JSON.stringify(version("/search.json")) },
+  define: {
+    ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")),
+    TERMINAL_URL: JSON.stringify(version("/wasm/terminal.wasm")),
+    SEARCH_URL: JSON.stringify(version("/search.json")),
+    FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),
+  },
 });
 if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
 for (const file of bundle.outputs) emit(`assets/${file.path.replace(/^\.?\//, "")}`, new Uint8Array(await file.arrayBuffer()));

@@ -48,7 +48,7 @@ export async function review(fig: HTMLElement) {
   const swarm = new Swarm(slot(fig, "swarm"), {
     label: "One dot for each pipeline, placed by how its cost per barrel-mile changed from 2019 to 2024. Use the left and right arrow keys to move between pipelines and Enter to leave one out.",
     height: (w) => (w < 600 ? 400 : 470),
-    largest: (w) => clamp(w / 38, 13, 31),
+    largest: (w) => clamp(w / 27, 15, 46),
     scale: x,
     unscale: (px, w) => Math.sinh(LOW + ((px - side(w)) / (w - 2 * side(w))) * (HIGH - LOW)) / 1.15,
     under(ctx, { width: w, height: h }) {
@@ -232,8 +232,8 @@ export async function review(fig: HTMLElement) {
   run();
   if (!reduced) {
     // The first time the stage is seen, the pipelines start level and spread to where 2024 left them.
-    const watch = new IntersectionObserver(([e]) => {
-      if (!e!.isIntersecting) return;
+    const watch = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
       watch.disconnect();
       swarm.gather(0);
       roll = 0;
@@ -309,7 +309,7 @@ export async function filing(fig: HTMLElement) {
     const b = code.querySelector(".lit")?.getBoundingClientRect();
     if (!a || !b || !box.width) return void (wire.innerHTML = "");
     const frame = code.getBoundingClientRect();
-    const [x1, y1, x2, y2] = [a.right - box.left, a.top + a.height / 2 - box.top, frame.left - box.left, clamp(b.top + Math.min(b.height, 40) / 2, frame.top + 8, frame.bottom - 8) - box.top];
+    const [x1, y1, x2, y2] = [form.getBoundingClientRect().right - box.left, a.top + a.height / 2 - box.top, frame.left - box.left, clamp(b.top + Math.min(b.height, 40) / 2, frame.top + 8, frame.bottom - 8) - box.top];
     wire.innerHTML = `<path d="M${x1} ${y1}C${x1 + 50} ${y1} ${x2 - 50} ${y2} ${x2} ${y2}"/><circle cx="${x1}" cy="${y1}" r="3.5"/><circle cx="${x2}" cy="${y2}" r="3.5"/>`;
   });
 
@@ -330,7 +330,12 @@ export async function filing(fig: HTMLElement) {
       show(from, to, 0, 0, true);
       wire.innerHTML = "";
       finding(fig, `Refused at *byte ${fmt(at)}*. No total is given for a filing it can’t read.`);
-      where.innerHTML = `<b>${esc(kind.replace(/([a-z])([A-Z])/g, "$1 $2"))}</b><span>${WHY[kind] ?? "The reader stops here and says where."}</span>`;
+      // The reader gives no fingerprint for a file it refuses, so the browser works this one out.
+      const refused = text;
+      void crypto.subtle?.digest("SHA-256", new TextEncoder().encode(refused)).then((d) => {
+        if (text === refused) squares([...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join(""), first);
+      });
+      where.innerHTML = `<b>${esc(kind.replace(/([a-z])([A-Z])/g, "$1 $2").replace("Xml", "XML"))}</b><span>${WHY[kind] ?? "The reader stops here and says where."}</span>`;
       sum.innerHTML = `<p class="gap"><b>No sum</b><span>until the file can be read</span></p>`;
       form.inert = true;
       return;
@@ -386,14 +391,12 @@ export async function filing(fig: HTMLElement) {
   slot(fig, "tricks").addEventListener("click", (e) => {
     const trick = (e.target as Element).closest<HTMLElement>("[data-trick]")?.dataset.trick;
     if (!trick) return;
-    picked = { concept: "OperatingAndMaintenanceExpenses", year: "2025" };
+    picked = { concept: trick === "digit" || trick === "name" ? "OperatingAndMaintenanceExpenses" : "CostOfService", year: "2025" };
+    // Each trick starts from the filing as it was sent.
+    edit(original);
     if (trick === "digit") edit(original.replace(">166044<", ">266044<"));
     if (trick === "tag") edit(original.replace(">237552</ferc:CostOfService>", ">237552</ferc:CostOfServise>"));
     if (trick === "name") edit(original.replace(/OperatingAndMaintenanceExpenses/, "OperatingCosts").replace(/<\/ferc:OperatingAndMaintenanceExpenses>/, "</ferc:OperatingCosts>"));
-    if (trick === "back") {
-      picked = { concept: "CostOfService", year: "2025" };
-      edit(original);
-    }
   });
   new ResizeObserver(connect).observe(fig);
   code.addEventListener("scroll", connect, { passive: true });
@@ -422,7 +425,7 @@ export async function accounts(fig: HTMLElement) {
 
   const swarm = new Swarm(slot(fig, "swarm"), {
     label: "One dot for each gas pipeline system, placed by lost gas as a share of the gas it received. Use the left and right arrow keys to move between them.",
-    height: (w) => (w < 600 ? 340 : 400),
+    height: (w) => (w < 600 ? 360 : 460),
     largest: (w) => clamp(w / 34, 13, 34),
     scale: x,
     under(ctx, { width: w, height: h }) {

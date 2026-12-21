@@ -1,5 +1,5 @@
-/** Chapter 07: the response envelope, the saved questions, and an approval bound to exact text. */
-import { $, $$, attempt, coalesce, crates, embedded, esc, finding, onPick, Refused, seg, slot } from "../client/lib";
+/** Chapter 07: the response envelope, and an approval bound to exact text. */
+import { $, $$, attempt, coalesce, crates, embedded, esc, finding, Refused, seg, slot } from "../client/lib";
 
 /* ---------- Envelope ---------- */
 
@@ -11,7 +11,7 @@ const KEYS: Record<string, string> = {
   data: "The answer. Text from outside sources is marked untrusted, so an agent won’t take it for an instruction.",
   refusal: "Empty, or a numbered reason with the evidence, the fix and when to retry",
   next_actions: "Commands that make sense next, with their arguments filled in",
-  flags: "Claims this software can never make. All false, every time.",
+  flags: "Decisions that stay with people, such as operating the line. Every one is false in every answer.",
   warnings: "Things to know that didn’t stop the answer",
   certificate: "A pointer to a proof, when the answer has one",
 };
@@ -68,55 +68,6 @@ export function envelope(fig: HTMLElement) {
     if (row && KEYS[row.dataset.key!]) pick(row.dataset.key!, false);
   });
   show("result");
-}
-
-/* ---------- Questions ---------- */
-
-interface Asked {
-  id: string;
-  reader: string;
-  says: string;
-  runs: boolean;
-  milestone: string;
-  steps: string[];
-  refuses: [code: number, name: string][];
-}
-export function questions(fig: HTMLElement) {
-  const all = embedded<Asked[]>(fig, "questions");
-  const [readers, list, recipe] = [slot(fig, "readers"), slot(fig, "list"), slot(fig, "recipe")];
-  const names = [...new Set(all.map((q) => q.reader))].sort((a, b) => all.filter((q) => q.reader === b).length - all.filter((q) => q.reader === a).length);
-  let reader = "Rate analysts";
-  let chosen = "Q-RATES-02";
-  readers.innerHTML = names.map((n) => `<button type="button" class="chip" data-reader="${n}">${n} <b>${all.filter((q) => q.reader === n).length}</b></button>`).join("");
-  const show = () => {
-    for (const b of $$(readers, "button")) b.setAttribute("aria-pressed", String(b.dataset.reader === reader));
-    const mine = all.filter((q) => q.reader === reader);
-    if (!mine.some((q) => q.id === chosen)) chosen = mine[0]!.id;
-    list.innerHTML = mine.map((q) => `<li><button type="button" data-id="${q.id}" aria-pressed="${q.id === chosen}"><span>${esc(q.says)}</span><small>${q.id}${q.runs ? "" : `, planned for ${q.milestone}`}</small></button></li>`).join("");
-    const q = all.find((x) => x.id === chosen)!;
-    recipe.innerHTML = `<div class="recipe"><p class="label">${q.runs ? "Runs" : "Will run"}</p><ol>${q.steps.map((s) => `<li><code>fpline ${esc(s)}</code></li>`).join("")}</ol><p class="label">${q.refuses.length ? "Can be stopped by" : "Has no refusal of its own"}</p><ul>${q.refuses.map(([code, name]) => `<li><b>${code}</b>${esc(name)}</li>`).join("")}</ul></div>`;
-    finding(fig, `${reader}: *${mine.filter((x) => x.runs).length} of ${mine.length}* ${mine.length === 1 ? "question is" : "questions are"} switched on`);
-  };
-  readers.addEventListener("click", (e) => {
-    const b = (e.target as Element).closest<HTMLElement>("[data-reader]");
-    if (!b) return;
-    reader = b.dataset.reader!;
-    show();
-  });
-  list.addEventListener("click", (e) => {
-    const b = (e.target as Element).closest<HTMLElement>("[data-id]");
-    if (!b) return;
-    chosen = b.dataset.id!;
-    show();
-    $(list, `[data-id="${chosen}"]`).focus({ preventScroll: true });
-  });
-  show();
-  onPick(fig, (id) => {
-    const q = all.find((x) => x.id === id);
-    if (!q) return;
-    [reader, chosen] = [q.reader, q.id];
-    show();
-  });
 }
 
 /* ---------- Release ---------- */

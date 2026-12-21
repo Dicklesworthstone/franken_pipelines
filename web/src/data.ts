@@ -1,6 +1,7 @@
 /** Counts and records read from the repository when the site is built, so the page cannot drift from it. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { plain } from "./wording";
 
 const repo = resolve(import.meta.dir, "../..");
 const text = (path: string) => readFileSync(join(repo, path), "utf8");
@@ -13,16 +14,7 @@ export interface Refusal {
   exit: number;
   family: string;
 }
-/** The registry's meaning without its pointers into the plan, and with "As 201" written out. */
-const plain = (meaning: string) =>
-  meaning
-    .replace(/^As 201, (?:state )?(.+)$/, (_, state: string) => `Using a value whose state forbids the use: ${state.replaceAll("_", " ")}`)
-    .replace(/\s*\((?=[^()]*(?:\b[DK]-\w|§|INV-|KILL|ANTIGOAL|round \d|exit \d|F-\d|GATE|B3|Appendix|PR\d))[^()]*\)/g, "")
-    .replace(/[;,] B3 \d+/g, "")
-    .replace(/"([^"]+)"/g, "“$1”")
-    .replace(/; includes Identity.*$/, "");
 export const refusals = toml<{ refusal: Refusal[] }>("registries/refusals.toml").refusal.map((r) => ({ ...r, meaning: plain(r.meaning) }));
-export const flags = toml<{ flag: { flag: string; refuses_to_claim: string; accountable_human: string }[] }>("registries/flags.toml").flag;
 export const questions = toml<{
   question: { id: string; reader: string; question: string; milestone: string; status: string; recipe: (string | { verb: string })[]; expected_refusals: (number | string)[] }[];
 }>("registries/questions.toml").question.map((q) => ({
@@ -34,21 +26,6 @@ export const questions = toml<{
   steps: [...new Set(q.recipe.map((r) => (typeof r === "string" ? r : r.verb)))],
   refuses: q.expected_refusals.map(Number),
 }));
-export const sources = toml<{ sources: { source_key: string; publisher: string; access: string; latency: { expected_seconds: number } }[] }>("registries/sources.toml").sources;
-
-/* ---------- Commands ---------- */
-
-type Kind = "read" | "compute" | "prepare" | "record" | "admin";
-const verbs = toml<{ verb: { canonical: string; class: string }[] }>("registries/verbs.toml").verb;
-/** Commands by what they may do. A command listed under two classes is counted under the first. */
-export const commands: Record<Kind, number> = { read: 0, compute: 0, prepare: 0, record: 0, admin: 0 };
-for (const v of verbs) {
-  const kind = v.class.split(/[;/]/)[0]!.trim() as Kind;
-  if (!(kind in commands)) throw Error(`The verb registry has a class this page does not describe: ${v.class}`);
-  commands[kind]++;
-}
-export const commandCount = verbs.length;
-
 /* ---------- Crates ---------- */
 
 const members = toml<{ workspace: { members: string[] } }>("Cargo.toml").workspace.members.filter((m) => m.startsWith("crates/"));
@@ -91,6 +68,6 @@ export const envelopes = { result: golden("result"), refusal: golden("refusal"),
 const log = Bun.spawnSync(["git", "log", "-1", "--format=%h %cs", "--", "crates", "registries"], { cwd: repo }).stdout.toString().trim().split(" ");
 export const revision = { hash: log[0] ?? "", date: log[1] ?? "" };
 
-for (const [name, list] of Object.entries({ refusals, flags, questions, sources, crates })) {
+for (const [name, list] of Object.entries({ refusals, questions, crates })) {
   if (!list?.length) throw Error(`The repository has no ${name}: has its registry moved?`);
 }

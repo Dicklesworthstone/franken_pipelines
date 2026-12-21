@@ -55,7 +55,7 @@ export async function seal(fig: HTMLElement) {
     if (!width) return;
     const [h, b, t] = [width < 560 ? 190 : 230, 28, 26];
     const x = (v: number) => 8 + ((v - FROM) / (TO - FROM)) * (width - 16);
-    const high = Math.max(bell(0, 0, f.sd), bell(0, 0, 0.007));
+    const high = Math.max(bell(0, 0, f.sd), bell(0, 0, 0.011));
     const line = Array.from({ length: 161 }, (_, i): [number, number] => {
       const v = FROM + ((TO - FROM) * i) / 160;
       return [x(v), h - b - (bell(v, f.mean, f.sd) / high) * (h - b - t - 14)];

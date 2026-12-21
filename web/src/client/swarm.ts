@@ -99,7 +99,7 @@ export class Swarm {
     const dots = next.map((d): Placed => {
       const was = old.get(d.id);
       const tx = this.o.scale(d.at, this.w);
-      return { ...d, r: Math.max(2.4, Math.sqrt(d.size) * largest), tx, ty: 0, x: was?.x ?? tx, y: was?.y ?? 0, vx: was?.vx ?? 0, vy: was?.vy ?? 0, born: was?.born ?? 0 };
+      return { ...d, r: Math.max(this.w < 600 ? 2.6 : 3.6, Math.sqrt(d.size) * largest), tx, ty: 0, x: was?.x ?? tx, y: was?.y ?? 0, vx: was?.vx ?? 0, vy: was?.vy ?? 0, born: was?.born ?? 0 };
     });
     pack(dots);
     for (const d of dots) {

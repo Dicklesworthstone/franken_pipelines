@@ -1,5 +1,6 @@
 /** The page's behaviour: figures that load as they come near, entrances, and the chapter marker. */
 type Start = (fig: HTMLElement) => void | Promise<void>;
+const proof = () => import("../figures/proof");
 const evidence = () => import("../figures/evidence");
 const rates = () => import("../figures/rates");
 const liquids = () => import("../figures/liquids");
@@ -7,11 +8,12 @@ const gasday = () => import("../figures/gasday");
 const agents = () => import("../figures/agents");
 const project = () => import("../figures/status");
 const figures: Record<string, () => Promise<Start>> = {
-  handoffs: async () => (await evidence()).handoffs,
-  zeros: async () => (await evidence()).zeros,
+  review: async () => (await proof()).review,
+  filing: async () => (await proof()).filing,
+  accounts: async () => (await proof()).accounts,
   claims: async () => (await evidence()).claims,
   refusals: async () => (await evidence()).refusals,
-  ceiling: async () => (await rates()).ceiling,
+  indexes: async () => (await rates()).indexes,
   invoices: async () => (await rates()).invoices,
   refund: async () => (await rates()).refund,
   apportion: async () => (await liquids()).apportion,
@@ -19,12 +21,12 @@ const figures: Record<string, () => Promise<Start>> = {
   quality: async () => (await liquids()).quality,
   clock: async () => (await gasday()).clock,
   allocate: async () => (await gasday()).allocate,
-  lost: async () => (await gasday()).lost,
   correction: async () => (await import("../figures/books")).correction,
   envelope: async () => (await agents()).envelope,
   release: async () => (await agents()).release,
-  questions: async () => (await agents()).questions,
+  terminal: async () => (await import("../figures/terminal")).terminal,
   desk: async () => (await import("../figures/gym")).desk,
+  seal: async () => (await import("../figures/seal")).seal,
   crates: async () => (await project()).crates,
   jobs: async () => (await import("../figures/company")).company,
 };

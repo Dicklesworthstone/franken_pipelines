@@ -15,9 +15,10 @@ import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type { Mark, Shot } from "./client/world";
 import { chapters } from "./content";
-import { crates, plannedCrates, questions, refusals, sources, totals } from "./data";
+import { crates, refusals, totals } from "./data";
 import { mark } from "./layout";
 import { escape, flag, grouped, type Pinned, title } from "./parts";
+import { cli } from "./panels";
 import { PHOTOS, studio } from "./places";
 import { serve } from "./serve";
 
@@ -49,30 +50,25 @@ interface Card {
 }
 
 const COPY: Record<string, { headline: string; tiles: Card["tiles"]; shift?: number; rise?: number }> = {
-  gap: {
-    shift: 0.25,
-    headline: "A pipeline number\nloses its *evidence*\nat every handoff.",
-    tiles: [
-      ["6 → 0", "facts kept, from the meter to the filing"],
-      ["0 ≠ 0", "a clean mile and a mile nobody inspected"],
-      ["1 h to 1 yr", "how old a public number is when you see it"],
-    ],
+  filings: {
+    headline: "FERC’s review of 196 oil pipelines,\nmatched to *all 15 digits*.",
+    tiles: [],
   },
   evidence: {
     rise: 0.11,
     headline: "Every answer\nsays *how\nit is known*.",
     tiles: [
-      [String(refusals.length), "numbered reasons to refuse an answer"],
+      [String(refusals.length), "numbered reasons to stop an answer"],
       ["5 levels", "of evidence, from assumed to measured"],
-      [String(sources.length), "public sources, with their delay on record"],
+      ["0 ≠ 0", "nothing found, and nobody looked"],
     ],
   },
   rates: {
     headline: "Check a rate\nbefore you *pay it\nor file it*.",
     tiles: [
-      ["1 rounding", "in a ceiling, to the nearest $0.0001"],
-      ["10⁻⁹", "error allowed when repeating FERC’s index"],
+      ["$6.1394", "FERC’s own worked example, reproduced"],
       ["4 checks", "on every freight bill"],
+      ["1 date", "when a refund outgrows its reserve"],
     ],
   },
   liquids: {
@@ -89,7 +85,7 @@ const COPY: Record<string, { headline: string; tiles: Card["tiles"]; shift?: num
     tiles: [
       ["23 hours", "in the gas day of March 13, 2027"],
       ["±0 Dth", "between the shippers’ shares and the meter"],
-      ["3 causes", "that one leftover number can’t tell apart"],
+      ["5 cycles", "of nominations, with every deadline"],
     ],
   },
   books: {
@@ -105,27 +101,27 @@ const COPY: Record<string, { headline: string; tiles: Card["tiles"]; shift?: num
     rise: 0,
     headline: "Built for AI agents,\nwith *people\nsigning off*.",
     tiles: [
-      ["1 shape", "for answers, plans and refusals"],
-      [String(questions.length), "saved questions, each with a recipe"],
-      ["10 claims", "it can never make"],
+      [`${cli.total}`, "commands, with the real parser live on the site"],
+      ["1 shape", "of JSON for answers, plans and refusals"],
+      ["64 digits", "tie an approval to its exact words"],
     ],
   },
   gym: {
     headline: "A pipeline company\nthat *exists only\nin software*.",
     tiles: [
       ["7 days", "to try on the gas desk"],
-      ["4 scores", "side by side, never netted"],
-      ["30 years", "simulated, planned for 2029"],
+      ["1 seal", "proves you called the index first"],
+      ["Spring 2027", "when Hydrotest opens to agents"],
     ],
   },
-  status: {
+  engine: {
     rise: 0,
-    headline: "What runs today,\nand *what is\nstill ahead*.",
+    headline: "Built in Rust,\nin pieces you\n*can use alone*.",
     tiles: [
-      [`${crates.length} of ${plannedCrates}`, "planned crates written"],
+      [String(crates.length), "crates, with no unsafe code"],
       // Rounded down, because the exact count changes with nearly every commit and a card is not redrawn as often.
-      [`${grouped(Math.floor(totals.tests / 100) * 100)}+`, "tests in them"],
-      ["0 closed", "release gates so far"],
+      [`${grouped(Math.floor(totals.tests / 100) * 100)}+`, "tests, FERC’s own answers among them"],
+      ["In your browser", "the same code, as WebAssembly"],
     ],
   },
 };
@@ -133,14 +129,14 @@ const COPY: Record<string, { headline: string; tiles: Card["tiles"]; shift?: num
 const home: Card = {
   id: "home",
   colour: "#ffe04a",
-  eyebrow: "From the meter to the rate case",
+  eyebrow: "FERC’s own answers, rerun in your browser",
   headline: "Pipeline numbers\nthat *show their work*.",
   shot: { eye: [-13, 14, 32], look: [-1.5, 4.3, 0], fov: 38 },
   shift: 0.1,
   pins: [
     { mark: "blend", label: "Sulfur in the blend", value: "1.11%", colour: "#ff9466" },
     { mark: "truck", label: "On one freight bill", value: "$150,000 to question", colour: "#ffb547" },
-    { mark: "screens", label: "Reasons to refuse", value: String(refusals.length), colour: "#b8a1ff" },
+    { mark: "screens", label: "FERC’s oil index", value: "15 of 15 digits", colour: "#ffe04a" },
     { mark: "stack", label: "March 13, 2027", value: "a 23-hour day", colour: "#3fd9c7" },
   ],
   tiles: [],
@@ -189,6 +185,32 @@ html{overflow:hidden!important}body>*:not(#card){display:none!important}
 #card .pin>div{display:flex;align-items:center;gap:10px;padding:8px 11px 9px 15px;border-radius:14px;background:rgb(4 12 14/.92);border-color:color-mix(in srgb,var(--tone) 60%,transparent)}
 #card .pin small{font-size:18px}#card .pin b{font:700 22px/1.2 var(--sans);letter-spacing:-.035em;color:#fff}#card .pin .flag{margin:0;font-size:15px;padding:4px 9px}
 `;
+
+/** The first chapter's card is its own chart: every pipeline in FERC's review, drawn by the page itself. */
+const FIELD_CSS = `
+#card .field{position:absolute;left:95px;top:148px;width:1010px;height:auto;clip-path:inset(21% 0 16% 0)}
+#card .ends{position:absolute;inset:auto 64px 128px;display:flex;justify-content:space-between;font-size:19px;color:var(--soft)}
+@media (max-height:610px){#card .field{left:122px;top:149px;width:955px}#card .answer{bottom:22px!important}#card .ends{bottom:118px}}
+#card .shade{background:radial-gradient(760px 380px at 50% 62%,color-mix(in srgb,var(--chapter) 13%,transparent),transparent 74%),linear-gradient(rgb(4 11 13/.2),transparent 40%)}
+#card .say{top:104px;width:1080px}#card h1{font-size:62px;max-height:136px;line-height:1.04}#card .eyebrow{display:none}
+#card .answer{position:absolute;inset:auto 60px 30px;height:88px;display:flex;align-items:center;justify-content:space-between;padding:0 28px;border:1px solid color-mix(in srgb,var(--chapter) 45%,var(--line));border-radius:20px;background:rgb(5 15 17/.94)}
+#card .answer small{display:block;font-size:17px;color:var(--soft)}
+#card .answer b{display:block;font:700 33px/1.2 var(--mono);letter-spacing:-.045em;color:var(--measured)}
+#card .answer p+p b{color:#fff}
+#card .answer .match{font-size:23px;padding:9px 22px;align-self:center}
+`;
+async function field(page: Page) {
+  const canvas = page.locator("#oil-index canvas");
+  await page.locator("#oil-index").scrollIntoViewIfNeeded();
+  await page.waitForSelector("#oil-index .fig[data-ready] .match.ok");
+  await canvas.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(4500);
+  const read = (slot: string) => page.locator(`#oil-index [data-slot=${slot}]`).innerText();
+  return {
+    image: await canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL("image/png")),
+    answer: `<p class="ends"><span>← Cost per barrel-mile fell</span><span>rose →</span></p><div class="answer"><p><small>FrankenPipelines, in your browser</small><b>${(await read("ours")).replace(/\s/g, "")}</b></p><p><small>FERC’s published workbook</small><b>${await read("theirs")}</b></p><span class="match ok">${await read("match")}</span></div>`,
+  };
+}
 
 /** Shrinks a headline until it fits the room it has. */
 const fit = (page: Page) =>
@@ -269,7 +291,8 @@ async function shoot(page: Page, id: string, height: number) {
 async function preview(c: Card) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 2 });
   await page.goto(base, { waitUntil: "load" });
-  await page.addStyleTag({ content: CSS + (c.css ?? "") });
+  const chart = c.id === "filings" ? await field(page) : undefined;
+  await page.addStyleTag({ content: CSS + (chart ? FIELD_CSS : "") + (c.css ?? "") });
   for (const [name, height] of [
     [c.id, 630],
     [`${c.id}-wide`, 600],
@@ -277,7 +300,9 @@ async function preview(c: Card) {
     const photo = typeof c.shot === "string" ? PHOTOS[c.shot]! : { shot: c.shot };
     const back = await room.take({ ...photo, marks: c.pins.map((p) => p.mark as Mark), width: 2400, height: height * 2, shift: c.shift ?? 0.2, rise: c.rise, over: 1.5, type: "image/png" });
     await page.setViewportSize({ width: 1200, height });
-    const html = markup(c, `data:image/png;base64,${back.image.toString("base64")}`, (m) => back.marks[m as Mark]!);
+    const html = chart
+      ? markup({ ...c, pins: [] }, chart.image, (m) => back.marks[m as Mark]!).replace('class="back"', 'class="field"') + chart.answer
+      : markup(c, `data:image/png;base64,${back.image.toString("base64")}`, (m) => back.marks[m as Mark]!);
     await page.evaluate(
       async ({ html, colour }) => {
         const el = document.querySelector("#card") ?? document.body.appendChild(document.createElement("div"));

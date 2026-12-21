@@ -177,8 +177,9 @@ export function loop(el: Element, draw: (dt: number, now: number) => void, runni
     raf = requestAnimationFrame(tick);
   };
   new IntersectionObserver(
-    ([entry]) => {
-      shown = entry!.isIntersecting;
+    (entries) => {
+      // The browser can deliver "left" and "came back" together, oldest first: only the last one is true now.
+      shown = entries.at(-1)!.isIntersecting;
       if (!shown && raf) {
         cancelAnimationFrame(raf);
         raf = 0;

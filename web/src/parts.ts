@@ -149,7 +149,7 @@ const SOURCE: Record<Source, [name: string, what: string, live: boolean]> = {
   xbrl: ["fpline-xbrl", RUNS, true],
   forecast: ["fpline-forecast", RUNS, true],
   verbs: ["fpline-verbs", RUNS, true],
-  ferc: ["Public FERC filings", "Real numbers from FERC’s public records", false],
+  ferc: ["Public FERC records", "Real numbers from FERC’s public records", false],
   registry: ["registries/", "Read from the repository when this page was built", false],
   repo: ["Cargo.toml", "Read from the repository when this page was built", false],
   example: ["Worked example", "Sample amounts from the repository’s own documentation", false],

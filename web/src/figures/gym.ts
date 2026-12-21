@@ -65,7 +65,7 @@ export async function desk(fig: HTMLElement) {
     const lead = totals[rows[place === 0 ? 1 : 0]!] - totals.you;
     const rival = RULES[rows[place === 0 ? 1 : 0] === "yesterday" ? "yesterday" : "forecast"];
     finding(fig, lead === 0 ? `${rival} would have *cost the same*` : lead > 0 ? `You beat both rules by *${usd(lead, 0)}*` : `${rival} beat you by *${usd(-lead, 0)}*`);
-    return `<p class="says">${lead > 0 ? "One week is luck as easily as skill. The planned gym runs many worlds before it reports a score." : "Being short costs three times what being long does. Try leaning a little above the forecast."}</p>`;
+    return `<p class="says">${lead > 0 ? "Nice work. Hydrotest will play many weeks like this one before it ranks an agent." : "Being short costs three times what being long does. Try leaning a little above the forecast."}</p>`;
   };
 
   let nominated = 0;

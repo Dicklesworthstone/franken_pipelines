@@ -1,6 +1,6 @@
 /** Chapter 05: the gas-day clock, splitting a meter reading, and lost gas. */
 import type { At, GasDay, Refusal, Settlement } from "../client/engine";
-import { $, $$, attempt, coalesce, crates, finding, fmt, onWidth, range, Refused, refusedCard, seg, signed, slot, toggle } from "../client/lib";
+import { $, attempt, coalesce, crates, finding, fmt, onWidth, range, Refused, refusedCard, seg, signed, slot, toggle } from "../client/lib";
 
 /* ---------- Clock ---------- */
 
@@ -147,60 +147,3 @@ export async function allocate(fig: HTMLElement) {
   });
 }
 
-/* ---------- Lost gas ---------- */
-
-export async function lost(fig: HTMLElement) {
-  const engine = await crates();
-  const [out, plot] = [slot(fig, "out"), slot(fig, "plot")];
-  const asks = $$<HTMLButtonElement>(fig, "[data-ask]");
-  let ask: "screen" | "cause" | "balance" = "screen";
-  let width = 0;
-  // A synthetic year, in thousands of Dth. The leftover is whatever deliveries and fuel don't explain.
-  const [RECEIPTS, FUEL] = [3650, 58];
-  const chart = () => {
-    if (!width) return;
-    const left = slider.value;
-    const delivered = RECEIPTS - FUEL - left;
-    const [h, t, b] = [width < 520 ? 300 : 360, 26, 44];
-    const floor = 3440; // the axis starts here so that a leftover of a few thousand shows
-    const y = (v: number) => h - b - ((v - floor) / (3720 - floor)) * (h - t - b);
-    const w = width / 4;
-    const box = (i: number, from: number, to: number, tone: string, name: string, value: string) => {
-      const [hi, lo] = [Math.min(y(from), y(to)), Math.max(y(from), y(to))];
-      return `<rect class="${tone}" x="${i * w + 8}" y="${hi}" width="${w - 16}" height="${Math.max(2, lo - hi)}" rx="4"/><text class="value${tone === "fuel" ? " dark" : ""}" x="${(i + 0.5) * w}" y="${tone === "fuel" ? (hi + lo) / 2 + 5 : hi - 9}" text-anchor="middle">${value}</text><text x="${(i + 0.5) * w}" y="${h - 22}" text-anchor="middle">${name}</text>`;
-    };
-    const after = RECEIPTS - delivered;
-    plot.innerHTML = `<svg class="chart fall" viewBox="0 0 ${width} ${h}" role="img" aria-label="Receipts of 3,650,000 Dth less deliveries and fuel leave ${fmt(left * 1000)} Dth"><path class="grid" d="M0 ${h - b}H${width}"/>
-${box(0, floor, RECEIPTS, "in", "Receipts", "3,650k")}<path class="step" d="M${w - 8} ${y(RECEIPTS)}H${w + 8}"/>${box(1, floor, delivered, "out", "Deliveries", `${fmt(delivered)}k`)}<path class="step" d="M${2 * w - 8} ${y(delivered)}H${2 * w + 8}"/>${box(2, delivered, delivered + FUEL, "fuel", "Fuel", `${FUEL}k`)}<path class="step" d="M${3 * w - 8} ${y(delivered + FUEL)}H${3 * w + 8}"/><path class="step" d="M${w} ${y(RECEIPTS)}H${width - 8}"/>${box(3, delivered + FUEL, delivered + after, left < 0 ? "minus" : "left", "Left over", `${left < 0 ? "−" : ""}${Math.abs(left)}k`)}
-<text class="hint" x="0" y="${h - 4}">Thousands of Dth. The axis starts at 3,440k.</text></svg>`;
-  };
-  const draw = coalesce(() => {
-    chart();
-    for (const b of asks) b.setAttribute("aria-pressed", String(b.dataset.ask === ask));
-    const amount = slider.value * 1000;
-    const answer = attempt(() => engine.lauf(amount, ask));
-    if (answer instanceof Refused) {
-      out.innerHTML =
-        ask === "cause"
-          ? refusedCard(answer.code, "Can’t be told apart", "Meter error, line pack and a real loss all give this same total. Naming one needs more evidence, such as a meter test.")
-          : refusedCard(answer.code, "That would hide it", "Changing a ticket or an allocation so the year balances would erase the only sign that something is off.");
-      finding(fig, ask === "cause" ? "Naming a cause is *refused*: three explanations fit" : "Making the books match is *refused*");
-      return;
-    }
-    out.innerHTML =
-      answer === "MeasurementDominated"
-        ? `<div class="answer warn"><strong>Measurement error dominates</strong><p>More gas came out than went in, which can’t happen. The minus sign is kept and the year is marked as a meter problem.</p></div>`
-        : `<div class="answer"><strong>${amount === 0 ? "Zero, reported as zero" : "An unexplained difference"}</strong><p>It goes on the record with its sign and its source, and with no cause attached.</p></div>`;
-    finding(fig, amount < 0 ? `*${fmt(-amount)} Dth* more came out than went in` : amount === 0 ? "The year *balances to zero*" : `*${fmt(amount)} Dth* are left over, with no cause attached`);
-  });
-  const slider = range(fig, "lost", (v) => (v ? `${fmt(v * 1000)} Dth` : "0 Dth"), draw);
-  for (const b of asks)
-    b.addEventListener("click", () => {
-      ask = b.dataset.ask as typeof ask;
-      draw();
-    });
-  onWidth(plot, (w) => {
-    width = w;
-    draw();
-  });
-}

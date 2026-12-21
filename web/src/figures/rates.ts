@@ -1,58 +1,92 @@
-/** Chapter 03: the index ceiling, the freight bill and the refund reserve. */
-import { $, attempt, coalesce, crates, finding, fmt, onWidth, path, range, read, Refused, refusedCard, seg, signed, slot, usd } from "../client/lib";
+/** Chapter 02: one rate under two indexes, the freight bill and the refund reserve. */
+import { attempt, coalesce, crates, finding, fmt, onWidth, path, range, read, Refused, refusedCard, slot, toggle, usd } from "../client/lib";
 
-/* ---------- Ceiling ---------- */
+/* ---------- One rate, two indexes ---------- */
 
 const rate = (units: number) => `$${(units / 10_000).toFixed(4)}`;
+/** FERC's published multipliers in millionths: inflation minus 0.21%, and inflation plus 0.78% (minus 0.55% from 2026). */
+const JULYS: [year: number, minus: number | null, plus: number][] = [
+  [2021, 984_288, 994_188],
+  [2022, 1_087_107, 1_097_007],
+  [2023, 1_133_194, 1_143_094],
+  [2024, 1_012_647, 1_022_547],
+  [2025, null, 1_019_976],
+  [2026, null, 1_014_290],
+];
 
-export async function ceiling(fig: HTMLElement) {
+export async function indexes(fig: HTMLElement) {
   const engine = await crates();
-  const out = slot(fig, "out");
-  let mode: "" | "tie" | "cad" = "";
+  const plot = slot(fig, "plot");
+  const [low, high, gap, year, last] = [read(fig, "low"), read(fig, "high"), read(fig, "gap"), read(fig, "year"), read(fig, "now")];
+  let width = 0;
+  /** Steps a ceiling through each July, rounding once a year. An exact tie has no single answer and ends the walk. */
+  const walk = (start: number, by: (number | null)[]) => {
+    const out = [start];
+    for (const m of by) {
+      const next = m === null ? null : engine.ceiling(out.at(-1)!, m).single;
+      if (next === null) break;
+      out.push(next);
+    }
+    return out;
+  };
   const draw = coalesce(() => {
-    for (const b of fig.querySelectorAll<HTMLElement>("[data-do]")) b.setAttribute("aria-pressed", String(b.dataset.do === mode));
-    const [units, by] = mode === "tie" ? [12_500, 1_014_040] : [prior.value, Number(year.value)];
-    const answer = attempt(() => engine.ceiling(units, by, mode === "cad" ? "CAD" : "USD"));
-    if (answer instanceof Refused) {
+    if (!width) return;
+    const start = prior.value * 100;
+    if (cad.on) {
+      const answer = attempt(() => engine.ceiling(start, JULYS[0]![2], "CAD"));
+      if (!(answer instanceof Refused)) throw Error("A Canadian rate was multiplied by a US index");
       finding(fig, "Canadian dollars times a US index is *refused*");
-      out.innerHTML = refusedCard(answer.code, "Currency mismatch", "Last year’s ceiling is in Canadian dollars and the index applies to US dollars. The crate won’t convert it without a dated exchange rate that someone can check.");
+      plot.innerHTML = refusedCard(answer.code, "Currency mismatch", "The rate is in Canadian dollars and the index applies to US dollars. Give it a dated exchange rate and it will carry on.");
+      for (const show of [low, high, gap, year, last]) show("Withheld", "until the currency is settled");
       return;
     }
-    // The page shows the exact product; the crate has already decided the answer.
-    const product = BigInt(units) * BigInt(by);
-    const whole = product / 1_000_000n;
-    const part = product % 1_000_000n;
-    const exact = (Number(whole) / 10_000).toFixed(4) + String(part).padStart(6, "0").replace(/0+$/, "");
-    const at = Number(part) / 1_000_000;
-    const [lo, hi] = [Number(whole), Number(whole) + 1];
-    const picked = answer.single;
-    const [w, l, r] = [600, 70, 530];
-    const x = l + (r - l) * at;
-    const to = picked === lo ? l : r;
-    finding(fig, picked === null ? `${rate(lo)} or ${rate(hi)}: an exact tie has *no single answer*` : `A ${rate(units)} ceiling becomes *${rate(picked)}*`);
-    out.innerHTML = `<div class="product"><div><small>Last year</small><b>${rate(units)}</b></div><i>×</i><div><small>Multiplier</small><b>${(by / 1e6).toFixed(6)}</b></div><i>=</i><div class="exact"><small>Exact product</small><b>$${exact}</b></div></div>
-<svg class="chart zoom" viewBox="0 0 ${w} 176" role="img" aria-label="The exact product sits ${fmt(at * 100, 1)}% of the way from ${rate(lo)} to ${rate(hi)}">
-<path class="cone" d="M${w / 2 - 3} 0h6L${r + 40} 58H${l - 40}z"/><path class="rule" d="M${l - 40} 96H${r + 40}"/>
-${Array.from({ length: 11 }, (_, i) => `<path class="tick${i % 10 ? (i === 5 ? " half" : "") : " end"}" d="M${l + ((r - l) * i) / 10} ${i % 10 ? 90 : 78}V${i % 10 ? 102 : 114}"/>`).join("")}
-<text class="tie" x="${(l + r) / 2}" y="122" text-anchor="middle">halfway</text>
-<g class="end-label${picked === lo ? " on" : ""}"><text x="${l}" y="148" text-anchor="middle">${rate(lo)}</text></g><g class="end-label${picked === hi ? " on" : ""}"><text x="${r}" y="148" text-anchor="middle">${rate(hi)}</text></g>
-${picked === null ? `<path class="hop" d="M${x} 84Q${(x + l) / 2} 44 ${l} 74"/><path class="hop" d="M${x} 84Q${(x + r) / 2} 44 ${r} 74"/>` : `<path class="hop" d="M${x} 84Q${(x + to) / 2} ${84 - Math.min(44, Math.abs(x - to) * 0.4 + 10)} ${to} 74"/>`}
-<circle class="here" cx="${x}" cy="96" r="8"/></svg>
-<div class="reads three"><div class="read" data-tone="${picked === null ? "warn" : ""}"><small>This year’s ceiling</small><b>${picked === null ? "Withheld" : rate(picked)}</b><span>${picked === null ? "The tariff has to say which way a tie goes" : "per barrel"}</span></div><div class="read"><small>Change</small><b>${picked === null ? "Withheld" : signed(picked - units, (v) => usd(v / 100, 4))}</b><span>${picked === null ? "Until the tie is settled" : `${usd((picked - units) * 10_000, 0)} on a million barrels`}</span></div><div class="read"><small>Distance from a tie</small><b>${fmt(Math.abs(at - 0.5) * 100, 1)}%</b><span>of a step. Fingerprint <code>${answer.fingerprint.slice(0, 10)}…</code></span></div></div>`;
+    const [a, b] = [walk(start, JULYS.map((j) => j[1])), walk(start, JULYS.map((j) => j[2]))];
+    const phone = width < 640;
+    const [h, l, r, t, foot] = [phone ? 330 : 400, 8, phone ? 8 : 16, 34, phone ? 62 : 70];
+    const x = (y: number) => l + ((y - 2020.75) / (2027.25 - 2020.75)) * (width - l - r);
+    const [bottom, top] = [Math.min(...a, ...b) * 0.94, Math.max(...a, ...b) * 1.03];
+    const y = (v: number) => h - foot - ((v - bottom) / (top - bottom)) * (h - foot - t);
+    const steps = (values: number[], until: number): [number, number][] => values.flatMap((v, i) => [[x(i ? 2020.5 + i : 2020.75), y(v)], [x(i === values.length - 1 ? until : 2021.5 + i), y(v)]] as [number, number][]);
+    const [lowLine, highLine] = [steps(a, 2025.5), steps(b, 2027.25)];
+    const upto = highLine.slice(0, 2 * a.length).map(([px, py]): [number, number] => [Math.min(px, x(2025.5)), py]);
+    const by = (m: number) => (phone ? `${m < 1e6 ? "−" : "+"}${fmt(Math.abs(m / 1e4 - 100), 1)}%` : `× ${(m / 1e6).toFixed(6)}`);
+    const plate = (px: number, py: number, text: string, cls: string, side: "l" | "r" | "under") => {
+      const wide = text.length * 8.4 + 16;
+      const left = side === "l" ? px - wide - 9 : side === "r" ? px + 9 : px - wide / 2;
+      const top = side === "under" ? py + 12 : py - 14;
+      return `<g class="plate ${cls}"><rect x="${left}" y="${top}" width="${wide}" height="28" rx="7"/><text x="${left + wide / 2}" y="${top + 19}" text-anchor="middle">${text}</text><circle cx="${px}" cy="${py}" r="5"/></g>`;
+    };
+    const ends = { a: a.at(-1)!, b: b[a.length - 1] ?? b.at(-1)! };
+    const mid = (y(ends.a) + y(ends.b)) / 2;
+    plot.innerHTML = `<svg class="chart history" viewBox="0 0 ${width} ${h}" role="img" aria-label="From ${rate(start)} in 2021 to ${rate(ends.a)} under one index and ${rate(ends.b)} under the other by June 2025">
+<defs><linearGradient id="between" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffb547" stop-opacity=".05"/><stop offset="1" stop-color="#ffb547" stop-opacity=".38"/></linearGradient></defs>
+${JULYS.map(([j, m, p]) => `<path class="grid" d="M${x(j + 0.5)} ${t - 14}V${h - foot + 6}"/><text class="year" x="${x(j + 0.5)}" y="${t - 20}" text-anchor="middle">${phone ? `’${String(j).slice(2)}` : `July ${j}`}</text><text class="plus" x="${x(j + 0.5)}" y="${h - foot + 26}" text-anchor="middle">${by(p)}</text>${m === null ? "" : `<text class="minus" x="${x(j + 0.5)}" y="${h - foot + 46}" text-anchor="middle">${by(m)}</text>`}`).join("")}
+<text class="plus" x="0" y="${h - foot + 26}">${phone ? "" : "plus 0.78%"}</text><text class="minus" x="0" y="${h - foot + 46}">${phone ? "" : "minus 0.21%"}</text>
+<text class="begin" x="${l}" y="${y(start) - 12}">${rate(start)}</text>
+<path class="between" d="${path(upto)}${path([...lowLine].reverse()).replace("M", "L")}Z"/>
+<path class="low" d="${path(lowLine)}"/><path class="high" d="${path(highLine)}"/>
+${plate(x(2025.5), y(ends.a), rate(ends.a), "minus", phone ? "under" : "r")}${b.length === JULYS.length + 1 ? plate(x(2027.25) - 5, y(b.at(-1)!), rate(b.at(-1)!), "plus", "l") : ""}
+<path class="brace" d="M${x(2025.5) - 6} ${y(ends.b)}h6V${y(ends.a)}h-6"/>${phone ? "" : `<text class="apart" x="${x(2025.5) - 14}" y="${mid + 5}" text-anchor="end">${fmt((ends.b - ends.a) / 100, 2)}¢</text>`}</svg>`;
+    if (a.length < 5 || b.length < 5) {
+      finding(fig, "One of these products is an exact tie, so *no single ceiling* is given");
+      return;
+    }
+    const more = (ends.b - ends.a) / 10_000;
+    finding(fig, `A *$${(start / 10_000).toFixed(2)}* rate from 2021 is *${rate(ends.a)}* under one index and *${rate(ends.b)}* under the other`);
+    low(rate(ends.a), start === 50_000 ? "FERC’s order works this one out as $6.13941" : "inflation minus 0.21%");
+    high(rate(ends.b), "inflation plus 0.78%");
+    gap(`${fmt(more * 100, 2)}¢`, "a barrel, by June 30, 2025", "warn");
+    const yearly = more * barrels.value * 1000 * 365;
+    year(yearly >= 1e6 ? `$${fmt(yearly / 1e6, 2)} million` : usd(yearly * 100, 0), `on ${fmt(barrels.value)},000 barrels a day`, "warn");
+    last(b.length === JULYS.length + 1 ? rate(b.at(-1)!) : "Withheld", "carried on to July 1, 2026");
   });
-  const reset = () => {
-    mode = "";
-    draw();
-  };
-  const prior = range(fig, "prior", (v) => `${rate(v)} per barrel`, reset);
-  const year = seg(fig, "year", reset);
-  fig.addEventListener("click", (e) => {
-    const b = (e.target as Element).closest<HTMLElement>("[data-do]");
-    if (!b) return;
-    mode = mode === b.dataset.do ? "" : (b.dataset.do as typeof mode);
+  const prior = range(fig, "prior", (v) => `$${(v / 100).toFixed(2)} a barrel`, draw);
+  const barrels = range(fig, "barrels", (v) => `${v},000 a day`, draw);
+  const cad = toggle(fig, "cad", draw);
+  onWidth(plot, (w) => {
+    width = w;
     draw();
   });
-  draw();
 }
 
 /* ---------- Invoices ---------- */
@@ -83,7 +117,7 @@ export function invoices(fig: HTMLElement) {
       const limit = LIMIT / 100;
       ruler.innerHTML = `<svg class="chart zones" viewBox="0 0 ${width} 128" role="img" aria-label="The billed rate of $${(cents / 100).toFixed(2)} against a filed rate of $1.25 and a ceiling of $1.4184">
 <rect class="ok" x="${l}" y="46" width="${x(FILED) - l}" height="34"/><rect class="warn" x="${x(FILED)}" y="46" width="${x(limit) - x(FILED)}" height="34"/><rect class="bad" x="${x(limit)}" y="46" width="${r - x(limit)}" height="34"/>
-<text class="zone" x="${(x(FILED) + x(limit)) / 2}" y="67" text-anchor="middle">${narrow ? "Passes, still wrong" : "Clears the ceiling, over the filed rate"}</text>
+<text class="zone" x="${(x(FILED) + x(limit)) / 2}" y="67" text-anchor="middle">${narrow ? "Over the filed rate" : "Clears the ceiling, over the filed rate"}</text>
 <path class="mark-line" d="M${x(FILED)} 40V90"/><text class="mark-text" x="${x(FILED)}" y="108" text-anchor="middle">Filed $1.25</text>
 <path class="mark-line" d="M${x(limit)} 40V90"/><text class="mark-text" x="${x(limit)}" y="108" text-anchor="middle">Ceiling $1.4184</text>
 <path class="needle" d="M${here} 34V84"/><g transform="translate(${Math.max(l + 46, Math.min(r - 46, here))} 0)"><rect class="tag" x="-46" y="4" width="92" height="28" rx="7"/><text class="tag-text" x="0" y="23" text-anchor="middle">$${(cents / 100).toFixed(2)}</text></g></svg>`;
@@ -96,7 +130,7 @@ export function invoices(fig: HTMLElement) {
     const held = Math.min(open, left);
     const paid = left - held;
     tests.innerHTML = [
-      test("1. Ceiling", above ? "bad" : "ok", above ? usd(above, 0) : "Passes", above ? "over the most the index allows" : "below the most the index allows", bar([[Math.min(billed, allowed), "fill"], [above, "bad"]], 150 * BARRELS), "$1.4184 a barrel, a synthetic ceiling"),
+      test("1. Ceiling", above ? "bad" : "ok", above ? usd(above, 0) : "Passes", above ? "over the most the index allows" : "below the most the index allows", bar([[Math.min(billed, allowed), "fill"], [above, "bad"]], 150 * BARRELS), "$1.4184 a barrel, a sample ceiling"),
       test("2. Component", over ? "bad" : billed < filed ? "warn" : "ok", over ? usd(over, 0) : billed < filed ? usd(filed - billed, 0) : "Matches", over ? "over the rate filed for this route and grade" : billed < filed ? "under the filed rate" : "the filed rate", bar([[Math.min(billed, filed), "fill"], [over, "bad"]], 150 * BARRELS), "$1.25 a barrel in the tariff"),
       test("3. Tickets", "warn", usd(400_000 * FILED, 0), "delivered and not billed yet", bar([[600_000, "fill"], [400_000, "warn"]], BARRELS), "600,000 of 1,000,000 barrels billed"),
       test("4. Payments", left ? "bad" : "ok", left ? usd(left, 0) : "Settled", left ? `still in question, ${usd(held, 0)} of it before it’s paid` : "nothing left in question", bar([[back, "ok"], [held, "warn"], [paid, "bad"]], Math.max(over, 1)), over ? "Returned · held back · already paid" : "No amount was flagged"),
