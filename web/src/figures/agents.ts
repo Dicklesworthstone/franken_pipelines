@@ -55,7 +55,7 @@ export function envelope(fig: HTMLElement) {
       .map(([k, what]) => `<li><button type="button" data-key="${k}"><code>${k}</code><span>${what}</span></button></li>`)
       .join("");
     pick(START[kind]!, false);
-    json.scrollTop = Math.max(0, $(json, `[data-key="${START[kind]!}"]`).offsetTop - 60);
+    json.scrollTop = Math.max(0, $(json, `[data-key="${START[kind]!}"]`).offsetTop - 14);
     finding(fig, SAYS[kind]!);
   };
   seg(fig, "kind", show);

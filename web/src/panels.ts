@@ -16,7 +16,7 @@ export const filings = panel(
   `<ul class="gauges">${[
     gauge(0.95, "95%", "of gas pipelines report lost gas that is simply receipts minus deliveries", "It balances however good the meters are"),
     gauge(79 / 123, "64%", "of oil company-years have a line missing from FERC’s cost export", "79 of 123 checked"),
-    gauge(0.32, "1 in 3", "gas pipelines give two different station fuel totals in one annual form", "23 to 28 of 78 to 82 a year, some from a subtotal"),
+    gauge(0.32, "1 in 3", "gas pipelines give two different station fuel totals in one annual form", "23 to 28 of 78 to 82 a year. In many, a subtotal row is counted twice"),
   ].join("")}</ul>`,
   "Counted from FERC Forms 2 and 6 for the project’s plan",
 );
@@ -101,7 +101,7 @@ export const calendar = (() => {
   const odd = months.flat().filter((d) => d.hours !== 24);
   const says = (d: { date: string; hours: number }) => `${new Date(d.date + "T12:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" })}: ${d.hours} hours`;
   return panel(
-    `${365 - odd.length} gas days of 24 hours in 2027, and *${odd.length} that aren’t*`,
+    `2027 has *one gas day of ${odd[0]!.hours} hours* and one of ${odd[1]!.hours}`,
     `<div class="year" role="img" aria-label="${odd.map(says).join(", ")}. Every other gas day in 2027 has 24 hours.">${months
       .map((days, m) => `<div><small>${"JFMAMJJASOND"[m]}</small>${days.map((d) => `<i${d.hours === 24 ? "" : ` data-h="${d.hours}" title="${says(d)}"`}></i>`).join("")}</div>`)
       .join("")}</div><ul class="year-key">${odd.map((d) => `<li data-h="${d.hours}"><b>${d.hours} hours</b><span>${says(d).split(":")[0]}</span></li>`).join("")}</ul>`,
@@ -136,7 +136,7 @@ const KINDS: [name: string, count: number, what: string][] = [
   ["Operate equipment", 0, "never, in any mode"],
 ];
 export const commandPanel = panel(
-  `${KINDS.reduce((n, k) => n + k[1], 0)} commands, and *none that turns a valve*`,
+  `${KINDS.reduce((n, k) => n + k[1], 0)} commands, *mostly for reading and calculating*`,
   `<ul class="hbars words">${KINDS.map(([name, n, what]) => `<li${n ? "" : ' class="zero"'} style="--v:${n / commands.read}"><span>${name}<small>${what}</small></span><i></i><b>${n}</b></li>`).join("")}</ul>`,
   "Commands in registries/verbs.toml. Many are still to be built.",
 );
@@ -248,5 +248,5 @@ export const cohort = `<div class="cohort"><section><header><small>FERC’s prop
 
 /* ---------- Answers from the books ---------- */
 
-const command = (id: string, rest: string) => `<pre class="cmd" tabindex="0"><code><i>$</i> fpline question run <b>${id}</b> ${rest}</code></pre>`;
+const command = (id: string, rest: string) => `<pre class="cmd" tabindex="0"><code><i>$</i> fpline question run <b>${id}</b> ${rest.replace(/--\S+ \S+/g, "<span>$&</span>")}</code></pre>`;
 export const askBooks = `<ol class="answers"><li>${command("Q-FA-01", "--account 254 --period 2024-08")}<h4>What hit account 254 in August?</h4><div class="postings"><div style="--v:.75"><b>$42M</b><i></i><small>First credit</small></div><div class="undo" style="--v:.75"><b>−$42M</b><i></i><small>Reversed</small></div><div class="new" style="--v:1"><b>$56M</b><i></i><small>Replaced</small></div></div><p>Balance: <strong>$56 million credit</strong>, with the workpaper behind each entry.</p></li><li>${command("Q-FA-03", "--period 2024-08")}<h4>What still blocks the August close?</h4><ul class="checks"><li class="done">${icon("test")}Corrected tax posting is active</li><li class="open">${icon("clock")}Gas balance for the period hasn’t closed</li></ul><p>The close stays <strong>provisional</strong> until the missing input arrives.</p></li><li>${command("Q-FA-04", "--definition metrics@1 --period 2024-08")}<h4>How did the month turn out?</h4><dl class="metrics"><div><dt>EBITDA</dt><dd>$14</dd></div><div><dt>Distributable cash</dt><dd>$12</dd></div><div><dt>Coverage</dt><dd>2.4×</dd></div><div><dt>Debt to EBITDA</dt><dd>2×</dd></div></dl><p>Each figure names its <strong>definition</strong> and keeps the exact fraction.</p></li></ol>`;

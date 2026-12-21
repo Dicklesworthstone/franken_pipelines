@@ -1,5 +1,5 @@
 /** Counts and records read from the repository when the site is built, so the page cannot drift from it. */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -13,7 +13,15 @@ export interface Refusal {
   exit: number;
   family: string;
 }
-export const refusals = toml<{ refusal: Refusal[] }>("registries/refusals.toml").refusal;
+/** The registry's meaning without its pointers into the plan, and with "As 201" written out. */
+const plain = (meaning: string) =>
+  meaning
+    .replace(/^As 201, (?:state )?(.+)$/, (_, state: string) => `Using a value whose state forbids the use: ${state.replaceAll("_", " ")}`)
+    .replace(/\s*\((?=[^()]*(?:\b[DK]-\w|§|INV-|KILL|ANTIGOAL|round \d|exit \d|F-\d|GATE|B3|Appendix|PR\d))[^()]*\)/g, "")
+    .replace(/[;,] B3 \d+/g, "")
+    .replace(/"([^"]+)"/g, "“$1”")
+    .replace(/; includes Identity.*$/, "");
+export const refusals = toml<{ refusal: Refusal[] }>("registries/refusals.toml").refusal.map((r) => ({ ...r, meaning: plain(r.meaning) }));
 export const flags = toml<{ flag: { flag: string; refuses_to_claim: string; accountable_human: string }[] }>("registries/flags.toml").flag;
 export const questions = toml<{
   question: { id: string; reader: string; question: string; milestone: string; status: string; recipe: (string | { verb: string })[]; expected_refusals: (number | string)[] }[];
@@ -52,28 +60,17 @@ export interface Crate {
   tests: number;
   uses: string[];
 }
-function measure(dir: string): [lines: number, tests: number] {
-  if (!existsSync(dir)) return [0, 0];
-  let [lines, tests] = [0, 0];
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) {
-      if (name === "target") continue;
-      const [l, t] = measure(path);
-      lines += l;
-      tests += t;
-    } else if (name.endsWith(".rs")) {
-      const source = readFileSync(path, "utf8");
-      lines += source.split("\n").length;
-      tests += source.match(/#\[(?:\w+::)?test\]/g)?.length ?? 0;
-    }
-  }
-  return [lines, tests];
+/** Lines matching a pattern in a crate's Rust files at the last commit, so work in progress is not counted. */
+function matching(pattern: string) {
+  const files = Bun.spawnSync(["git", "grep", "-cE", pattern, "HEAD", "--", "*.rs"], { cwd: repo }).stdout.toString().trim().split("\n");
+  return (path: string) => files.filter((f) => f.startsWith(`HEAD:${path}/`)).reduce((n, f) => n + Number(f.slice(f.lastIndexOf(":") + 1)), 0);
 }
+const [linesIn, testsIn] = [matching("^"), matching("#\\[([A-Za-z0-9_]+::)?test\\]")];
 const layerOf = new Map(planned.map((p) => [p.crate, p.layer]));
 export const crates: Crate[] = members.map((path) => {
   const manifest = toml<{ package: { name: string }; dependencies?: Record<string, unknown> }>(`${path}/Cargo.toml`);
-  const [lines, tests] = measure(join(repo, path));
+  const [lines, tests] = [linesIn(path), testsIn(path)];
+  if (!lines) throw Error(`No Rust found in ${path} at the last commit`);
   return {
     name: manifest.package.name,
     layer: layerOf.get(manifest.package.name) ?? "K",

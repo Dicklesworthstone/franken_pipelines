@@ -1,6 +1,6 @@
 /**
  * Checks the built site before it ships: one h1 and a title on every page, no leaked `undefined` or
- * `NaN`, unique ids, links and anchors that resolve, and none of the words the project bars from
+ * `NaN`, unique ids, links and anchors that resolve, link previews at the right size, and none of the words the project bars from
  * its own output (registries and ANTIGOAL-005).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -19,7 +19,15 @@ const target = (url: string) => {
   const path = join(out, decodeURI(url.split(/[?#]/)[0]!));
   return [path, join(path, "index.html")].find((p) => existsSync(p) && statSync(p).isFile());
 };
-const idsIn = (markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
+/** Width and height from a JPEG's start-of-frame segment. */
+function jpegSize(b: Buffer): [width: number, height: number] {
+  for (let i = 2; i + 9 < b.length; i += 2 + b.readUInt16BE(i + 2)) {
+    const kind = b[i + 1]!;
+    if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)];
+  }
+  return [0, 0];
+}
+const idsIn =(markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
 const BARRED = /\b(safe|optimal|compliant|over-earning|violation|unjust|just and reasonable|leak-free|in compliance|fit for service|filed with ferc)\b/i;
 const REAL = /\b(keystone|enbridge|epping|viking|alliance|magellan|colonial|sfpp|nbpl|mountain valley|C001060)\b/i;
 // The registry's own meanings are quoted as they stand.
@@ -43,6 +51,13 @@ for (const page of pages) {
     if (!file) problems.push(`${name}: ${url} does not resolve`);
     else if (hash && !idsIn(readFileSync(file, "utf8")).includes(hash)) problems.push(`${name}: ${url} has no target`);
   }
+  if (name !== "404.html")
+    for (const [tag, height] of [["og:image", 630], ["twitter:image", 600]] as const) {
+      const url = html.match(new RegExp(`(?:property|name)="${tag}" content="https://[^/"]+([^"]+)"`))?.[1];
+      const file = url && target(url);
+      if (!file) problems.push(`${name}: ${tag} is missing`);
+      else if (jpegSize(readFileSync(file)).join("x") !== `1200x${height}`) problems.push(`${name}: ${tag} is not 1200x${height}`);
+    }
   for (const q of quoted) text = text.replaceAll(q.replaceAll("`", ""), "");
   for (const [rule, what] of [[BARRED, "a word the project bars"], [REAL, "a real pipeline"], [/ — |—/, "an em dash"]] as const) {
     const hit = text.match(rule);

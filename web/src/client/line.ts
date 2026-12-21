@@ -87,6 +87,7 @@ export class Line {
   }
 
   advance(hours: number) {
+    if (hours <= 0) return; // two frames can share a timestamp, and a step of no time divides by zero
     const steps = Math.max(1, Math.ceil(hours / 0.1));
     for (let i = 0; i < steps; i++) this.step((hours * 3600) / steps);
   }

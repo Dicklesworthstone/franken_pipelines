@@ -2,7 +2,7 @@
 import { $, $$, esc } from "./lib";
 
 declare const SEARCH_URL: string;
-type Entry = [kind: string, name: string, detail: string, to: string];
+type Entry = [kind: string, name: string, detail: string, to: string, also?: string];
 
 let entries: Promise<Entry[]> | undefined;
 const load = () =>
@@ -12,7 +12,7 @@ const load = () =>
   }));
 
 /** Scrolls to a place on the page. `#refusals=206` also opens that record in the section's figure. */
-export function go(to: string) {
+function go(to: string, visited = false) {
   const [id, record] = to.slice(1).split("=") as [string, string?];
   const place = document.getElementById(id);
   if (!place) return;
@@ -23,7 +23,7 @@ export function go(to: string) {
       fig.dispatchEvent(new CustomEvent("pick"));
     }
   }
-  history.pushState(null, "", `/#${id}`);
+  if (!visited) history.pushState(null, "", `/${to}`);
   place.scrollIntoView({ block: "start" });
 }
 
@@ -51,8 +51,8 @@ export function search(box: HTMLDialogElement) {
       return;
     }
     const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const score = ([, name, detail]: Entry) => {
-      const [n, d] = [name.toLowerCase(), detail.toLowerCase()];
+    const score = ([, name, detail, , also = ""]: Entry) => {
+      const [n, d] = [name.toLowerCase(), `${detail} ${also}`.toLowerCase()];
       let s = 0;
       for (const w of words) {
         if (n.startsWith(w)) s += 6;
@@ -93,6 +93,11 @@ export function search(box: HTMLDialogElement) {
   });
   input.addEventListener("input", () => void show());
   input.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault(); // the browser would only empty the box
+      box.close();
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
       choose(at);
@@ -117,4 +122,10 @@ export function search(box: HTMLDialogElement) {
   box.addEventListener("click", (e) => {
     if (e.target === box) box.close();
   });
+  // An address such as /#refusals=403 names a record, which the browser can't scroll to by itself.
+  const named = () => {
+    if (location.hash.includes("=")) go(location.hash, true);
+  };
+  addEventListener("hashchange", named);
+  named();
 }

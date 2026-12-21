@@ -45,3 +45,12 @@ test("asking for more than the line can carry cuts the delivery", () => {
   expect(line.psig(CELLS - 1)).toBeGreaterThan(280);
   expect([...line.p].every(Number.isFinite)).toBe(true);
 });
+
+test("a frame with no time in it leaves the line as it was", () => {
+  const line = new Line();
+  const before = [...line.p];
+  line.advance(0);
+  expect([...line.p]).toEqual(before);
+  line.advance(1);
+  expect([...line.p].every(Number.isFinite)).toBe(true);
+});

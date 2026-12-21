@@ -161,13 +161,13 @@ export async function lost(fig: HTMLElement) {
     if (!width) return;
     const left = slider.value;
     const delivered = RECEIPTS - FUEL - left;
-    const [h, t, b] = [300, 26, 44];
+    const [h, t, b] = [width < 520 ? 300 : 360, 26, 44];
     const floor = 3440; // the axis starts here so that a leftover of a few thousand shows
     const y = (v: number) => h - b - ((v - floor) / (3720 - floor)) * (h - t - b);
     const w = width / 4;
     const box = (i: number, from: number, to: number, tone: string, name: string, value: string) => {
       const [hi, lo] = [Math.min(y(from), y(to)), Math.max(y(from), y(to))];
-      return `<rect class="${tone}" x="${i * w + 8}" y="${hi}" width="${w - 16}" height="${Math.max(2, lo - hi)}" rx="4"/><text class="value" x="${(i + 0.5) * w}" y="${hi - 9}" text-anchor="middle">${value}</text><text x="${(i + 0.5) * w}" y="${h - 22}" text-anchor="middle">${name}</text>`;
+      return `<rect class="${tone}" x="${i * w + 8}" y="${hi}" width="${w - 16}" height="${Math.max(2, lo - hi)}" rx="4"/><text class="value${tone === "fuel" ? " dark" : ""}" x="${(i + 0.5) * w}" y="${tone === "fuel" ? (hi + lo) / 2 + 5 : hi - 9}" text-anchor="middle">${value}</text><text x="${(i + 0.5) * w}" y="${h - 22}" text-anchor="middle">${name}</text>`;
     };
     const after = RECEIPTS - delivered;
     plot.innerHTML = `<svg class="chart fall" viewBox="0 0 ${width} ${h}" role="img" aria-label="Receipts of 3,650,000 Dth less deliveries and fuel leave ${fmt(left * 1000)} Dth"><path class="grid" d="M0 ${h - b}H${width}"/>

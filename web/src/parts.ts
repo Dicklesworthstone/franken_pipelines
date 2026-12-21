@@ -90,10 +90,10 @@ export const panel = (heading: string, body: string, source: string) =>
   `<div class="panel"><header><strong>${title(heading)}</strong></header>${body}<footer>${escape(source)}</footer></div>`;
 
 /** Every section, for the search box. */
-export const indexed: { id: string; text: string; under: string }[] = [];
+export const indexed: { id: string; text: string; under: string; also: string }[] = [];
 
 export function section(o: { id: string; eyebrow: string; title: string; kicker?: string; more?: [text: string, href: string]; body: string }) {
-  indexed.push({ id: o.id, text: o.title.replaceAll("*", "").replace(/\.$/, ""), under: o.eyebrow });
+  indexed.push({ id: o.id, text: o.title.replaceAll("*", "").replace(/\.$/, ""), under: o.eyebrow, also: o.kicker ?? "" });
   const more = o.more
     ? `<a class="more" href="${o.more[1]}">${escape(o.more[0])}${icon(o.more[1].startsWith("http") ? "out" : "right")}</a>`
     : "";

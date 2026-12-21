@@ -4,7 +4,7 @@ import { $, $$, attempt, coalesce, crates, embedded, esc, finding, onPick, onWid
 /* ---------- Handoffs ---------- */
 
 const FACTS: [name: string, value: string, colour: string][] = [
-  ["Meter", "M-12 at PT-240", "#ffe04a"],
+  ["Which meter", "M-12 at PT-240", "#ffe04a"],
   ["Correction", "Replaces the first reading", "#ff9466"],
   ["Gas day", "March 13, 23 hours", "#ff86b8"],
   ["Uncertainty", "± 0.6%", "#b8a1ff"],
@@ -32,7 +32,7 @@ export function handoffs(fig: HTMLElement) {
   const draw = () => {
     if (!width) return;
     const down = width < 760; // a phone reads the line from top to bottom
-    const [w, h] = down ? [width, 660] : [width, 372];
+    const [w, h] = down ? [width, 660] : [width, 330];
     const [first, last] = down ? [48, h - 46] : [218, w - 64];
     const along = (stop: number) => first + ((last - first) * stop) / (STOPS.length - 1);
     const lane = (rank: number) => (down ? 116 + rank * 24 : 104 + rank * 25);
@@ -211,12 +211,12 @@ export async function claims(fig: HTMLElement) {
       })
       .join("");
     const top = CEILINGS.indexOf(a.ceiling);
-    const ladder = `<ol class="rungs">${RUNGS.map(([, tag, use], r) => `<li style="--c:${COLOURS[r]}" class="${!stopped && r <= top ? "on" : ""}${!stopped && r === top ? " top" : ""}"><b>${tag}</b><span>${use}</span></li>`).reverse().join("")}</ol>`;
+    const ladder = `<ol class="rungs">${RUNGS.map(([, tag, use], r) => `<li style="--c:${COLOURS[r]}" class="${!stopped && r <= top ? "on" : ""}${!stopped && r === top ? " peak" : ""}"><b>${tag}</b><span>${use}</span></li>`).reverse().join("")}</ol>`;
     if (!stopped && top >= 0) {
       const [kind, tag, , short] = RUNGS[top]!;
       card.innerHTML = `<div class="claim-card ${kind}"><div><small>Energy delivered, March 13</small><p class="figure-number">512,340 <small>Dth</small></p><span class="flag ${kind}">${a.knowledge === "Known" ? "" : "Estimated · "}${tag}</span></div><p class="label">Good enough for</p>${ladder}</div>`;
       const mixed = ranks.some((r) => r !== weakest);
-      finding(fig, mixed ? `The weakest input holds the whole result to *${short}*` : `All three inputs agree, so the result is good for *${short}*`);
+      finding(fig, mixed ? `The weakest input sets the limit: this result is good for *${short}*` : `All three inputs agree, so the result is good for *${short}*`);
     } else {
       const [name, why, fix] = BLOCKED[a.blocking ?? "Unknown"] ?? BLOCKED.Unknown!;
       card.innerHTML = `<div class="claim-card refused"><div><small>Energy delivered, March 13</small><p class="figure-number none">${name}</p><span class="flag refused">Refused${a.code ? ` · ${a.code}` : ""}</span></div><p>${why} ${fix}</p><p class="label">Good enough for</p>${ladder}</div>`;
@@ -283,8 +283,8 @@ export function refusals(fig: HTMLElement) {
     query.value = query.value === word ? "" : word;
     filter();
   });
-  show(206);
-  $(grid, '[data-code="206"]').tabIndex = 0;
+  show(403);
+  $(grid, '[data-code="403"]').tabIndex = 0;
   filter();
   onPick(fig, (id) => {
     query.value = "";
