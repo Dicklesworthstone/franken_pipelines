@@ -9,12 +9,18 @@
 //! calls [`exports::fp_run`]. Status 0 means the output buffer holds an answer; 1 means it holds a
 //! refusal the kernel raised; -1 means the request itself was malformed.
 #![deny(unsafe_code)]
+#![cfg_attr(feature = "terminal", allow(dead_code))]
 
+mod evidence;
+mod filing;
+mod forecast;
+mod gas;
+mod index;
 mod json;
 mod liquids;
-mod gas;
 mod rates;
-mod evidence;
+#[cfg(feature = "terminal")]
+mod terminal;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -45,6 +51,10 @@ pub type Answer = Result<String, Stop>;
 /// The request's arguments, one per line, read in order.
 pub struct Args<'a>(std::str::Split<'a, char>);
 impl<'a> Args<'a> {
+    /// A request made inside the bridge.
+    pub fn of(text: &'a str) -> Self {
+        Self(text.split('\n'))
+    }
     pub fn text(&mut self) -> Result<&'a str, Stop> {
         self.0.next().ok_or_else(|| Stop::bad("the request is missing an argument"))
     }
@@ -55,13 +65,23 @@ impl<'a> Args<'a> {
     pub fn flag(&mut self) -> Result<bool, Stop> {
         Ok(self.text()?.trim() == "1")
     }
+    /// Every remaining line, blank ones included.
+    pub fn lines(self) -> Vec<&'a str> {
+        self.0.collect()
+    }
     pub fn rest(self) -> impl Iterator<Item = &'a str> {
         self.0.filter(|line| !line.is_empty())
     }
 }
 
+#[cfg(feature = "terminal")]
 fn dispatch(request: &str) -> Answer {
-    let mut args = Args(request.split('\n'));
+    terminal::run(Args::of(request))
+}
+
+#[cfg(not(feature = "terminal"))]
+fn dispatch(request: &str) -> Answer {
+    let mut args = Args::of(request);
     match args.text()? {
         "ceiling" => rates::ceiling(args),
         "refund" => rates::refund(args),
@@ -72,10 +92,12 @@ fn dispatch(request: &str) -> Answer {
         "quality" => liquids::quality(args),
         "train" => liquids::train(args),
         "evidence" => evidence::evidence(args),
-        "digest" => {
-            let text: Vec<&str> = args.0.collect();
-            Ok(json::object([("digest", json::text(&fpline_core::hash::hash(text.join("\n").as_bytes()).to_hex()))]))
-        }
+        "oil_index" => index::oil_index(args),
+        "gas_census" => index::gas_census(args),
+        "filing" => filing::read(args),
+        "forecast_commit" => forecast::commit(args),
+        "forecast_open" => forecast::open(args),
+        "digest" => Ok(json::object([("digest", json::text(&fpline_core::hash::hash(args.lines().join("\n").as_bytes()).to_hex()))])),
         other => Err(Stop::bad(format!("unknown operation {other}"))),
     }
 }

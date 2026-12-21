@@ -17,12 +17,21 @@ crate-type = ["cdylib"]
 fpline-batch = { path = "../../crates/fpline-batch" }
 fpline-claim = { path = "../../crates/fpline-claim" }
 fpline-core = { path = "../../crates/fpline-core" }
+fpline-forecast = { path = "../../crates/fpline-forecast" }
 fpline-formats = { path = "../../crates/fpline-formats" }
 fpline-money = { path = "../../crates/fpline-money" }
 fpline-prover = { path = "../../crates/fpline-prover" }
+fpline-ratebase = { path = "../../crates/fpline-ratebase" }
 fpline-tariff = { path = "../../crates/fpline-tariff" }
 fpline-time = { path = "../../crates/fpline-time" }
 fpline-units = { path = "../../crates/fpline-units" }
+fpline-xbrl = { path = "../../crates/fpline-xbrl" }
+# Only the terminal module: the command catalogue with its schemas.
+fpline-verbs = { path = "../../crates/fpline-verbs", optional = true }
+
+[features]
+# Builds terminal.wasm in place of engine.wasm: the `terminal` operation and nothing else.
+terminal = ["dep:fpline-verbs"]
 
 [lints.rust]
 # deny, not forbid: lib.rs `exports` must allow `#[unsafe(no_mangle)]`. The kernels themselves forbid unsafe code.
