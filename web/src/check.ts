@@ -1,0 +1,60 @@
+/**
+ * Checks the built site before it ships: one h1 and a title on every page, no leaked `undefined` or
+ * `NaN`, unique ids, links and anchors that resolve, and none of the words the project bars from
+ * its own output (registries and ANTIGOAL-005).
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { refusals } from "./data";
+
+const out = resolve(import.meta.dir, "..", process.env.OUT_DIR ?? "out");
+const problems: string[] = [];
+const skipped = new Set(readFileSync(join(out, ".assetsignore"), "utf8").trim().split("\n"));
+const walk = (dir: string): string[] =>
+  readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]));
+const files = walk(out).filter((f) => !skipped.has(relative(out, f)));
+const pages = files.filter((f) => f.endsWith(".html"));
+const isLocal = (url: string) => !/^(?:[a-z]+:|\/\/|data:)/i.test(url);
+const target = (url: string) => {
+  const path = join(out, decodeURI(url.split(/[?#]/)[0]!));
+  return [path, join(path, "index.html")].find((p) => existsSync(p) && statSync(p).isFile());
+};
+const idsIn = (markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
+const BARRED = /\b(safe|optimal|compliant|over-earning|violation|unjust|just and reasonable|leak-free|in compliance|fit for service|filed with ferc)\b/i;
+const REAL = /\b(keystone|enbridge|epping|viking|alliance|magellan|colonial|sfpp|nbpl|mountain valley|C001060)\b/i;
+// The registry's own meanings are quoted as they stand.
+const quoted = refusals.map((r) => r.meaning);
+
+for (const page of pages) {
+  const html = readFileSync(page, "utf8");
+  const name = relative(out, page);
+  const markup = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, "");
+  let text = markup.replace(/<[^>]+>/g, " ").replaceAll("&amp;", "&").replaceAll("&quot;", '"');
+  const h1 = markup.match(/<h1\b/g)?.length ?? 0;
+  if (h1 !== 1) problems.push(`${name}: ${h1} h1 elements`);
+  if (!/<title>[^<]+<\/title>/.test(html)) problems.push(`${name}: no title`);
+  for (const bad of ["undefined", "NaN", "[object Object]"]) if (text.includes(bad) || markup.includes(`="${bad}"`)) problems.push(`${name}: "${bad}" in the markup`);
+  const ids = idsIn(markup);
+  for (const id of new Set(ids)) if (ids.filter((x) => x === id).length > 1) problems.push(`${name}: duplicate id #${id}`);
+  for (const [, url] of markup.matchAll(/\s(?:href|src)="([^"]+)"/g)) {
+    if (!isLocal(url!)) continue;
+    const [path, hash] = url!.split("#");
+    const file = path ? target(path) : page;
+    if (!file) problems.push(`${name}: ${url} does not resolve`);
+    else if (hash && !idsIn(readFileSync(file, "utf8")).includes(hash)) problems.push(`${name}: ${url} has no target`);
+  }
+  for (const q of quoted) text = text.replaceAll(q.replaceAll("`", ""), "");
+  for (const [rule, what] of [[BARRED, "a word the project bars"], [REAL, "a real pipeline"], [/ — |—/, "an em dash"]] as const) {
+    const hit = text.match(rule);
+    if (hit) problems.push(`${name}: ${what}: …${text.slice(Math.max(0, hit.index! - 40), hit.index! + 40).replace(/\s+/g, " ")}…`);
+  }
+}
+for (const css of files.filter((f) => f.endsWith(".css")))
+  for (const [, url] of readFileSync(css, "utf8").replace(/url\((["'])data:[\s\S]*?\1\)/g, "").matchAll(/url\(["']?([^"')]+)["']?\)/g))
+    if (isLocal(url!) && !target(url!)) problems.push(`${relative(out, css)}: ${url} does not resolve`);
+
+if (problems.length) {
+  console.error([...new Set(problems)].map((p) => `  ✗ ${p}`).join("\n"));
+  process.exit(1);
+}
+console.log(`check: ${pages.length} pages, ${files.length} files; links, ids and wording pass`);

@@ -1,0 +1,38 @@
+[package]
+name = "fpline-web-engine"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+description = "The franken-pipelines.com figures' bridge to the repository's own kernels, as plain wasm32 exports."
+
+# Its own workspace: the root workspace lists its members explicitly and does not claim this crate.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+# Path dependencies only. Every crate here is pure (blake3 and libm underneath): no asupersync, no fsqlite.
+[dependencies]
+fpline-batch = { path = "../../crates/fpline-batch" }
+fpline-claim = { path = "../../crates/fpline-claim" }
+fpline-core = { path = "../../crates/fpline-core" }
+fpline-formats = { path = "../../crates/fpline-formats" }
+fpline-money = { path = "../../crates/fpline-money" }
+fpline-prover = { path = "../../crates/fpline-prover" }
+fpline-tariff = { path = "../../crates/fpline-tariff" }
+fpline-time = { path = "../../crates/fpline-time" }
+fpline-units = { path = "../../crates/fpline-units" }
+
+[lints.rust]
+# deny, not forbid: lib.rs `exports` must allow `#[unsafe(no_mangle)]`. The kernels themselves forbid unsafe code.
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

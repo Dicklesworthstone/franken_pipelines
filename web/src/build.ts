@@ -1,0 +1,98 @@
+/**
+ * Builds the site into out/. Files are written in place and never removed: every address is fixed,
+ * and its `?v=` carries the content hash. A file that a later version drops stays until someone
+ * deletes it, so check.ts reports leftovers.
+ */
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { chapters, missing, nav, page } from "./content";
+import { origin, shell, tagline, type Shell } from "./layout";
+import { topo } from "./topo";
+
+const root = resolve(import.meta.dir, "..");
+const out = resolve(root, process.env.OUT_DIR ?? "out");
+const written = new Set<string>();
+const hash = (data: string | Uint8Array) => Bun.hash(data).toString(16).padStart(16, "0").slice(0, 10);
+const versions = new Map<string, string>();
+
+function emit(path: string, data: string | Uint8Array) {
+  const dest = join(out, path);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, data);
+  written.add(path.replace(/^\//, ""));
+  versions.set("/" + path.replace(/^\//, ""), hash(data));
+}
+const version = (file: string) => {
+  const v = versions.get(file);
+  if (!v) throw Error(`${file} has not been built yet`);
+  return `${file}?v=${v}`;
+};
+const walk = (dir: string, under = ""): string[] =>
+  existsSync(dir) ? readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name), `${under}${name}/`) : [under + name])) : [];
+
+/* ---------- Files ---------- */
+const engine = join(root, "engine/dist/engine.wasm");
+if (!existsSync(engine)) throw Error(`${engine} is missing: run \`bun run wasm\` first.`);
+emit("wasm/engine.wasm", readFileSync(engine));
+for (const file of walk(join(root, "static"))) if (!file.startsWith(".")) emit(file, readFileSync(join(root, "static", file)));
+for (const file of walk(join(root, "media"))) if (!file.includes(".DS_Store")) emit(`media/${file}`, readFileSync(join(root, "media", file)));
+for (const [font, pkg, file] of [
+  ["inter-latin", "inter", "inter-latin-opsz-normal"],
+  ["mono-latin", "jetbrains-mono", "jetbrains-mono-latin-wght-normal"],
+] as const) {
+  const dir = join(root, "node_modules/@fontsource-variable", pkg);
+  emit(`fonts/${font}.woff2`, readFileSync(join(dir, "files", `${file}.woff2`)));
+  emit(`fonts/${pkg}-license.txt`, readFileSync(join(dir, "LICENSE")));
+}
+
+const styles = join(root, "src/styles");
+emit("site.css", walk(styles).sort().map((f) => readFileSync(join(styles, f), "utf8")).join("\n"));
+emit("topo.svg", topo());
+
+/* ---------- Scripts ---------- */
+// Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
+const bundle = await Bun.build({
+  entrypoints: [join(root, "src/client/home.ts")],
+  target: "browser",
+  format: "esm",
+  splitting: true,
+  minify: true,
+  naming: { entry: "[name].[ext]", chunk: "[name]-[hash].[ext]" },
+  define: { ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")) },
+});
+if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
+for (const file of bundle.outputs) emit(`assets/${file.path.replace(/^\.?\//, "")}`, new Uint8Array(await file.arrayBuffer()));
+
+/* ---------- Pages ---------- */
+const plain = (s: string) => s.replace(/\*|`/g, "");
+const share = (name: string, alt: string): Shell["share"] => {
+  const file = [`/media/share/${name}.jpg`, "/media/share/home.jpg"].find((f) => versions.has(f));
+  if (!file) console.warn(`No share image for ${name} yet: run \`bun run share\`.`);
+  return { src: file ? version(file) : "/media/share/home.jpg", alt };
+};
+const scripts = `<link rel="modulepreload" href="${version("/assets/home.js")}"><script type="module" src="${version("/assets/home.js")}" onerror="document.documentElement.classList.remove('js')"></script><script defer src="${version("/site.js")}"></script>`;
+const body = page();
+const headline = "Pipeline numbers that show their work";
+emit(
+  "index.html",
+  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, share: share("home", `A gas pipeline crossing contour-mapped hills, coloured by pressure. ${headline}.`) }),
+);
+for (const c of chapters)
+  emit(
+    `${c.id}/index.html`,
+    shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, start: c.id, share: share(c.id, plain(c.title)) }),
+  );
+emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, nav, version, share: share("home", tagline), scripts: `<script defer src="${version("/site.js")}"></script>` }));
+
+emit(
+  "sitemap.xml",
+  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", ...chapters.map((c) => `/${c.id}/`)]
+    .map((p) => `<url><loc>${origin}${p}</loc></url>`)
+    .join("")}</urlset>`,
+);
+emit("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
+emit("_headers", ["/assets/*-*.js", "/fonts/*"].map((p) => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join(""));
+// Only what this build wrote is deployed: older chunks left in out/ are listed for wrangler to skip.
+const stale = walk(out).filter((f) => !written.has(f) && f !== ".assetsignore");
+writeFileSync(join(out, ".assetsignore"), [".assetsignore", ...stale].join("\n") + "\n");
+console.log(`Built ${out}: ${written.size} files${stale.length ? `, ${stale.length} older ones left alone and not deployed` : ""}.`);
