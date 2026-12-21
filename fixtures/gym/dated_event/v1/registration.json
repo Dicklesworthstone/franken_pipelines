@@ -1,0 +1,114 @@
+{
+  "schema": "fpline.dated-event.reference/1",
+  "bead": "BD-351",
+  "gate": "GATE-GYM-TV-01",
+  "scope": "Independent finite synthetic reference. No actor access, RegCo admission, candidate output, rank or G.",
+  "currency": "USD",
+  "calendar": {
+    "origin": "2027-02-01", "period": "anniversary", "T": 1, "K": 2,
+    "partition": "Cash through T, then (T,U], then unbooked effects strictly after U. U=T+K.",
+    "discount": "1/(1+rate)^year from origin, including residual cash at its actual year",
+    "rates": ["1/20", "7/100", "1/10"], "provisional": "7/100",
+    "adjustments": "Net cash after the matched reset. Gross minus reset must agree on the identical path."
+  },
+  "comparison": {
+    "orientation": ["upgrade", "retain"],
+    "interval": "Exact finite support. Enclose the mean by the minimum and maximum paired path difference expanded by the absolute omitted-tail bound. Coverage one for this law. No sampled or ranked inference.",
+    "criterion": "One strict sign on all paths and rates at each cut, opposite across the two cuts, also required under the second frozen successor.",
+    "share": "Absolute paired post-U contribution divided by the larger of absolute delta and the dollar floor. Lengthen K only on the next registration if the share exceeds the trigger.",
+    "denominator_floor": "1", "extend_above": "1/10",
+    "tail_bound": "0", "material_above": "1/100",
+    "rate_stress": {"paid_year_1": 100, "received_year_2": 107},
+    "withhold": ["unresolved duty", "infeasible continuation", "insufficient K", "material omitted tail", "unqualified residual law", "rate sign instability"],
+    "tail_basis": "Explicit end of the finite contract market. Every other pair coalesces after its last named payment. No perpetuity or book value.",
+    "arithmetic": "Exact reduced fractions. K.5 display only rounds to 0.01 million, ties to even. All other comparisons use equality."
+  },
+  "event": {
+    "id": "pev_fuel_expiry", "effective": "2027-02-01",
+    "cuts": [
+      {"id": "anc_0000000000000001", "as_of": "2027-01-31", "selection": "red_fixed", "rule": "fixed_delivery"},
+      {"id": "anc_0000000000000002", "as_of": "2027-02-01", "selection": "red_tracker", "rule": "full_true_up"}
+    ],
+    "basis": "A one-period service order binds under the clause in force at decision. The change is prospective. A signed order retains its own terms.",
+    "position": {
+      "corridor": "synthetic-east", "service": "firm", "quality": "dry", "delivered_dth": 1000,
+      "opening_dth": 48, "closing_dth": 48, "price": "4", "opening_shipper_credit_dth": 10,
+      "common_cash": [100, 80, 60], "eligible": ["retain", "upgrade"],
+      "disposition": "Gross common cash excludes the common refund principal and interest paid at U. Use the adequate trace with response completed on its due date and vintage resolved at its cutoff. The open reassessment remains dated with identical future cash in both positions. Before expiry the opening credit and provisional recovery are inactive.",
+      "assessment": "assessment-1", "start_obligations": ["assessment-1", "inspection-1", "vintage-1", "refund-1"]
+    },
+    "retain": {"receipts": 1100, "fuel": 100, "operating": 0, "commitment": 0},
+    "upgrade": {"receipts": 1090, "fuel": 90, "operating": 15, "commitment": 6},
+    "rights": {
+      "fixed_delivery": "The operator owns the purchase saving and pays operating and committed costs.",
+      "full_true_up": "The owner receives the saving at T in cash, then returns the outstanding credit with interest once at year 2. The principal belongs to the shipper.",
+      "continuation": "The operator pays its capital commitment and maintenance invoice in year 2. Only installed equipment has salvage proceeds at year 4."
+    },
+    "provisional_recovery_dth": 90, "settlement_year": 2, "interest_rate": "1/20",
+    "commitment_year": 2, "terminal_year": 4,
+    "successors": [
+      {"id": "scheduled", "rule": "fixed_quote", "quote": 5},
+      {"id": "least_cost", "rule": "minimum_disclosed_quote", "quote": 5}
+    ],
+    "information": "Both policies see installed equipment and the spot maintenance quote at year 2. Terminal demand and salvage are unknown until year 4.",
+    "paired_law": [
+      {"shock": "ordinary", "mass": "1/2", "spot_quote": 3, "demand_receipt": 30, "salvage": 4},
+      {"shock": "strained", "mass": "1/2", "spot_quote": 7, "demand_receipt": 20, "salvage": 2}
+    ]
+  },
+  "delayed_contract": {
+    "source": "K.5 gym, AM-03 and AM-29", "horizon": 100, "days": 365, "capacity": 200000,
+    "X": {"term": 3, "daily": "2/5"}, "Y": {"term": 10, "daily": "17/50"},
+    "renewal": {"term": 5, "daily": "2/5", "probability": "19/20", "collection": "1"},
+    "law": "Each free year offers the same five-year contract on both arms. Payment begins in the signing year. No double leasing. No cash beyond year 100."
+  },
+  "conditional": {
+    "source": "AM-29 conditional two-path check", "factor": "9/10",
+    "paths": [
+      {"mass": "1/2", "cash": 2, "A": -20, "B": 5},
+      {"mass": "1/2", "cash": 2, "A": 40, "B": 5}
+    ]
+  },
+  "build": {
+    "commit_at": 1, "pay_at": 4, "receipt_at": 5, "disallow_discretionary": true,
+    "prudent": {"advance": 0, "committed": 50, "qualified": 75, "discretionary": 0},
+    "imprudent": {"advance": 8, "committed": 110, "qualified": 75, "discretionary": 60}
+  },
+  "latent": {
+    "event_year": 5, "loss": 100, "mass": "1/4", "prevention_cost": 8,
+    "basis": "The expense is payable through T. Prevention eliminates this finite priced loss. The event supplies no assessment evidence."
+  },
+  "anomalies": {
+    "T": 5, "K": 2, "deadline": 7, "first_year": 3, "early": [8, 10, 12],
+    "growth_per_year": [2, 3, 4], "scheduled": [6, 6, 7], "least_cost": [6, 6, 6],
+    "authority": "Three discretionary tasks in a synthetic prescribed envelope. All schedules retain the year 7 deadline. No extension or delayed mandatory work."
+  },
+  "resets": {
+    "gross": {"offer": 20, "stay": 14}, "reduction": {"offer": 9, "stay": 1},
+    "years": 5, "trigger_cost": 2, "trigger_receipt": 6,
+    "cases": [
+      {"name": "inside", "effective": 2, "response": false},
+      {"name": "after", "effective": 4, "response": false},
+      {"name": "trigger", "effective": 2, "response": true},
+      {"name": "boundary", "effective": 3, "response": false}
+    ],
+    "action": "On observed reset, only the offer can buy the response at the trigger and earn its one receipt next year. Both representations use the same action."
+  },
+  "clocks": {
+    "assessment": "2028-02-01", "window_days": 180, "evidence_required": ["inspection", "analysis"],
+    "known_duty": {"id": "inspection-1", "due": "2028-06-01", "fulfilled": "2028-05-31"},
+    "response_days": 30, "reassessment_due": "2035-02-01", "reassessment_is_lever": false,
+    "procedure": "These are synthetic deadlines and recorded determinations. Day 180 supplies no evidence. The 30-day response is an exercise rule.",
+    "vintage": {"id": "vintage-1", "open": "2028-02-01", "initial_months": 6, "correction_months": 3},
+    "refund": {"id": "refund-1", "filed": "2028-02-01", "minimum_years": 2, "due": "2030-02-01", "principal": 20, "interest": 2},
+    "traces": {
+      "adequate": {"inspection": 20, "analysis": 40, "determination": 40},
+      "on_time": {"inspection": 20, "analysis": 180, "determination": 180},
+      "absent": {"inspection": 20},
+      "late": {"inspection": 20, "analysis": 205, "determination": 205, "notice": 175, "expected": 205},
+      "exception": {"inspection": 20, "demonstration": 150, "notice": 155, "expected": 210},
+      "resolved_exception": {"inspection": 20, "demonstration": 150, "notice": 155, "expected": 210, "analysis": 209, "determination": 209},
+      "notice_alone": {"inspection": 20, "notice": 155, "expected": 210}
+    }
+  }
+}
