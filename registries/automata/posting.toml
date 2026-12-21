@@ -3,7 +3,7 @@ schema = 1
 registry = "automaton"
 name = "posting"
 initial = "idle"
-states = ["idle", "reserved", "overdue", "committed", "aborted"]
+states = ["idle", "reserved", "overdue", "revision_pending", "revision_overdue", "committed", "aborted"]
 terminals = ["committed", "aborted"]
 
 [[transition]]
@@ -53,3 +53,53 @@ to = "aborted"
 guard = "audited_missed_posting_disposition"
 obligation_op = "abort"
 obligation_kind = "OB-OAC"
+
+# A daily no-notice estimate leaves the same token live until the
+# independently evidenced revision for the flow month.
+[[transition]]
+from = "reserved"
+event = "estimate_timely"
+to = "revision_pending"
+guard = "estimate_before_exclusive_cutoff"
+obligation_op = "none"
+obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "overdue"
+event = "estimate_late"
+to = "revision_pending"
+guard = "late_estimate_retained"
+obligation_op = "none"
+obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "revision_pending"
+event = "bind_calendar"
+to = "revision_pending"
+guard = "missing_edition_supplied"
+obligation_op = "none"
+obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "revision_pending"
+event = "post_revision"
+to = "committed"
+guard = "evidenced_revision_by_business_day_ten"
+obligation_op = "commit"
+obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "revision_pending"
+event = "revision_deadline_passed"
+to = "revision_overdue"
+guard = "monthly_cutoff_without_revision"
+obligation_op = "none"
+obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "revision_overdue"
+event = "post_revision_late"
+to = "committed"
+guard = "late_revision_retained"
+obligation_op = "commit"
+obligation_kind = "OB-NONOTICE"

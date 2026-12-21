@@ -4162,6 +4162,31 @@ impl ServiceNode {
         let ctx_s = context.as_str();
         let ev = TimeEvidence::new(time_source, Instant::from_unix_seconds(now_unix), Some(1))
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 201, "InvalidTimestamp", &e.to_string(), ExitCode::Usage, vec![]))?;
+        self.commit_keyed_cell_batch_with_evidence(
+            session, verb, context, batch_prefix, delta_kind, delta_lane, delta_subject,
+            pure_map, scoped_key, req_digest, status_ref, build_outcome, ev,
+        )
+    }
+
+    /// Retain the admitted clock's source, observation and uncertainty together.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_keyed_cell_batch_with_evidence(
+        &mut self,
+        session: &VerifiedSession,
+        verb: &str,
+        context: ContextId,
+        batch_prefix: &str,
+        delta_kind: &str,
+        delta_lane: &str,
+        delta_subject: String,
+        pure_map: BTreeMap<String, JsonValue>,
+        scoped_key: String,
+        req_digest: String,
+        status_ref: String,
+        build_outcome: impl FnOnce(Digest, u64) -> String,
+        ev: TimeEvidence,
+    ) -> Result<(Digest, u64, String), ServiceReply> {
+        let ctx_s = context.as_str();
         let cas_bytes = json::encode(&JsonValue::Object(pure_map.clone()))
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
         let (cas_m, _) = self.cas.put_bytes(&cas_bytes)

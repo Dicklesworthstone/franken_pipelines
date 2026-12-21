@@ -128,13 +128,7 @@ impl OacSchedule {
 #[must_use]
 pub fn schedule_oac_obligation(gas_day: &GasDay, cycle: Cycle) -> OacSchedule {
     let date = gas_day.date();
-    let cycle_code = match cycle {
-        Cycle::Timely => "TIM",
-        Cycle::Evening => "EVE",
-        Cycle::Intraday1 => "ID1",
-        Cycle::Intraday2 => "ID2",
-        Cycle::Intraday3 => "ID3",
-    };
+    let cycle_code = cycle.code();
     OacSchedule {
         gas_day: date,
         cycle,
@@ -168,6 +162,22 @@ pub struct NoNoticeDeadlines {
     pub monthly_revision: MonthlyRevisionDeadline,
 }
 
+// The service decodes the request and the edition from one source. A match
+// between those two alone does not establish applicability to this duty.
+fn inapplicable_calendar(req: &CalendarRequest, zone: &str) -> Option<CalendarUnavailableCause> {
+    let scope = req.scope();
+    if !matches!(scope.jurisdiction(), "US" | "US-FED")
+        || scope.authority() != "FERC"
+        || !matches!(scope.rule(), "18-CFR-284.13" | "18-CFR-284.13(d)(1)")
+    {
+        Some(CalendarUnavailableCause::WrongScope)
+    } else if req.zone() != zone {
+        Some(CalendarUnavailableCause::WrongZone)
+    } else {
+        None
+    }
+}
+
 /// Compute `OB-NONOTICE` deadlines using `fpline-time` directly.
 ///
 /// - Best estimate cutoff: strictly before `11:30:00` in `gas_day`'s CCT zone on `D + 3`
@@ -187,8 +197,15 @@ pub fn compute_nonotice_deadlines(
     let cutoff = zones.resolve_local(gas_day.calendar().zone(), d_plus_3, 11, 30, 0)?;
 
     let month_end = Month::new(date.year(), date.month())?.end_inclusive();
-    let monthly_revision = match (business_calendars, business_request) {
-        (Some(reg), Some(req)) => match reg.add_business_days(req, month_end, 10) {
+    let applicability = business_request.and_then(|req| inapplicable_calendar(req, gas_day.calendar().zone()));
+    let monthly_revision = match (business_calendars, business_request, applicability) {
+        (Some(_), Some(_), Some(cause)) => MonthlyRevisionDeadline::Unavailable {
+            reason: "missing_business_day_calendar",
+            cause: Some(cause),
+            detail: "calendar does not govern this no-notice posting".into(),
+            preserved_obligation: true,
+        },
+        (Some(reg), Some(req), None) => match reg.add_business_days(req, month_end, 10) {
             Ok(bdate) => MonthlyRevisionDeadline::Resolved(bdate),
             Err(CalendarError::Unavailable(u)) => MonthlyRevisionDeadline::Unavailable {
                 reason: u.reason(),

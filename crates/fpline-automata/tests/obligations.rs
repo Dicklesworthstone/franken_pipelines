@@ -224,6 +224,89 @@ fn no_notice_estimate_revision_dst_cutoff_exclusive_and_calendar_controls() {
 }
 
 #[test]
+fn no_notice_cutoff_exclusive_preserves_availability_independently() -> Result<(), Box<dyn std::error::Error>> {
+    let z = zones();
+    let cal = gas_cal(&z);
+    for (flow, duration, cutoff, utc_hour) in [
+        ("2027-03-13", 23, "2027-03-16", 16),
+        ("2027-03-14", 24, "2027-03-17", 16),
+        ("2027-11-06", 25, "2027-11-09", 17),
+    ] {
+        let day = cal.day(d(flow), &z)?;
+        let deadlines = compute_nonotice_deadlines(&day, &z, None, None)?;
+        let at = Instant::from_utc(d(cutoff), utc_hour, 30, 0)?;
+        assert_eq!(deadlines.estimate_cutoff_exclusive, at);
+        assert_eq!(deadlines.gas_day_duration_seconds, duration * 3600);
+        let available = at.checked_add_seconds(3600)?;
+        for offset in [-1, 0, 1] {
+            let publication = at.checked_add_seconds(offset)?;
+            let receipt = hash(format!("{flow}:{offset}").as_bytes());
+            let result = evaluate_nonotice_timeliness(publication, available, at, receipt);
+            assert_eq!(result.timely, offset < 0);
+            assert_eq!(result.published_at, publication);
+            assert_eq!(result.availability_time, available);
+            assert_eq!(result.receipt_digest, receipt);
+        }
+        for cycle in Cycle::ALL {
+            let schedule = schedule_oac_obligation(&day, cycle);
+            assert_eq!(schedule.vintage_key, format!("oac:{flow}:{}", cycle.code()));
+            assert!(schedule.attach_d_plus_3_deadline(at).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_notice_calendar_must_cover_the_whole_window_and_govern_the_posting() -> Result<(), Box<dyn std::error::Error>> {
+    let z = zones();
+    let day = gas_cal(&z).day(d("2027-04-30"), &z)?;
+    let make = |jurisdiction: &str, authority: &str, rule: &str, zone: &str, from, to, epoch|
+        -> Result<BusinessDayCalendar, Box<dyn std::error::Error>> {
+        let scope = CalendarScope::new(jurisdiction, authority, rule)?;
+        let request = CalendarRequest::new(CalendarId::parse("CAL-BD-028")?, scope, zone)?;
+        Ok(BusinessDayCalendar::new(BusinessCalendarSpec {
+            request, epoch, effective: DateRange::new(from, to)?,
+            weekend: vec![6, 7], holidays: vec![],
+            observance: HolidayObservance::NearestWeekday, roll: RollConvention::Following,
+            sources: vec![CalendarSource::new("BD-028 synthetic", hash(&epoch.to_le_bytes()))?],
+        })?)
+    };
+    let start = d("2027-04-30");
+    let change = d("2027-05-10");
+    let end = d("2027-06-01");
+    let rule = "18-CFR-284.13(d)(1)";
+    let first = make("US-FED", "FERC", rule, ZONE, start, change, 1)?;
+    let second = make("US-FED", "FERC", rule, ZONE, change, end, 2)?;
+    let request = first.request().clone();
+    let editions = BusinessCalendarRegistry::new(vec![first.clone(), second])?;
+    let valid = compute_nonotice_deadlines(&day, &z, Some(&editions), Some(&request))?;
+    let MonthlyRevisionDeadline::Resolved(due) = valid.monthly_revision else {
+        return Err("applicable editions were unavailable".into());
+    };
+    assert_eq!(due.date(), d("2027-05-14"));
+    assert_eq!(due.calendars().iter().map(|v| v.epoch()).collect::<Vec<_>>(), [1, 2]);
+    use CalendarUnavailableCause::{OutsideEffectiveInterval, WrongScope, WrongZone};
+    for (row, cause) in [
+        (first, OutsideEffectiveInterval),
+        (make("CA", "FERC", rule, ZONE, start, end, 1)?, WrongScope),
+        (make("US", "CER", rule, ZONE, start, end, 1)?, WrongScope),
+        (make("US", "FERC", "filing", ZONE, start, end, 1)?, WrongScope),
+        (make("US", "FERC", rule, "America/New_York", start, end, 1)?, WrongZone),
+    ] {
+        // The version matches its own request. Neither may supply the rule
+        // or jurisdiction that determines whether it governs the posting.
+        let supplied = row.request().clone();
+        let registry = BusinessCalendarRegistry::new(vec![row])?;
+        let got = compute_nonotice_deadlines(&day, &z, Some(&registry), Some(&supplied))?;
+        assert_eq!(got.estimate_cutoff_exclusive, valid.estimate_cutoff_exclusive);
+        assert!(matches!(got.monthly_revision, MonthlyRevisionDeadline::Unavailable {
+            reason: "missing_business_day_calendar", cause: Some(c), preserved_obligation: true, ..
+        } if c == cause));
+    }
+    Ok(())
+}
+
+#[test]
 fn scheduled_as_measured_and_posting_missed_refusals() {
     let sched_fact = PostingFact {
         fact_id: "pf-1".into(),
@@ -329,6 +412,70 @@ fn ledger_conservation_idempotent_replay_overdue_and_quiescence() {
     let summary = ledger.verify_conservation().unwrap();
     let ctr = summary.by_kind[&ObligationKind::ObNoNotice];
     assert_eq!((ctr.reserved, ctr.committed, ctr.aborted, ctr.live), (1, 1, 0, 0));
+}
+
+#[test]
+fn revision_replays_one_obligation_at_every_prefix() -> Result<(), Box<dyn std::error::Error>> {
+    let table = AutomatonTable::load(AUTOMATA_TOMLS[0].1)?;
+    let kind = ObligationKind::ObNoNotice;
+    let events = [
+        ("reserve", ObligationStatus::Live),
+        ("deadline_passed", ObligationStatus::Overdue),
+        ("estimate_late", ObligationStatus::Live),
+        ("bind_calendar", ObligationStatus::Live),
+        ("revision_deadline_passed", ObligationStatus::Overdue),
+        ("post_revision_late", ObligationStatus::Committed),
+    ];
+    let mut staged = Vec::new();
+    for (idx, (event, state)) in events.iter().enumerate() {
+        staged.push(ObligationTransition {
+            transition_id: format!("bd028-{idx}"), batch_id: (idx + 1) as u64,
+            obligation_id: "nn".to_owned(), kind, event: event.to_string(),
+            subject: "segment-a".to_owned(), due_label: None, evidence_digest: hash(event.as_bytes()),
+        });
+        let mut ledger = ObligationLedger::new();
+        for tx in &staged {
+            assert_eq!(ledger.apply_transition(&table, tx)?, TransitionDisposition::Applied);
+            ledger.verify_conservation()?;
+        }
+        let record = ledger.get("nn").ok_or("lost reserve")?.clone();
+        assert_eq!(record.status, *state);
+        for tx in &staged {
+            assert_eq!(ledger.apply_transition(&table, tx)?, TransitionDisposition::AlreadyApplied);
+            let moved = ObligationTransition { batch_id: tx.batch_id + 1, ..tx.clone() };
+            assert!(matches!(ledger.apply_transition(&table, &moved),
+                Err(ObligationTransitionError::KeyConflict { .. })));
+        }
+        assert_eq!(ledger.get("nn"), Some(&record));
+        let pending = u64::from(state.is_open());
+        assert_eq!(ledger.counter(kind), ConservationCounter {
+            reserved: 1, live: pending, committed: 1 - pending, aborted: 0,
+        });
+        ledger.verify_conservation()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_requires_a_recorded_disposition_and_exact_conservation() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(!ConservationCounter { reserved: u64::MAX, committed: u64::MAX, aborted: 1, live: 0 }.is_conserved());
+    let source = AUTOMATA_TOMLS[0].1.replacen("obligation_op = \"commit\"", "obligation_op = \"none\"", 1);
+    let table = AutomatonTable::load(&source)?;
+    let mut ledger = ObligationLedger::new();
+    let first = ObligationTransition {
+        transition_id: "tx-a".into(), batch_id: 1, obligation_id: "duty-a".into(),
+        kind: ObligationKind::ObOac, event: "reserve".into(), subject: "segment-a".into(),
+        due_label: None, evidence_digest: hash(b"first"),
+    };
+    ledger.apply_transition(&table, &first)?;
+    for event in ["post_timely", "estimate_timely"] {
+        let bad = ObligationTransition { event: event.into(), transition_id: event.into(),
+            batch_id: 2, ..first.clone() };
+        assert!(matches!(ledger.apply_transition(&table, &bad), Err(ObligationTransitionError::IllegalStep(_))));
+        assert_eq!(ledger.get("duty-a").map(|r| r.status), Some(ObligationStatus::Live));
+        ledger.verify_conservation()?;
+    }
+    Ok(())
 }
 
 #[test]

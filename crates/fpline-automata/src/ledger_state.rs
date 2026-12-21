@@ -304,7 +304,7 @@ pub struct ConservationCounter {
 impl ConservationCounter {
     #[must_use]
     pub const fn is_conserved(self) -> bool {
-        self.reserved == self.committed.saturating_add(self.aborted).saturating_add(self.live)
+        self.reserved as u128 == self.committed as u128 + self.aborted as u128 + self.live as u128
     }
 }
 
@@ -361,7 +361,7 @@ impl std::error::Error for QuiescenceRefusal {}
 pub struct ObligationLedger {
     records: BTreeMap<String, ObligationRecord>,
     counters: BTreeMap<ObligationKind, ConservationCounter>,
-    applied_transitions: BTreeMap<String, Digest>,
+    applied_transitions: BTreeMap<String, (u64, Digest, Digest)>,
 }
 
 impl ObligationLedger {
@@ -378,9 +378,9 @@ impl ObligationLedger {
         automaton: &AutomatonTable,
         tx: &ObligationTransition,
     ) -> Result<TransitionDisposition, ObligationTransitionError> {
-        let body_digest = tx.canonical_body_digest();
-        if let Some(prev_digest) = self.applied_transitions.get(&tx.transition_id) {
-            return if *prev_digest == body_digest {
+        let identity = (tx.batch_id, automaton.digest(), tx.canonical_body_digest());
+        if let Some(previous) = self.applied_transitions.get(&tx.transition_id) {
+            return if *previous == identity {
                 Ok(TransitionDisposition::AlreadyApplied)
             } else {
                 Err(ObligationTransitionError::KeyConflict {
@@ -407,6 +407,25 @@ impl ObligationLedger {
             .step(&current_state, &tx.event)
             .map_err(ObligationTransitionError::IllegalStep)?;
 
+        let illegal = |reason: &str| ObligationTransitionError::IllegalStep(StepRefusal {
+            automaton: automaton.name().to_owned(),
+            state: current_state.clone(),
+            event: tx.event.clone(),
+            reason: reason.to_owned(),
+        });
+        if automaton.name() == "posting" && outcome.obligation_kind == "OB-NONOTICE"
+            && tx.kind != ObligationKind::ObNoNotice
+        {
+            return Err(illegal("no_notice_vintage_only"));
+        }
+        if self.records.get(&tx.obligation_id).is_some_and(|r| r.automaton != automaton.name()) {
+            return Err(illegal("changed_automaton"));
+        }
+        if automaton.is_terminal(&outcome.next_state)
+            && !matches!(outcome.obligation_op, ObligationOp::Commit | ObligationOp::Abort)
+        {
+            return Err(illegal("terminal_without_disposition"));
+        }
         let existing_status = self.records.get(&tx.obligation_id).map(|r| r.status);
         if existing_status.is_none() && outcome.obligation_op != ObligationOp::Reserve {
             return Err(ObligationTransitionError::UnknownObligation {
@@ -428,25 +447,28 @@ impl ObligationLedger {
             });
         }
 
-        let counter = self.counters.entry(tx.kind).or_default();
+        // Stage the full counter before mutating either projection.
+        let mut counter = self.counter(tx.kind);
+        let increment = |value: u64| value.checked_add(1).ok_or_else(|| illegal("counter_overflow"));
+        let consume = |value: u64| value.checked_sub(1).ok_or_else(|| illegal("missing_reservation"));
         let next_status = match outcome.obligation_op {
             ObligationOp::Reserve => {
-                counter.reserved = counter.reserved.saturating_add(1);
-                counter.live = counter.live.saturating_add(1);
+                counter.reserved = increment(counter.reserved)?;
+                counter.live = increment(counter.live)?;
                 ObligationStatus::Live
             }
             ObligationOp::Commit => {
-                counter.live = counter.live.checked_sub(1).unwrap_or(0);
-                counter.committed = counter.committed.saturating_add(1);
+                counter.live = consume(counter.live)?;
+                counter.committed = increment(counter.committed)?;
                 ObligationStatus::Committed
             }
             ObligationOp::Abort => {
-                counter.live = counter.live.checked_sub(1).unwrap_or(0);
-                counter.aborted = counter.aborted.saturating_add(1);
+                counter.live = consume(counter.live)?;
+                counter.aborted = increment(counter.aborted)?;
                 ObligationStatus::Aborted
             }
             ObligationOp::None => {
-                if outcome.next_state == "overdue" {
+                if matches!(outcome.next_state.as_str(), "overdue" | "revision_overdue") {
                     ObligationStatus::Overdue
                 } else {
                     ObligationStatus::Live
@@ -454,6 +476,7 @@ impl ObligationLedger {
             }
         };
 
+        self.counters.insert(tx.kind, counter);
         let due_label = tx.due_label.clone().or_else(|| {
             self.records
                 .get(&tx.obligation_id)
@@ -474,7 +497,7 @@ impl ObligationLedger {
                 last_transition_id: tx.transition_id.clone(),
             },
         );
-        self.applied_transitions.insert(tx.transition_id.clone(), body_digest);
+        self.applied_transitions.insert(tx.transition_id.clone(), identity);
         Ok(TransitionDisposition::Applied)
     }
 
@@ -484,6 +507,9 @@ impl ObligationLedger {
         let mut committed_by_kind: BTreeMap<ObligationKind, u64> = BTreeMap::new();
         let mut aborted_by_kind: BTreeMap<ObligationKind, u64> = BTreeMap::new();
         for rec in self.records.values() {
+            if !self.counters.contains_key(&rec.kind) {
+                return Err(ConservationViolation { kind: rec.kind, counter: ConservationCounter::default() });
+            }
             match rec.status {
                 ObligationStatus::Live | ObligationStatus::Overdue => {
                     *live_by_kind.entry(rec.kind).or_default() += 1;
