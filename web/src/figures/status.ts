@@ -69,24 +69,3 @@ export function crates(fig: HTMLElement) {
   onWidth(graph, lines);
   onPick(fig, show);
 }
-
-export function jobs(root: HTMLElement) {
-  const [tabs, panes] = [$$<HTMLButtonElement>(root, '[role="tab"]'), $$(root, '[role="tabpanel"]')];
-  const pick = (at: number, focus = false) => {
-    tabs.forEach((t, i) => {
-      t.setAttribute("aria-selected", String(i === at));
-      t.tabIndex = i === at ? 0 : -1;
-    });
-    panes.forEach((p, i) => p.toggleAttribute("data-off", i !== at));
-    if (focus) tabs[at]!.focus();
-  };
-  tabs.forEach((t, i) => t.addEventListener("click", () => pick(i)));
-  $(root, '[role="tablist"]').addEventListener("keydown", (e) => {
-    const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[(e as KeyboardEvent).key];
-    if (at < 0 || !step) return;
-    e.preventDefault();
-    pick((at + step + tabs.length) % tabs.length, true);
-  });
-  pick(0);
-}

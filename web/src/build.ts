@@ -81,12 +81,12 @@ const scripts = `<link rel="modulepreload" href="${version("/assets/home.js")}">
 const headline = "Pipeline numbers that show their work";
 emit(
   "index.html",
-  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, stamp, share: share("home", `A gas pipeline crossing contour-mapped hills, colored by pressure, with a tag on each reading saying how it is known. ${headline}.`) }),
+  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, stamp, share: share("home", `${headline}. A model pipeline company at dusk: tanks, a truck terminal, a control room and a power plant, with a number pinned to each.`) }),
 );
 for (const c of chapters)
   emit(
     `${c.id}/index.html`,
-    shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, stamp, start: c.id, share: share(c.id, plain(c.title)) }),
+    shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, stamp, start: c.id, share: share(c.id, `${plain(c.title)} ${c.place.alt}`) }),
   );
 emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, nav, version, stamp, share: share("home", tagline), scripts: `<script defer src="${version("/site.js")}"></script>` }));
 

@@ -1,0 +1,441 @@
+/* The model company: the picture each chapter opens on, and the scene the jobs are set in. */
+
+/* ---------- Pictures ---------- */
+/* Placed with margins: a transform would trap the pins under the shade. */
+.frame {
+  --focus: 0.5;
+  --w: max(100%, calc(var(--tall) * 2.2326));
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--w);
+  aspect-ratio: 1920 / 860;
+  margin: calc(var(--w) / -4.4652) 0 0 calc(var(--w) * var(--focus) * -1);
+}
+.frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.place {
+  --tall: clamp(31rem, 43vw, 52rem);
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: var(--tall);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 62%, transparent 99%);
+  mask-image: linear-gradient(#000 62%, transparent 99%);
+}
+.place::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, var(--ink) 4%, rgb(4 11 13 / 0.86) 24%, rgb(4 11 13 / 0.32) 44%, transparent 60%),
+    linear-gradient(var(--ink), transparent 22%),
+    radial-gradient(50rem 28rem at 0 40%, color-mix(in srgb, var(--chapter) 20%, transparent), transparent 75%);
+}
+.place .pin {
+  z-index: 1;
+  left: auto;
+  top: auto;
+}
+.place .pin > div {
+  backdrop-filter: blur(6px);
+}
+
+/* ---------- Chapter openings ---------- */
+.opener {
+  padding-block: 0 clamp(1.5rem, 3vw, 2.5rem);
+}
+.opener-top {
+  min-height: calc(clamp(31rem, 43vw, 52rem) - 5.5rem);
+  align-items: center;
+  padding-block: 5.5rem 2rem;
+}
+.opener-copy {
+  max-width: 37rem;
+}
+.opener .d2 {
+  max-width: 14ch;
+}
+.opener-copy .lede {
+  text-shadow: 0 1px 18px var(--ink), 0 0 4px var(--ink);
+}
+.opener-base .tiles {
+  margin-top: 0;
+}
+.opener-base[data-panel] {
+  display: grid;
+  gap: 0.75rem;
+}
+@media (min-width: 960px) {
+  .opener-base[data-panel] {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+  .opener-base[data-panel] .tiles {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: 1fr;
+  }
+  .opener-base[data-panel] .tiles a {
+    align-content: center;
+    grid-template-columns: 10.5rem minmax(0, 1fr);
+    column-gap: 1.1rem;
+  }
+  .opener-base[data-panel] .tiles small {
+    grid-column: 1 / -1;
+  }
+  .opener-base[data-panel] .tiles span {
+    align-self: center;
+  }
+}
+/* Below a laptop's width the copy keeps to its half and the middle of three pins makes room. */
+@media (max-width: 1199px) {
+  .place .pin:is([data-tail="far"], [data-tail="edge"]) > div {
+    left: auto;
+    right: -0.75rem;
+  }
+  .place .pin:nth-of-type(2):nth-last-of-type(2) {
+    display: none;
+  }
+}
+@media (min-width: 560px) and (max-width: 1099px) {
+  .opener-copy {
+    max-width: 54%;
+  }
+}
+@media (min-width: 560px) and (max-width: 1199px) {
+  .place::after {
+    background: linear-gradient(90deg, var(--ink) 6%, rgb(4 11 13 / 0.9) 36%, rgb(4 11 13 / 0.6) 52%, transparent 72%), linear-gradient(var(--ink), transparent 22%);
+  }
+}
+@media (min-width: 560px) and (max-width: 899px) {
+  .place .pin[data-tail="edge"] {
+    display: none;
+  }
+  .place .pin > i {
+    top: auto;
+    bottom: 0;
+    height: 2.2rem;
+    rotate: none;
+  }
+  .place .pin > div {
+    top: auto;
+    bottom: 2.15rem;
+  }
+}
+@media (max-width: 559px) {
+  .place {
+    --tall: 20rem;
+    position: relative;
+    -webkit-mask-image: linear-gradient(transparent, #000 14%, #000 70%, transparent);
+    mask-image: linear-gradient(transparent, #000 14%, #000 70%, transparent);
+  }
+  .place::after {
+    background: none;
+  }
+  .place .frame {
+    --focus: 0.6;
+  }
+  .place .pin:nth-of-type(n + 2) {
+    display: none;
+  }
+  .place .pin > div {
+    display: flex;
+    gap: 0.45rem;
+  }
+  .place .pin .flag {
+    display: none;
+  }
+  .place .pin[data-tail] > div {
+    left: auto;
+    right: -0.75rem;
+  }
+  .opener-top {
+    min-height: 0;
+    padding-block: 0 1.75rem;
+  }
+}
+
+/* ---------- The end of the line ---------- */
+.close .place {
+  --tall: clamp(34rem, 46vw, 56rem);
+}
+@media (max-width: 559px) {
+  .close {
+    padding-top: 0;
+  }
+  .close .place {
+    --tall: 19rem;
+  }
+}
+
+/* ---------- Section headings: the headline on the left, what it means on the right ---------- */
+.sec-head .aside {
+  gap: 0.75rem;
+}
+@media (min-width: 1000px) {
+  .sec-head {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 23rem);
+    column-gap: 3rem;
+  }
+  .sec-head .kicker {
+    font-size: 1rem;
+    line-height: 1.55;
+  }
+}
+
+/* ---------- The jobs ---------- */
+.uses {
+  padding-block: clamp(3.5rem, 7vw, 5.5rem) 0;
+}
+.company {
+  position: relative;
+  display: grid;
+}
+.stage {
+  --tall: clamp(38rem, 86vh, 54rem);
+  position: relative;
+  height: var(--tall);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(transparent, #000 11%, #000 82%, transparent);
+  mask-image: linear-gradient(transparent, #000 11%, #000 82%, transparent);
+}
+.stage .view, .stage .view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.9s;
+}
+.company[data-live] .view, .company[data-live] canvas {
+  opacity: 1;
+}
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, rgb(4 11 13 / 0.88), rgb(4 11 13 / 0.3) 36%, transparent 54%);
+  transition: opacity 0.6s;
+}
+.company[data-near] .stage::after {
+  opacity: 1;
+}
+/* Over a photograph the pins share its frame. Over the live scene they are placed on every frame. */
+.spots {
+  transition: opacity 0.35s;
+}
+.company[data-live] .spots {
+  inset: 0;
+  width: auto;
+  aspect-ratio: auto;
+  margin: 0;
+}
+.company[data-near] .spots {
+  visibility: hidden;
+}
+.spots[data-off] {
+  opacity: 0;
+  visibility: hidden;
+  transition: none;
+}
+.spots button {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.spots i {
+  position: absolute;
+  left: -0.75px;
+  bottom: 0;
+  width: 1.5px;
+  height: 2.6rem;
+  background: linear-gradient(to top, var(--chapter), color-mix(in srgb, var(--chapter) 40%, transparent));
+}
+.spots i::after {
+  content: "";
+  position: absolute;
+  left: -4px;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--chapter);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--chapter) 25%, transparent), 0 0 18px var(--chapter);
+}
+.spots span {
+  position: absolute;
+  left: -1rem;
+  bottom: 2.55rem;
+  display: grid;
+  padding: 0.5rem 0.85rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--chapter) 45%, transparent);
+  border-radius: 13px;
+  background: rgb(4 12 14 / 0.86);
+  box-shadow: 0 14px 34px -12px #000;
+  white-space: nowrap;
+  line-height: 1.3;
+  backdrop-filter: blur(6px);
+  transition: transform 0.3s var(--ease), border-color 0.2s, background 0.2s;
+}
+.spots small {
+  color: var(--soft);
+}
+.spots b {
+  color: var(--chapter);
+  font-size: 1.12rem;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+}
+.spots [data-left] span {
+  left: auto;
+  right: -1rem;
+}
+@media (hover: hover) {
+  .spots button:hover span {
+    transform: translateY(-3px);
+    border-color: var(--chapter);
+    background: rgb(10 26 30 / 0.95);
+  }
+}
+.company-over {
+  display: grid;
+  gap: 0.75rem;
+}
+.job-panes {
+  border: 0;
+}
+.job {
+  gap: 1.1rem;
+  padding: clamp(1.15rem, 2vw, 1.6rem);
+  border: 1px solid color-mix(in srgb, var(--chapter) 32%, var(--line));
+  border-radius: 20px;
+  background: linear-gradient(165deg, color-mix(in srgb, var(--chapter) 9%, rgb(7 19 22 / 0.94)), rgb(5 14 17 / 0.94) 60%);
+}
+.job h3 {
+  color: #fff;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.job-number b {
+  font-size: clamp(2.6rem, 4.4vw, 3.7rem);
+}
+.job .versus-cards {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.job .versus-cards > div {
+  padding: 0.7rem 0.95rem 0.8rem;
+}
+.company-bar {
+  display: grid;
+  gap: 0.5rem;
+}
+.job-list {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 0.4rem;
+  border: 1px solid var(--line-2);
+  border-radius: 18px;
+  background: rgb(6 17 20 / 0.92);
+}
+.job-list li {
+  display: grid;
+}
+.whole {
+  justify-self: start;
+}
+html:not(.js) .stage {
+  --tall: 24rem;
+}
+html:not(.js) .company-bar {
+  display: none;
+}
+@media (min-width: 900px) {
+  .js .company-over {
+    position: absolute;
+    inset: 0;
+    margin-inline: auto;
+    align-content: end;
+    padding-bottom: 1rem;
+    pointer-events: none;
+  }
+  .js .company-over > * {
+    pointer-events: auto;
+  }
+  .js .job-panes {
+    width: 25.5rem;
+    pointer-events: none;
+  }
+  .js .job:not([data-off]) {
+    pointer-events: auto;
+  }
+  .js .company:not([data-near]) .whole {
+    visibility: hidden;
+  }
+  .whole {
+    position: absolute;
+    right: 0;
+    top: 5rem;
+  }
+}
+@media (min-width: 900px) and (max-width: 1199px) {
+  .spots small {
+    display: none;
+  }
+  .job-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1399px) {
+  .job-list button {
+    gap: 0.6rem;
+    padding: 0.5rem;
+  }
+  .job-list strong {
+    font-size: 0.92rem;
+  }
+}
+@media (max-width: 899px) {
+  .stage {
+    --tall: 22rem;
+  }
+  .stage .frame {
+    --focus: 0.55;
+  }
+  .spots, .whole {
+    display: none;
+  }
+  .company-over {
+    margin-top: -1.5rem;
+    position: relative;
+  }
+  .company-bar {
+    order: -1;
+  }
+  .job-list {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (min-width: 560px) and (max-width: 899px) {
+  .stage .frame {
+    --focus: 0.5;
+  }
+  .job-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* The narrowest phones have room for a reading and not its label. */
+@media (max-width: 379px) {
+  .place .pin small {
+    display: none;
+  }
+}

@@ -80,7 +80,6 @@ export const crates: Crate[] = members.map((path) => {
   };
 });
 export const plannedCrates = planned.length;
-export const plannedByLayer = (layers: string[]) => planned.filter((p) => layers.includes(p.layer)).length;
 export const totals = { lines: crates.reduce((n, c) => n + c.lines, 0), tests: crates.reduce((n, c) => n + c.tests, 0) };
 
 /* ---------- Response fixtures ---------- */

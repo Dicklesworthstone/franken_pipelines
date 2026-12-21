@@ -26,7 +26,7 @@ const figures: Record<string, () => Promise<Start>> = {
   questions: async () => (await agents()).questions,
   desk: async () => (await import("../figures/gym")).desk,
   crates: async () => (await project()).crates,
-  jobs: async () => (await project()).jobs,
+  jobs: async () => (await import("../figures/company")).company,
 };
 
 // A chapter's own address (/rates/ and so on) is the whole page, opened at that chapter. Figures

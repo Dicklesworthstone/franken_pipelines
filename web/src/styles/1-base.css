@@ -38,7 +38,7 @@
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --gutter: max(clamp(1rem, 4vw, 2.25rem), env(safe-area-inset-left), env(safe-area-inset-right));
-  --wide: 80rem;
+  --wide: 84rem;
   --pad: clamp(1rem, 2.3vw, 1.75rem);
   --ease: cubic-bezier(0.19, 1, 0.22, 1);
   --read: 0;
@@ -1155,7 +1155,7 @@ kbd {
     margin-top: 0.15rem;
   }
   /* Room for two plates on a phone: the near station and the delivery point. */
-  .pin:not([data-cell="12"]):not([data-cell="59"]) {
+  .scene .pin:not([data-cell="12"]):not([data-cell="59"]) {
     display: none;
   }
 }
@@ -1319,14 +1319,6 @@ kbd {
 .sec-head > div {
   display: grid;
   gap: 0.9rem;
-}
-.sec-head .d3 {
-  max-width: 24ch;
-}
-@media (min-width: 800px) {
-  .sec-head {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
 }
 
 /* ---------- Jobs ---------- */
@@ -1502,8 +1494,6 @@ html:not(.js) .job {
   overflow: clip;
   isolation: isolate;
   border-top: 1px solid var(--line);
-  padding-block: clamp(4rem, 8vw, 7rem) clamp(1.5rem, 3vw, 2.5rem);
-  background: radial-gradient(58rem 34rem at 4% -6%, color-mix(in srgb, var(--chapter) 15%, transparent), transparent 72%);
 }
 .topo {
   position: absolute;
@@ -1527,36 +1517,8 @@ html:not(.js) .job {
   gap: 1.2rem;
   justify-items: start;
 }
-.opener .d2 {
-  max-width: 15ch;
-}
-.opener-panel {
-  position: relative;
-  min-width: 0;
-}
-.numeral {
-  display: none;
-}
 .share {
   color: var(--soft);
-}
-@media (min-width: 960px) {
-  .opener-top {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .numeral {
-    display: block;
-    position: absolute;
-    right: -0.05em;
-    top: -0.36em;
-    z-index: -1;
-    font-weight: 800;
-    font-size: 15rem;
-    line-height: 0.8;
-    letter-spacing: -0.04em;
-    color: transparent;
-    -webkit-text-stroke: 1.5px color-mix(in srgb, var(--chapter) 34%, transparent);
-  }
 }
 .tiles {
   display: grid;
@@ -1704,7 +1666,7 @@ html:not(.js) .job {
   font-size: 0.92rem;
   line-height: 1.3;
 }
-.hbars.words li, .hbars.build li {
+.hbars.words li {
   grid-template-columns: 12.5rem minmax(0, 1fr) auto;
 }
 .hbars code {
@@ -1724,9 +1686,6 @@ html:not(.js) .job {
   height: 12px;
   border-radius: 4px;
   background: linear-gradient(90deg, var(--c) calc(var(--v) * 100%), rgb(170 226 220 / 0.07) 0);
-}
-.hbars.build i {
-  background: linear-gradient(90deg, var(--c) calc(var(--v) * 100%), color-mix(in srgb, var(--c) 26%, transparent) 0 calc(var(--of) * 100%), transparent 0);
 }
 .hbars b {
   font-weight: 700;
@@ -1748,7 +1707,7 @@ html:not(.js) .job {
     grid-template-columns: 2.4rem minmax(0, 1fr) auto;
     gap: 0.15rem 0.6rem;
   }
-  .hbars.words li, .hbars.build li {
+  .hbars.words li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .hbars i {
@@ -1799,60 +1758,6 @@ html:not(.js) .job {
   font-family: var(--mono);
   font-size: 0.75rem;
   color: var(--muted);
-}
-.overflow {
-  position: relative;
-  display: grid;
-  gap: 0.5rem;
-  padding-bottom: 1.6rem;
-}
-.overflow p {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.92rem;
-  color: var(--soft);
-}
-.overflow b {
-  font-variant-numeric: tabular-nums;
-}
-.pipe-strip {
-  display: flex;
-  gap: 2px;
-  height: 4.2rem;
-}
-.pipe-strip i {
-  position: relative;
-  border-radius: 5px;
-  background: linear-gradient(color-mix(in srgb, var(--c) 80%, #fff), var(--c) 40%, color-mix(in srgb, var(--c) 60%, #000));
-}
-.pipe-strip i[data-id]::after {
-  content: attr(data-id);
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-style: normal;
-  font-weight: 780;
-  font-size: 1.15rem;
-  color: rgb(0 0 0 / 0.75);
-}
-.pipe-strip.fits {
-  width: calc(var(--full) * 100%);
-}
-.overflow::after {
-  content: "";
-  position: absolute;
-  left: calc(var(--full) * 100%);
-  top: 1.6rem;
-  bottom: 1.4rem;
-  border-left: 2px dashed #fff;
-}
-.overflow .limit {
-  position: absolute;
-  right: calc(100% - var(--full) * 100%);
-  bottom: 0;
-  padding-right: 0.5rem;
-  color: var(--soft);
 }
 .year {
   display: flex;

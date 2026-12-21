@@ -14,18 +14,21 @@ bun run deploy   # build, then wrangler deploy to franken-pipelines.com and www
 |---|---|
 | `src/content.ts` | All the copy, chapter by chapter |
 | `src/parts.ts`, `src/layout.ts` | The chapter, section and figure frames, and the page around them |
-| `src/panels.ts` | Graphics drawn at build time: chapter openers, the roadmap, the bets |
+| `src/panels.ts` | Graphics drawn at build time for the chapter openers and still figures |
 | `src/figures/` | The interactive figures, one file per chapter |
-| `src/client/` | The opening scene, search, share buttons and the bridge to the engine |
+| `src/client/` | The opening scene, the model company, search, share buttons and the bridge to the engine |
 | `src/data.ts` | Reads refusals, flags, questions, sources and crates from `registries/` and the last commit at build time |
-| `src/styles/` | `1-base.css` for the page, `2-figures.css` for the figures |
+| `src/styles/` | `1-base.css` for the page, `2-figures.css` for the figures, `3-places.css` for the model company |
 | `engine/` | The Rust bridge to `fpline-tariff`, `-batch`, `-time`, `-prover`, `-claim` and `-core` |
-| `src/share.ts` | Renders the link previews and the hero's still image from the built site |
+| `src/places.ts` | Photographs the model company into `media/places/`, with the position of each label in `marks.json` |
+| `src/share.ts` | Renders the link previews and the hero's still image |
 | `worker.js`, `wrangler.jsonc` | Redirects, headers and the Cloudflare routes |
 
 Run `bun run wasm` after changing `engine/` or one of the crates it uses, then commit `engine/dist/engine.wasm`. A site build does not need Rust.
 
-Every address has its own pair of link previews in `media/share/`: `<id>.jpg` at 1200×630 for `og:image` and `<id>-wide.jpg` at 1200×600 for `twitter:image`. Each one borrows a live figure from the page, so after changing a figure or its copy, run
+The pipeline company in the pictures is a 3D model in `src/client/world.ts`. It runs live in the jobs section on screens at least 900px wide. The chapter openers, phones and browsers without WebGL get photographs of it, so after changing the model run `bun run places`.
+
+Every address has its own pair of link previews in `media/share/`: `<id>.jpg` at 1200×630 for `og:image` and `<id>-wide.jpg` at 1200×600 for `twitter:image`. Each is a photograph of the model with the readings its chapter opens on. A reading that has no room clear of the type is left out, and the script says so. After changing the model, a chapter's pins or the counts, run
 
 ```bash
 bun run build && bun run share && bun run build

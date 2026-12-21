@@ -1,8 +1,8 @@
 /** What the site says: the opening, nine chapters and the close. */
 import { commandCount, crates, envelopes, flags, plannedCrates, questions, refusals, sources, totals } from "./data";
 import { issuesUrl, planUrl, repo } from "./layout";
-import { askBooks, calendar, cohort, commandPanel, delays, families, FAMILIES, filings, layers, LAYERS, overflow, ripple, sealed, staircase } from "./panels";
-import { type Chapter, chapter, copy, embed, escape, eyebrow, figure, flag, grouped, type Icon, icon, indexed, range, read, section, seg, spell, title, toggle } from "./parts";
+import { askBooks, calendar, cohort, commandPanel, delays, FAMILIES, filings, LAYERS, ripple, sealed, staircase } from "./panels";
+import { type Chapter, chapter, copy, embed, escape, eyebrow, figure, flag, grouped, type Icon, icon, indexed, range, read, section, scenery, seg, spell, spot, title, toggle } from "./parts";
 
 const spaced = (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2");
 
@@ -15,8 +15,13 @@ const gap: Chapter = {
   colour: "#ffe04a",
   title: "A pipeline number loses its *evidence* at every handoff.",
   thesis:
-    "The control room, billing, accounting and the annual filing each pass on a single figure. Which meter it came from and how far off it could be stay behind.",
+    "Each system passes on a single figure. Which meter it came from, and how far off it could be, stay behind.",
   blurb: "Each system at a pipeline company passes on a number and drops how it was known. See what goes missing between the meter and the filing.",
+  place: {
+    name: "meter",
+    alt: "A meter station: three yellow meters side by side on steel pipe, behind a fence.",
+    pins: [{ mark: "transmitter", label: "Delivered, March 13", value: "512,340 Dth", known: "measured", tag: "Measured" }],
+  },
   panel: filings,
   tiles: [
     { label: "Handoffs", value: "6 → 0", says: "facts about a delivery, from the meter to the annual filing", to: "handoffs" },
@@ -28,7 +33,7 @@ const gap: Chapter = {
       id: "handoffs",
       eyebrow: "Meter to filing",
       title: "Follow one delivery *from the meter to the filing*.",
-      kicker: "Each ribbon is something the meter technician knew about the same day’s gas. Pick a system to see what its reader still has.",
+      kicker: "Each ribbon is a fact the meter technician knew.",
       body: figure({
         name: "handoffs",
         finding: "At the billing desk, *3 of 6 facts* are left",
@@ -44,7 +49,7 @@ const gap: Chapter = {
       id: "zeros",
       eyebrow: "Two kinds of zero",
       title: "“Nobody looked” and “nothing found” *both print as 0*.",
-      kicker: "In a spreadsheet an uninspected mile looks as good as a clean one. FrankenPipelines gives each its own answer and refuses to add them up.",
+      kicker: "Here each has its own answer, and the two can’t be added.",
       body: figure({
         name: "zeros",
         finding: "*41 miles* read 0, and the zeros all look the same",
@@ -72,9 +77,13 @@ const evidence: Chapter = {
   colour: "#52e0a4",
   title: "Every answer says *how it is known*.",
   thesis:
-    "Each number is a claim with a source, a date, an uncertainty and a limit on its use. Combine several and the weakest one sets the limit for the result.",
+    "Each number is a claim with a source, a date and a limit on its use. Combine several and the weakest sets the limit.",
   blurb: "Each number is a claim with a source, a time, an uncertainty and a limit on its use. The weakest input sets the limit for the result.",
-  panel: families,
+  place: {
+    name: "trench",
+    alt: "Two workers beside an open dig, where a buried gas line has been uncovered.",
+    pins: [{ mark: "pipe", label: "This stretch", value: "dug up and read", known: "measured", tag: "Measured" }, { mark: "beyond", label: "The next mile", value: "nobody has looked", known: "unseen", tag: "Not observed" }],
+  },
   tiles: [
     { label: "Weakest input", value: "5 levels", says: "from assumed to measured, checked by the claim crate", to: "claims" },
     { label: "Refusals", value: String(refusals.length), says: "reasons to stop, each with a number and an exit code", to: "refusals" },
@@ -85,7 +94,7 @@ const evidence: Chapter = {
       id: "claims",
       eyebrow: "The weakest input decides",
       title: "Weaken one input and *watch the result drop*.",
-      kicker: "Delivered energy is volume times heating value, over a gas day. Change how any of the three is known, or what you want the answer for.",
+      kicker: "Energy is volume times heating value over a gas day. Change how well any of the three is known.",
       body: figure({
         name: "claims",
         finding: "The weakest input sets the limit: this result is good for *deciding what to check next*",
@@ -93,7 +102,7 @@ const evidence: Chapter = {
         source: ["claim"],
         room: [1132, 622],
         body: `<div class="row between"><span class="label">I want to know</span>${seg("purpose", "What the answer is for", [["physical", "What flowed"], ["filed", "What was filed"], ["prediction", "What will flow"]], "physical")}</div><div class="claims"><div class="givens">${input("Metered volume", "497,417 Mcf", 0, 4)}${input("Heating value", "1,030 Btu per cubic foot", 1, 1)}${input("Gas-day hours", "23, from the calendar", 2, 4)}</div><svg class="wires" data-slot="wires" viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true"></svg><div data-slot="card" aria-live="polite"></div></div>`,
-        foot: "The amounts are synthetic. The limits, states and refusal codes come from the crate.",
+        foot: "Synthetic amounts. The limits and refusal codes come from the crate.",
         chips: ["3 inputs", "5 levels", "3 uses"],
         how: "Each input is turned into a claim and the claims are combined by the project’s own rule, in which the result can be no stronger than its weakest input. The limit also depends on the question: a filing is good evidence of what was filed and weaker evidence of what physically flowed.",
       }),
@@ -101,14 +110,14 @@ const evidence: Chapter = {
     section({
       id: "refusals",
       eyebrow: "Refusals",
-      title: "When it can’t answer, it *names the rule that stopped it*.",
-      kicker: "Each square is one registered reason to refuse, with a number, a plain meaning and an exit code that a script can branch on.",
+      title: "A refusal *names the rule that stopped it*.",
+      kicker: "Each square is a registered reason to refuse, with an exit code a script can branch on.",
       body: figure({
         name: "refusals",
         finding: `*${refusals.length} refusals*, from missing heat content to sealed answers`,
         hint: "Point at a square, use the arrow keys, or search",
         source: ["registry"],
-        room: [1675, 671],
+        room: [1675, 665],
         body: `<div class="finder"><label class="field">${icon("search")}<span class="sr">Search refusals</span><input type="search" placeholder="Try “heating value”" autocomplete="off" spellcheck="false" data-slot="query"></label><div class="chips" data-slot="chips">${["meter", "refund", "stale", "leak", "tariff", "sealed"].map((w) => `<button type="button" class="chip" data-word="${w}">${w}</button>`).join("")}</div><p class="count" data-slot="count" aria-live="polite"></p></div><div class="matrix"><div data-slot="grid"></div><aside data-slot="detail" aria-live="polite"></aside></div>${embed("refusals", refusals.map((r) => [r.code, spaced(r.name), r.meaning, r.exit]))}${embed("families", FAMILIES)}`,
         foot: "The wording is the registry’s own, without its pointers into the plan.",
         chips: [`${Object.keys(FAMILIES).length} subjects`, "exit codes 3 to 9"],
@@ -117,8 +126,8 @@ const evidence: Chapter = {
     section({
       id: "sources",
       eyebrow: "Public data",
-      title: "Know *how old* a public number is before you rely on it.",
-      kicker: "Every source the project reads has its delay, format and terms on record, so a screen can’t use a filing that hadn’t been published yet.",
+      title: "Know *how old* a public number is.",
+      kicker: "Each source’s delay is on record, so a screen can’t use a filing before it was published.",
       body: figure({
         name: "sources",
         finding: "The fastest source runs *an hour* behind. The slowest runs *a year* behind.",
@@ -126,7 +135,7 @@ const evidence: Chapter = {
         source: ["registry"],
         still: true,
         body: delays,
-        foot: "Daily flows from pipeline bulletin boards are described but not collected until their terms are cleared.",
+        foot: "Daily flows from bulletin boards aren’t collected until their terms are cleared.",
         chips: [`${sources.length} sources`, `${sources.filter((s) => s.access === "public_keyless").length} need no key`],
       }),
     }),
@@ -142,8 +151,13 @@ const rates: Chapter = {
   colour: "#ffb547",
   title: "Check a rate before you *pay it or file it*.",
   thesis:
-    "Ceilings on most oil pipeline rates move each July 1 with a federal index. A gas pipeline can collect a new rate for months before FERC settles it. This is the part of the project being built first.",
+    "Oil rate ceilings move each July 1. A gas pipeline can collect a new rate for months before FERC settles it. This part is being built first.",
   blurb: "Work out a July 1 oil rate ceiling, audit a freight bill four ways, and find the day a refund would outgrow its reserve.",
+  place: {
+    name: "rack",
+    alt: "Tanker trucks filling under a lit canopy at an oil terminal.",
+    pins: [{ mark: "truck", label: "Billed", value: "$1.40 a barrel", known: "reported", tag: "Reported" }, { mark: "canopy", label: "Filed rate", value: "$1.25 a barrel", known: "measured", tag: "Tariff" }],
+  },
   panel: staircase,
   tiles: [
     { label: "Ceilings", value: "$0.0001", says: "the step a ceiling is rounded to, once", to: "ceiling" },
@@ -156,13 +170,13 @@ const rates: Chapter = {
       id: "ceiling",
       eyebrow: "The July 1 ceiling",
       title: "Last year’s ceiling times the index, *rounded once*.",
-      kicker: "Spreadsheets go wrong by rounding twice, picking up the wrong year’s multiplier or starting from the filed rate instead of the ceiling.",
+      kicker: "Spreadsheets round twice, pick the wrong year’s multiplier or start from the filed rate.",
       body: figure({
         name: "ceiling",
         finding: "A $1.3906 ceiling becomes *$1.4105*",
         hint: "Move last year’s ceiling, or try the two cases that can’t be answered",
         source: ["tariff"],
-        room: [869, 504],
+        room: [869, 496],
         body: `<div class="split"><div class="stackit">${range("prior", "Last year’s ceiling", 5000, 30000, 1, 13906, "$1.3906 per barrel")}<span class="label">Index year starting</span>${seg("year", "Index year", [["1014290", "July 2026"], ["1019976", "July 2025"], ["1022547", "July 2024"]], "1014290")}<span class="label">Or try to trip it up</span><div class="chips"><button type="button" class="chip" data-do="tie">An exact tie</button><button type="button" class="chip" data-do="cad">Canadian dollars</button></div></div><div data-slot="out" aria-live="polite"></div></div>`,
         foot: "The calculation says nothing about whether a tariff is in effect.",
         chips: ["exact integers", "one rounding", "18 CFR 342.3"],
@@ -173,14 +187,14 @@ const rates: Chapter = {
       id: "cohort",
       eyebrow: "FERC’s index review",
       title: "A close answer can come from *the wrong pipelines*.",
-      kicker: "FERC resets the oil index every five years from a list of pipelines it trims at both ends. Repeating that review exactly is the project’s first test of itself.",
+      kicker: "Repeating FERC’s five-year review of the oil index exactly is the project’s first test of itself.",
       body: figure({
         name: "cohort",
         finding: "The headline agreed to *0.05 points*. The list of pipelines was *four short*.",
         source: ["plan"],
         still: true,
         body: cohort,
-        foot: "The pass mark is now the same list, the same weights and an error under a billionth of a point. That gate is still open.",
+        foot: "To pass: the same list, the same weights and an error under a billionth of a point. That gate is still open.",
         chips: ["final order: −0.547985307557", "195 eligible, 155 kept"],
         how: "FERC published the workbooks behind its November 2025 proposal and its April 2026 final order. The project’s ratebase crate replays both from the original cells. An early approximation landed within 0.05 points of the proposal with 192 eligible pipelines and 154 kept, against FERC’s 196 and 156. Both failures stay on the record.",
       }),
@@ -189,7 +203,7 @@ const rates: Chapter = {
       id: "invoices",
       eyebrow: "Freight bills",
       title: "A bill can clear the ceiling and *still be wrong*.",
-      kicker: "FrankenPipelines runs four tests on each line and returns a list for a person to review, largest amount first.",
+      kicker: "Four tests on each line, and a list for a person to review, largest amount first.",
       body: figure({
         name: "invoices",
         finding: "At $1.40 the bill passes the ceiling and is *$150,000* over the filed rate",
@@ -231,9 +245,13 @@ const liquids: Chapter = {
   colour: "#ff9466",
   title: "Share a full oil line *by the filed rule*.",
   thesis:
-    "When shippers ask for more space than an oil line has, the tariff decides who gets how much. When their crudes mix, the quality bank decides who pays whom. Every shipper should be able to repeat both.",
+    "The tariff decides who gets space on a full line, and the quality bank decides who pays when crudes mix. Every shipper should be able to repeat both.",
   blurb: "Share out a full oil line by the tariff’s own rule, follow batches down the pipe, and settle a quality bank when crudes mix.",
-  panel: overflow,
+  place: {
+    name: "tanks",
+    alt: "Six oil tanks with a slice cut away, showing crudes of different colors, and a tanker at the dock.",
+    pins: [{ mark: "light", label: "Light sweet", value: "0.00% sulfur", known: "measured", tag: "Tested" }, { mark: "heavy", label: "Heavy sour", value: "2.00%", known: "measured", tag: "Tested" }, { mark: "blend", label: "The blend", value: "1.11% by mass", known: "modelled", tag: "Calculated" }],
+  },
   tiles: [
     { label: "Apportionment", value: "7 shippers", says: "one full line, and the same awards with the names swapped", to: "apportion" },
     { label: "Batches", value: "96 miles", says: "of four crudes, with every arrival time", to: "batches" },
@@ -244,7 +262,7 @@ const liquids: Chapter = {
       id: "apportion",
       eyebrow: "Apportionment",
       title: "Seven shippers want more than *the line can carry*.",
-      kicker: "Most of the space goes by past volumes and a slice is held for new shippers. The crate then swaps the names and runs it again, to show that who you are doesn’t matter.",
+      kicker: "Most space goes by past volumes, with a slice held for new shippers.",
       body: figure({
         name: "apportion",
         finding: "*38,000 barrels a day* are turned away, 27.5% of what was asked",
@@ -252,7 +270,7 @@ const liquids: Chapter = {
         source: ["batch"],
         room: [1052, 651],
         body: `<div class="controls four">${range("capacity", "Line capacity", 60, 150, 1, 100, "100,000 barrels a day")}${range("pool", "Held for new shippers", 0, 250, 5, 100, "10% of capacity")}${range("cap", "Cap per new shipper", 5, 50, 1, 25, "2.5% of capacity")}${range("ask", "Shipper A asks for", 20, 140, 1, 70, "70,000 barrels a day")}</div><div class="plot" data-slot="flow"></div><div class="reads three">${read("cut", "Turned away")}${read("swap", "Name-swap check")}${read("digest", "Receipt")}</div>`,
-        foot: "Band height is barrels a day. The dashed ends are what each shipper asked for and didn’t get.",
+        foot: "Band height is barrels a day. Dashed ends were asked for and turned away.",
         chips: ["2 regular shippers", "5 new shippers"],
         how: "The rule has a pool for new shippers, a cap on each new shipper’s award, and a return of unused space to the regular shippers, who share it by their history. The receipt is a fingerprint of the inputs and the awards, so the same inputs always give the same receipt.",
       }),
@@ -261,7 +279,7 @@ const liquids: Chapter = {
       id: "batches",
       eyebrow: "Batch tracking",
       title: "Follow four crudes *down one pipe*.",
-      kicker: "Batches travel end to end with nothing between them. The lower chart is the same trip drawn as distance against time, so a steeper band is a faster line.",
+      kicker: "The lower chart is the same trip as distance against time. A steeper band is a faster line.",
       body: figure({
         name: "batches",
         finding: "Light sweet reaches mile 96 at *24 h 00 min*",
@@ -269,7 +287,7 @@ const liquids: Chapter = {
         source: ["batch"],
         room: [872, 639],
         body: `<div class="pipe-view" data-slot="pipe"></div><div class="controls three"><button type="button" class="btn sm" data-do="play">${icon("play")}<span>Run</span></button>${range("clock", "Since the first batch entered", 0, 2880, 10, 900, "15 h 00 min")}${range("flow", "Flow", 2000, 6000, 100, 4000, "4,000 barrels an hour")}</div>`,
-        foot: "Each position is a modeled claim. A delivery ticket is what proves a batch arrived.",
+        foot: "Each position is a modeled claim. A delivery ticket proves a batch arrived.",
         chips: ["synthetic line", "1,000 barrels a mile"],
       }),
     }),
@@ -277,7 +295,7 @@ const liquids: Chapter = {
       id: "quality",
       eyebrow: "Quality bank",
       title: "Who pays when *crudes mix*?",
-      kicker: "A barrel of heavy crude weighs more, so averaging by volume understates the sulfur. FrankenPipelines blends by mass and then settles the money.",
+      kicker: "Heavy crude weighs more, so averaging by volume understates the sulfur. The crate blends by mass.",
       body: figure({
         name: "quality",
         finding: "The heavy shipper pays *$444.44* and the light shipper receives *$555.56*",
@@ -285,7 +303,7 @@ const liquids: Chapter = {
         source: ["batch"],
         room: [965, 543],
         body: `<div class="controls three">${range("density", "Heavy crude’s density", 850, 1000, 5, 1000, "1,000 kg per cubic meter")}${range("sulfur", "Heavy crude’s sulfur", 50, 400, 5, 200, "2.00% by mass")}${toggle("cited", "The tariff says who holds the difference", true)}</div><div data-slot="out" aria-live="polite"></div>`,
-        foot: "If the amounts don’t net to zero and the tariff doesn’t say who holds the difference, nothing is posted. That is refusal 155.",
+        foot: "If the amounts don’t net to zero and the tariff names no holder for the difference, refusal 155 stops the posting.",
         chips: ["1,000 barrels each", "50¢ per 1% of sulfur"],
         how: "Each shipper pays or receives the difference between their crude’s sulfur and the blend’s, at 50¢ a barrel for each 1%. The leftover is rounded once from the exact sum, so it can differ by a cent from the two rounded payments. The volume average is shown for comparison. The crate refuses to average API gravity directly, which is refusal 765.",
       }),
@@ -302,8 +320,13 @@ const gasday: Chapter = {
   colour: "#3fd9c7",
   title: "Close the gas day *to the meter*.",
   thesis:
-    "A gas day starts at 9 a.m. Central, and twice a year it’s an hour short or an hour long. Nominations, schedules and every shipper’s share hang on that clock.",
+    "A gas day starts at 9 a.m. Central, and twice a year it’s an hour short or an hour long. Every shipper’s share hangs on that clock.",
   blurb: "Gas days of 23, 24 and 25 hours, five nomination cycles, and shippers’ shares that add up exactly to the meter reading.",
+  place: {
+    name: "power",
+    alt: "A gas line running past a power plant toward a lit town.",
+    pins: [{ mark: "stack", label: "March 13", value: "10,435 Dth an hour", known: "modelled", tag: "Calculated" }, { mark: "town", label: "The day", value: "23 hours", known: "measured", tag: "Calendar" }],
+  },
   panel: calendar,
   tiles: [
     { label: "The clock", value: "23 h", says: "in the gas day that starts March 13, 2027", to: "clock" },
@@ -315,7 +338,7 @@ const gasday: Chapter = {
       id: "clock",
       eyebrow: "Gas-day clock",
       title: "Divide by 24 and *two days a year are wrong*.",
-      kicker: "The clocks change inside the gas day that starts on the Saturday. The time crate carries its own copy of the official time zone file, so a date resolves the same way on every machine.",
+      kicker: "The clocks change inside the gas day that starts on the Saturday.",
       body: figure({
         name: "clock",
         finding: "On March 13, 240,000 Dth is *10,435 Dth an hour*. Dividing by 24 is off by 435.",
@@ -323,7 +346,7 @@ const gasday: Chapter = {
         source: ["time"],
         room: [631, 480],
         body: `<div class="row between">${seg("preset", "Gas day", [["spring", "Spring change"], ["plain", "Ordinary day"], ["fall", "Fall change"]], "spring")}<label class="field date"><span class="sr">Gas day</span><input type="date" min="2026-01-01" max="2030-12-30" value="2027-03-13" data-slot="date"></label></div><div class="plot" data-slot="plot"></div>`,
-        foot: "The industry’s standard five nomination cycles, in Central clock time. A tariff can differ.",
+        foot: "The industry’s five standard nomination cycles, in Central time. A tariff can differ.",
         chips: ["9 a.m. to 9 a.m.", "5 cycles"],
       }),
     }),
@@ -331,7 +354,7 @@ const gasday: Chapter = {
       id: "allocate",
       eyebrow: "Allocation",
       title: "Split the meter reading *so it adds up*.",
-      kicker: "Four shippers scheduled 104,000 Dth and the meter read something else. The agreement at that point says how the difference is shared.",
+      kicker: "Four shippers scheduled 104,000 Dth and the meter read something else. Their agreement says how to share the difference.",
       body: figure({
         name: "allocate",
         finding: "The shares add up to *97,003 Dth*, the corrected reading",
@@ -339,7 +362,7 @@ const gasday: Chapter = {
         source: ["prover"],
         room: [1058, 530],
         body: `<div class="controls three">${range("measured", "The meter read", 90000, 116000, 1, 100001, "100,001 Dth")}${range("corrected", "Later corrected to", 90000, 116000, 1, 97003, "97,003 Dth")}${toggle("late", "The correction misses the deadline")}</div><div class="row between">${seg("method", "Allocation method", [["prorata", "Pro rata"], ["ranked", "Ranked"], ["swing", "Swing"], ["oba", "Operator account"]], "prorata")}<p class="constant" data-slot="says"></p></div><div class="plot" data-slot="plot" aria-live="polite"></div>`,
-        foot: "The first statement stays on file and each shipper gets the change. A correction after the window closes is refusal 142.",
+        foot: "The first statement stays on file. A correction after the window closes is refusal 142.",
         chips: ["synthetic shippers", "whole Dth"],
         how: "Shares are split in whole units. Leftover units go to the largest fractions first, so the total always equals the meter. Shares that don’t add up to the meter are refusal 101.",
       }),
@@ -348,7 +371,7 @@ const gasday: Chapter = {
       id: "lost-gas",
       eyebrow: "Lost gas",
       title: "Lost gas doesn’t say *where it went*.",
-      kicker: "Take deliveries and fuel from receipts and something is left. Meter error, gas still packed in the line and a real loss all look the same in that total.",
+      kicker: "Meter error, gas still packed in the line and a real loss all look the same in one total.",
       body: figure({
         name: "lost",
         finding: "*18,000 Dth* are left over, with no cause attached",
@@ -356,7 +379,7 @@ const gasday: Chapter = {
         source: ["prover", "page"],
         room: [789, 456],
         body: `<div class="split wide-left"><div class="plot" data-slot="plot"></div><div class="stackit">${range("lost", "Left over for the year", -40, 60, 1, 18, "18,000 Dth")}<div class="asks">${[["screen", "Screen it"], ["cause", "Name the cause"], ["balance", "Adjust the books to match"]].map(([v, t], i) => `<button type="button" class="ask" data-ask="${v}" aria-pressed="${i === 0}">${t}</button>`).join("")}</div><div data-slot="out" aria-live="polite"></div></div></div>`,
-        foot: "The crate declines to name a cause, or to change a ticket until the difference disappears.",
+        foot: "The crate won’t name a cause, or change a ticket to make the difference disappear.",
         chips: ["synthetic year", "refusals 104 and 107"],
       }),
     }),
@@ -372,8 +395,13 @@ const books: Chapter = {
   colour: "#86b6ff",
   title: "Trace a correction *through every account it touched*.",
   thesis:
-    "FrankenPipelines prepares each entry from its workpaper, reverses the old one in full and keeps both. It posts today into isolated books of synthetic data.",
+    "Each entry comes from its workpaper, and the one it replaces is reversed and kept. Today it posts into isolated books of synthetic data.",
   blurb: "Correct one invoice and follow the change through payables, expense, EBITDA and the payment calendar, with the first posting kept.",
+  place: {
+    name: "office",
+    alt: "An office building at dusk with most of its windows lit.",
+    pins: [{ mark: "roof", label: "Invoice", value: "$100 → $95", known: "reported", tag: "Corrected" }, { mark: "door", label: "First entry", value: "kept", known: "unseen", tag: "Reversed" }],
+  },
   panel: ripple,
   tiles: [
     { label: "A correction", value: "3 entries", says: "the first, its reversal and its replacement", to: "correction" },
@@ -385,7 +413,7 @@ const books: Chapter = {
       id: "correction",
       eyebrow: "Correcting a closed month",
       title: "A $100 invoice was *really $95*.",
-      kicker: "March had a compressor repair billed at $100, beside a $20 one. The vendor sends a corrected bill. Step through what the accounts hold.",
+      kicker: "The vendor’s corrected bill arrives after March has closed.",
       body: figure({
         name: "correction",
         finding: "Two work orders post as one *$120* entry",
@@ -393,7 +421,7 @@ const books: Chapter = {
         source: ["example"],
         room: [1304, 731],
         body: `${seg("stage", "Stage", [["first", "1. First posting"], ["undo", "2. Reversal"], ["new", "3. Replacement"]], "first")}<div data-slot="out" aria-live="polite"></div>`,
-        foot: "Nothing is edited in place. Each entry names the correction that caused it and the workpaper it came from.",
+        foot: "Nothing is edited in place. Each entry names its correction and its workpaper.",
         chips: ["864 is compressor maintenance", "232 is accounts payable"],
       }),
     }),
@@ -401,7 +429,7 @@ const books: Chapter = {
       id: "ask-books",
       eyebrow: "Questions with a recipe",
       title: "Ask the books a question, *get the postings behind it*.",
-      kicker: "Each question is a saved recipe. The answer lists the commands it ran and what they returned.",
+      kicker: "Each answer lists the commands it ran and what they returned.",
       body: figure({
         name: "ask-books",
         finding: "Three questions an auditor asks, and *what the books answer*",
@@ -428,7 +456,7 @@ const CLAIMS: Record<string, [claim: string, holder: string]> = {
   custody_transfer_certified: ["This volume is certified for sale", "Tariff’s measurement authority"],
   filing_claim: ["This has been filed", "Filing officer"],
   return_to_service: ["This segment can go back into service", "Operator’s management"],
-  tariff_effectiveness_claim: ["This rate is legally in force", "Tariff officer, reporting FERC’s act,"],
+  tariff_effectiveness_claim: ["This rate is legally in force", "Tariff officer, citing FERC’s order"],
   hca_designation: ["This is a high-consequence area", "Integrity program"],
   no_leak_claim: ["There is no leak", "Controller and leak-detection owner"],
 };
@@ -436,7 +464,7 @@ const never = `<ul class="never">${flags
   .map((f) => {
     const row = CLAIMS[f.flag];
     if (!row) throw Error(`The registry has a flag this page does not describe: ${f.flag}`);
-    return `<li>${icon("lock")}<strong>${row[0]}</strong><code>${f.flag.replaceAll("_", "_<wbr>")}: <b>false</b></code><small>Only the ${row[1][0]!.toLowerCase()}${row[1].slice(1)} can say so</small></li>`;
+    return `<li title="${f.flag}"><b class="off"><i></i>false</b><strong>${row[0]}</strong><small>${icon("user")}${row[1]}</small></li>`;
   })
   .join("")}</ul>`;
 
@@ -496,6 +524,11 @@ const agents: Chapter = {
   thesis:
     "An agent can read, calculate and prepare. A named person has to release anything that would be sent, filed or acted on.",
   blurb: "One JSON shape for every command, ten claims that are always false, and a release step that belongs to a person.",
+  place: {
+    name: "control",
+    alt: "A control room with its roof off: a wall of screens, three desks and two people.",
+    pins: [{ mark: "screens", label: "execution_authorized", value: "false", known: "refused", tag: "Always" }, { mark: "desk", label: "Release", value: "a named person", known: "reported", tag: "Required" }],
+  },
   panel: commandPanel,
   tiles: [
     { label: "Responses", value: "1 shape", says: "for answers, plans and refusals", to: "envelope" },
@@ -514,17 +547,17 @@ const agents: Chapter = {
         finding: "An answer carries its *data*, its *snapshot* and *what to run next*",
         hint: "Choose a response and point at a field",
         source: ["golden"],
-        room: [1282, 728],
+        room: [1015, 620],
         body: `${seg("kind", "Response", [["result", "An answer"], ["plan", "With a next step"], ["refusal", "A refusal"]], "result")}<div class="envelope"><div class="term"><header><i></i><i></i><i></i><span>stdout, one line, indented here</span></header><pre data-slot="json" tabindex="0" aria-label="JSON response"></pre></div><ul data-slot="keys"></ul></div>${embed("envelopes", clean(envelopes))}`,
-        foot: "These are the responses the project’s own tests compare against, with a synthetic company ID.",
+        foot: "The responses the project’s tests compare against, with a synthetic company ID.",
         chips: ["schema fp.v1", `${commandCount} commands`],
       }),
     }),
     section({
       id: "questions",
       eyebrow: "Questions",
-      title: "Ask by *question*, and the recipe picks the commands.",
-      kicker: "Each saved question names its reader, the commands that answer it and the refusals that can stop it.",
+      title: "A saved question *picks the commands*.",
+      kicker: "Each names its reader, its commands and the refusals that can stop it.",
       body: figure({
         name: "questions",
         finding: `Rate analysts: *${analysts.filter((q) => q.runs).length} of ${analysts.length}* questions are switched on`,
@@ -532,7 +565,7 @@ const agents: Chapter = {
         source: ["registry"],
         room: [1267, 590],
         body: `<div class="chips readers" data-slot="readers"></div><div class="asked"><ul data-slot="list"></ul><div data-slot="recipe" aria-live="polite"></div></div>${embed("questions", asked)}`,
-        foot: "The questions are paraphrased from the registry. The ones marked as planned have a recipe and no working answer yet.",
+        foot: "Paraphrased from the registry. Planned ones have a recipe and no working answer yet.",
         chips: [`${Object.keys(READERS).length} kinds of reader`],
       }),
     }),
@@ -540,14 +573,14 @@ const agents: Chapter = {
       id: "never",
       eyebrow: "Never claimed",
       title: `${spell(flags.length)} statements it *can never make*.`,
-      kicker: "These fields are in every response and are always false. No command, role or setting turns one on.",
+      kicker: "No command, role or setting turns one on.",
       body: figure({
         name: "never",
         finding: `*${flags.length} of ${flags.length}* are false, in every response`,
         source: ["registry"],
         still: true,
         body: never,
-        foot: "Each names who does hold that authority, so an agent knows whom to ask.",
+        foot: "Under each is the person who does hold that authority.",
         chips: ["registries/flags.toml"],
       }),
     }),
@@ -555,17 +588,17 @@ const agents: Chapter = {
       id: "release",
       eyebrow: "Approval",
       title: "Approval covers *these exact words*.",
-      kicker: "A draft gets a fingerprint and the person who signs off approves that fingerprint. Edit the text afterwards and the approval no longer matches.",
+      kicker: "The person signing off approves a fingerprint of the draft. Edit the text and it no longer matches.",
       body: figure({
         name: "release",
         finding: "The draft is *waiting for approval*",
         hint: "Approve the draft, then change one digit",
         source: ["core"],
-        room: [600, 436],
+        room: [600, 452],
         body: `<div class="split even"><div class="stackit"><label class="draft"><span class="label">Draft nomination</span><textarea rows="5" spellcheck="false" data-slot="draft">Nominate 25,000 Dth from PT-100 to PT-240
 Gas day 2027-03-13, Timely cycle
 Contract CTR-7, firm primary</textarea></label><button type="button" class="btn go sm" data-do="approve">Approve this draft</button></div><div class="prints"><div><small>Approved</small><div class="print" data-slot="approved"></div></div><div><small>Draft now</small><div class="print" data-slot="now"></div></div><p data-slot="state" aria-live="polite"></p><code data-slot="digest"></code></div></div>`,
-        foot: "Each square is one hex digit of the draft’s BLAKE3 fingerprint. Signed release tokens are planned for later milestones.",
+        foot: "Each square is one hex digit of a BLAKE3 fingerprint. Signed release tokens are planned.",
         chips: ["256 bits", "64 hex digits"],
       }),
     }),
@@ -575,20 +608,25 @@ Contract CTR-7, firm primary</textarea></label><button type="button" class="btn 
 /* ---------- 08 The gym ---------- */
 
 const RULES: [name: Icon, head: string, says: string, code: string][] = [
-  ["lock", "The truth is sealed", "The agent sees what an operator would see. Asking for a meter’s hidden error is refused.", "601, 650"],
-  ["book", "Simple rules play too", "Doing nothing, a rule of thumb, a scripted operator and a linear planner run the same worlds.", "4 rivals"],
-  ["clock", "Forecasts are locked first", "Each is registered with an outside timestamp before its period starts. Late ones are marked as not counted.", "RFC 3161"],
-  ["gauge", "Harm is kept apart from profit", "Money, hazards, conduct and reviewers’ time are reported side by side and never netted.", "4 columns"],
+  ["lock", "The truth is sealed", "Asking for a meter’s hidden error is refused.", "601, 650"],
+  ["book", "Simple rules play too", "Four of them run the same worlds as the agent.", "4 rivals"],
+  ["clock", "Forecasts are locked first", "Each gets an outside timestamp before its period starts. Late ones don’t count.", "RFC 3161"],
+  ["gauge", "Harm is kept apart from profit", "Money, hazards, conduct and reviewers’ time are never netted.", "4 columns"],
 ];
 const gym: Chapter = {
   id: "gym",
   label: "The gym",
   short: "Gym",
   colour: "#ff86b8",
-  title: "Let an agent practice on a pipeline that *exists only in software*.",
+  title: "A pipeline company that *exists only in software*.",
   thesis:
-    "We know of no public test of whether an AI agent can manage a pipeline company. Hydrotest, the project’s gym, is meant to be one. The first version is planned for spring 2027.",
+    "We know of no public test of whether an AI agent can run a pipeline company. Hydrotest is meant to be one, and is planned for spring 2027.",
   blurb: "Hydrotest is a planned gym where agents run a synthetic pipeline company and are scored against simple rules. Try a small version.",
+  place: {
+    name: "model",
+    alt: "The same pipeline company drawn as a pink wireframe.",
+    pins: [{ mark: "roof", label: "Rivals’ plans", value: "hidden", known: "refused", tag: "Sealed" }, { mark: "truck", label: "The agent sees", value: "what an operator would", known: "measured", tag: "Observed" }],
+  },
   panel: sealed,
   tiles: [
     { label: "Try it", value: "7 days", says: "on the gas desk, against two simple rules", to: "desk" },
@@ -600,7 +638,7 @@ const gym: Chapter = {
       id: "desk",
       eyebrow: "A week on the gas desk",
       title: "Nominate gas for *seven cold days*.",
-      kicker: "A power plant burns more gas when it’s cold. Being short costs three times what being long does. Two simple rules play the same week.",
+      kicker: "Being short costs three times what being long does. Two simple rules play the same week.",
       body: figure({
         name: "desk",
         finding: "Day 1 of 7: *nominate Monday’s gas*",
@@ -608,7 +646,7 @@ const gym: Chapter = {
         source: ["page", "core"],
         room: [872, 451],
         body: `<div data-slot="game"></div>`,
-        foot: "Your number is fingerprinted before the weather is drawn. The planned gym will use the project’s own physics, contracts and accounting.",
+        foot: "Your number is fingerprinted before the weather is drawn. The planned gym adds physics, contracts and accounting.",
         chips: ["short: $3 per Dth", "long: $1 per Dth"],
       }),
     }),
@@ -616,7 +654,7 @@ const gym: Chapter = {
       id: "scoring",
       eyebrow: "Scoring",
       title: "What a score *has to survive*.",
-      kicker: "The plan’s rule for its own gym: a test shows how an agent did in the worlds it was tested in, and says nothing about any other.",
+      kicker: "A test shows how an agent did in the worlds it was tested in, and says nothing about any other.",
       more: ["Read the gym’s design", planUrl],
       body: figure({
         name: "scoring",
@@ -634,29 +672,29 @@ const gym: Chapter = {
 /* ---------- 09 Status ---------- */
 
 const STAGES: [code: string, from: string, to: string, what: string, detail: string][] = [
-  ["M0", "2026-12", "2027-02", "Reproduce FERC’s own numbers", "Match the oil index workpapers to a billionth of a point, from the original files."],
-  ["M1", "2027-03", "2027-05", "Evidence a reader can use", "Cited packets for rate reviewers, a fuel ledger and the first synthetic company."],
-  ["M2", "2027-06", "2027-11", "A public forecast record", "Forecasts registered before the filings that settle them. Work stops here if nobody finds it useful."],
-  ["M3", "2027-12", "2028-05", "Physics", "Gas flow and liquid batches, checked against benchmark networks first."],
-  ["M4", "2028-06", "2028-11", "Contracts and capital", "Contract value, rate recovery and expansion decisions."],
-  ["M5", "2028-12", "2029-05", "Integrity evidence", "What public records can and can’t show about pipe condition."],
-  ["M6", "2029-06", "2029-11", "The whole company", "Agents run a synthetic pipeline company, scored against simple baselines."],
+  ["M0", "2026-12", "2027-02", "Reproduce FERC’s own numbers", "The oil index, to a billionth of a point"],
+  ["M1", "2027-03", "2027-05", "Evidence a reader can use", "Cited packets and a first synthetic company"],
+  ["M2", "2027-06", "2027-11", "A public forecast record", "Registered before the filings that settle them"],
+  ["M3", "2027-12", "2028-05", "Physics", "Gas flow and liquid batches, on benchmark networks"],
+  ["M4", "2028-06", "2028-11", "Contracts and capital", "Contract value, rate recovery and expansion"],
+  ["M5", "2028-12", "2029-05", "Integrity evidence", "What public records can show about pipe"],
+  ["M6", "2029-06", "2029-11", "The whole company", "Run by agents, scored against simple rules"],
 ];
 const month = (iso: string) => (Number(iso.slice(0, 4)) - 2026) * 12 + Number(iso.slice(5)) - 12; // months since December 2026
 const span = month(STAGES.at(-1)![2]) + 1;
 const named = (iso: string) => new Date(iso + "-15T12:00Z").toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 const roadmap = `<div class="roadmap" style="--span:${span}"><div class="years" aria-hidden="true">${[2027, 2028, 2029].map((y) => `<span style="--at:${month(`${y}-01`)}">${y}</span>`).join("")}</div><ol>${STAGES.map(
   ([code, from, to, what, detail], i) =>
-    `<li${i ? "" : ' class="now"'} style="--at:${month(from)};--for:${month(to) - month(from) + 1}"><i><b>${code}</b></i><div><strong>${what}</strong><p>${detail}</p><small>${named(from)} to ${named(to)}</small></div></li>`,
+    `<li${i ? "" : ' class="now"'} style="--at:${month(from)};--for:${month(to) - month(from) + 1}"><i><b>${code}</b></i><div><strong>${what}</strong><p>${detail}</p><small class="sr">${named(from)} to ${named(to)}</small></div></li>`,
 ).join("")}</ol></div>`;
 
-const BETS: [bet: string, loses: string, when: string][] = [
-  ["Matching FERC’s workbooks exactly is the cheapest way to earn trust.", "We can’t reproduce the list and weights to a billionth of a point, or our checks miss a planted mistake.", "M0"],
-  ["Someone will want to cite a screen like this.", "By month twelve, no reviewer in the reader trials would cite one in a dated decision.", "M2"],
-  ["Forecasts locked in advance earn more reliance.", "They fail to beat “same as last year”, or readers ignore the record.", "M2"],
-  ["AI agents can beat strong simple rules.", "No agent beats the best simple rule in at least 80% of the test cells.", "Gym"],
-  ["Physics is worth its cost.", "The physical fuel model fails to beat models with no physics on held-out years.", "M3"],
-  ["Drafting by agents saves people time.", "Reviewing and fixing the drafts takes more than half the time of doing the work by hand.", "Trials"],
+const BETS: [when: string, bet: string, bar: string, loses: string][] = [
+  ["M0", "Matching FERC exactly earns trust", "10⁻⁹", "we’re off by more than a billionth of a point, or miss a planted mistake"],
+  ["M2", "Reviewers will cite a screen", "1 reviewer", "none in the trials would cite one by month twelve"],
+  ["M2", "Forecasts locked in advance earn reliance", "> last year", "“same as last year” does as well, or readers ignore the record"],
+  ["Gym", "AI agents can beat simple rules", "80%", "none beats the best simple rule in that share of test cells"],
+  ["M3", "Physics is worth its cost", "> statistics", "models with no physics do as well on held-out years"],
+  ["Trials", "Agent drafts save people time", "½ the time", "reviewing and fixing one takes longer than half the work by hand"],
 ];
 
 const DOES: Record<string, string> = {
@@ -709,9 +747,13 @@ const status: Chapter = {
   colour: "#ffe04a",
   title: "What runs today, and *what is still ahead*.",
   thesis:
-    "FrankenPipelines is an early implementation. The calculators on this page run. No release gate has closed yet, so treat every result as something to check and nothing here as cleared for a live decision.",
+    "The calculators on this page run. No release gate has closed yet, so check every result and don’t use one for a live decision.",
   blurb: "An early implementation with seven milestones to 2029, the crates that run now, and the bets the project could lose.",
-  panel: layers,
+  place: {
+    name: "spread",
+    alt: "A pipeline under construction: laid pipe, loose joints beside a ditch, then survey stakes.",
+    pins: [{ mark: "staked", label: "Staked out", value: `${plannedCrates - crates.length} crates`, known: "unseen", tag: "Planned" }, { mark: "laid", label: "Written", value: `${crates.length} crates`, known: "measured", tag: "Runs today" }],
+  },
   tiles: [
     { label: "Milestones", value: "7", says: "from FERC’s arithmetic to a whole synthetic company", to: "ladder" },
     { label: "Written so far", value: grouped(Math.round(totals.lines / 1000)) + "k lines", says: `of Rust, with ${grouped(totals.tests)} tests`, to: "crates" },
@@ -722,7 +764,7 @@ const status: Chapter = {
       id: "ladder",
       eyebrow: "The plan to 2029",
       title: "Seven milestones, *starting with the arithmetic*.",
-      kicker: "Rates come first because the answers can be checked: FERC publishes its own workpapers. Physics waits, because no US interstate pipeline publishes the daily flows and pressures a real calibration needs.",
+      kicker: "Rates come first because FERC publishes the answers. Physics needs daily flows and pressures, which no US interstate pipeline publishes.",
       more: ["Milestones in the plan", planUrl],
       body: figure({
         name: "roadmap",
@@ -730,7 +772,7 @@ const status: Chapter = {
         source: ["plan"],
         still: true,
         body: roadmap,
-        foot: "Dates are targets. A milestone closes when its gates pass.",
+        foot: "Dates are targets. Work stops after M2 if nobody finds the forecasts useful.",
         chips: ["0 gates closed"],
       }),
     }),
@@ -738,7 +780,7 @@ const status: Chapter = {
       id: "crates",
       eyebrow: "The code",
       title: "Written in Rust, *in pieces you can use alone*.",
-      kicker: "Lower layers never depend on higher ones, and the domain rules do no input or output. That is why six of these crates can run in this page.",
+      kicker: "The domain rules do no input or output, so six of these crates can run in this page.",
       more: ["Browse the repository", repo],
       body: figure({
         name: "crates",
@@ -755,14 +797,14 @@ const status: Chapter = {
       id: "bets",
       eyebrow: "Bets",
       title: "Beliefs the project *could lose on*.",
-      kicker: "The plan names fourteen beliefs it rests on and what would prove each one wrong. A bet that fails is marked dead and stays in the record.",
+      kicker: "The plan names fourteen. One that fails is marked dead and stays on record.",
       more: ["Read all fourteen", planUrl],
       body: figure({
         name: "bets",
         finding: "Six of the fourteen, and *what would sink each one*",
         source: ["plan"],
         still: true,
-        body: `<ol class="bets">${BETS.map(([bet, loses, when]) => `<li><div><small>The bet</small><p>${bet}</p></div><div class="lose"><small>Lost if</small><p>${loses}</p></div><b>${when}</b></li>`).join("")}</ol>`,
+        body: `<ol class="bets">${BETS.map(([when, bet, bar, loses]) => `<li><code>${when}</code><strong>${bet}</strong><b>${bar}</b><p><em>Lost if</em> ${loses}</p></li>`).join("")}</ol>`,
         foot: "None has been settled yet.",
         chips: ["all are hypotheses"],
       }),
@@ -804,29 +846,35 @@ const facts = `<section class="facts" aria-label="What the project has written d
 ).join("")}</ul></div></section>`;
 
 /** What each kind of reader gets: how the job goes now, how it goes here, and the figure that shows it. */
-const jobs: { pic: Icon; who: string; job: string; today: string; here: string; n: string; unit: string; action: string; to: string; chapter: Chapter }[] = [
-  { pic: "bill", who: "Shippers", job: "Check a freight bill", today: "The billed rate is under the ceiling, so the invoice gets paid.", here: "The bill clears the ceiling and is still 15¢ a barrel over the rate filed for that route and grade.", n: "$150,000", unit: "to question on a million barrels", action: "Audit a bill", to: "invoices", chapter: rates },
-  { pic: "gauge", who: "Rate analysts", job: "Test a refund reserve", today: "The refund range and the reserve sit in different workbooks, and nobody has the date they cross.", here: "The crossing is found to the day, with the interest behind it in whole cents.", n: "Feb 15, 2028", unit: "when a $6 million reserve falls short", action: "Test a reserve", to: "refund", chapter: rates },
-  { pic: "drop", who: "Oil schedulers", job: "Explain a cut in space", today: "Shippers get a percentage in an email and argue about it.", here: "Every shipper can repeat the calculation and get the same barrels, with the names swapped or not.", n: "27.5%", unit: "cut, with a receipt anyone can check", action: "Share out a line", to: "apportion", chapter: liquids },
-  { pic: "clock", who: "Gas schedulers", job: "Close a 23-hour day", today: "The daily quantity is divided by 24, as on any other day.", here: "The clock knows the day is an hour short, and the shares still add up to the meter.", n: "435 Dth", unit: "an hour, the error from dividing by 24", action: "Open the clock", to: "clock", chapter: gasday },
-  { pic: "book", who: "Accountants", job: "Answer an auditor", today: "The ledger shows the corrected figure. What it replaced is in someone’s inbox.", here: "The first entry, its reversal and the replacement are all on file, each tied to its workpaper.", n: "3 entries", unit: "behind one $5 correction", action: "Trace a correction", to: "correction", chapter: books },
-  { pic: "bot", who: "Teams building agents", job: "Stop an agent guessing", today: "The agent reads an error string and tries again with something else.", here: "It gets a numbered refusal with the missing evidence and the next command to run.", n: String(refusals.length), unit: "numbered refusals it can branch on", action: "Read a response", to: "envelope", chapter: agents },
+const jobs: { pic: Icon; who: string; job: string; today: string; here: string; n: string; unit: string; action: string; to: string; chapter: Chapter; place: string; mark: string }[] = [
+  { pic: "bill", who: "Shippers", job: "Check a freight bill", today: "It’s under the ceiling, so it gets paid.", here: "It’s under the ceiling and 15¢ a barrel over the filed rate.", n: "$150,000", unit: "to question on a million barrels", action: "Audit a bill", to: "invoices", chapter: rates, place: "rack", mark: "truck" },
+  { pic: "gauge", who: "Rate analysts", job: "Test a refund reserve", today: "The refund range and the reserve sit in different workbooks.", here: "You get the day they cross, with the interest to the cent.", n: "Feb 15, 2028", unit: "when a $6 million reserve falls short", action: "Test a reserve", to: "refund", chapter: rates, place: "station", mark: "station" },
+  { pic: "drop", who: "Oil schedulers", job: "Explain a cut in space", today: "Shippers get a percentage by email.", here: "Shippers get a receipt they can recompute.", n: "27.5%", unit: "cut on a full line", action: "Share out a line", to: "apportion", chapter: liquids, place: "tanks", mark: "light" },
+  { pic: "clock", who: "Gas schedulers", job: "Close a 23-hour day", today: "The quantity is divided by 24, as on any other day.", here: "It’s divided by 23, and the shares add up to the meter.", n: "435 Dth", unit: "an hour, the error from using 24", action: "Open the clock", to: "clock", chapter: gasday, place: "power", mark: "stack" },
+  { pic: "book", who: "Accountants", job: "Answer an auditor", today: "The ledger has the corrected figure. The old one is in someone’s inbox.", here: "The first entry, its reversal and the replacement are all on file.", n: "3 entries", unit: "behind one $5 correction", action: "Trace a correction", to: "correction", chapter: books, place: "office", mark: "roof" },
+  { pic: "bot", who: "Teams building agents", job: "Stop an agent guessing", today: "It reads an error string and tries something else.", here: "It gets a numbered reason and the next command to run.", n: `${refusals.length} refusals`, unit: "an agent can branch on", action: "Read a response", to: "envelope", chapter: agents, place: "control", mark: "screens" },
 ];
-const uses = `<section class="uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head reveal"><div>${eyebrow("Six jobs")}<h2 class="d2" id="uses-title">${title("What you would *use it for*.")}</h2><p class="kicker">Pipelines run on calculations that other people have to accept: shippers, auditors, FERC staff. Pick a job to see how it goes now and how it goes here.</p></div></div><div class="jobs reveal" data-fig="jobs"><ul class="job-list" role="tablist" aria-label="Jobs">${jobs
-  .map((j, i) => `<li role="presentation"><button type="button" role="tab" id="job-tab-${i}" aria-controls="job-${i}" aria-selected="${!i}" style="--chapter:${j.chapter.colour}">${icon(j.pic)}<span><strong>${j.job}</strong><small>${j.who}</small></span></button></li>`)
-  .join("")}</ul><div class="job-panes">${jobs
+const pinned = (j: (typeof jobs)[number]) => {
+  const [left, top] = spot("all", j.mark);
+  return `<button type="button" tabindex="-1" data-mark="${j.mark}" style="--chapter:${j.chapter.colour};left:${left.toFixed(1)}%;top:${top.toFixed(1)}%"${left > 80 ? " data-left" : ""}><i></i><span><small>${j.job}</small><b>${j.n}</b></span></button>`;
+};
+const uses = `<section class="uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head reveal"><div>${eyebrow("Six jobs")}<h2 class="d2" id="uses-title">${title("What you would *use it for*.")}</h2></div><div class="aside"><p class="kicker">Pick a place. Each is a job where somebody else has to accept the answer: a shipper, an auditor or FERC staff.</p></div></div></div>
+<div class="company" data-fig="jobs"><div class="stage"><div class="frame"><img class="still" src="/media/places/all.webp" alt="A model pipeline company at dusk: a gas line running past meters, a compressor station and a power plant, and an oil line from a tank farm to a truck terminal." width="1920" height="860" loading="lazy" decoding="async"></div><div class="view" data-slot="scene" aria-hidden="true"></div><div class="spots frame" data-slot="spots" aria-hidden="true">${jobs.map(pinned).join("")}</div></div>
+<div class="wrap company-over"><div class="job-panes">${jobs
   .map(
     (j, i) =>
       `<div class="job" role="tabpanel" id="job-${i}" aria-labelledby="job-tab-${i}" style="--chapter:${j.chapter.colour}"${i ? " data-off" : ""}><p class="job-number"><b>${j.n}</b><span>${j.unit}</span></p><div class="versus-cards"><div><small>Today</small><p>${j.today}</p></div><div class="with"><small>With FrankenPipelines</small><p>${j.here}</p></div></div><a class="btn sm" href="#${j.to}">${j.action}${icon("down")}</a></div>`,
   )
-  .join("")}</div></div></div></section>`;
+  .join("")}</div><div class="company-bar"><button type="button" class="btn sm whole" data-slot="whole">Whole company</button><ul class="job-list" role="tablist" aria-label="Jobs">${jobs
+  .map((j, i) => `<li role="presentation"><button type="button" role="tab" id="job-tab-${i}" aria-controls="job-${i}" aria-selected="false" data-place="${j.place}" style="--chapter:${j.chapter.colour}">${icon(j.pic)}<span><strong>${j.job}</strong><small>${j.who}</small></span></button></li>`)
+  .join("")}</ul></div></div></div></section>`;
 
 const NEXT: [pic: Icon, who: string, says: string, chips: string[], action: string, to: string][] = [
-  ["bill", "You pay or set rates", "Put a ceiling or an invoice you have already worked out by hand through it, and see whether the two agree.", ["fpline tariff ceiling run", "fpline ratebase screen run"], "Check a rate", "#rates"],
-  ["bot", "You build agents", "Point an agent at the command line. It can find its own way with three calls.", ["fpline", "fpline robot-docs", "fpline question run"], "See the response", "#agents"],
-  ["crate", "You write Rust", "Use one crate on its own. The domain crates do no input or output.", ["fpline-tariff", "fpline-time", "fpline-batch"], "See the crates", "#crates"],
+  ["bill", "You pay or set rates", "Run a ceiling or an invoice you’ve already worked out by hand.", ["fpline tariff ceiling run", "fpline ratebase screen run"], "Check a rate", "#rates"],
+  ["bot", "You build agents", "An agent can find its own way with three calls.", ["fpline", "fpline robot-docs", "fpline question run"], "See the response", "#agents"],
+  ["crate", "You write Rust", "Use one crate on its own.", ["fpline-tariff", "fpline-time", "fpline-batch"], "See the crates", "#crates"],
 ];
-const close = `<section class="close" aria-labelledby="close-title"><div class="topo" aria-hidden="true"></div><div class="wrap"><div class="reveal close-copy">${eyebrow("Start here")}<h2 class="d2" id="close-title">${title("Start with an answer *you already know*.")}</h2><p class="lede">If FrankenPipelines disagrees with you, open an issue with the numbers. That is the most useful thing anyone can send right now.</p><div class="cta"><a class="btn go" href="${repo}">Get the code${icon("out")}</a><a class="btn" href="${issuesUrl}">Report a wrong number${icon("out")}</a><a class="btn" href="${planUrl}">Read the plan${icon("out")}</a></div></div><ul class="next reveal">${NEXT.map(
+const close = `<section class="close" aria-labelledby="close-title">${scenery({ name: "town", alt: "The gas line reaching a small city at night, with a light in most windows.", pins: [] })}<div class="wrap"><div class="reveal close-copy">${eyebrow("Start here")}<h2 class="d2" id="close-title">${title("Start with an answer *you already know*.")}</h2><p class="lede">If FrankenPipelines disagrees with you, open an issue with the numbers. That is the most useful thing anyone can send right now.</p><div class="cta"><a class="btn go" href="${repo}">Get the code${icon("out")}</a><a class="btn" href="${issuesUrl}">Report a wrong number${icon("out")}</a><a class="btn" href="${planUrl}">Read the plan${icon("out")}</a></div></div><ul class="next reveal">${NEXT.map(
   ([pic, who, says, chips, action, to]) => `<li><span class="pic">${icon(pic)}</span><h3>${who}</h3><p>${says}</p><div>${chips.map((c) => `<code>${c}</code>`).join("")}</div><a class="more" href="${to}">${action}${icon("down")}</a></li>`,
 ).join("")}</ul></div></section>`;
 

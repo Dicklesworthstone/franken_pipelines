@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Engine } from "./client/engine";
-import { commands, crates, plannedByLayer, plannedCrates, refusals, sources } from "./data";
+import { commands, sources } from "./data";
 import { escape, grouped, icon, panel } from "./parts";
 
 const engine = await Engine.fromBytes(readFileSync(join(resolve(import.meta.dir, ".."), "engine/dist/engine.wasm")));
@@ -32,17 +32,6 @@ export const FAMILIES: Record<string, [name: string, colour: string]> = {
   "6": ["The gym", "#ff86b8"],
   "7": ["Rates and contracts", "#b8a1ff"],
 };
-const familyOf = (code: number) => String(code)[0]!;
-export const familyCount = (f: string) => refusals.filter((r) => familyOf(r.code) === f).length;
-const most = Math.max(...Object.keys(FAMILIES).map(familyCount));
-export const families = panel(
-  `${refusals.length} reasons to refuse, *by subject*`,
-  `<ul class="hbars">${Object.entries(FAMILIES)
-    .map(([f, [name, colour]]) => `<li style="--v:${familyCount(f) / most};--c:${colour}"><code>${f}xx</code><span>${name}</span><i></i><b>${familyCount(f)}</b></li>`)
-    .join("")}</ul>`,
-  "Read from registries/refusals.toml when this page was built",
-);
-
 /* ---------- 03 Three years of ceilings ---------- */
 
 const YEARS: [year: number, multiplier: number][] = [
@@ -67,24 +56,6 @@ export const staircase = (() => {
       .map((s) => `<li style="--v:${(s.units - 9_700) / (top - 9_700)}"><b>${rate(s.units)}</b><i></i><span>${s.by ? `July ${s.year}` : "Before"}</span><small>${s.by ? `× ${(s.by / 1e6).toFixed(6)}` : "start"}</small></li>`)
       .join("")}</ol>`,
     "FERC’s published multipliers, worked through by fpline-tariff",
-  );
-})();
-
-/* ---------- 04 Asked for and carried ---------- */
-
-export const FLEET = ["#ff9466", "#ffc07a", "#ffe04a", "#a5e36b", "#3fd9c7", "#6bbcff", "#b8a1ff"];
-export const overflow = (() => {
-  const capacity = 100_000;
-  const shippers = ["A", "B", "C", "D", "E", "F", "G"].map((id, i) =>
-    i === 0 ? { id, regular: true, history: 60_000, nominated: 70_000 } : i === 1 ? { id, regular: true, history: 30_000, nominated: 50_000 } : { id, regular: false, history: 0, nominated: 5000 - (i - 2) * 700 },
-  );
-  const a = engine.apportion(capacity, 100, 25, shippers);
-  const asked = shippers.reduce((n, s) => n + s.nominated, 0);
-  const strip = (values: number[]) => values.map((v, i) => `<i style="flex:${v};--c:${FLEET[i]}"${v / asked > 0.08 ? ` data-id="${shippers[i]!.id}"` : ""}></i>`).join("");
-  return panel(
-    `Shippers asked for *${grouped(asked)} barrels*. The line holds ${grouped(capacity)}.`,
-    `<div class="overflow" style="--full:${capacity / asked}"><p><span>Asked for</span><b>${grouped(asked)}</b></p><div class="pipe-strip">${strip(shippers.map((s) => s.nominated))}</div><div class="pipe-strip fits">${strip(a.rows.map((r) => Number(r.awarded)))}</div><p><span>Carried</span><b>${grouped(Math.round(Number(a.awarded)))}</b></p><small class="limit">Line capacity</small></div>`,
-    "Seven synthetic shippers, shared out by fpline-batch",
   );
 })();
 
@@ -160,14 +131,6 @@ export const LAYERS: [id: string, name: string, members: string[], colour: strin
   ["u", "Service and command line", ["H", "U", "satellite"], "#b8a1ff"],
   ["t", "Test tools", ["T"], "#98adaa"],
 ];
-export const written = (layers: string[]) => crates.filter((c) => layers.includes(c.layer)).length;
-const widest = Math.max(...LAYERS.map(([, , m]) => plannedByLayer(m)));
-// The workspace's own build helper is planned as a crate but lives outside crates/.
-export const layers = panel(
-  `${crates.length} of ${plannedCrates} planned crates *are written*`,
-  `<ul class="hbars build">${LAYERS.map(([, name, m, colour]) => `<li style="--v:${written(m) / widest};--of:${plannedByLayer(m) / widest};--c:${colour}"><span>${name}</span><i></i><b>${written(m)}<small> of ${plannedByLayer(m)}</small></b></li>`).join("")}</ul>`,
-  "Counted from Cargo.toml and registries/budgets.toml",
-);
 
 /* ---------- How old public data is ---------- */
 

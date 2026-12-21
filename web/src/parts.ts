@@ -1,9 +1,11 @@
 /** The page's vocabulary: icons, copy, chapters, sections, figures and their controls. */
+import marks from "../media/places/marks.json";
 
 export const escape = (s: string) =>
   s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 const ICONS = {
+  user: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.6-4 3.4-6 7-6s6.4 2 7 6"/>',
   down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   right: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   out: '<path d="M8 6h10v10M18 6 6 18"/>',
@@ -47,6 +49,35 @@ export type Known = "measured" | "reported" | "modelled" | "assumed" | "unseen" 
 export const flag = (kind: Known, text: string) => `<span class="flag ${kind}">${escape(text)}</span>`;
 export const eyebrow = (text: string) => `<p class="eyebrow"><i></i>${escape(text)}</p>`;
 
+/* ---------- Pictures of the model company ---------- */
+
+export interface Pinned {
+  /** A labelled point from media/places/marks.json. */
+  mark: string;
+  label: string;
+  value: string;
+  known: Known;
+  tag: string;
+}
+export interface Scenery {
+  name: keyof typeof marks;
+  alt: string;
+  pins: Pinned[];
+}
+/** Where a labelled point falls in a picture, as percentages. */
+export const spot = (name: keyof typeof marks, mark: string): [left: number, top: number] => {
+  const at = (marks[name] as Record<string, number[]>)[mark];
+  if (!at) throw Error(`${name}.webp has no point called ${mark}: run bun src/places.ts`);
+  return [at[0]! * 100, at[1]! * 100];
+};
+export const scenery = (s: Scenery) =>
+  `<div class="place"><div class="frame"><img src="/media/places/${s.name}.webp" alt="${escape(s.alt)}" width="1920" height="860" loading="lazy" decoding="async">${s.pins
+    .map((p) => {
+      const [left, top] = spot(s.name, p.mark);
+      return `<div class="pin" data-kind="${p.known}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%"${left > 78 ? " data-left" : ""}${left > 58 ? ` data-tail="${left > 85 ? "edge" : left > 66 ? "far" : "mid"}"` : ""}><i></i><div><small>${escape(p.label)}</small><b>${escape(p.value)}</b>${flag(p.known, p.tag)}</div></div>`;
+    })
+    .join("")}</div></div>`;
+
 /* ---------- Chapters ---------- */
 
 export interface Tile {
@@ -65,8 +96,10 @@ export interface Chapter {
   thesis: string;
   /** One plain sentence for search results and link previews of the chapter's own address. */
   blurb: string;
-  /** The graphic beside the chapter's heading. */
-  panel: string;
+  /** The picture the chapter opens on, with a few readings pinned to it. */
+  place: Scenery;
+  /** A graphic of the chapter's own, below the picture. */
+  panel?: string;
   tiles: Tile[];
   sections: string[];
 }
@@ -76,12 +109,12 @@ const tile = (t: Tile) =>
   `<li><a href="#${t.to}"><small>${escape(t.label)}${icon("down")}</small><b>${t.value}</b><span>${escape(t.says)}</span></a></li>`;
 export const chapter = (c: Chapter, i: number) => `
 <article class="chapter" data-chapter="${c.id}" style="--chapter:${c.colour};--n:${i}" aria-labelledby="${c.id}-title">
-<header class="opener" id="${c.id}"><div class="topo" aria-hidden="true"></div><div class="wrap">
+<header class="opener" id="${c.id}">${scenery(c.place)}<div class="wrap">
 <div class="opener-top"><div class="opener-copy reveal">${eyebrow(`Chapter ${number(i)} · ${c.label}`)}
 <h2 class="d2" id="${c.id}-title">${title(c.title)}</h2><p class="lede">${copy(c.thesis)}</p>
 <button type="button" class="btn sm share" data-share="/${c.id}/" data-title="${escape(c.label)} · FrankenPipelines">${icon("share")}<span>Share this chapter</span></button></div>
-<div class="opener-panel reveal">${c.panel}</div><span class="numeral" aria-hidden="true">${number(i)}</span></div>
-<ul class="tiles reveal">${c.tiles.map(tile).join("")}</ul></div></header>
+</div>
+<div class="opener-base reveal"${c.panel ? " data-panel" : ""}>${c.panel ?? ""}<ul class="tiles">${c.tiles.map(tile).join("")}</ul></div></div></header>
 ${c.sections.join("\n")}
 </article>`;
 
@@ -97,7 +130,7 @@ export function section(o: { id: string; eyebrow: string; title: string; kicker?
   const more = o.more
     ? `<a class="more" href="${o.more[1]}">${escape(o.more[0])}${icon(o.more[1].startsWith("http") ? "out" : "right")}</a>`
     : "";
-  return `<section class="sec" id="${o.id}" aria-labelledby="${o.id}-title"><div class="wrap"><div class="sec-head reveal"><div>${eyebrow(o.eyebrow)}<h3 class="d3" id="${o.id}-title">${title(o.title)}</h3>${o.kicker ? `<p class="kicker">${copy(o.kicker)}</p>` : ""}</div>${more}</div>${o.body}</div></section>`;
+  return `<section class="sec" id="${o.id}" aria-labelledby="${o.id}-title"><div class="wrap"><div class="sec-head reveal"><div>${eyebrow(o.eyebrow)}<h3 class="d3" id="${o.id}-title">${title(o.title)}</h3></div>${o.kicker || more ? `<div class="aside">${o.kicker ? `<p class="kicker">${copy(o.kicker)}</p>` : ""}${more}</div>` : ""}</div>${o.body}</div></section>`;
 }
 
 /* ---------- Figures ---------- */

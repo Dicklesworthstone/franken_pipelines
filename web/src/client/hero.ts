@@ -3,18 +3,10 @@ import * as THREE from "three";
 import { DESKS, type Pin } from "./desks";
 import { clamp, coalesce, fmt, loop, mix, range, read, reduced, seg, slot, toggle } from "./lib";
 import { CELLS, Line, STATIONS } from "./line";
+import { noise } from "./noise";
 
 /* ---------- Country ---------- */
 
-const hashed = (x: number, z: number) => {
-  const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
-  return s - Math.floor(s);
-};
-const noise = (x: number, z: number) => {
-  const [i, j] = [Math.floor(x), Math.floor(z)];
-  const [u, v] = [x - i, z - j].map((t) => t * t * t * (t * (t * 6 - 15) + 10)) as [number, number];
-  return mix(mix(hashed(i, j), hashed(i + 1, j), u), mix(hashed(i, j + 1), hashed(i + 1, j + 1), u), v);
-};
 const rough = (x: number, z: number) => {
   let [h, a, f] = [0, 1, 0.11];
   for (let o = 0; o < 4; o++) {
@@ -130,6 +122,9 @@ class Track extends Curve {
   }
 }
 
+/** Every colour in this scene is a display value, passed straight through. */
+const display = (hex: number) => new THREE.Color().setHex(hex, THREE.LinearSRGBColorSpace);
+
 interface Scene {
   draw(line: Line, dt: number): void;
   resize(): void;
@@ -138,10 +133,9 @@ interface Scene {
 }
 
 function build(host: HTMLElement): Scene {
-  THREE.ColorManagement.enabled = false; // every colour here is a display value, passed straight through
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-  renderer.setClearColor(0x050f11);
+  renderer.setClearColor(display(0x050f11));
   host.append(renderer.domElement);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 90);
@@ -163,13 +157,13 @@ function build(host: HTMLElement): Scene {
   scene.add(land, pipe, glow);
 
   const at = (cell: number) => track.getPoint(cell / CELLS);
-  const up = new THREE.MeshBasicMaterial({ color: 0xffe04a });
-  const down = new THREE.MeshBasicMaterial({ color: 0xff6b6b });
-  const dark = new THREE.MeshBasicMaterial({ color: 0x12282c });
+  const up = new THREE.MeshBasicMaterial({ color: display(0xffe04a) });
+  const down = new THREE.MeshBasicMaterial({ color: display(0xff6b6b) });
+  const dark = new THREE.MeshBasicMaterial({ color: display(0x12282c) });
   const stations = STATIONS.map((cell) => {
     const group = new THREE.Group();
     const box = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 0.34, 6), dark);
-    const wire = new THREE.LineSegments(new THREE.EdgesGeometry(box.geometry), new THREE.LineBasicMaterial({ color: 0xffe04a }));
+    const wire = new THREE.LineSegments(new THREE.EdgesGeometry(box.geometry), new THREE.LineBasicMaterial({ color: display(0xffe04a) }));
     const pad = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.63, 48), up);
     pad.rotation.x = -Math.PI / 2;
     pad.position.y = -0.1;
@@ -179,7 +173,7 @@ function build(host: HTMLElement): Scene {
     return { wire, pad };
   });
   // The delivery point: two rings and a riser at the end of the line.
-  const ring = new THREE.MeshBasicMaterial({ color: 0xeaf3f1, side: THREE.DoubleSide });
+  const ring = new THREE.MeshBasicMaterial({ color: display(0xeaf3f1), side: THREE.DoubleSide });
   for (const r of [0.34, 0.62]) {
     const mesh = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.05, 48), ring);
     mesh.rotation.x = -Math.PI / 2;
@@ -228,7 +222,7 @@ function build(host: HTMLElement): Scene {
       uniforms.phase.value = (uniforms.phase.value + (dt * line.delivered) / 1100) % 1;
       stations.forEach(({ wire, pad }, i) => {
         const off = line.tripped.has(i);
-        (wire.material as THREE.LineBasicMaterial).color.set(off ? 0xff6b6b : 0xffe04a);
+        (wire.material as THREE.LineBasicMaterial).color.copy(off ? down.color : up.color);
         pad.material = off ? down : up;
       });
       renderer.render(scene, camera);
