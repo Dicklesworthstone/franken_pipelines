@@ -34,7 +34,7 @@ obligation_kind = "OB-OAC"
 from = "reserved"
 event = "abort"
 to = "aborted"
-guard = "explicit_cancellation_or_stale_mark"
+guard = "explicit_cancellation"
 obligation_op = "abort"
 obligation_kind = "OB-OAC"
 
@@ -103,3 +103,19 @@ to = "committed"
 guard = "late_revision_retained"
 obligation_op = "commit"
 obligation_kind = "OB-NONOTICE"
+
+[[transition]]
+from = "reserved"
+event = "mark_stale"
+to = "aborted"
+guard = "expired_pin_explicitly_marked_stale"
+obligation_op = "abort"
+obligation_kind = "OB-PIN"
+
+[[transition]]
+from = "reserved"
+event = "reverify"
+to = "committed"
+guard = "independent_reverification_after_expiry"
+obligation_op = "commit"
+obligation_kind = "OB-PIN"

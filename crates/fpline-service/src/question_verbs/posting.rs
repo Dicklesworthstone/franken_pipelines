@@ -6,20 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_automata::clocks::{
     MonthlyRevisionDeadline, compute_nonotice_deadlines, evaluate_nonotice_timeliness,
-    schedule_oac_obligation,
+    evaluate_pin_cadence, schedule_oac_obligation,
 };
 use fpline_automata::{ObligationKind as Kind, ObligationTransition as Change};
-use fpline_core::hash::hash;
+use fpline_core::{Digest, hash::hash};
 use fpline_envelope::wire_args::parse_strict_i64_field;
 use fpline_envelope::{JsonValue as V, json};
+use fpline_registry::profile::{self, Value as T};
 use fpline_time::chicago::{parse_naesb_cycle, resolve_chicago_gas_day};
 use fpline_time::{CivilDate, Cycle, CycleRegistry, GasDay, Instant, ZoneDatabase};
 
-use crate::daemon::parse_business_calendar_arg;
+use crate::daemon::{STACK_LOCK_BYTES, parse_business_calendar_arg};
 
 type Fields = BTreeMap<String, V>;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Error {
     Invalid(&'static str),
     Missed(&'static str),
@@ -38,6 +39,8 @@ pub(super) fn inputs(args: &Fields) -> Fields {
         "published_at_unix",
         "available_at_unix",
         "observed_at_unix",
+        "as_of_date",
+        "foundation_row",
     ]
     .into_iter()
     .filter_map(|key| {
@@ -67,7 +70,12 @@ impl Book {
         self.by_id.get(id).map(|s| &s.visible)
     }
 
-    pub(super) fn apply(&mut self, tx: &Change, input: &Fields) -> Result<(), Error> {
+    pub(super) fn apply(
+        &mut self,
+        tx: &Change,
+        input: &Fields,
+        stack: Digest,
+    ) -> Result<(), Error> {
         let id = &tx.obligation_id;
         let mut state = self.by_id.get(id).cloned().unwrap_or_default();
         let first = tx.event == "reserve";
@@ -76,6 +84,19 @@ impl Book {
                 "reservation_digest".into(),
                 V::string(tx.evidence_digest.to_hex()),
             );
+        }
+        if tx.kind == Kind::ObPin {
+            let vintage = state.pin(tx, input, stack)?;
+            if first && !self.reserved.insert((tx.subject.clone(), vintage)) {
+                return Err(Invalid(
+                    "This foundation row is already reserved for that verification date.",
+                ));
+            }
+            self.by_id.insert(id.clone(), state);
+            return Ok(());
+        }
+        if input.contains_key("foundation_row") || input.contains_key("as_of_date") {
+            return Err(Invalid("Only foundation checks can carry pin fields."));
         }
         if let Some(value) = input.get("quantity_class") {
             let class = value
@@ -94,7 +115,7 @@ impl Book {
             if state
                 .visible
                 .get("quantity_class")
-                .is_some_and(|v| v.as_str() != Some(&class))
+                .is_some_and(|v| v.as_str() != Some(class.as_str()))
             {
                 return Err(Invalid(
                     "A posting cannot change its original quantity class.",
@@ -512,4 +533,130 @@ fn local_date(zones: &ZoneDatabase, day: &GasDay, at: Instant) -> Result<CivilDa
         .local_at(day.calendar().zone(), at)
         .map(|v| v.date())
         .map_err(|_| Invalid("Invalid CCT timestamp."))
+}
+
+/// Only the writer may supply this row. Replay uses the copy committed with
+/// the transition so an upgraded binary does not change an older due date.
+pub(super) fn foundation_row(subject: &str) -> Result<V, Error> {
+    let bad = Invalid("Cannot identify the requested stack-lock foundation row.");
+    let raw = std::str::from_utf8(STACK_LOCK_BYTES).map_err(|_| bad)?;
+    let doc = profile::parse(raw).map_err(|_| bad)?;
+    let Some(T::Array(rows)) = doc.get("foundation") else {
+        return Err(bad);
+    };
+    let mut matches = rows.iter().filter_map(|item| match item {
+        T::Table(r) if matches!(r.get("id"), Some(T::Str(id)) if id == subject) => Some(r),
+        _ => None,
+    });
+    let row = matches.next().ok_or(bad)?;
+    if matches.next().is_some() {
+        return Err(bad);
+    }
+    let mut fields = Fields::new();
+    for k in ["id", "cadence", "last_verified"] {
+        let Some(T::Str(value)) = row.get(k) else {
+            return Err(bad);
+        };
+        fields.insert(k.to_owned(), V::string(value));
+    }
+    Ok(V::Object(fields))
+}
+
+fn pin_date(fields: &Fields, key: &str) -> Result<CivilDate, Error> {
+    fields
+        .get(key)
+        .and_then(V::as_str)
+        .and_then(|v| v.parse().ok())
+        .ok_or(Invalid("Missing or invalid foundation date."))
+}
+
+impl State {
+    fn pin(&mut self, tx: &Change, input: &Fields, stack: Digest) -> Result<String, Error> {
+        require_receipt(tx, input)?;
+        if input.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "evidence_digest" | "as_of_date" | "foundation_row"
+            )
+        }) {
+            return Err(Invalid("A pin cannot carry a posting clock."));
+        }
+        let as_of = pin_date(input, "as_of_date")?;
+        if tx.event == "reserve" {
+            let Some(V::Object(row)) = input.get("foundation_row") else {
+                return Err(Invalid("Missing foundation cadence."));
+            };
+            if row.len() != 3 || row.get("id").and_then(V::as_str) != Some(tx.subject.as_str()) {
+                return Err(Invalid("The source is not the reserved foundation."));
+            }
+            let verified = pin_date(row, "last_verified")?;
+            // The named FMT-LOCK-1 cadences use the same fixed day counts as BD-005.
+            let days = match row.get("cadence").and_then(V::as_str) {
+                Some("daily") => 1,
+                Some("weekly") => 7,
+                Some("biweekly") => 14,
+                Some("monthly") => 30,
+                Some("quarterly" | "per-release") => 90,
+                other => other
+                    .and_then(|s| s.strip_suffix('d'))
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|n| *n > 0)
+                    .ok_or(Invalid("Unknown foundation cadence."))?,
+            };
+            let eval = evaluate_pin_cadence(&tx.subject, verified, days, as_of, false);
+            if !eval.reserve_ob_pin || eval.age_days < 0 {
+                return Err(Invalid(
+                    "Only a row past cadence can reserve a verification duty.",
+                ));
+            }
+            let vintage = format!("pin:{}:{verified}", tx.subject);
+            self.visible.extend([
+                ("foundation_row".into(), V::Object(row.clone())),
+                ("stack_lock_digest".into(), V::string(stack.to_hex())),
+                ("pin_vintage_key".into(), V::string(&vintage)),
+                ("reserved_on".into(), V::string(as_of.to_string())),
+                ("age_days".into(), number(eval.age_days)),
+                ("cadence_days".into(), number(days)),
+                ("pin_disposition".into(), V::string("verification_due")),
+                ("stale".into(), V::Bool(eval.stale)),
+            ]);
+            return Ok(vintage);
+        }
+        if input.contains_key("foundation_row")
+            || as_of < pin_date(&self.visible, "reserved_on")?
+            || self.visible.get("reservation_digest")
+                == Some(&V::string(tx.evidence_digest.to_hex()))
+        {
+            return Err(Invalid(
+                "Resolution requires independent evidence at or after reservation.",
+            ));
+        }
+        let disposition = match tx.event.as_str() {
+            "mark_stale" => {
+                self.visible
+                    .insert("certificate_tag".into(), V::string("stale_foundation"));
+                "stale"
+            }
+            "reverify" => {
+                self.visible.insert("stale".into(), V::Bool(false));
+                self.visible
+                    .insert("reverified_on".into(), V::string(as_of.to_string()));
+                "reverified"
+            }
+            _ => {
+                return Err(Invalid(
+                    "Resolve a pin by marking stale or by re-verification.",
+                ));
+            }
+        };
+        self.visible
+            .insert("pin_disposition".into(), V::string(disposition));
+        self.visible
+            .insert("resolved_on".into(), V::string(as_of.to_string()));
+        self.visible
+            .get("pin_vintage_key")
+            .and_then(V::as_str)
+            .map(str::to_string)
+            .ok_or(Invalid("Missing original foundation verification."))
+    }
 }

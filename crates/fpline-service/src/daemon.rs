@@ -266,7 +266,7 @@ const ALL_SERVICE_CONTEXTS: [ContextId; 12] = [
     ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec,
     ContextId::CellGate, ContextId::CellAud, ContextId::CellMeas, ContextId::CellEp,
 ];
-const STACK_LOCK_BYTES: &[u8] = include_bytes!("../../../franken-stack.lock");
+pub(crate) const STACK_LOCK_BYTES: &[u8] = include_bytes!("../../../franken-stack.lock");
 #[cfg(feature = "m0")]
 const ROLES_TOML: &str = include_str!("../../../registries/roles.toml");
 

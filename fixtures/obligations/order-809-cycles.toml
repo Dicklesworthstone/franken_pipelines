@@ -1,0 +1,38 @@
+# Offline BD-016 CycleRegistry::naesb_reference. CCT, relative to the gas day.
+# Each tuple is nomination, confirmation, scheduled quantity, flow start.
+schema = 1
+calendar = "CAL-NAESB-CCT"
+zone = "America/Chicago"
+source = "BD-016 stipulated five-cycle CCT reference"
+source_digest = "e61a47129ab8daaf28394a211871932604744839e499aac6a13916b26954fb6f"
+tzif_digest = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05"
+
+[[cycle]]
+code = "TIM"
+day_offsets = [-1, -1, -1, 0]
+hhmm = [1300, 1630, 1700, 900]
+bumping = "none"
+
+[[cycle]]
+code = "EVE"
+day_offsets = [-1, -1, -1, 0]
+hhmm = [1800, 2030, 2100, 900]
+bumping = "allowed"
+
+[[cycle]]
+code = "ID1"
+day_offsets = [0, 0, 0, 0]
+hhmm = [1000, 1230, 1300, 1400]
+bumping = "with_epsq"
+
+[[cycle]]
+code = "ID2"
+day_offsets = [0, 0, 0, 0]
+hhmm = [1430, 1700, 1730, 1800]
+bumping = "with_epsq"
+
+[[cycle]]
+code = "ID3"
+day_offsets = [0, 0, 0, 0]
+hhmm = [1900, 2130, 2200, 2200]
+bumping = "forbidden"

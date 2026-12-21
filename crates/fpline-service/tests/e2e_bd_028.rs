@@ -37,7 +37,7 @@ use std::sync::{
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Fields = BTreeMap<String, V>;
 const CASES: &[u8] = include_bytes!("../../../fixtures/obligations/order-720-nonotice/cases.json");
-const FIXTURE_PIN: &str = "a00407314b811f9033010b37dc5a2fd97e3e11a26660e8a8b88a9f60a2df1e49";
+const FIXTURE_PIN: &str = "e1f040aa7ca4f9039628cabf5684ada486497e8f984c7b4abf5ea7e1c1394aba";
 const CYCLES: &str = include_str!("../../../fixtures/obligations/order-809-cycles.toml");
 const SCRIPT: &str = "tests/e2e/bd-028-obligations.sh";
 const STEPS: [(&str, i32, &str); 3] = [
@@ -632,7 +632,7 @@ fn register(
     }
     let library = MutationLibrary::build("bd028-posting-v1", binary, registry, entries)?;
     let registered = LibraryRegistry::new().register_in_cas(cas, library)?;
-    assert_eq!(registered.entry_count, 63);
+    assert_eq!(registered.entry_count, 69);
     assert_eq!(
         cas.get_verified(registered.cas_root)?.1,
         registered.library.canonical_bytes()
@@ -640,7 +640,7 @@ fn register(
     Ok(registered)
 }
 
-const CHECKS: [&str; 13] = [
+const CHECKS: [&str; 16] = [
     "tables",
     "pin_warning",
     "pin_required",
@@ -654,6 +654,9 @@ const CHECKS: [&str; 13] = [
     "moved_cycle",
     "duplicate_cycle",
     "early_clock",
+    "premature_pin",
+    "override_pin",
+    "duplicate_pin",
 ];
 
 #[test]
@@ -788,7 +791,7 @@ fn obligations_recover_across_service_boundaries() -> Check {
     let mut roots = BTreeSet::new();
     for stream in ["interrupted", "published"] {
         let rig = Rig::open(&dir.join(stream))?;
-        assert_eq!(rig.head(), 21);
+        assert_eq!(rig.head(), 23);
         assert_eq!(
             rig.node.ledger().head(ContextId::CellPost).digest.to_hex(),
             text(&report, "head")?

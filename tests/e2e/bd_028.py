@@ -50,6 +50,8 @@ def transition(cases, step):
         args.update(duty)
     if "calendar" in step:
         args["business_calendar"] = calendar_input(cases, step["calendar"])
+    if "as_of_date" in step:
+        args["as_of_date"] = step["as_of_date"]
     for key in ["published", "available", "observed"]:
         if key in step:
             args[key + "_at_unix"] = step[key]
@@ -91,12 +93,18 @@ def controls(cases):
     yield "moved_cycle", dict(publish, event="post_timely", cycle="EVE"), refused()
     yield "duplicate_cycle", dict(cases["duties"]["capacity"], id="duplicate", event="reserve"), refused()
     yield "early_clock", dict(scheduled, event="deadline_passed", observed_at_unix=at - 1), refused()
+    check = dict(id="fresh-row", kind="OB-PIN", event="reserve", subject="FD-AS-00",
+                 as_of_date="2026-12-29", evidence_digest=digest("cadence"))
+    yield "premature_pin", check, refused()
+    yield "override_pin", dict(check, cadence_days=1), refused()
+    yield "duplicate_pin", dict(check, subject=row["id"], as_of_date=example["as_of"]), refused()
 
 
 # Known answers from the frozen BD-016 table, TZif and business-calendar/1 wire record.
 TZIF = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05"
 CYCLE = "e61a47129ab8daaf28394a211871932604744839e499aac6a13916b26954fb6f"
 EDITION = "b7ecd1e5b396315a3356520b80d4433eacde1f35e6a9c5c89decf85cad1dd397"
+STACK = tl.blake3_file(str(ROOT / "franken-stack.lock")).removeprefix("blake3:")
 
 
 def monthly(cases, row, step, due):
@@ -132,6 +140,17 @@ def prefix(cases, count):
                    evidence_digest=digest(step), cell_post_seq=seq,
                    last_transition_id=f"fpline1:sho.deplocal.1:post:bd028:{step['name']}:1:g0")
         if row["kind"] == "OB-PIN":
+            if event == "reserve":
+                source = cases["stack_row" if key == "pin" else "weekly_row"]
+                row.update(foundation_row=source, stack_lock_digest=STACK, reservation_digest=digest(step),
+                           pin_vintage_key=f"pin:{source['id']}:{source['last_verified']}",
+                           reserved_on=step["as_of_date"], age_days=31 if key == "pin" else 8,
+                           cadence_days=30 if key == "pin" else 7, pin_disposition="verification_due", stale=True)
+            elif event == "mark_stale":
+                row.update(pin_disposition="stale", certificate_tag="stale_foundation", resolved_on=step["as_of_date"])
+            elif event == "reverify":
+                row.update(pin_disposition="reverified", stale=False, reverified_on=step["as_of_date"],
+                           resolved_on=step["as_of_date"])
             continue
         date = row["gas_day"]
         if event == "reserve":
@@ -184,7 +203,7 @@ def registration(cases, smoke):
                for step in cases["transitions"] for phase, _, control in CUTS}
     if (manifest["schema"] != "fpline.fault_library_v10/1" or manifest["library_name"] != "bd028-posting-v1"
             or not tl.BLAKE3_RE.fullmatch(pin) or not tl.BLAKE3_RE.fullmatch(root)
-            or len(planned) != 63 or set(entries) != set(planned)):
+            or len(planned) != 69 or set(entries) != set(planned)):
         raise ValueError("missing registered transitions or wrong library")
     for name, control in planned.items():
         row = entries[name]

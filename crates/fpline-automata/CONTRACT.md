@@ -42,8 +42,12 @@ on D+3 plus ten business days after month end), `OB-SEAL`, and `OB-M0-STOP`.
   zero state mutation.
 - Exact Petri token conservation holds for every obligation kind after every transition
   and replay: `reserved == committed + aborted + live` (where `live` includes `overdue`).
-- Replay is idempotent by `transition_id`; conflicting payloads under a used key refuse
-  with `560 KeyConflict`.
+- Replay identifies a transition by its key, batch, automaton digest and canonical
+  body. Reusing the key with any of the other three changed gives `560 KeyConflict`.
+  A terminal step must consume exactly one reservation by commit or abort.
+- A foundation reservation uses the stack-lock row and the supplied observation
+  date. The writer keeps the row, lock digest and age at reservation. A separate
+  receipt for `mark_stale` (abort) or `reverify` (commit) records how the duty ended.
 - A region cannot quiesce while any live obligation reservation lacks a durable persistence
   receipt (`INV-SUB-14`).
 - `OB-OAC` is strictly per scheduling cycle `(gas_day, cycle)` and rejects any D+3 deadline
@@ -54,6 +58,20 @@ on D+3 plus ten business days after month end), `OB-SEAL`, and `OB-M0-STOP`.
   deadline (`unavailable{missing_business_day_calendar}`) while preserving the obligation.
 - A missed posting deadline moves an obligation to `overdue` and never resolves it;
   due clocks never fabricate availability.
+
+## CELL-POST replay
+
+The internal writer binds the original subject, date, cycle and quantity class.
+The read handler replays the captured inputs through the same clock logic at the
+requested anchor, checks the durable CAS body and compares the saved disposition
+and evidence. Historical undated capacity rows remain undated.
+
+A no-notice `post_timely` or `post_late` records the estimate and leaves a live
+`revision_pending` reservation. A missing calendar can be supplied once through
+`bind_calendar`. The read view keeps the original calendar input digest and the
+replacement's effective interval, edition, rule and sources. A late revision
+passes through `revision_overdue`. Each publication has its own receipt,
+publication instant and independently recorded availability instant.
 
 ## Refusals
 
@@ -93,6 +111,10 @@ and pinned TZif snapshots.
 - Order No. 809 cycle schedules (`TIM`, `EVE`, `ID1`, `ID2`, `ID3`) and Order No. 720
   no-notice D+3 11:30 CCT + 10-business-day month-end revision rules.
 - Unit, metamorphic, negative, and conservation tests in `crates/fpline-automata/tests/obligations.rs`.
+- `tests/e2e/bd-028-obligations.sh`, driven by the service integration test, uses
+  `fixtures/obligations/` to compare 23 transition prefixes at three interruption
+  points and to compare the final segment bytes across both restart schedules.
+  These synthetic cases cover local recovery and do not establish external availability.
 
 ## Known gaps
 

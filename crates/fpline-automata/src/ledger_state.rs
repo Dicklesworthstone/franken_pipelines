@@ -413,10 +413,10 @@ impl ObligationLedger {
             event: tx.event.clone(),
             reason: reason.to_owned(),
         });
-        if automaton.name() == "posting" && outcome.obligation_kind == "OB-NONOTICE"
-            && tx.kind != ObligationKind::ObNoNotice
+        if automaton.name() == "posting" && matches!(outcome.obligation_kind.as_str(), "OB-NONOTICE" | "OB-PIN")
+            && outcome.obligation_kind != tx.kind.as_str()
         {
-            return Err(illegal("no_notice_vintage_only"));
+            return Err(illegal("foreign_posting_event"));
         }
         if self.records.get(&tx.obligation_id).is_some_and(|r| r.automaton != automaton.name()) {
             return Err(illegal("changed_automaton"));

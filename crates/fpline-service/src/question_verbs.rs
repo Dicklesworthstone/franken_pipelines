@@ -4,6 +4,7 @@
 #[cfg(feature = "m1")]
 mod books;
 mod company;
+mod posting;
 mod provenance;
 #[cfg(feature = "m0")]
 #[path = "pct_discovery.rs"]
@@ -280,11 +281,13 @@ fn stage_plan_once(root: &Path, pending: &Path, name: &str, bytes: &[u8]) -> Res
 
 impl ServiceNode {
     pub(crate) fn replay_cell_post_obligations(&self) -> (ObligationLedger, Vec<JsonValue>, bool) {
-        self.replay_cell_post_obligations_at(None)
+        let (ledger, rows, valid, _) = self.replay_cell_post_obligations_at(None);
+        (ledger, rows, valid)
     }
 
-    pub(crate) fn replay_cell_post_obligations_at(&self, max_seq: Option<u64>) -> (ObligationLedger, Vec<JsonValue>, bool) {
+    fn replay_cell_post_obligations_at(&self, max_seq: Option<u64>) -> (ObligationLedger, Vec<JsonValue>, bool, posting::Book) {
         let mut ledger = ObligationLedger::new();
+        let mut postings = posting::Book::default();
         let mut legacy_rows = Vec::new();
         let mut all_valid = true;
         let bundle = verify_embedded_automata().ok();
@@ -339,7 +342,32 @@ impl ServiceNode {
                         due_label,
                         evidence_digest: ev_dig,
                     };
-                    if ledger.apply_transition(table, &tx).is_err() { all_valid = false; }
+                    if let Some(input) = map.get("posting_input") {
+                        let Some(root) = delta.cas_root else { all_valid = false; continue; };
+                        let Ok((_, stored)) = self.cas.get_verified(root) else { all_valid = false; continue; };
+                        let JsonValue::Object(input) = input else { all_valid = false; continue; };
+                        let mut body = map.clone();
+                        body.retain(|key, _| !key.starts_with("_idem_"));
+                        if !matches!(kind, ObligationKind::ObOac | ObligationKind::ObNoNotice | ObligationKind::ObPin)
+                            || ob_id != delta.subject || posting::inputs(input) != *input
+                            || json::encode(&JsonValue::Object(body)).as_ref().ok() != Some(&stored)
+                            || ledger.get(ob_id).is_some_and(|r| r.subject != subject)
+                            || postings.apply(&tx, input, batch.stack_lock_digest).is_err()
+                            || map.get("posting_evidence") != postings.visible(ob_id).cloned().map(JsonValue::Object).as_ref()
+                        {
+                            all_valid = false;
+                            continue;
+                        }
+                    } else if postings.visible(ob_id).is_some() || map.contains_key("posting_evidence") {
+                        all_valid = false;
+                        continue;
+                    }
+                    if ledger.apply_transition(table, &tx).is_err() || !ledger.get(ob_id).is_some_and(|r|
+                        map.get("state").and_then(JsonValue::as_str) == Some(r.state.as_str())
+                        && map.get("status").and_then(JsonValue::as_str) == Some(r.status.as_str()))
+                    {
+                        all_valid = false;
+                    }
                     continue;
                 }
                 let mut row = map.clone();
@@ -348,7 +376,7 @@ impl ServiceNode {
             }
         }
         let conserved = all_valid && ledger.verify_conservation().is_ok();
-        (ledger, legacy_rows, conserved)
+        (ledger, legacy_rows, conserved, postings)
     }
 
     /// `fpline obligation list [--live]` (`BD-028`, `BD-310`).
@@ -403,7 +431,10 @@ impl ServiceNode {
         }
 
         // 2. CELL-POST automaton-verified obligations (BD-028) + legacy CELL-POST rows.
-        let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations_at(max_post_seq);
+        let (ob_ledger, legacy_rows, conservation_verified, postings) = self.replay_cell_post_obligations_at(max_post_seq);
+        if !conservation_verified {
+            return self.reply_refusal("obligation.list", 542, "LedgerCorrupt", "CELL-POST obligation evidence failed replay.", ExitCode::Degraded, vec![]);
+        }
         let persisted_ids = self.persisted_obligation_ids(&ob_ledger, max_post_seq);
         #[cfg(feature = "m1")]
         let (ob_ledger, persisted_ids) = if session.roles.contains(&ServiceRoleCap::OperatorRead)
@@ -423,7 +454,7 @@ impl ServiceNode {
             Err(r) => (false, r.unpersisted_live_ids.into_iter().map(JsonValue::string).collect()),
         };
         for rec in ob_ledger.list(live_only) {
-            items.push(JsonValue::Object(BTreeMap::from([
+            let mut item = BTreeMap::from([
                 ("id".into(), JsonValue::string(&rec.obligation_id)),
                 ("kind".into(), JsonValue::string(rec.kind.as_str())),
                 ("automaton".into(), JsonValue::string(&rec.automaton)),
@@ -436,7 +467,14 @@ impl ServiceNode {
                     "cell_meas_seq"
                 } else { "cell_post_seq" }).into(), JsonValue::unsigned(rec.batch_id)),
                 ("last_transition_id".into(), JsonValue::string(&rec.last_transition_id)),
-            ])));
+            ]);
+            if matches!(rec.kind, ObligationKind::ObOac | ObligationKind::ObNoNotice | ObligationKind::ObPin) {
+                item.insert("evidence_digest".into(), JsonValue::string(rec.evidence_digest.to_hex()));
+                if let Some(view) = postings.visible(&rec.obligation_id) {
+                    item.extend(view.clone());
+                }
+            }
+            items.push(JsonValue::Object(item));
         }
         for row in legacy_rows {
             let st = row.get("state").and_then(JsonValue::as_str).unwrap_or("open");
@@ -488,92 +526,49 @@ impl ServiceNode {
         let Some(kind) = ObligationKind::parse(kind_s) else { return self.reply_refusal("obligation.register", 201, "InvalidKind", "Unknown obligation kind.", ExitCode::Usage, vec![]); };
         if kind == ObligationKind::ObM0Stop { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 306, "RoleNotHeld", "OB-M0-STOP is managed exclusively by CELL-GATE and gate.decision.register (BD-310), not obligation.register.", ExitCode::Authorization, vec![]); }
         let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]); };
-        let subject = match crate::daemon::optional_str_arg(args, "subject", ob_id) { Ok(s) => s, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidSubject", m, ExitCode::Usage, vec![]) };
+        let event = match (kind, event) {
+            (ObligationKind::ObNoNotice, "post_timely") => "estimate_timely",
+            (ObligationKind::ObNoNotice, "post_late") => "estimate_late",
+            _ => event,
+        };
+        let (mut ob_ledger, _, post_ok, mut postings) = self.replay_cell_post_obligations_at(None);
+        if !post_ok { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "LedgerCorrupt", "CELL-POST contains corrupt or illegal obligation transition; repair required.", ExitCode::Degraded, vec![]); }
+        let previous = ob_ledger.get(ob_id);
+        let original = previous.map_or(ob_id, |r| r.subject.as_str());
+        let subject = match crate::daemon::optional_str_arg(args, "subject", original) {
+            Ok(s) if !s.trim().is_empty() && (previous.is_none() || s == original) => s.to_owned(),
+            _ => return self.reply_refusal("obligation.register", 201, "InvalidSubject", "The original obligation subject is required.", ExitCode::Usage, vec![]),
+        };
         let due_label = match optional_opt_str_arg(args, "due_label") { Ok(v) => v, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDueLabel", m, ExitCode::Usage, vec![]) };
         let ev_digest = match optional_opt_str_arg(args, "evidence_digest") {
             Ok(Some(s)) => match Digest::parse_hex(s.trim()).ok().filter(|d| d.as_bytes() != &[0u8; 32]) {
                 Some(d) => d,
                 None => return self.reply_refusal("obligation.register", 201, "InvalidEvidenceDigest", "evidence_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
             },
-            Ok(None) => hash(format!("{ob_id}:{kind_s}:{event}:{canonical_key}").as_bytes()),
+            // This identifies the initiating request only. A dated posting
+            // still needs its own explicit publication receipt.
+            Ok(None) => hash(req_digest.as_bytes()),
             Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidEvidenceDigest", m, ExitCode::Usage, vec![]),
         };
         if kind == ObligationKind::ObOac
-            && due_label.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("d+3"))
+            && due_label.as_deref().is_some_and(|d| d.split_whitespace().collect::<String>().to_ascii_lowercase().contains("d+3"))
         {
             return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", "§9.3 / MOR C079: OB-OAC posts per NAESB cycle and cannot attach a D+3 clock.", ExitCode::DomainLaw, vec![]);
         }
-        let mut oac_vintage_key: Option<String> = None;
-        let mut nonotice_meta: Option<(i64, bool)> = None;
-        let gas_day_opt = match optional_opt_str_arg(args, "gas_day") {
-            Ok(Some(s)) => match s.trim().parse::<fpline_time::CivilDate>() {
-                Ok(d) => Some(d),
-                Err(_) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day must be YYYY-MM-DD.", ExitCode::Usage, vec![]),
-            },
-            Ok(None) => None,
-            Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDate", m, ExitCode::Usage, vec![]),
-        };
         let attach_d3 = match optional_bool_arg(args, "attach_d_plus_3", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         if kind == ObligationKind::ObOac && attach_d3 {
             return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", "§9.3 / MOR C079: OB-OAC posts per NAESB cycle and cannot attach a D+3 clock.", ExitCode::DomainLaw, vec![]);
         }
-        let has_cycle = args.get("cycle").is_some_and(|v| !matches!(v, JsonValue::Null));
-        if kind == ObligationKind::ObOac && has_cycle {
-            let Some(gd) = gas_day_opt else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "OB-OAC cycle scheduling requires gas_day (YYYY-MM-DD).", ExitCode::Usage, vec![]); };
-            let Some(cyc) = args.get("cycle").and_then(JsonValue::as_str).and_then(crate::daemon::parse_naesb_cycle) else { return self.reply_refusal("obligation.register", 201, "InvalidCycle", "cycle must be timely|evening|intraday1|intraday2|intraday3.", ExitCode::Usage, vec![]); };
-            let (_, day) = match crate::daemon::resolve_chicago_gas_day(gd) {
-                Ok(v) => v,
-                Err(crate::daemon::GasDayResolveErr::InvalidDate) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day could not be resolved for America/Chicago.", ExitCode::Usage, vec![]),
-                Err(crate::daemon::GasDayResolveErr::CalendarUnavailable) => return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago TZif calendar.", ExitCode::Degraded, vec![]),
-            };
-            let sched = fpline_automata::clocks::schedule_oac_obligation(&day, cyc);
-            oac_vintage_key = Some(sched.vintage_key);
-        }
-        let bcal = match crate::daemon::parse_business_calendar_arg(args, "America/Chicago") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidBusinessCalendar", &m, ExitCode::Usage, vec![]),
-        };
-        let has_pub_u = args.get("published_at_unix").is_some_and(|v| !matches!(v, JsonValue::Null));
-        let mut nonotice_rev: Option<(&'static str, Option<(String, String, Vec<String>)>)> = None;
-        if kind == ObligationKind::ObNoNotice && (has_pub_u || bcal.is_some()) {
-            let Some(gd) = gas_day_opt else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "OB-NONOTICE deadline evaluation requires gas_day (YYYY-MM-DD).", ExitCode::Usage, vec![]); };
-            let (zones, day) = match crate::daemon::resolve_chicago_gas_day(gd) {
-                Ok(v) => v,
-                Err(crate::daemon::GasDayResolveErr::InvalidDate) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day could not be resolved for America/Chicago.", ExitCode::Usage, vec![]),
-                Err(crate::daemon::GasDayResolveErr::CalendarUnavailable) => return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago TZif calendar.", ExitCode::Degraded, vec![]),
-            };
-            let (reg_ref, req_ref) = match &bcal { Some((r, q)) => (Some(r), Some(q)), None => (None, None) };
-            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, reg_ref, req_ref) else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "unable to compute OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
-            if bcal.is_some() {
-                nonotice_rev = Some(match &dl.monthly_revision {
-                    fpline_automata::clocks::MonthlyRevisionDeadline::Resolved(bd) => (
-                        "resolved",
-                        Some((bd.date().to_string(), bd.nominal().to_string(), bd.calendars().iter().map(|c| c.digest().to_hex()).collect())),
-                    ),
-                    fpline_automata::clocks::MonthlyRevisionDeadline::Unavailable { reason, .. } => (*reason, None),
-                });
-            }
-            if has_pub_u {
-                let Some(pub_u) = crate::daemon::parse_strict_i64_field(args, "published_at_unix") else { return self.reply_refusal("obligation.register", 201, "InvalidTimestamp", "published_at_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
-                let pub_inst = fpline_time::Instant::from_unix_seconds(pub_u);
-                let tim = fpline_automata::clocks::evaluate_nonotice_timeliness(pub_inst, pub_inst, dl.estimate_cutoff_exclusive, ev_digest);
-                if event == "post_timely" && !tim.timely {
-                    let miss = fpline_automata::clocks::PostingMissedRefusal { obligation_id: ob_id.to_owned(), cutoff: dl.estimate_cutoff_exclusive, observed_at: pub_inst };
-                    return self.reply_refusal("obligation.register", miss.refusal_code(), miss.refusal_title(), &format!("OB-NONOTICE '{}' published at {} is not strictly before D+3 11:30 CCT cutoff {}.", miss.obligation_id, pub_u, miss.cutoff.unix_seconds()), ExitCode::DomainLaw, vec![]);
-                }
-                nonotice_meta = Some((dl.estimate_cutoff_exclusive.unix_seconds(), tim.timely));
-            }
-        }
         let req_meas = match optional_bool_arg(args, "require_measured", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         if let Some(qcv) = args.get("quantity_class").filter(|v| !matches!(v, JsonValue::Null)) {
-            use fpline_automata::clocks::{PostingFact, QuantityClass};
+            use fpline_automata::clocks::QuantityClass;
             let qc = match qcv.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
                 Some("capacity") => QuantityClass::Capacity, Some("scheduled") => QuantityClass::Scheduled,
                 Some("nonotice") => QuantityClass::NoNotice, Some("measured") => QuantityClass::Measured,
                 _ => return self.reply_refusal("obligation.register", 201, "InvalidQuantityClass", "quantity_class must be capacity|scheduled|nonotice|measured.", ExitCode::Usage, vec![]),
             };
-            let fact = PostingFact { fact_id: ob_id.to_owned(), gas_day: gas_day_opt.unwrap_or_else(|| "2026-01-01".parse().expect("const date")), vintage_key: oac_vintage_key.clone().unwrap_or_else(|| ob_id.to_owned()), quantity_class: qc, availability_time: fpline_time::Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), source_digest: ev_digest };
-            if req_meas && let Err(r) = fact.require_measured() {
+            if req_meas && qc != QuantityClass::Measured {
+                let r = fpline_automata::ScheduledAsMeasuredRefusal { fact_id: ob_id.to_owned(), actual_class: qc };
                 return self.reply_refusal("obligation.register", r.refusal_code(), r.refusal_title(), &format!("B7 D-10: posting '{}' has quantity_class {:?}, not Measured.", r.fact_id, r.actual_class), ExitCode::DomainLaw, vec![]);
             }
         } else if req_meas {
@@ -587,8 +582,6 @@ impl ServiceNode {
             .map(|r| r.automaton.as_str())
             .unwrap_or("posting");
         let Some(table) = bundle.tables.get(auto_name) else { return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]); };
-        let (mut ob_ledger, _, post_ok) = self.replay_cell_post_obligations();
-        if !post_ok { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "LedgerCorrupt", "CELL-POST contains corrupt or illegal obligation transition; repair required.", ExitCode::Degraded, vec![]); }
         let tx = ObligationTransition {
             transition_id: canonical_key.clone(),
             batch_id: self.ledger.head(ContextId::CellPost).seq + 1,
@@ -599,17 +592,42 @@ impl ServiceNode {
             due_label: due_label.clone(),
             evidence_digest: ev_digest,
         };
+        let mut posting_input = posting::inputs(args);
+        if matches!(kind, ObligationKind::ObOac | ObligationKind::ObNoNotice | ObligationKind::ObPin) {
+            if args.contains_key("foundation_row") || (kind == ObligationKind::ObPin
+                && ["last_verified_date", "cadence_days", "stack_lock_digest", "row_id"].iter().any(|k| args.contains_key(*k)))
+            {
+                return self.reply_refusal("obligation.register", 201, "InvalidPosting", "The writer selects the foundation row from the pinned stack lock.", ExitCode::Usage, vec![]);
+            }
+            if kind == ObligationKind::ObPin && event == "reserve" {
+                let Ok(row) = posting::foundation_row(&subject) else {
+                    return self.reply_refusal("obligation.register", 201, "InvalidPosting", "Unknown foundation row.", ExitCode::Usage, vec![]);
+                };
+                posting_input.insert("foundation_row".into(), row);
+            }
+            if let Err(e) = postings.apply(&tx, &posting_input, self.stack_lock_digest) {
+                return match e {
+                    posting::Error::Invalid(msg) => self.reply_refusal("obligation.register", 201, "InvalidPosting", msg, ExitCode::Usage, vec![]),
+                    posting::Error::Missed(msg) => self.reply_refusal("obligation.register", 748, "PostingMissed", msg, ExitCode::DomainLaw, vec![]),
+                };
+            }
+        }
         if let Err(e) = ob_ledger.apply_transition(table, &tx) {
             let code = e.refusal_code().unwrap_or(201);
             let exit = if code == 560 { ExitCode::Conflict } else { ExitCode::DomainLaw };
             return self.reply_refusal("obligation.register", code, "IllegalObligationTransition", &e.to_string(), exit, vec![]);
         }
         if let Err(e) = ob_ledger.verify_conservation() { return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]); }
-        let rec = ob_ledger.get(ob_id).expect("applied obligation record");
-        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([("obligation_id".into(), JsonValue::string(&rec.obligation_id)), ("kind".into(), JsonValue::string(rec.kind.as_str())), ("state".into(), JsonValue::string(&rec.state)), ("status".into(), JsonValue::string(rec.status.as_str())),])))
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-
+        let Some(rec) = ob_ledger.get(ob_id) else {
+            return self.reply_refusal("obligation.register", 542, "LedgerCorrupt", "Applied obligation is absent.", ExitCode::Degraded, vec![]);
+        };
+        let mut data = BTreeMap::from([
+            ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
+            ("kind".into(), JsonValue::string(rec.kind.as_str())),
+            ("state".into(), JsonValue::string(&rec.state)),
+            ("status".into(), JsonValue::string(rec.status.as_str())),
+            ("cell_post_seq".into(), JsonValue::unsigned(rec.batch_id)),
+        ]);
         let mut pure_ob = BTreeMap::from([
             ("transition_id".into(), JsonValue::string(&tx.transition_id)),
             ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
@@ -622,38 +640,30 @@ impl ServiceNode {
             ("due_label".into(), due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
             ("evidence_digest".into(), JsonValue::string(tx.evidence_digest.to_hex())),
         ]);
-        if let Some(ref vk) = oac_vintage_key { pure_ob.insert("oac_vintage_key".into(), JsonValue::string(vk)); }
-        if let Some((cut_u, timely)) = nonotice_meta {
-            pure_ob.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
-            pure_ob.insert("nonotice_timely".into(), JsonValue::Bool(timely));
+        if let Some(view) = postings.visible(ob_id) {
+            pure_ob.insert("posting_input".into(), JsonValue::Object(posting_input));
+            pure_ob.insert("posting_evidence".into(), JsonValue::Object(view.clone()));
+            data.extend(view.clone());
         }
-        let insert_rev = |m: &mut BTreeMap<String, JsonValue>| {
-            if let Some((reason, ref det)) = nonotice_rev {
-                m.insert("monthly_revision_reason".into(), JsonValue::string(reason));
-                if let Some((rd, nom, digs)) = det {
-                    m.insert("monthly_revision_date".into(), JsonValue::string(rd));
-                    m.insert("monthly_revision_nominal_date".into(), JsonValue::string(nom));
-                    m.insert("monthly_revision_calendar_digests".into(), JsonValue::Array(digs.iter().map(JsonValue::string).collect()));
-                }
-            }
+        let Ok(encoded) = json::encode_object(&data) else {
+            return self.reply_refusal("obligation.register", 201, "InvalidPosting", "Unable to encode posting evidence.", ExitCode::Usage, vec![]);
         };
-        insert_rev(&mut pure_ob);
-        let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), |_, _| outcome_summary, fpline_time::TimeSource::DeviceRtc, now_unix) { Ok(v) => v, Err(r) => return r };
+        let outcome_summary = String::from_utf8_lossy(&encoded).into_owned();
+        let time = match self.record_time_for_write(session, ContextId::CellPost, "obligation.register") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
+        let (_, cell_seq, anc) = match self.commit_keyed_cell_batch_with_evidence(
+            session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition",
+            "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(),
+            |_, _| outcome_summary, time,
+        ) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
         let new_anchor = Some(anc);
-        let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("obligation_id".into(), JsonValue::string(&rec.obligation_id));
-        data.insert("kind".into(), JsonValue::string(rec.kind.as_str()));
         data.insert("automaton_state".into(), JsonValue::string(&rec.state));
-        data.insert("status".into(), JsonValue::string(rec.status.as_str()));
-        if let Some(vk) = oac_vintage_key { data.insert("oac_vintage_key".into(), JsonValue::string(vk)); }
-        if let Some((cut_u, timely)) = nonotice_meta {
-            data.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
-            data.insert("nonotice_timely".into(), JsonValue::Bool(timely));
-        }
-        insert_rev(&mut data);
-        data.insert("cell_post_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
         self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, cell_seq),)
     }

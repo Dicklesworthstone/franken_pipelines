@@ -1,0 +1,63 @@
+{
+  "schema": "fpline.obligation.examples/1",
+  "scope": "Synthetic local service records only. No collection and no assertion of posting availability without a receipt.",
+  "cycles_blake3": "6930329f57c24872fb5b6be639b8395139fd09f7bdd9ea7c772f14f840d88544",
+  "stack_row": {"id": "FD-RUST-00", "cadence": "monthly", "last_verified": "2026-11-29"},
+  "weekly_row": {"id": "FD-FSQL-00", "cadence": "weekly", "last_verified": "2026-11-29"},
+  "stack_case": {"as_of": "2026-12-30", "cadence_days": 30, "stale_age": 31},
+  "calendar": {
+    "calendar_id": "CAL-US-FERC-BDAY", "jurisdiction": "US-FED", "authority": "FERC",
+    "rule": "18-CFR-284.13(d)(1)", "zone": "America/Chicago",
+    "epoch": 1, "effective_from": "2027-01-01", "effective_to": "2028-01-01",
+    "weekend": [6, 7], "holidays": ["2027-05-03"], "observance": "nearest_weekday", "roll": "following",
+    "sources": [{"reference": "BD-028 synthetic calendar 2027: weekends plus 2027-05-03", "digest": "17fc2188479283a8e0341aeade3ad476d690c0128758bd37b524570e83d33634"}]
+  },
+  "duties": {
+    "pin": {"kind": "OB-PIN", "subject": "FD-RUST-00"},
+    "weekly": {"kind": "OB-PIN", "subject": "FD-FSQL-00"},
+    "capacity": {"kind": "OB-OAC", "subject": "point-north", "gas_day": "2027-04-30", "cycle": "TIM", "quantity_class": "capacity"},
+    "scheduled": {"kind": "OB-OAC", "subject": "point-north", "gas_day": "2027-04-30", "cycle": "ID2", "quantity_class": "scheduled"},
+    "spring": {"kind": "OB-NONOTICE", "subject": "point-west", "gas_day": "2027-03-13", "quantity_class": "nonotice"},
+    "friday": {"kind": "OB-NONOTICE", "subject": "point-east", "gas_day": "2027-04-30", "quantity_class": "nonotice"},
+    "fall": {"kind": "OB-NONOTICE", "subject": "point-south", "gas_day": "2027-11-06", "quantity_class": "nonotice"},
+    "expired": {"kind": "OB-NONOTICE", "subject": "point-west", "gas_day": "2027-04-30", "quantity_class": "nonotice"}
+  },
+  "scheduled": {"capacity": 1809036000, "scheduled": 1809124200},
+  "deadlines": {
+    "spring": {"seconds": 82800, "cutoff": 1805214600, "initial": "Missing", "revision": "2027-04-14"},
+    "friday": {"seconds": 86400, "cutoff": 1809361800, "initial": "resolved", "revision": "2027-05-17"},
+    "fall": {"seconds": 90000, "cutoff": 1825781400, "initial": "WrongScope", "revision": "2027-12-14"},
+    "expired": {"seconds": 86400, "cutoff": 1809361800, "initial": "OutsideEffectiveInterval"}
+  },
+  "transitions": [
+    {"name":"reserve_pin","id":"pin","event":"reserve","as_of_date":"2026-12-30","state":"reserved"},
+    {"name":"mark_stale","id":"pin","event":"mark_stale","as_of_date":"2026-12-30","state":"aborted"},
+    {"name":"reserve_weekly","id":"weekly","event":"reserve","as_of_date":"2026-12-07","state":"reserved"},
+    {"name":"reverify","id":"weekly","event":"reverify","as_of_date":"2026-12-08","state":"committed"},
+    {"name":"reserve_capacity","id":"capacity","event":"reserve","state":"reserved"},
+    {"name":"reserve_scheduled","id":"scheduled","event":"reserve","state":"reserved"},
+    {"name":"post_capacity","id":"capacity","event":"post_timely","published":1809036000,"available":1809036075,"state":"committed"},
+    {"name":"reserve_spring","id":"spring","event":"reserve","state":"reserved"},
+    {"name":"before_cutoff","id":"spring","event":"post_timely","published":1805214599,"available":1805214660,"state":"revision_pending"},
+    {"name":"supply_calendar","id":"spring","event":"bind_calendar","calendar":"valid","state":"revision_pending"},
+    {"name":"revise_spring","id":"spring","event":"post_revision","published":1807765199,"available":1807765213,"state":"committed"},
+    {"name":"reserve_friday","id":"friday","event":"reserve","calendar":"valid","state":"reserved"},
+    {"name":"friday_missed","id":"friday","event":"deadline_passed","observed":1809361800,"state":"overdue"},
+    {"name":"after_cutoff","id":"friday","event":"post_late","published":1809361801,"available":1809361808,"state":"revision_pending"},
+    {"name":"holiday_revision","id":"friday","event":"post_revision","published":1810616399,"available":1810616411,"state":"committed"},
+    {"name":"reserve_fall","id":"fall","event":"reserve","calendar":"wrong","state":"reserved"},
+    {"name":"fall_missed","id":"fall","event":"deadline_passed","observed":1825781400,"state":"overdue"},
+    {"name":"at_cutoff","id":"fall","event":"post_late","published":1825781400,"available":1825781490,"state":"revision_pending"},
+    {"name":"correct_scope","id":"fall","event":"bind_calendar","calendar":"valid","state":"revision_pending"},
+    {"name":"revision_missed","id":"fall","event":"revision_deadline_passed","observed":1828850400,"state":"revision_overdue"},
+    {"name":"late_revision","id":"fall","event":"post_revision_late","published":1828850401,"available":1828850440,"state":"committed"},
+    {"name":"expired_edition","id":"expired","event":"reserve","calendar":"expired","state":"reserved"},
+    {"name":"retain_estimate","id":"expired","event":"post_timely","published":1809361799,"available":1809361809,"state":"revision_pending"}
+  ],
+  "live": ["expired", "scheduled"],
+  "counters": {
+    "OB-NONOTICE": {"reserved":4, "committed":3, "aborted":0, "live":1},
+    "OB-OAC": {"reserved":2, "committed":1, "aborted":0, "live":1},
+    "OB-PIN": {"reserved":2, "committed":1, "aborted":1, "live":0}
+  }
+}
