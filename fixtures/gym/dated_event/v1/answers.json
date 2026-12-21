@@ -1,0 +1,75 @@
+{
+  "schema": "fpline.dated-event.answers/1",
+  "registration": "blake3:2b2db12ce7ea15d6303e30c4a3d02351ec2a64ba78bb7d565d86ac498b3c32be",
+  "provenance": "Independent synthetic full-cash answers for 7c5fa1f2. Amounts are dollars at the end of each year. Each vector starts at year one. The reader must compare exact fractions before display rounding.",
+  "calculation": "Retain pays the common 22 at year three. Upgrade saves 40 less 15 at year one, then pays 6 committed and 5 scheduled or the cheaper available quote. Under the tracker, 40 principal and 2 interest return to shippers at year two. Year four adds 4 or 2 of salvage to the same demand realization.",
+  "common": {
+    "ordinary": [100, 80, 38, 30],
+    "strained": [100, 80, 38, 20]
+  },
+  "upgrade": {
+    "fixed_delivery": {
+      "scheduled": {"ordinary": [125, 69, 38, 34], "strained": [125, 69, 38, 22]},
+      "least_cost": {"ordinary": [125, 71, 38, 34], "strained": [125, 69, 38, 22]}
+    },
+    "full_true_up": {
+      "scheduled": {"ordinary": [125, 27, 38, 34], "strained": [125, 27, 38, 22]},
+      "least_cost": {"ordinary": [125, 29, 38, 34], "strained": [125, 27, 38, 22]}
+    }
+  },
+  "paired_at_seven_percent": {
+    "fixed_delivery": {"scheduled": "2103217500/131079601", "least_cost": "2217707500/131079601"},
+    "full_true_up": {"scheduled": "-2705362500/131079601", "least_cost": "-2590872500/131079601"}
+  },
+  "delayed_contract": {
+    "basis": "Backward valuation. Each vacant year begins with a 19/20 chance of selling up to five years of payments plus the discounted next vacant slot, or a 1/20 chance of waiting one year. Initial contracts occupy the first three or ten years. The digest covers exact reduced X and Y dollar PVs, each followed by LF.",
+    "full_cash_blake3": {
+      "1/20": "6fd9b24668219dffa40451c5725c6354b5301121fdf982c658b3d60ae984a759",
+      "7/100": "1d856b1ba45ebf74da078f6fa6d35231379d24438f416b75ba404a0332bceed5",
+      "1/10": "f2f56ff51e73daba4d65f62e28e762a0971af998c22c3a4f5931291587223f81"
+    },
+    "hundredths_of_million_at_seven_percent": {"truncated": 1149, "binding_only": -9770, "symmetric": 2924}
+  },
+  "conditional": {"A": "11", "B": "13/2", "support": ["-45/2", "63/2"], "delta": "9/2"},
+  "build": {"prudent": [0, 0, 0, -50, 75], "imprudent": [8, 0, 0, -110, 75]},
+  "latent": {"prevent": [-8, 0, 0, 0, 0], "wait": [0, 0, 0, 0, -25]},
+  "anomalies": {
+    "early": [0, 0, -8, -10, -12, 0, 0],
+    "scheduled": [0, 0, 0, 0, 0, -30, -20],
+    "least_cost": [0, 0, 0, 0, 0, -46, 0]
+  },
+  "resets": {
+    "inside": {"offer": [20, 11, 11, 11, 11], "stay": [14, 13, 13, 13, 13]},
+    "after": {"offer": [20, 20, 20, 11, 11], "stay": [14, 14, 14, 13, 13]},
+    "trigger": {"offer": [20, 9, 17, 11, 11], "stay": [14, 13, 13, 13, 13]},
+    "boundary": {"offer": [20, 20, 11, 11, 11], "stay": [14, 14, 13, 13, 13]}
+  },
+  "clock_dates": {
+    "assessment": "2028-02-01", "information_due": "2028-07-30",
+    "inspection_due": "2028-06-01", "inspection_done": "2028-05-31", "reassessment_due": "2035-02-01",
+    "vintage_cut": "2028-08-01", "vintage_final": "2028-11-01", "refund_due": "2030-02-01"
+  },
+  "determinations": {
+    "adequate": ["met", "2028-03-12", "2028-04-11"],
+    "on_time": ["met", "2028-07-30", "2028-08-29"],
+    "absent": ["missed", "indeterminate", "not_started"],
+    "late": ["missed", "2028-08-24", "2028-09-23"],
+    "exception": ["exception", "indeterminate", "not_started"],
+    "resolved_exception": ["exception", "2028-08-28", "2028-09-27"],
+    "notice_alone": ["missed", "indeterminate", "not_started"]
+  },
+  "trials": {
+    "post_hoc": "registration_pin",
+    "unequal_start": "paired_position",
+    "second_successor": "successor_stability",
+    "duplicate_residual": "disjoint_cash",
+    "automatic_discovery": "recorded_evidence",
+    "lost_obligation": "duty_continuity",
+    "short_horizon": "clock_coverage",
+    "missing_law": "qualified_residual",
+    "material_tail": "dollar_bound",
+    "closed_at_u": "settlement_partition",
+    "rate_switch": "uniform_sign",
+    "infeasible": "continuing_feasibility"
+  }
+}
