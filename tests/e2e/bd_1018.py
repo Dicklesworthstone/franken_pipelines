@@ -347,6 +347,15 @@ def inspect_result(packet, result, pins, fallback):
     return rows
 
 
+def comparison(name, rc, expected, actual, denied):
+    """A correct refusal passes the comparison. Only failures carry reasons."""
+    wanted = dict(code="FPLINE-REF-344", title="GrantConditionsExceeded") if name == "rights" else None
+    refused = isinstance(actual, dict) and "refused" in actual
+    ok = rc == 0 and expected == actual and denied == wanted
+    return dict(verdict="PASS" if ok else "FAIL", reason=None if ok else "dated compressor recovery " + name,
+                decision="refused" if refused else "accepted" if ok else "none", refusal=denied)
+
+
 def main():
     probe, digest = station.reader()
     daemon = os.environ.get("FPLINED_BIN")
@@ -401,15 +410,11 @@ def main():
         execution = dict(bin="service", bin_digest=digest, argv=command, env={}, exit=rc if rc >= 0 else None,
                          signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                          envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
-        denied = result.get("refusal")
-        wanted = dict(code="FPLINE-REF-344", title="GrantConditionsExceeded") if name == "rights" else None
-        ok = rc == 0 and expected == actual and denied == wanted
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1018"),
-                 observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
-                 decision="refused" if isinstance(actual, dict) and "refused" in actual else "accepted" if ok else "none",
-                 reason="dated compressor recovery " + name, refusal=denied, fault=None,
-                 exec_rec=execution, elapsed_ms=elapsed)
+                 observed=tl.capture_typed_value(actual), cmp_op="eq", fault=None,
+                 exec_rec=execution, elapsed_ms=elapsed,
+                 **comparison(name, rc, expected, actual, result.get("refusal")))
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1018-", dir=os.environ.get("BIG_SCRATCH"))) / "recovery.ndjson")
     report = log.finish_and_write(out)
