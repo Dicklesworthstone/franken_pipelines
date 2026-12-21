@@ -6,6 +6,8 @@
 //! edge must be an exact multiple of its own meter's settlement quantum.
 //! All views, including reverse lookups, retain the joined disclosure label.
 //! These internal values are not cleared for export.
+pub mod recovery;
+
 use crate::station_capture::{ClauseComparison, FuelInvoice, StationDay, StationSeries};
 use fpline_claim::{Ceiling, Label};
 use fpline_core::{Digest, WorldId, hash::hash};
@@ -324,6 +326,27 @@ impl FuelArm {
         approved_cents_per_dth: Rational,
         provisional_dth: Option<Rational>,
     ) -> Checked<FuelValuation> {
+        self.check_fuel_pair(intervention, authority)?;
+        let (base, action) = (&self.decision, &intervention.decision);
+        let clause = fuel_clause(authority.rule(), provisional_dth)?;
+        let date = base.day.date();
+        let comparison = self.day.compare_clause(
+            &intervention.day,
+            date..date.checked_add_days(1).map_err(|_| "gas_day")?,
+            clause,
+            approved_cents_per_dth,
+        )?;
+        Ok(FuelValuation {
+            baseline_revision: base.revision_digest,
+            intervention_revision: action.revision_digest,
+            authority: authority.decision_reference(),
+            label: base.label.join(&action.label).map_err(|_| "label")?,
+            ceiling: base.ceiling.min(action.ceiling),
+            comparison,
+        })
+    }
+
+    fn check_fuel_pair(&self, intervention: &Self, authority: &CaptureAttribution) -> Checked<()> {
         let (base, action) = (&self.decision, &intervention.decision);
         if base.arm != "baseline"
             || action.arm != "intervention"
@@ -355,22 +378,7 @@ impl FuelArm {
         if mandates(&base.rows) != mandates(&action.rows) {
             return Err("fuel agreements");
         }
-        let clause = fuel_clause(authority.rule(), provisional_dth)?;
-        let date = base.day.date();
-        let comparison = self.day.compare_clause(
-            &intervention.day,
-            date..date.checked_add_days(1).map_err(|_| "gas_day")?,
-            clause,
-            approved_cents_per_dth,
-        )?;
-        Ok(FuelValuation {
-            baseline_revision: base.revision_digest,
-            intervention_revision: action.revision_digest,
-            authority: authority.decision_reference(),
-            label: base.label.join(&action.label).map_err(|_| "label")?,
-            ceiling: base.ceiling.min(action.ceiling),
-            comparison,
-        })
+        Ok(())
     }
 }
 

@@ -109,6 +109,18 @@ pub struct ClauseComparison {
     pub effects: Effects,
 }
 
+/// A matched pair from signed closes, before applying any recovery rule.
+pub(crate) struct CloseChange<'a> {
+    pub before: GasDay<'a>,
+    pub after: GasDay<'a>,
+    pub months: [Digest; 2],
+    pub change: OperatingCosts,
+    pub cost: i128,
+    pub exact_cost_cents: Q,
+    pub booked: i128,
+    pub carry: Q,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Scope {
     world: WorldId,
@@ -130,7 +142,8 @@ struct Scope {
 pub struct StationDay {
     digest: Digest,
     window_digest: Digest,
-    fuel_frame: Digest,
+    // Receipt, delivery, fuel and inventory-change frames, in that order.
+    meter_frames: [Digest; 4],
     fuel_cas: Digest,
     quote: Digest,
     scope: Scope,
@@ -238,7 +251,7 @@ impl Invoice {
 
 // The supplier saving less the action cost must agree independently with
 // the books and the two principals. Rounding either side can hide a gap.
-fn check_split(net: Q, booked: i128, carry: Q, owner: Q, shipper: Q) -> Checked<()> {
+pub(crate) fn check_split(net: Q, booked: i128, carry: Q, owner: Q, shipper: Q) -> Checked<()> {
     if Q::from_integer(booked)
         .checked_add(carry)
         .map_err(|_| RANGE)?
@@ -745,7 +758,7 @@ impl StationDay {
             cents_per_dth: self.scope.price,
             booked_cents: self.gas,
             carry_delta_cents: self.carry,
-            frame: self.fuel_frame,
+            frame: self.meter_frames[2],
             cas: self.fuel_cas,
             quote: self.quote,
             tracker: &self.scope.tracker,
@@ -766,6 +779,44 @@ impl StationDay {
     /// meter tickets. The comparison retains both full month digests.
     pub fn window_digest(&self) -> Digest {
         self.window_digest
+    }
+
+    /// An ordered pair of physical reports, excluding prices, bills, costs,
+    /// legal terms and decision revisions. Each frame binds its own calendar
+    /// date, point, vintage, measured quantity and source evidence.
+    pub(crate) fn physical_pair(&self, action: &Self) -> Digest {
+        let mut digest = fpline_core::hash::Hasher::new();
+        digest.update(b"fpline.compressor-operating-pair/1\0");
+        for arm in [self, action] {
+            let world = arm.scope.world.to_string();
+            for field in [
+                &world,
+                &arm.scope.station,
+                &arm.scope.boundary,
+                &arm.scope.basis,
+                &arm.service,
+                &arm.quality,
+            ] {
+                digest
+                    .update(&(field.len() as u64).to_le_bytes())
+                    .update(field.as_bytes());
+            }
+            digest.update(arm.scope.composition.as_bytes());
+            for frame in arm.meter_frames {
+                digest.update(frame.as_bytes());
+            }
+            for q in [
+                arm.receipts,
+                arm.delivered,
+                arm.fuel,
+                arm.loss,
+                arm.opening,
+                arm.closing,
+            ] {
+                digest.update(format_rational(q).as_bytes()).update(b"\0");
+            }
+        }
+        digest.finalize()
     }
 
     /// Read one complete FMT-ENV-1 line from `books slot show` with
@@ -900,12 +951,18 @@ impl StationDay {
         let day: CivilDate = day.parse().map_err(|_| INPUT)?;
         let points = fingerprint(get(route, "points")?)?;
         let (source, record) = crate::books::station_record(row)?;
-        let meter = get(get(window, "meters")?, "fuel")?;
+        let meters = get(window, "meters")?;
+        let frame = |axis| pin(get(meters, axis)?, "frame");
         let arm = Self {
             digest: expected.digest,
             window_digest: pin(window, "source")?,
-            fuel_frame: pin(meter, "frame")?,
-            fuel_cas: pin(meter, "cas")?,
+            meter_frames: [
+                frame("receipts")?,
+                frame("deliveries")?,
+                frame("fuel")?,
+                frame("inventory_change")?,
+            ],
+            fuel_cas: pin(get(meters, "fuel")?, "cas")?,
             quote: pin(window, "quote")?,
             scope: Scope {
                 world: expected.world.clone(),
@@ -1010,17 +1067,11 @@ impl StationDay {
         })
     }
 
-    /// Apply only the supplied clause over its half-open holding interval.
-    /// The caller supplies the approved price and terms, never an assumed
-    /// action cost. A retention fraction changes the bill with receipts.
-    /// It does not change the purchased quantities in either signed book.
-    pub fn compare_clause(
-        &self,
-        action: &Self,
-        interval: Range<CivilDate>,
-        clause: Clause,
+    pub(crate) fn close_change<'a>(
+        &'a self,
+        action: &'a Self,
         approved_cents_per_dth: Q,
-    ) -> Checked<ClauseComparison> {
+    ) -> Checked<CloseChange<'a>> {
         if self.scope != action.scope || approved_cents_per_dth != self.scope.price {
             return Err(SCOPE);
         }
@@ -1034,6 +1085,16 @@ impl StationDay {
         {
             return Err("unbalanced capture");
         }
+        if before.day != after.day
+            || before.service != after.service
+            || before.quality != after.quality
+            || before.delivered != after.delivered
+            || before.other_loss != after.other_loss
+            || before.opening != after.opening
+            || before.closing != after.closing
+        {
+            return Err(SCOPE);
+        }
         let change = action.costs.change_from(self.costs)?;
         let (cost, exact_cost_cents) = change.totals()?;
         let booked = self
@@ -1046,6 +1107,39 @@ impl StationDay {
             .checked_sub(action.carry)
             .and_then(|q| q.checked_sub(change.power_carry_cents))
             .map_err(|_| RANGE)?;
+        Ok(CloseChange {
+            before,
+            after,
+            months: [self.digest, action.digest],
+            change,
+            cost,
+            exact_cost_cents,
+            booked,
+            carry,
+        })
+    }
+
+    /// Apply only the supplied clause over its half-open holding interval.
+    /// The caller supplies the approved price and terms, never an assumed
+    /// action cost. A retention fraction changes the bill with receipts.
+    /// It does not change the purchased quantities in either signed book.
+    pub fn compare_clause(
+        &self,
+        action: &Self,
+        interval: Range<CivilDate>,
+        clause: Clause,
+        approved_cents_per_dth: Q,
+    ) -> Checked<ClauseComparison> {
+        let CloseChange {
+            before,
+            after,
+            change,
+            cost,
+            exact_cost_cents,
+            booked,
+            carry,
+            ..
+        } = self.close_change(action, approved_cents_per_dth)?;
         let effects = compare(
             before,
             after,

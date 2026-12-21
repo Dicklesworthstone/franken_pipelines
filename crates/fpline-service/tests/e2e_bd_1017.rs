@@ -2,6 +2,9 @@
 //! the same approved workpaper reader and shadow fold as the daemon.
 #![cfg(all(unix, feature = "m1"))]
 #![forbid(unsafe_code)]
+#[path = "support/bd_1018.rs"]
+mod bd_1018;
+
 use fpline_claim::{Ceiling, Label, Restriction};
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{
@@ -754,6 +757,35 @@ fn fuel_authority(
     rule: Rule,
     anchor: &str,
 ) -> CaptureAttribution {
+    let clause = match rule {
+        Rule::ContractFixed => "Fixed delivered bill. Operator purchases all fuel without sharing.",
+        Rule::Tracker => {
+            "Recover 100 Dth provisionally. Return the entire excess once at settlement."
+        }
+        Rule::FixedRetention => "Retain one eleventh of receipts.",
+        _ => panic!("no synthetic contract"),
+    };
+    selected_fuel_authority(
+        world,
+        period,
+        rule,
+        anchor,
+        clause,
+        None,
+        Default::default(),
+    )
+    .unwrap()
+}
+
+fn selected_fuel_authority(
+    world: &WorldId,
+    period: TimeInterval,
+    rule: Rule,
+    anchor: &str,
+    clause: &str,
+    mapping: Option<fpline_claim::SourceSha256>,
+    rights: fpline_claim::RightsManifest,
+) -> Result<CaptureAttribution, fpline_claim::ClaimError> {
     use fpline_claim::*;
     use fpline_time::{AvailabilityTime, LegalTime, SupportedTime, TimeEvidence, TimeSource};
     use fpline_units::RuntimeId;
@@ -762,14 +794,6 @@ fn fuel_authority(
     let sha = |s: &str| {
         let bytes = fpline_core::hash::sha256_bytes(s.as_bytes());
         SourceSha256::parse_hex(&Digest::from_bytes(bytes).to_hex()).unwrap()
-    };
-    let clause = match rule {
-        Rule::ContractFixed => "Fixed delivered bill. Operator purchases all fuel without sharing.",
-        Rule::Tracker => {
-            "Recover 100 Dth provisionally. Return the entire excess once at settlement."
-        }
-        Rule::FixedRetention => "Retain one eleventh of receipts.",
-        _ => panic!("no synthetic contract"),
     };
     let source = sha(clause);
     let instrument = id("synthetic-fuel");
@@ -790,7 +814,7 @@ fn fuel_authority(
     .unwrap();
     let restrictions = SourceRestrictions {
         label: Label::public(),
-        rights: RightsManifest::default(),
+        rights: rights.clone(),
     };
     let fact = LegalFact::from_admitted_act(
         LegalFactSpec {
@@ -823,7 +847,7 @@ fn fuel_authority(
             },
             input_restrictions: BTreeMap::from([(RecordInputId::Source(source), restrictions)]),
             confidentiality: Label::public(),
-            rights: RightsManifest::default(),
+            rights,
             existence: Existence::ContentOnly,
         },
         &Label::public(),
@@ -859,13 +883,12 @@ fn fuel_authority(
         policy: &policy,
         usage: &usage,
     };
-    let Projected::Visible(Ok(selected)) = history
-        .project_interval(world, period, &cut, &context)
-        .unwrap()
+    let Projected::Visible(Ok(selected)) =
+        history.project_interval(world, period, &cut, &context)?
     else {
         panic!("expected an admitted synthetic clause")
     };
-    CaptureAttribution::from_selection(
+    Ok(CaptureAttribution::from_selection(
         Interpretation {
             term: id("fuel"),
             rule,
@@ -873,12 +896,12 @@ fn fuel_authority(
             instrument,
             source,
             span: source,
-            mapping: sha(&format!("{clause} => {}", rule.class())),
+            mapping: mapping.unwrap_or_else(|| sha(&format!("{clause} => {}", rule.class()))),
         },
         &selected,
         None,
     )
-    .unwrap()
+    .unwrap())
 }
 
 struct FuelScenario<'a> {
@@ -1087,7 +1110,21 @@ fn trace_fuel(
 fn run_case(
     input: &J,
     compare_day: bool,
+    scenario: Option<&mut FuelScenario<'_>>,
+) -> Result<(J, Option<StationDay>), &'static str> {
+    run_case_with_clock(
+        input,
+        compare_day,
+        scenario,
+        Box::new(fpline_service::clock::SystemRecordClock),
+    )
+}
+
+fn run_case_with_clock(
+    input: &J,
+    compare_day: bool,
     mut scenario: Option<&mut FuelScenario<'_>>,
+    clock: Box<dyn fpline_service::clock::RecordClock>,
 ) -> Result<(J, Option<StationDay>), &'static str> {
     let world = WorldId::parse(word(input, "world")).unwrap();
     let dir = std::env::temp_dir().join(format!(
@@ -1099,12 +1136,13 @@ fn run_case(
             .as_nanos()
     ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let mut node = ServiceNode::open(
+    let mut node = ServiceNode::open_with_clock(
         ProcessRole::Daemon,
         &dir,
         world.clone(),
         *hash(b"station session").as_bytes(),
         None,
+        clock,
     )
     .unwrap();
     let plan = encode(field(input, "plan")).unwrap();

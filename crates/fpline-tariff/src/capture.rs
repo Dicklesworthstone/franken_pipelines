@@ -2,6 +2,7 @@
 //! The service verifies the cited XML and the owner's exact interpretation.
 //! This kernel checks the governing interval and computes no tariff status.
 pub mod compressor;
+pub mod recovery;
 
 use crate::TariffFlags;
 use fpline_claim::{
@@ -322,6 +323,8 @@ pub struct CaptureAttribution {
     term: ScopeId,
     rule: Rule,
     fact: LegalFactId,
+    version: ScopeId,
+    interpretation: SourceSha256,
     body: Vec<u8>,
     digest: Digest,
     previous: Option<Digest>,
@@ -439,6 +442,8 @@ impl CaptureAttribution {
             term: spec.term,
             rule: spec.rule,
             fact: spec.fact,
+            version: view.instrument().version.clone(),
+            interpretation: spec.mapping,
             digest: hash(&body),
             body,
             previous,
@@ -464,6 +469,12 @@ impl CaptureAttribution {
     }
     pub fn fact(&self) -> LegalFactId {
         self.fact
+    }
+    pub fn version(&self) -> &ScopeId {
+        &self.version
+    }
+    pub fn interpretation(&self) -> SourceSha256 {
+        self.interpretation
     }
     pub fn term(&self) -> &ScopeId {
         &self.term

@@ -1,0 +1,28 @@
+{
+  "schema": "fpline.synthetic.compressor-recovery/1",
+  "basis": "Synthetic February 2 gas day, 2026. Each agreement ends March 1 at 09:00 America/Chicago. The replacement quote values same-quality purchases including explicitly authorized in-kind offsets. No assumed sale or additional cash payment. No live asset or filed tariff.",
+  "reset": "Where specified, price the next day's fuel at actual cost to shippers after expiry. Never reopen a completed service day.",
+  "reference": {
+    "date": "2026-02-02",
+    "until": "2026-03-01T09:00:00-06:00",
+    "delivered": "1000",
+    "receipts": ["1100", "1090"],
+    "fuel": ["100", "90"],
+    "cost": "1500",
+    "price": "400"
+  },
+  "clauses": {
+    "fixed": {"class": "contract_fixed", "clause": "The delivery charge is fixed. The operator buys its own fuel and keeps any saving through the end of the agreement."},
+    "tracker": {"class": "tracker_with_true_up", "clause": "Carry in 10 Dth for shippers. Recover 90 Dth in each case. Apply purchased fuel and return all remaining credits or collect deficits at settlement.", "opening": "10", "base_bill": "90", "base_paid": "0", "action_bill": "90", "action_paid": "0"},
+    "retention": {"class": "fixed_retention", "clause": "Retain one eleventh of receipts through the next rate case. Deduct fuel and signed loss. The shipper keeps the reduction in the quantity billed.", "fraction": "1/11"},
+    "embedded": {"class": "cos_embedded", "clause": "Rates embed fuel expense. The operator keeps the expense reduction until the rate reset."},
+    "pass": {"class": "pass_through", "clause": "Charge only the actual fuel expense. Pass the full change to the shipper immediately."}
+  },
+  "hand_checks": {
+    "fixed": {"net": "2500", "shipper": "0", "cash": "2500", "preference": "intervention"},
+    "tracker": {"net": "-1500", "shipper": "4000", "cash": "2500", "preference": "baseline"},
+    "retention": {"net": "23500/11", "shipper": "4000/11", "cash": "23500/11", "preference": "intervention"},
+    "embedded": {"net": "2500", "shipper": "0", "cash": "2500", "preference": "intervention"},
+    "pass": {"net": "-1500", "shipper": "4000", "cash": "-1500", "preference": "baseline"}
+  }
+}

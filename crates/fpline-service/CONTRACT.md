@@ -1431,3 +1431,43 @@ without becoming a compliance decision. `known_answer_qualified` and
 `full_historical_suite_verified` remain false. Reads do not write ledger or CAS
 data. The owner workflow and oracle fields are documented in
 [`docs/source-index-comparison.md`](../../docs/source-index-comparison.md).
+
+## Dated compressor recovery (BD-1018, M1)
+
+`FuelArm::compare_recovery` is an operator-only Sim read. It takes two
+retained, signed station closes, a disclosed legal selection and the terms
+reviewed for that selection. Each allocation must cite that exact clause.
+The comparison checks the quote and price against both invoices and the
+interpretation against the approved mapping. Absent authority, price,
+coverage or settlement permission cannot create an owner benefit.
+
+The physical digest covers the ordered meter frames, station and gas
+dimensions, signed loss and inventories. Prices and contracts are separate
+so one operating pair can answer several commercial questions. Both month
+and window digests, revisions, the clause version and its half-open interval
+remain available for replay. Keep the joined restrictions and lower claim
+ceiling on every derived result.
+
+| Clause | Who benefits from this gas day | When the terms change |
+| --- | --- | --- |
+| Fixed charge on unchanged delivery | The operator saves its purchase expense | The fixed term ends no later than the earliest agreement expiry |
+| Receipt retention | The operator keeps retained Dth less burn and signed loss. The shipper saves the drop in billed Dth | Next rate case |
+| Tracker | The shipper receives the principal. Only explicitly authorized timing and interest affect owner earnings | Return the credit or collect the deficit once at settlement |
+| Embedded cost of service | The operator keeps the expense reduction | Rate reset |
+| Pass-through | The entire change goes to the shipper | Immediate pass-through with no holding right |
+
+The principal split retains its admitted unit. The reviewed quote explicitly
+values same-quality, in-kind purchase offsets. Cash is a simulated cash
+equivalent including payments to date. Positive outstanding principal is
+owed to shippers. Owner net excludes that balance and includes the separate
+financing value and signed operating cost change. For each tracker arm the
+opening credit plus recovery less eligible fuel and paid credits gives the
+remaining position. Books prices each close independently and rounds once
+at that account boundary. No hypothetical journal entry is written.
+
+At expiry the result still shows the completed gas day. The continuation
+columns price a further occurrence only under a cited successor. An unknown
+successor leaves principal unattributed and the choice unresolved. An
+uncertainty or financing interval containing break-even also leaves the
+choice unresolved. The synthetic replay in `tests/e2e/bd_1018.sh` supplies
+no evidence about a live asset.
