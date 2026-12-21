@@ -73,6 +73,82 @@ export class Engine {
   digest(text: string) {
     return this.call<{ digest: string }>("digest", text).digest;
   }
+  /** FERC's five-year review: the price index at each end, then each pipeline's costs and barrel-miles. */
+  oilIndex(ppi: readonly [string, string], rows: readonly (readonly [id: number, cost0: string, cost1: string, miles0: string, miles1: string])[]) {
+    return this.call<OilIndex>("oil_index", ...ppi, ...rows.map((r) => r.join(",")));
+  }
+  /** Every Form 2 gas account on file by `cut`, in seconds since 1970. */
+  gasCensus(cut: number, archive: string, rows: readonly (readonly (string | number)[])[]) {
+    return this.call<Census>("gas_census", cut, archive, ...rows.map((r) => r.join(",")));
+  }
+  /** Reads one XBRL filing, or refuses with "byte|kind". */
+  filing(xml: string) {
+    return this.call<FilingRead>("filing", xml);
+  }
+  seal(f: Forecast) {
+    return this.call<Seal>("forecast_commit", f.mean, f.sd, f.words);
+  }
+  /** Checks a forecast against its seal, then scores it. The loss is in the units of the forecast. */
+  unseal(s: Seal, f: Forecast, outcome: number) {
+    return this.call<{ loss: number | null }>("forecast_open", s.id, s.digest, f.mean, f.sd, f.words, outcome).loss;
+  }
+}
+
+export interface OilIndex {
+  /** Percentage points a year against inflation. The other rates are fractions. */
+  differential: number;
+  median: number;
+  mean: number;
+  weighted: number;
+  composite: number;
+  ppi: number;
+  lower: number;
+  upper: number;
+  eligible: number;
+  retained: number;
+  digest: string;
+  rows: [id: number, growth: number, kept: 0 | 1][];
+}
+export interface Census {
+  read: number;
+  filed_arithmetic: [matched: number, of: number];
+  complete_receipts: [matched: number, of: number];
+  missing_line_32: number;
+  rows: [company: number, year: number, received: number | null, delivered: number | null, lost: number | null, adds: 1 | 0 | null, positive: 1 | 0][];
+}
+export interface Fact {
+  concept: string;
+  raw: string;
+  period: string;
+  unit: string;
+  path: string;
+  /** The element's first and last bytes, and where its value starts. */
+  from: number;
+  to: number;
+  at: number;
+}
+export interface FilingRead {
+  sha256: string;
+  bytes: number;
+  contexts: number;
+  units: number;
+  facts: Fact[];
+  checks: { year: string; parts: number[]; total: number; sum_cents: number; gap_cents: number }[];
+}
+export interface Forecast {
+  mean: number;
+  sd: number;
+  words: string;
+}
+export interface Seal {
+  id: string;
+  digest: string;
+}
+/** What the command line prints. The body's shape depends on the kind. */
+export interface Printed {
+  kind: string;
+  exit: number;
+  body: unknown;
 }
 
 export interface Ceiling {

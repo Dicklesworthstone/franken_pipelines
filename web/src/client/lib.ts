@@ -2,6 +2,9 @@
 import { Engine, Refused } from "./engine";
 
 declare const ENGINE_URL: string;
+declare const TERMINAL_URL: string;
+/** Where each public filing the figures run on is served. */
+declare const FILINGS: Record<string, string>;
 
 export const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -35,15 +38,20 @@ export const fmt = (v: number, digits = 0) =>
 export const usd = (cents: number, digits = 2) => (cents < 0 ? "−" : "") + "$" + fmt(Math.abs(cents) / 100, digits);
 export const signed = (v: number, text: (v: number) => string) => (v > 0 ? "+" : "") + text(v);
 
+async function get(url: string) {
+  const r = await fetch(url);
+  if (!r.ok) throw Error(`${url} did not load (${r.status})`);
+  return r;
+}
 let engine: Promise<Engine> | undefined;
 /** The project's crates. Fetched once, by the first figure that needs them. */
-export const crates = () =>
-  (engine ??= fetch(ENGINE_URL)
-    .then((r) => {
-      if (!r.ok) throw Error(`The engine did not load (${r.status})`);
-      return r.arrayBuffer();
-    })
-    .then((bytes) => Engine.fromBytes(bytes)));
+export const crates = () => (engine ??= get(ENGINE_URL).then((r) => r.arrayBuffer()).then((b) => Engine.fromBytes(b)));
+let terminal: Promise<Engine> | undefined;
+/** The `fpline` command line: a second module, fetched only by the terminal. */
+export const commandLine = () => (terminal ??= get(TERMINAL_URL).then((r) => r.arrayBuffer()).then((b) => Engine.fromBytes(b)));
+/** One of the public filings in web/filings. */
+export const filed = (name: string) => get(FILINGS[name]!);
+export const filedJson = <T>(name: string) => filed(name).then((r) => r.json() as Promise<T>);
 
 /** Runs a call that may refuse, and hands the refusal back as a value. */
 export function attempt<T>(call: () => T): T | Refused {

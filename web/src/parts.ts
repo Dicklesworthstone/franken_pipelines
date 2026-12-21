@@ -136,7 +136,7 @@ export function section(o: { id: string; eyebrow: string; title: string; kicker?
 /* ---------- Figures ---------- */
 
 /** Where the numbers in a figure come from. A figure that runs the project's code names the crate. */
-export type Source = "tariff" | "batch" | "time" | "prover" | "claim" | "core" | "registry" | "example" | "golden" | "page" | "plan" | "repo";
+export type Source = "tariff" | "batch" | "time" | "prover" | "claim" | "core" | "ratebase" | "xbrl" | "forecast" | "verbs" | "ferc" | "registry" | "example" | "golden" | "page" | "plan" | "repo";
 const RUNS = "The project’s own Rust crate, compiled to WebAssembly and running in this page";
 const SOURCE: Record<Source, [name: string, what: string, live: boolean]> = {
   tariff: ["fpline-tariff", RUNS, true],
@@ -145,12 +145,17 @@ const SOURCE: Record<Source, [name: string, what: string, live: boolean]> = {
   prover: ["fpline-prover", RUNS, true],
   claim: ["fpline-claim", RUNS, true],
   core: ["fpline-core", RUNS, true],
+  ratebase: ["fpline-ratebase", RUNS, true],
+  xbrl: ["fpline-xbrl", RUNS, true],
+  forecast: ["fpline-forecast", RUNS, true],
+  verbs: ["fpline-verbs", RUNS, true],
+  ferc: ["Public FERC filings", "Real numbers from FERC’s public records", false],
   registry: ["registries/", "Read from the repository when this page was built", false],
   repo: ["Cargo.toml", "Read from the repository when this page was built", false],
-  example: ["Worked example", "Synthetic amounts from the repository’s own documentation", false],
+  example: ["Worked example", "Sample amounts from the repository’s own documentation", false],
   golden: ["Golden fixtures", "Taken from the repository’s test fixtures when this page was built", false],
-  plan: ["The plan", "A finding or target recorded in the project’s plan", false],
-  page: ["Made for this page", "A model or illustration written for this page, separate from the project’s code", false],
+  plan: ["The plan", "From the project’s plan", false],
+  page: ["Made for this page", "Written for this page", false],
 };
 
 export interface Figure {

@@ -1,7 +1,7 @@
 /** The bridge against answers this repository already pins in its own tests. */
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { Engine, Refused, type Settlement } from "./client/engine";
+import { Engine, type Printed, Refused, type Settlement } from "./client/engine";
 
 const engine = await Engine.fromBytes(await Bun.file(join(import.meta.dir, "../engine/dist/engine.wasm")).arrayBuffer());
 const refusal = (f: () => unknown) => {
@@ -118,4 +118,79 @@ test("evidence: every source, condition and purpose has an answer", () => {
   const ceiling = (purpose: string, source: string) => engine.evidence(purpose, [{ source, condition: "current" }]).ceiling;
   expect([ceiling("prediction", "calibrated"), ceiling("physical", "calibrated")]).toEqual(["ModelledCalibrated", "Uncalibrated"]);
   expect([ceiling("filed", "reported"), ceiling("physical", "reported")]).toEqual(["Reported", "Uncalibrated"]);
+});
+
+/* ---------- Public filings ---------- */
+
+const filed = (name: string) => Bun.file(join(import.meta.dir, "../filings", name));
+type Pipe = [id: number, cost0: string, cost1: string, miles0: string, miles1: string];
+const index = (await filed("oil-index.json").json()) as Record<"proposal" | "final", { ppi: [string, string]; filed: string; rows: Pipe[] }>;
+
+test("oil index: FERC's own workbook cells, digit for digit", () => {
+  for (const [name, eligible, kept] of [["proposal", 196, 156], ["final", 195, 155]] as const) {
+    const { ppi, rows, filed } = index[name];
+    const a = engine.oilIndex(ppi, rows);
+    expect([a.eligible, a.retained]).toEqual([eligible, kept]);
+    expect(a.differential.toPrecision(15)).toBe((Number(filed) * 100).toPrecision(15));
+  }
+  // A changed cost has to change the answer.
+  const { ppi, rows } = index.proposal;
+  const nudged = rows.map((r, i): Pipe => (i ? r : [r[0], r[1], String(Number(r[2]) * 1.2), r[3], r[4]]));
+  expect(engine.oilIndex(ppi, nudged).differential).not.toBe(engine.oilIndex(ppi, rows).differential);
+});
+
+test("ceiling chain: the worked example in FERC's October 2024 order, footnote 73", () => {
+  const walk = (by: number[]) => by.reduce((units, m) => engine.ceiling(units, m).single!, 50_000);
+  expect(walk([984_288, 1_087_107, 1_133_194, 1_012_647])).toBe(61_394); // FERC prints $6.13941
+  expect(walk([994_188, 1_097_007, 1_143_094, 1_022_547])).toBe(63_739);
+});
+
+test("gas accounts: every Form 2 page 520 in the file", async () => {
+  const gas = await filed("gas-accounts.json").json();
+  const count = (cut: string) => engine.gasCensus(Date.parse(cut) / 1000, gas.files["ferc2-xbrl-2025.zip"], gas.rows);
+  const all = count("2027-01-01T00:00:00Z");
+  expect([all.filed_arithmetic, all.complete_receipts, all.missing_line_32, all.rows.length]).toEqual([[205, 205], [198, 205], 11, 216]);
+  // Nothing filed after the cut may be counted.
+  const early = count("2026-01-01T00:00:00Z");
+  expect([early.filed_arithmetic, early.rows.length]).toEqual([[104, 104], 109]);
+  expect(early.rows.every((r) => r[1] === 2024)).toBe(true);
+});
+
+test("filing reader: a whole Page 700, and three ways to break it", async () => {
+  const xml = await filed("page-700.xml").text();
+  const doc = engine.filing(xml);
+  expect([doc.facts.length, doc.contexts, doc.units]).toEqual([46, 4, 3]);
+  expect(doc.checks.map((c) => Math.abs(c.gap_cents) < 100)).toEqual([true, true]);
+  for (const f of doc.facts) expect(xml.slice(f.at, f.at + f.raw.length)).toBe(f.raw);
+  const edited = engine.filing(xml.replace(">166044<", ">266044<"));
+  expect(edited.sha256).not.toBe(doc.sha256);
+  expect(Math.round(Math.abs(edited.checks.find((c) => c.year === "2025")!.gap_cents) / 100)).toBe(100_000);
+  const why = (text: string) => {
+    try {
+      engine.filing(text);
+    } catch (e) {
+      return (e as Refused).message.split("|")[1];
+    }
+    return "read";
+  };
+  expect(why(xml.replace("</ferc:CostOfService>", "</ferc:CostOfServise>"))).toBe("MalformedXml");
+  expect(why(xml.replace(">166044<", ">16604x<"))).toBe("InvalidFact");
+  expect(why(xml.replaceAll("OperatingAndMaintenanceExpenses", "OperatingCosts"))).toBe("UnknownConcept");
+});
+
+test("forecast seal: opens for the sealed forecast and for nothing else", () => {
+  const f = { mean: 1.021, sd: 0.012, words: "purple otter" };
+  const s = engine.seal(f);
+  expect(engine.unseal(s, f, 1.021)!).toBeLessThan(engine.unseal(s, f, 1.06)!);
+  for (const changed of [{ mean: 1.022 }, { sd: 0.013 }, { words: "purple otters" }]) expect(refusal(() => engine.unseal(s, { ...f, ...changed }, 1.0263))).not.toBe("answered");
+});
+
+test("command line: the CLI's own parser, with what it accepts and what it won't", async () => {
+  const terminal = await Engine.fromBytes(await Bun.file(join(import.meta.dir, "../engine/dist/terminal.wasm")).arrayBuffer());
+  const run = (line: string) => terminal.call<Printed>(line);
+  expect((run("fpline").body as { verbs: unknown[] }).verbs.length).toBeGreaterThan(90);
+  expect(run("fpline ratebase screen run --recipe pct_discovery --year 2026")).toMatchObject({ kind: "accepted", exit: 0, body: { arguments: { recipe: "pct_discovery", year: 2026 } } });
+  expect(run("fpline ratebase screen run --recipe pct_discovery --yaer 2026")).toMatchObject({ kind: "rejected", exit: 2 });
+  expect(run("fpline time gasday show --date 2027-03-13")).toMatchObject({ kind: "gasday", body: { hours: 23 } });
+  expect(run("fpline tariff ceiling fly")).toMatchObject({ kind: "rejected", exit: 2 });
 });
