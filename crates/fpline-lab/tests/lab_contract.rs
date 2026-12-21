@@ -144,6 +144,11 @@ fn missing_observation() {
     );
     let mut partial = lab.report().oracle_report;
     let dropped = "obligation_leak";
+    let mut conflicting = partial.clone();
+    let mut duplicate = conflicting.entry(dropped).unwrap().clone();
+    duplicate.passed = false;
+    conflicting.entries.push(duplicate);
+    assert!(extract_runtime_fed_observations(Some(&conflicting)).is_err());
     let before_len = partial.entries.len();
     partial.entries.retain(|e| e.invariant != dropped);
     assert!(partial.entries.len() < before_len, "expected `{dropped}` in runtime report");
@@ -549,6 +554,11 @@ fn manifest_validation_and_testlog_sealed_commitment_roundtrip() {
     assert_eq!(decoded.len(), 2);
     assert_eq!(decoded[0].get("seed"), Some(&SeedTag::Lab(12).to_value()));
     assert_eq!(decoded[1].get("seed"), Some(&SeedTag::Commitment(comm).to_value()));
+    let open = String::from_utf8(decoded[0].encode_line().unwrap()).unwrap();
+    let sealed = String::from_utf8(decoded[1].encode_line().unwrap()).unwrap();
+    assert!(open.contains("bat_lab_0012"));
+    assert!(!sealed.contains("bat_lab_0012"));
+    assert!(sealed.contains(&hash(b"bat_lab_0012").to_hex()));
     // W14-LAB-13: compute_inputs_digest rejects NFD input strings.
     let nfd = std::collections::BTreeMap::from([("cafe\u{0301}".to_owned(), format!("blake3:{}", hash(b"x").to_hex()))]);
     assert!(fpline_lab::compute_inputs_digest(&nfd).is_err());
@@ -695,6 +705,13 @@ fn ci_matrix_1000_seeds_and_dpor_sample_visit_all_boundaries() {
     assert_eq!(summary.total_cases, 20_000);
     assert_eq!(summary.failed_cases, 0, "first failure: {:?}", summary.first_failure);
     assert_eq!(summary.passed_cases, 20_000);
+    assert_eq!(summary.exact_replays, 20_000);
+    assert!(summary.is_complete());
+    assert_eq!(summary.boundary_hits[&ProtocolBoundary::Reserve], 20_000);
+    assert_eq!(summary.boundary_hits[&ProtocolBoundary::Commit], 17_000);
+    assert_eq!(summary.boundary_hits[&ProtocolBoundary::Publish], 10_000);
+    assert_eq!(summary.total_vt_ns, 47_000_000_000);
+    assert!(!run_ci_matrix(&[], code, lock, "lab-only").is_complete());
     for b in ProtocolBoundary::ALL {
         assert!(
             summary.boundary_hits[&b] >= 1_000,
@@ -715,4 +732,106 @@ fn ci_matrix_1000_seeds_and_dpor_sample_visit_all_boundaries() {
     }
     let dpor2 = run_dpor_exploration(0, 25);
     assert_eq!(dpor.summary_digest, dpor2.summary_digest);
+}
+
+#[test]
+fn replay_checks_more_than_trace_or_copied_pass() {
+    let recipe = FaultRecipe::no_fault();
+    let id = make_identity(92, &recipe, "replay.check");
+    let run = run_reference_protocol(id, recipe, &RunOptions::default());
+    assert_eq!(run.verdict, CaseVerdict::Pass);
+    for invalid in ["NaN", "01", "-1", "1.230", "0.0001"] {
+        let opts = RunOptions { elapsed_ms_override: Some(invalid.into()), ..RunOptions::default() };
+        let bad = run_reference_protocol(run.identity.clone(), run.recipe.clone(), &opts);
+        assert_eq!(bad.verdict, CaseVerdict::Fail);
+        assert_eq!(bad.trace_digest, run.trace_digest);
+        assert_eq!(bad.failure_reason, Some(CaseFailureReason::InconsistentEvidence { field: "elapsed_ms" }));
+    }
+    let record = |ev: &fpline_lab::CaseEvidence, expected| {
+        record_from_case(
+            "2026-12-08T00:00:00.000Z", "BD-029.check", 1, "replay.check",
+            None, expected, "spec:BD-029", ev,
+        ).expect("self-checked record")
+    };
+    let wrong = record(&run, hash(b"some other schedule"));
+    assert_eq!(wrong.get("verdict").and_then(testlog::Value::as_str), Some("FAIL"));
+    assert_eq!(wrong.get("reason").and_then(testlog::Value::as_str), Some("trace_digest_mismatch"));
+
+    let mut changed = run.clone();
+    changed.elapsed_ms = "99999.125".into();
+    assert_eq!(run.replay_difference(&changed), None);
+    changed.committed_state_digest = hash(b"other durable cut");
+    assert_eq!(run.replay_difference(&changed), Some(CaseFailureReason::ReplayDivergence {
+        index: run.trace.events.len(), vt_ns: run.vt_ns,
+    }));
+    let mut shifted = run.clone();
+    shifted.trace.events[1].detail = "unexpected event".into();
+    shifted.trace_digest = shifted.trace.trace_digest();
+    assert_eq!(run.replay_difference(&shifted), Some(CaseFailureReason::ReplayDivergence {
+        index: 1, vt_ns: run.trace.events[1].vt_ns,
+    }));
+
+    for defect in ["duplicate", "missing", "violation", "stale_digest", "recipe", "control", "batch", "branch"] {
+        let mut copy = run.clone();
+        match defect {
+            "duplicate" => copy.oracle_observations[2] = copy.oracle_observations[0].clone(),
+            "missing" => { assert!(copy.oracle_observations.pop().is_some()); }
+            "batch" => copy.reconciled_batch_id = "unrelated".into(),
+            "branch" => copy.observed_branch = "skipped".into(),
+            "violation" => copy.oracle_observations[0].violation = Some("unexpected".into()),
+            "stale_digest" => copy.trace.events[0].vt_ns += 1,
+            "recipe" => copy.recipe.id = "wrong".into(),
+            "control" => copy.control = "missed".into(),
+            _ => unreachable!(),
+        }
+        assert!(copy.replay_difference(&copy).is_some(), "{defect}");
+        let failed = record(&copy, run.trace_digest);
+        assert_eq!(failed.get("verdict").and_then(testlog::Value::as_str), Some("FAIL"), "{defect}");
+        assert_ne!(failed.get("decision").and_then(testlog::Value::as_str), Some("admitted"));
+    }
+}
+
+#[test]
+fn controls_and_targets_are_measured_for_every_recipe() {
+    for stop in ProtocolBoundary::ALL {
+        let recipe = FaultRecipe::no_fault();
+        let opts = RunOptions { halt_before: Some(stop), ..RunOptions::default() };
+        let ev = run_reference_protocol(make_identity(0, &recipe, "halt"), recipe, &opts);
+        assert_eq!(ev.verdict, CaseVerdict::Fail);
+        assert_eq!(ev.failure_reason, Some(CaseFailureReason::BoundaryNotReached { target: stop }));
+    }
+    let recipes = FaultRecipe::ci_boundary_recipes();
+    let run = |recipe: &FaultRecipe| run_reference_protocol(
+        make_identity(0, recipe, "recovery"), recipe.clone(), &RunOptions::default(),
+    );
+    let durable = run(&recipes[0]);
+    let empty = run(&recipes[1]);
+    assert_ne!(empty.committed_state_digest, durable.committed_state_digest);
+    for recipe in recipes {
+        let case = run(&recipe);
+        let expected_commit = recipe.class == FaultClass::None || recipe.class == FaultClass::Replay
+            || (recipe.target_boundary == Some(ProtocolBoundary::Publish)
+                && recipe.class != FaultClass::FailedDirPublish);
+        let cut = if expected_commit { &durable } else { &empty };
+        assert_eq!(case.verdict, CaseVerdict::Pass, "{}", recipe.id);
+        assert_eq!(case.committed_state_digest, cut.committed_state_digest, "{}", recipe.id);
+        assert_eq!(case.reconciled_batch_id, "bat_lab_0000");
+        let refusal = match recipe.class {
+            FaultClass::Partition => Some((505, 9, "Indeterminate")),
+            FaultClass::TornSegment | FaultClass::LostWrite | FaultClass::ReorderedWrite
+                | FaultClass::FlushError | FaultClass::FailedDirPublish => Some((542, 4, "WriterDegraded")),
+            _ => None,
+        };
+        assert_eq!(case.propagated_refusal.as_ref().map(|r| (r.code, r.exit, r.title.as_str())),
+                   refusal, "{}", recipe.id);
+        let mut wrong = recipe.clone();
+        wrong.expected_control = "wrong_control".into();
+        assert_eq!(run(&wrong).failure_reason,
+                   Some(CaseFailureReason::InconsistentEvidence { field: "control" }));
+        let mut id = make_identity(0, &recipe, "recovery");
+        id.fault_recipe_id = "unrelated".into();
+        let drift = run_reference_protocol(id, recipe, &RunOptions::default());
+        assert_eq!(drift.failure_reason,
+                   Some(CaseFailureReason::InconsistentEvidence { field: "recipe_id" }));
+    }
 }

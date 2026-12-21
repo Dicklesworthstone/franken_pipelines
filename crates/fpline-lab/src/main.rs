@@ -9,7 +9,7 @@ use crate::oracles::{RUNTIME_FED_ORACLE_COUNT, verify_pinned_oracle_registry};
 use crate::profile::{CaseIdentity, ChaosProfile, LabSuiteKind};
 use crate::runner::{
     BasicScheduleKind, CaseFailureReason, CaseVerdict, REF_PROTOCOL_ID, RunOptions,
-    format_elapsed_ms, run_basic_schedule, run_ci_matrix, run_dpor_exploration,
+    format_elapsed_ms, run_basic_schedule, run_dpor_exploration,
     run_reference_protocol,
 };
 use crate::testlog_emit::{
@@ -22,6 +22,9 @@ use fpline_formats::testlog::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant as WallInstant;
+
+#[path = "matrix_log.rs"]
+mod matrix_log;
 
 fn map_tv(entries: Vec<(&str, Value)>) -> Value {
     Value::Object(vec![
@@ -141,6 +144,7 @@ fn current_commit_digest() -> Digest {
         include_bytes!("trace.rs").as_slice(),
         include_bytes!("runner.rs").as_slice(),
         include_bytes!("testlog_emit.rs").as_slice(),
+        include_bytes!("matrix_log.rs").as_slice(),
         include_bytes!("main.rs").as_slice(),
     ] {
         h.update(&(src.len() as u64).to_le_bytes());
@@ -257,17 +261,24 @@ pub fn emit_e2e_log(
     // Step 1: Full CI seed matrix 0..=999 × all 20 reference recipes = 20,000 cases (`W14-LAB-02`).
     let recipes = FaultRecipe::ci_boundary_recipes();
     let expected_ci_cases = 1_000 * recipes.len();
-    let matrix = run_ci_matrix(&recipes, commit_digest, stack_lock_digest, "lab-only");
+    let (matrix, traces) = matrix_log::emit(
+        log_path, ts, run_id, &base_inputs, &recipes, commit_digest, stack_lock_digest,
+    )?;
     let hits_reserve = matrix.boundary_hits.get(&ProtocolBoundary::Reserve).copied().unwrap_or(0);
     let hits_commit = matrix.boundary_hits.get(&ProtocolBoundary::Commit).copied().unwrap_or(0);
     let hits_publish = matrix.boundary_hits.get(&ProtocolBoundary::Publish).copied().unwrap_or(0);
     let all_boundaries_hit = hits_reserve >= 1_000 && hits_commit >= 1_000 && hits_publish >= 1_000;
-    let matrix_ok = matrix.seed_count == 1_000
+    let matrix_ok = matrix.is_complete()
+        && matrix.seed_count == 1_000
         && matrix.total_cases == expected_ci_cases
         && matrix.failed_cases == 0
         && all_boundaries_hit;
     trace_acc.update(matrix.matrix_digest.as_bytes());
     let mut m_inputs = base_inputs.clone();
+    for (role, digest) in traces {
+        trace_acc.update(digest.as_bytes());
+        m_inputs.insert(role, digest);
+    }
     m_inputs.insert(
         "matrix_digest".into(),
         format!("blake3:{}", matrix.matrix_digest.to_hex()),
@@ -275,6 +286,7 @@ pub fn emit_e2e_log(
     let matrix_expected = expected_with_src(
         map_tv(vec![
             ("all_boundaries_ge_1000", bool_tv(true)),
+            ("exact_replays", int_tv(expected_ci_cases as u64)),
             ("failed_cases", int_tv(0)),
             ("passed_cases", int_tv(expected_ci_cases as u64)),
             ("recipe_count", int_tv(recipes.len() as u64)),
@@ -285,6 +297,7 @@ pub fn emit_e2e_log(
     );
     let matrix_observed = map_tv(vec![
         ("all_boundaries_ge_1000", bool_tv(all_boundaries_hit)),
+        ("exact_replays", int_tv(matrix.exact_replays as u64)),
         ("failed_cases", int_tv(matrix.failed_cases as u64)),
         ("hits_commit", int_tv(hits_commit)),
         ("hits_publish", int_tv(hits_publish)),
@@ -333,6 +346,7 @@ pub fn emit_e2e_log(
         let pin_ok = pinned_opt.is_some_and(|p| p == ev1.trace_digest && p == ev2.trace_digest);
         let replay_ok = pin_ok
             && verify_replay(&ev1.trace, &ev2.trace).is_ok()
+            && ev1.replay_difference(&ev2).is_none()
             && ev1.verdict == CaseVerdict::Pass
             && ev2.verdict == CaseVerdict::Pass
             && ev2.oracle_observations.len() == RUNTIME_FED_ORACLE_COUNT;
@@ -410,7 +424,8 @@ pub fn emit_e2e_log(
     let planted_ok = pf1.verdict == CaseVerdict::Fail
         && pf2.verdict == CaseVerdict::Fail
         && (matrix.first_failure.is_some() || pf1.control == "missed")
-        && verify_replay(&pf1.trace, &pf2.trace).is_ok();
+        && verify_replay(&pf1.trace, &pf2.trace).is_ok()
+        && pf1.replay_difference(&pf2).is_none();
     trace_acc.update(pf1.trace_digest.as_bytes());
     let mut p_inputs = base_inputs.clone();
     p_inputs.insert(

@@ -39,6 +39,15 @@ pub struct OracleObservation {
     pub events_recorded: usize,
 }
 
+/// Extraction walks the pinned order. Repeated names cannot stand in for a
+/// missing observation even if there are twelve successful entries.
+pub(crate) fn all_observed_and_passed(rows: &[OracleObservation]) -> bool {
+    rows.len() == RUNTIME_FED_ORACLE_COUNT
+        && rows.iter().zip(PINNED_RUNTIME_FED_ORACLES).all(|(row, name)| {
+            row.name == name && row.passed && row.violation.is_none()
+        })
+}
+
 /// Errors produced when validating or extracting runtime-fed oracle evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OracleEvidenceError {
@@ -104,7 +113,14 @@ pub fn extract_runtime_fed_observations(
     let mut out = Vec::with_capacity(RUNTIME_FED_ORACLE_COUNT);
     let mut missing = Vec::new();
     for &name in &PINNED_RUNTIME_FED_ORACLES {
-        if let Some(entry) = oracle_report.entry(name) {
+        let mut entries = oracle_report.entries.iter().filter(|e| e.invariant == name);
+        if let Some(entry) = entries.next() {
+            if entries.next().is_some() {
+                return Err(OracleEvidenceError::PinnedListDrift {
+                    expected: PINNED_RUNTIME_FED_ORACLES.iter().map(|s| (*s).to_owned()).collect(),
+                    actual: oracle_report.entries.iter().map(|e| e.invariant.clone()).collect(),
+                });
+            }
             out.push(OracleObservation {
                 name: name.to_owned(),
                 passed: entry.passed,

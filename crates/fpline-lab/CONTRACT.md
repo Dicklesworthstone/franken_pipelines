@@ -38,6 +38,14 @@ Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
 - `MatrixSummary` (1,000-seed CI coverage), `DporSummary` (DPOR equivalence classes and
   per-boundary visit counts), declarative `lab_test!` manifests (`LabTestManifest`), and
   self-checked `FMT-TESTLOG-1` (`fpline.testlog/1`) NDJSON records via `fpline-formats`.
+- The eight-record parent log pins ten case logs by canonical trace digest.
+  For a parent at `run.ndjson`, the case logs range from
+  `run.ndjson.ci_000_099.ndjson` through `run.ndjson.ci_900_999.ndjson`.
+  Each has 2,000 case rows plus its own start and end, within the BD-013
+  32 MiB limit. The script returns both raw and trace digests. The case rows
+  record twelve runtime observations, the reached boundaries, batch, actual
+  control, propagated refusal and exit, and both executions' final state,
+  trace and virtual time. Divergence rows retain both serialized traces.
 
 ## Invariants
 
@@ -54,6 +62,14 @@ Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
   `reply_linearity`). Any missing oracle observation fails with `oracle_missing`.
 - Any fault recipe whose target boundary (`reserve`, `commit`, or `publish`) is not
   reached fails with `boundary_not_reached`; no case passes vacuously.
+- The CI catalog runs the 20 recipes twice for each seed, counting the 20,000
+  original cases separately from their 20,000 replays. An interrupted attempt
+  stops at its fault boundary. A replay must reach publication. This requires
+  20,000 reserve visits, 17,000 commits attempted and 10,000 publish visits
+  across the original cases. Each partition is settled under its original
+  batch ID. A restart must advance the writer and projection generations,
+  keep operations available and refuse a fresh read during rebuild. A storage
+  fault requires the actual supervisor refusal and a degraded writer.
 - `fpline-lab` is confined to Layer `T` (never linked into `K`/`E` crates or shipped
   product `BuildProfile` closures `m0` / `m0-kill-fsql`).
 - Covered `asupersync` lab runs operate under owner decision `odr_open_001_b_20261202_01`.
@@ -94,6 +110,15 @@ explicit in-memory `FaultDurableFs` PO-TRENCH-9 fault simulation.
   in `fixtures/lab/basic-schedules/manifest.toml`.
 - Unit, property, golden, negative, and E2E suites in `crates/fpline-lab/tests/` and
   `tests/e2e/bd-029-lab-matrix.sh`.
+- The script's reader reconstructs each declared authority trace and durable
+  file set from the catalog and run inputs. It validates all eleven logs before
+  publishing the parent at a fresh output path. `FPLINE_DPOR_RUNS` selects a
+  sample of 100 by default or 10,000 for nightly coverage.
+- Downstream `fpline-coupon/tests/bd029_case_evidence.rs` reads the same set
+  via `FPLINE_BD029_SOURCE` (path to the parent), or emits a fresh run. It
+  validates each log under BD-042 with the registered recipe controls and
+  independent fixture pins, stores it in the BD-024 CAS and verifies readback.
+  The CAS root, flat byte digest and trace digest have different meanings.
 
 ## Known gaps
 

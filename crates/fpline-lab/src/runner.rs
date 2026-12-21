@@ -15,8 +15,10 @@ use asupersync::record::{ObligationAbortReason, ObligationKind};
 use asupersync::types::{Budget, CancelReason};
 use fpline_core::Digest;
 use fpline_core::hash::{Hasher, hash};
-use fpline_runtime::budget::RuntimeRefusal;
-use fpline_runtime::region::{ChildFailure, NodeSupervisor};
+use fpline_runtime::budget::{
+    BatchStatus, BatchStatusLedger, BudgetClass, CommitOutcome, RuntimeRefusal, RuntimeRefusalCode,
+};
+use fpline_runtime::region::{ChildFailure, NodeSupervisor, WriterStatus};
 use fpline_runtime::storage::{DurabilityClass, FlushMode, IntegrityCheck, publish_durable_with_fs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -118,6 +120,11 @@ pub enum CaseFailureReason {
     RuntimeInvariant { violations: Vec<String> },
     /// Virtual clock regressed backward.
     NonMonotoneVirtualTime,
+    /// The measured branch, control, or starting identity disagrees with its recipe.
+    InconsistentEvidence { field: &'static str },
+    /// First authority event that differed on an exact replay, or the final cut
+    /// when the traces agreed but their recovery evidence did not.
+    ReplayDivergence { index: usize, vt_ns: u64 },
 }
 
 impl CaseFailureReason {
@@ -131,6 +138,8 @@ impl CaseFailureReason {
             Self::FaultMissed { .. } => "missed",
             Self::RuntimeInvariant { .. } => "runtime_invariant",
             Self::NonMonotoneVirtualTime => "non_monotone_vt",
+            Self::InconsistentEvidence { .. } => "inconsistent_evidence",
+            Self::ReplayDivergence { .. } => "replay_diverged",
         }
     }
 }
@@ -219,6 +228,104 @@ pub struct CaseEvidence {
     pub failure_reason: Option<CaseFailureReason>,
 }
 
+fn expected_boundaries(recipe: &FaultRecipe) -> &'static [ProtocolBoundary] {
+    match (recipe.target_boundary, recipe.class) {
+        (_, FaultClass::Replay) => &ProtocolBoundary::ALL,
+        (Some(ProtocolBoundary::Reserve), _) => &[ProtocolBoundary::Reserve],
+        (Some(ProtocolBoundary::Commit), _) => &[ProtocolBoundary::Reserve, ProtocolBoundary::Commit],
+        _ => &ProtocolBoundary::ALL,
+    }
+}
+
+impl CaseEvidence {
+    /// Validate the evidence itself even if a caller kept the original verdict
+    /// while editing a capture. Check the pinned names, not just the count.
+    pub(crate) fn inconsistent_field(&self) -> Option<&'static str> {
+        if self.trace.identity_digest != self.identity.identity_digest()
+            || self.trace.seed != self.identity.seed
+            || self.trace.protocol_id != self.identity.protocol_id
+            || self.trace.schedule_id != self.identity.schedule_id
+            || self.trace.fault_recipe_id != self.recipe.id
+            || self.identity.fault_recipe_id != self.recipe.id
+        {
+            return Some("case_identity");
+        }
+        if self.trace_digest != self.trace.trace_digest() || !self.trace.is_vt_monotone()
+            || self.vt_ns < self.trace.final_vt_ns()
+        {
+            return Some("trace");
+        }
+        if self.verdict == CaseVerdict::Fail {
+            return self.failure_reason.is_none().then_some("missing_failure");
+        }
+        if self.failure_reason.is_some() {
+            return Some("stale_verdict");
+        }
+        if !crate::oracles::all_observed_and_passed(&self.oracle_observations) {
+            return Some("oracles");
+        }
+        if self.control != self.recipe.expected_control
+            || self.recipe.class.is_active() != self.recipe.target_boundary.is_some()
+            || self.control == "missed"
+            || self.boundaries_reached.as_slice() != expected_boundaries(&self.recipe)
+        {
+            return Some("boundary_or_control");
+        }
+        let branch = self.recipe.target_boundary.map_or_else(
+            || "complete".to_owned(),
+            |b| format!("{}:{}", b.as_str(), self.recipe.class.as_str()),
+        );
+        if self.observed_branch != branch || self.scheduler_steps == 0 {
+            return Some("schedule");
+        }
+        if self.reconciled_batch_id != format!("bat_lab_{:04}", self.identity.seed) {
+            return Some("reconciled_batch");
+        }
+        let refusal = self.propagated_refusal.as_ref().map(|r| (r.code, r.exit));
+        let mut recorded = self.trace.events.iter()
+            .filter(|e| e.refusal_code.is_some() || e.refusal_exit.is_some());
+        if recorded.next().map(|e| (e.refusal_code, e.refusal_exit))
+            != refusal.map(|(code, exit)| (Some(code), Some(exit))) || recorded.next().is_some()
+        {
+            return Some("refusal");
+        }
+        None
+    }
+
+    /// Compare two independent runs. Wall time and host scheduler statistics
+    /// are outside the authority trace. The recovery result is still required.
+    #[must_use]
+    pub fn replay_difference(&self, repeat: &Self) -> Option<CaseFailureReason> {
+        if let Some(d) = self.trace.first_divergence(&repeat.trace) {
+            return Some(CaseFailureReason::ReplayDivergence {
+                index: d.first_divergent_index, vt_ns: d.vt_ns,
+            });
+        }
+        if let Some(field) = self.inconsistent_field().or_else(|| repeat.inconsistent_field()) {
+            return Some(CaseFailureReason::InconsistentEvidence { field });
+        }
+        let encoded = self.trace.to_canonical_bytes();
+        if LabTrace::from_canonical_bytes(&encoded).as_ref().ok() != Some(&self.trace) {
+            return Some(CaseFailureReason::InconsistentEvidence { field: "trace_encoding" });
+        }
+        if self.identity != repeat.identity || self.recipe != repeat.recipe
+            || self.trace_digest != repeat.trace_digest || self.vt_ns != repeat.vt_ns
+            || self.committed_state_digest != repeat.committed_state_digest
+            || self.boundaries_reached != repeat.boundaries_reached
+            || self.observed_branch != repeat.observed_branch || self.control != repeat.control
+            || self.reconciled_batch_id != repeat.reconciled_batch_id
+            || self.propagated_refusal != repeat.propagated_refusal
+            || self.oracle_observations != repeat.oracle_observations
+            || self.verdict != repeat.verdict || self.failure_reason != repeat.failure_reason
+        {
+            return Some(CaseFailureReason::ReplayDivergence {
+                index: self.trace.events.len(), vt_ns: self.vt_ns.min(repeat.vt_ns),
+            });
+        }
+        None
+    }
+}
+
 /// The three basic schedules of `§39.9` (`fixtures/lab/basic-schedules/manifest.toml`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum BasicScheduleKind {
@@ -254,9 +361,12 @@ pub struct MatrixSummary {
     pub total_cases: usize,
     pub passed_cases: usize,
     pub failed_cases: usize,
+    pub exact_replays: usize,
+    pub complete_catalog: bool,
     pub boundary_hits: BTreeMap<ProtocolBoundary, u64>,
     pub matrix_digest: Digest,
     pub first_failure: Option<Box<CaseEvidence>>,
+    pub first_divergence: Option<Box<crate::trace::ReplayMismatchError>>,
     pub total_vt_ns: u64,
     pub elapsed_ms: String,
 }
@@ -453,6 +563,81 @@ pub fn run_racy_pinned_schedule(
     (seq, trace, digest, oracles)
 }
 
+fn restart_writer(supervisor: &mut NodeSupervisor, ctx: &str, vt: u64, detail: &str) -> bool {
+    let Some(WriterStatus::Active { generation, last_verified_seq, .. }) =
+        supervisor.writer_status(ctx).cloned()
+    else {
+        return false;
+    };
+    let projection = supervisor.projection_generation();
+    let operations = supervisor.operations_generation();
+    let restarts = supervisor.writer_restart_count(ctx);
+    let failure = ChildFailure::TransientPanic { detail: detail.into() };
+    let Ok(next) = supervisor.report_writer_failure(ctx, vt, failure) else {
+        return false;
+    };
+    next == generation + 1
+        && matches!(supervisor.writer_status(ctx), Some(WriterStatus::Active {
+            generation: current, last_verified_seq: seq, ..
+        }) if *current == next && *seq == last_verified_seq)
+        && supervisor.writer_restart_count(ctx) == restarts + 1
+        && supervisor.active_writer_count(ctx) == 1
+        && supervisor.projection_generation() == projection + 1
+        && supervisor.operations_generation() == operations
+        && supervisor.check_fresh_read(ctx, 1)
+            .is_err_and(|r| r.code == RuntimeRefusalCode::ProjectionRebuilding)
+}
+
+fn degrade_writer(
+    supervisor: &mut NodeSupervisor,
+    ctx: &str,
+    vt: u64,
+    detail: String,
+) -> (Option<PropagatedRefusal>, bool) {
+    let failure = ChildFailure::PersistenceFault { detail };
+    let refusal = supervisor.report_writer_failure(ctx, vt, failure).err();
+    let degraded = refusal.as_ref().is_some_and(|r| r.code == RuntimeRefusalCode::WriterDegraded)
+        && matches!(supervisor.writer_status(ctx),
+            Some(WriterStatus::Degraded { last_verified_seq: 0, .. }))
+        && supervisor.active_writer_count(ctx) == 0
+        && supervisor.writer_restart_count(ctx) == 0
+        && supervisor.check_fresh_read(ctx, 1)
+            .is_err_and(|r| r.code == RuntimeRefusalCode::ProjectionRebuilding);
+    (refusal.as_ref().map(PropagatedRefusal::from_runtime), degraded)
+}
+
+const LAB_PRINCIPAL: &str = "lab-reference";
+
+// Lose the reply for longer than the durable budget. Settle the original id
+// against the durable cut before allowing the caller to retry that same id.
+fn reconcile_partition(
+    ledger: &mut BatchStatusLedger,
+    ctx: &str,
+    batch: &str,
+    durable: Option<Digest>,
+) -> (Option<PropagatedRefusal>, bool) {
+    let elapsed = BudgetClass::DurableCommit.deadline() + Duration::from_nanos(1);
+    let CommitOutcome::Indeterminate { batch_id, refusal } =
+        ledger.evaluate_durable_deadline(ctx, batch, elapsed, false)
+    else {
+        return (None, false);
+    };
+    let expected = match durable {
+        Some(digest) => BatchStatus::Committed { seq: 1, digest },
+        None => BatchStatus::DefiniteAbsent,
+    };
+    let settled = batch_id == batch
+        && refusal.code == RuntimeRefusalCode::Indeterminate
+        && (durable.is_some() || ledger.mark_definite_absent(ctx, batch, LAB_PRINCIPAL).is_ok())
+        && ledger.lookup(ctx, batch, LAB_PRINCIPAL) == Ok(expected.clone())
+        && ledger.submit(ctx, batch, LAB_PRINCIPAL) == Ok(if durable.is_some() {
+            expected
+        } else {
+            BatchStatus::InFlight
+        });
+    (Some(PropagatedRefusal::from_runtime(&refusal)), settled)
+}
+
 /// Run the `BD-029` reference `reserve -> commit -> publish` protocol on real
 /// `LabRuntime` regions + obligations + `fpline-runtime` `NodeSupervisor` + `FaultDurableFs`.
 pub fn run_reference_protocol(
@@ -572,10 +757,12 @@ pub fn run_reference_protocol(
         wakes.dispatch();
         wake_phase(phase, waker, 4);
         let _ = lab.run_until_idle();
+        published
     };
 
     let mut supervisor = NodeSupervisor::new();
-    let _ = supervisor.register_writer(ctx, "w-lab-fil", 0);
+    let mut protocol_ok = supervisor.register_writer(ctx, "w-lab-fil", 0).is_ok();
+    let mut batches = BatchStatusLedger::new();
     let mut fs = FaultDurableFs::new(FlushMode::PosixFsyncDir);
     let mut trace = LabTrace::new(
         identity.seed,
@@ -603,6 +790,7 @@ pub fn run_reference_protocol(
         let _ = lab.run_until_idle();
         let vt = lab.state.now.as_nanos();
         reached.push(ProtocolBoundary::Reserve);
+        protocol_ok &= batches.submit(ctx, &batch_id, LAB_PRINCIPAL) == Ok(BatchStatus::InFlight);
         let ob = lab
             .state
             .create_obligation(
@@ -632,9 +820,9 @@ pub fn run_reference_protocol(
                         obligation_id = None;
                         lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
                     };
-                    cancel_proto(&mut lab, &phase, &proto_waker);
+                    let cancelled = cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if cancelled && aborted_ok && !opts.plant_uncaught_fault {
                         control = "obligation_abort_on_cancel".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.cancel", batch_id.clone(), control.clone(), None);
@@ -647,13 +835,10 @@ pub fn run_reference_protocol(
                         obligation_id = None;
                         lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
                     };
-                    let _ = supervisor.report_writer_failure(
-                        ctx,
-                        vt,
-                        ChildFailure::TransientPanic { detail: "reserve crash".into() },
-                    );
+                    fs.simulate_crash();
+                    let restarted = restart_writer(&mut supervisor, ctx, vt, "reserve crash");
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if aborted_ok && restarted && fs.files().is_empty() && !opts.plant_uncaught_fault {
                         control = "supervisor_transient_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.crash", batch_id.clone(), control.clone(), None);
@@ -666,14 +851,13 @@ pub fn run_reference_protocol(
                         obligation_id = None;
                         lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
                     };
-                    let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition at reserve boundary");
-                    let pr = PropagatedRefusal::from_runtime(&r);
+                    let (refusal, settled) = reconcile_partition(&mut batches, ctx, &batch_id, None);
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if aborted_ok && settled && fs.durable_files().is_empty() && !opts.plant_uncaught_fault {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
-                    trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
-                    propagated_refusal = Some(pr);
+                    trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.partition", batch_id.clone(), control.clone(), refusal.as_ref().map(|r| (r.code, r.exit)));
+                    propagated_refusal = refusal;
                 }
                 FaultClass::Replay => {
                     observed_branch = "reserve:replay".to_owned();
@@ -684,7 +868,9 @@ pub fn run_reference_protocol(
                         .expect("create duplicate reserve lease");
                     let dup_aborted = !opts.plant_obligation_leak
                         && lab.state.abort_obligation(ob_dup, ObligationAbortReason::Explicit).is_ok();
-                    if dup_aborted && obligation_id.is_some() && !opts.plant_uncaught_fault {
+                    let retry = batches.submit(ctx, &batch_id, LAB_PRINCIPAL);
+                    if dup_aborted && obligation_id.is_some() && retry == Ok(BatchStatus::InFlight)
+                        && !opts.plant_uncaught_fault {
                         control = "idempotent_reserve_replay".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.replay", batch_id.clone(), control.clone(), None);
@@ -728,9 +914,9 @@ pub fn run_reference_protocol(
                     } else {
                         false
                     };
-                    cancel_proto(&mut lab, &phase, &proto_waker);
+                    let cancelled = cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if cancelled && aborted_ok && !opts.plant_uncaught_fault {
                         control = "abort_uncommitted_obligation".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Commit), "fault.cancel", batch_id.clone(), control.clone(), None);
@@ -744,13 +930,10 @@ pub fn run_reference_protocol(
                     } else {
                         false
                     };
-                    let _ = supervisor.report_writer_failure(
-                        ctx,
-                        vt,
-                        ChildFailure::TransientPanic { detail: "commit crash".into() },
-                    );
+                    fs.simulate_crash();
+                    let restarted = restart_writer(&mut supervisor, ctx, vt, "commit crash");
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if aborted_ok && restarted && fs.files().is_empty() && !opts.plant_uncaught_fault {
                         control = "supervisor_transient_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Commit), "fault.crash", batch_id.clone(), control.clone(), None);
@@ -764,14 +947,13 @@ pub fn run_reference_protocol(
                     } else {
                         false
                     };
-                    let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition after commit submit");
-                    let pr = PropagatedRefusal::from_runtime(&r);
+                    let (refusal, settled) = reconcile_partition(&mut batches, ctx, &batch_id, None);
                     aborted = true;
-                    if aborted_ok && !opts.plant_uncaught_fault {
+                    if aborted_ok && settled && fs.durable_files().is_empty() && !opts.plant_uncaught_fault {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
-                    trace.push(vt, Some(ProtocolBoundary::Commit), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
-                    propagated_refusal = Some(pr);
+                    trace.push(vt, Some(ProtocolBoundary::Commit), "fault.partition", batch_id.clone(), control.clone(), refusal.as_ref().map(|r| (r.code, r.exit)));
+                    propagated_refusal = refusal;
                 }
                 FaultClass::TornSegment => fs.arm_fault(DiskFaultMode::TornStageWrite),
                 FaultClass::LostWrite => fs.arm_fault(DiskFaultMode::LostUnflushedWrite),
@@ -781,7 +963,7 @@ pub fn run_reference_protocol(
                     observed_branch = "commit:replay".to_owned();
                     // Pre-stage first commit; control is earned ONLY when the second publish returns
                     // `Ok(receipt)` with `receipt.preserved_existing == true` (W14-LAB-08).
-                    let _ = publish_durable_with_fs(
+                    protocol_ok &= publish_durable_with_fs(
                         &mut fs,
                         dir,
                         &final_name,
@@ -789,7 +971,7 @@ pub fn run_reference_protocol(
                         IntegrityCheck::Blake3(payload_digest),
                         DurabilityClass::Durable,
                         true,
-                    );
+                    ).is_ok_and(|receipt| !receipt.preserved_existing);
                 }
                 other => {
                     // Fail closed on unsupported (Commit, class) pairs (W14-A-8).
@@ -832,12 +1014,11 @@ pub fn run_reference_protocol(
                             None,
                         );
                     }
-                    if !opts.plant_obligation_leak
-                        && let Some(ob) = obligation_id.take()
-                    {
-                        let _ = lab.state.commit_obligation(ob);
+                    if !opts.plant_obligation_leak {
+                        protocol_ok &= obligation_id.take().is_some_and(|ob| lab.state.commit_obligation(ob).is_ok());
                     }
-                    let _ = supervisor.record_verified_commit(ctx, 1);
+                    protocol_ok &= supervisor.record_verified_commit(ctx, 1).is_ok();
+                    protocol_ok &= batches.mark_committed(ctx, &batch_id, LAB_PRINCIPAL, 1, payload_digest).is_ok();
                     trace.push(vt, Some(ProtocolBoundary::Commit), "durable.committed", batch_id.clone(), payload_digest.to_hex(), None);
                 }
                 Err(fault) => {
@@ -857,20 +1038,12 @@ pub fn run_reference_protocol(
                         } else {
                             false
                         };
-                        let r = match supervisor.report_writer_failure(
-                            ctx,
-                            pvt,
-                            ChildFailure::PersistenceFault { detail: fault.to_string() },
-                        ) {
-                            Err(refusal) => refusal,
-                            Ok(_) => RuntimeRefusal::writer_degraded(ctx, 0, fault.to_string()),
-                        };
-                        let pr = PropagatedRefusal::from_runtime(&r);
-                        if aborted_ok && !opts.plant_uncaught_fault && fs.fault_fired() {
+                        let (refusal, degraded) = degrade_writer(&mut supervisor, ctx, pvt, fault.to_string());
+                        if aborted_ok && degraded && !opts.plant_uncaught_fault && fs.fault_fired() {
                             control = "dir_flush_fault_refusal".to_owned();
                         }
-                        trace.push(pvt, Some(ProtocolBoundary::Publish), "fault.dir_publish", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
-                        propagated_refusal = Some(pr);
+                        trace.push(pvt, Some(ProtocolBoundary::Publish), "fault.dir_publish", batch_id.clone(), control.clone(), refusal.as_ref().map(|r| (r.code, r.exit)));
+                        propagated_refusal = refusal;
                         aborted = true;
                     } else {
                         observed_branch = format!("commit:{}", recipe.class.as_str());
@@ -881,29 +1054,21 @@ pub fn run_reference_protocol(
                         } else {
                             false
                         };
-                        let r = match supervisor.report_writer_failure(
-                            ctx,
-                            vt,
-                            ChildFailure::PersistenceFault { detail: fault.to_string() },
-                        ) {
-                            Err(refusal) => refusal,
-                            Ok(_) => RuntimeRefusal::writer_degraded(ctx, 0, fault.to_string()),
-                        };
-                        let pr = PropagatedRefusal::from_runtime(&r);
-                        if aborted_ok && !opts.plant_uncaught_fault && fs.fault_fired() {
+                        let (refusal, degraded) = degrade_writer(&mut supervisor, ctx, vt, fault.to_string());
+                        if aborted_ok && degraded && !opts.plant_uncaught_fault && fs.fault_fired() {
                             control = match recipe.class {
                                 FaultClass::TornSegment => "short_write_reject_and_degrade",
                                 FaultClass::LostWrite => "checksum_mismatch_reject",
                                 FaultClass::ReorderedWrite => "flush_barrier_order",
                                 FaultClass::FlushError => "file_flush_fault_degrade",
-                                _ => recipe.expected_control.as_str(),
+                                _ => "missed",
                             }
                             .to_owned();
                         } else if recipe.class.is_active() {
                             control = "missed".to_owned();
                         }
-                        trace.push(vt, Some(ProtocolBoundary::Commit), "fault.persist", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
-                        propagated_refusal = Some(pr);
+                        trace.push(vt, Some(ProtocolBoundary::Commit), "fault.persist", batch_id.clone(), control.clone(), refusal.as_ref().map(|r| (r.code, r.exit)));
+                        propagated_refusal = refusal;
                         aborted = true;
                     }
                 }
@@ -958,15 +1123,9 @@ pub fn run_reference_protocol(
                     observed_branch = "publish:read_after_recovery".to_owned();
                     // Simulate crash rollback to durable_files -> restart -> rebuild -> verified readback.
                     fs.simulate_crash();
-                    let restarted = supervisor
-                        .report_writer_failure(
-                            ctx,
-                            vt,
-                            ChildFailure::TransientPanic { detail: "projection restart recovery".into() },
-                        )
-                        .is_ok();
+                    let restarted = restart_writer(&mut supervisor, ctx, vt, "projection restart recovery");
                     let readback_ok = fs
-                        .durable_files()
+                        .files()
                         .get(&dir.join(&final_name))
                         .is_some_and(|b| hash(b) == payload_digest);
                     supervisor.set_projection_ready(1);
@@ -978,22 +1137,20 @@ pub fn run_reference_protocol(
                 }
                 FaultClass::Partition => {
                     observed_branch = "publish:partition".to_owned();
-                    let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition after publish");
-                    let pr = PropagatedRefusal::from_runtime(&r);
-                    if !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
+                    let durable = fs.durable_files().get(&dir.join(&final_name)).map(|b| hash(b));
+                    let (refusal, settled) = reconcile_partition(&mut batches, ctx, &batch_id, durable);
+                    if settled && durable == Some(payload_digest) && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
-                    trace.push(vt, Some(ProtocolBoundary::Publish), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
-                    propagated_refusal = Some(pr);
+                    trace.push(vt, Some(ProtocolBoundary::Publish), "fault.partition", batch_id.clone(), control.clone(), refusal.as_ref().map(|r| (r.code, r.exit)));
+                    propagated_refusal = refusal;
                 }
                 FaultClass::Crash => {
                     observed_branch = "publish:crash".to_owned();
-                    let _ = supervisor.report_writer_failure(
-                        ctx,
-                        vt,
-                        ChildFailure::TransientPanic { detail: "publish crash".into() },
-                    );
-                    if !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
+                    fs.simulate_crash();
+                    let restarted = restart_writer(&mut supervisor, ctx, vt, "publish crash");
+                    let recovered = fs.files().get(&dir.join(&final_name)) == Some(&payload);
+                    if restarted && recovered && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "supervisor_rest_for_one_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.crash", batch_id.clone(), control.clone(), None);
@@ -1007,12 +1164,12 @@ pub fn run_reference_protocol(
                         .expect("create publish notify obligation");
                     let aborted_ok = !opts.plant_obligation_leak
                         && lab.state.abort_obligation(pub_ob, ObligationAbortReason::Cancel).is_ok();
-                    cancel_proto(&mut lab, &phase, &proto_waker);
+                    let cancelled = cancel_proto(&mut lab, &phase, &proto_waker);
                     let durable_ok = fs
                         .durable_files()
                         .get(&dir.join(&final_name))
                         .is_some_and(|b| hash(b) == payload_digest);
-                    if aborted_ok && durable_ok && !opts.plant_uncaught_fault {
+                    if cancelled && aborted_ok && durable_ok && !opts.plant_uncaught_fault {
                         control = "post_commit_reconcile".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.cancel", batch_id.clone(), control.clone(), None);
@@ -1064,19 +1221,13 @@ pub fn run_reference_protocol(
     let vt_ns = trace.final_vt_ns().max(lab.state.now.as_nanos());
     let committed_state_digest = hash_fs_state(&fs);
     let trace_digest = trace.trace_digest();
-    let resolve_elapsed_ms = || match opts.elapsed_ms_override.as_deref() {
-        Some(s) if valid_elapsed_ms_str(s) => s.to_owned(),
-        Some(bad) => panic!("invalid RunOptions::elapsed_ms_override `{bad}`"),
-        None => format_elapsed_ms(wall_start.elapsed()),
-    };
-
     // Strict fail-closed evidence evaluation (zero vacuous passes).
     let (oracle_observations, mut failure_reason) = if opts.oracle_feed_connected {
         match extract_runtime_fed_observations(Some(&report.oracle_report)) {
             Ok(obs) => {
                 let bad: Vec<String> = obs
                     .iter()
-                    .filter(|o| !o.passed)
+                    .filter(|o| !o.passed || o.violation.is_some())
                     .map(|o| o.name.clone())
                     .collect();
                 let fail = if bad.is_empty() {
@@ -1112,47 +1263,59 @@ pub fn run_reference_protocol(
         });
     }
     if failure_reason.is_none() && recipe.class.is_active() {
-        let Some(target) = recipe.target_boundary else {
-            failure_reason = Some(CaseFailureReason::FaultMissed {
-                recipe_id: recipe.id.clone(),
-            });
-            return CaseEvidence {
-                identity,
-                recipe,
-                vt_ns,
-                elapsed_ms: resolve_elapsed_ms(),
-                boundaries_reached: reached,
-                observed_branch,
-                control: "missed".to_owned(),
-                oracle_observations,
-                reconciled_batch_id: batch_id,
-                committed_state_digest,
-                trace,
-                trace_digest,
-                runtime_trace_fingerprint: report.trace_fingerprint,
-                runtime_schedule_hash: report.trace_certificate.schedule_hash,
-                scheduler_steps,
-                propagated_refusal,
-                verdict: CaseVerdict::Fail,
-                failure_reason,
-            };
+        failure_reason = match recipe.target_boundary {
+            Some(target) if !reached.contains(&target) || !fault_applied => {
+                Some(CaseFailureReason::BoundaryNotReached { target })
+            }
+            Some(_) if control != "missed" => None,
+            _ => Some(CaseFailureReason::FaultMissed { recipe_id: recipe.id.clone() }),
         };
-        if !reached.contains(&target) || !fault_applied {
-            failure_reason = Some(CaseFailureReason::BoundaryNotReached { target });
-        } else if control == "missed" {
-            failure_reason = Some(CaseFailureReason::FaultMissed {
-                recipe_id: recipe.id.clone(),
-            });
-        }
     }
-
+    if failure_reason.is_none()
+        && let Some(&target) = expected_boundaries(&recipe).iter().find(|b| !reached.contains(b))
+    {
+        failure_reason = Some(CaseFailureReason::BoundaryNotReached { target });
+    }
+    if failure_reason.is_none() {
+        let expect_commit = !recipe.class.is_active() || recipe.class == FaultClass::Replay
+            || (recipe.target_boundary == Some(ProtocolBoundary::Publish)
+                && recipe.class != FaultClass::FailedDirPublish);
+        let durable_ok = if expect_commit {
+            fs.durable_files().len() == 1
+                && fs.durable_files().get(&dir.join(&final_name)) == Some(&payload)
+                && batches.lookup(ctx, &batch_id, LAB_PRINCIPAL)
+                    == Ok(BatchStatus::Committed { seq: 1, digest: payload_digest })
+        } else {
+            fs.durable_files().is_empty()
+        };
+        let field = if !protocol_ok {
+            Some("protocol_operation")
+        } else if !durable_ok {
+            Some("durable_state")
+        } else if identity.fault_recipe_id != recipe.id {
+            Some("recipe_id")
+        } else if recipe.class.is_active() != recipe.target_boundary.is_some() {
+            Some("target_boundary")
+        } else if control != recipe.expected_control {
+            Some("control")
+        } else {
+            None
+        };
+        failure_reason = field.map(|field| CaseFailureReason::InconsistentEvidence { field });
+    }
+    let elapsed_ms = match opts.elapsed_ms_override.as_deref() {
+        Some(s) if valid_elapsed_ms_str(s) => s.to_owned(),
+        Some(_) => {
+            failure_reason.get_or_insert(CaseFailureReason::InconsistentEvidence { field: "elapsed_ms" });
+            format_elapsed_ms(wall_start.elapsed())
+        }
+        None => format_elapsed_ms(wall_start.elapsed()),
+    };
     let verdict = if failure_reason.is_none() {
         CaseVerdict::Pass
     } else {
         CaseVerdict::Fail
     };
-    let elapsed_ms = resolve_elapsed_ms();
-
     CaseEvidence {
         identity,
         recipe,
@@ -1253,6 +1416,41 @@ pub fn run_ci_matrix(
     stack_lock_digest: Digest,
     build_profile: &str,
 ) -> MatrixSummary {
+    visit_ci_matrix(
+        recipes, code_digest, stack_lock_digest, build_profile,
+        |_, _, _| Ok::<(), std::convert::Infallible>(()),
+    ).unwrap_or_else(|never| match never {})
+}
+
+impl MatrixSummary {
+    /// A partial catalog can be useful for diagnosis but cannot certify a CI matrix.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        let recipes = FaultRecipe::ci_boundary_recipes();
+        self.profile == LabProfile::Ci && self.complete_catalog
+            && self.seed_count == crate::profile::CI_SEED_COUNT
+            && self.total_cases == self.seed_count * recipes.len()
+            && self.total_cases == self.passed_cases
+            && self.total_cases == self.exact_replays
+            && self.failed_cases == 0
+            && self.first_failure.is_none()
+            && self.first_divergence.is_none()
+            && ProtocolBoundary::ALL.iter().all(|b| {
+                let visits = recipes.iter().filter(|r| expected_boundaries(r).contains(b)).count();
+                self.boundary_hits.get(b).copied() == Some((visits * self.seed_count) as u64)
+            })
+    }
+}
+
+/// The sink sees the two *actual* executions before either is discarded.
+/// It can serialize one bounded seed range without retaining 40,000 traces.
+pub(crate) fn visit_ci_matrix<E>(
+    recipes: &[FaultRecipe],
+    code_digest: Digest,
+    stack_lock_digest: Digest,
+    build_profile: &str,
+    mut visit: impl FnMut(&CaseEvidence, &CaseEvidence, Option<&CaseFailureReason>) -> Result<(), E>,
+) -> Result<MatrixSummary, E> {
     let wall_start = WallInstant::now();
     verify_pinned_oracle_registry().expect("pinned 12 runtime-fed oracles drifted");
     let seeds = LabProfile::ci_seeds();
@@ -1262,10 +1460,12 @@ pub fn run_ci_matrix(
         .collect();
     let mut passed_cases = 0usize;
     let mut failed_cases = 0usize;
+    let mut exact_replays = 0usize;
+    let mut first_divergence = None;
     let mut first_failure: Option<Box<CaseEvidence>> = None;
     let mut total_vt_ns = 0u64;
     let mut h = Hasher::new();
-    h.update(b"fpline.lab.ci_matrix.v2\0");
+    h.update(b"fpline.lab.ci_matrix.v3\0");
     h.update(&(recipes.len() as u64).to_le_bytes());
     let opts = RunOptions::default();
     let state_digest = hash(b"ref-initial-state");
@@ -1286,7 +1486,19 @@ pub fn run_ci_matrix(
                 stack_lock_digest,
                 ChaosProfile::Off,
             );
-            let ev = run_reference_protocol(id, recipe.clone(), &opts);
+            let mut ev = run_reference_protocol(id.clone(), recipe.clone(), &opts);
+            let repeat = run_reference_protocol(id, recipe.clone(), &opts);
+            let mismatch = ev.replay_difference(&repeat);
+            visit(&ev, &repeat, mismatch.as_ref())?;
+            if let Some(reason) = mismatch {
+                if first_divergence.is_none() {
+                    first_divergence = crate::trace::verify_replay(&ev.trace, &repeat.trace).err();
+                }
+                ev.verdict = CaseVerdict::Fail;
+                ev.failure_reason = Some(reason);
+            } else {
+                exact_replays += 1;
+            }
             total_vt_ns = total_vt_ns.saturating_add(ev.vt_ns);
             for b in &ev.boundaries_reached {
                 *boundary_hits.entry(*b).or_insert(0) += 1;
@@ -1295,6 +1507,8 @@ pub fn run_ci_matrix(
             h.update(ev.identity.identity_digest().as_bytes());
             h.update(ev.trace_digest.as_bytes());
             h.update(ev.committed_state_digest.as_bytes());
+            h.update(repeat.trace_digest.as_bytes());
+            h.update(repeat.committed_state_digest.as_bytes());
             h.update(ev.verdict.as_str().as_bytes());
             h.update(&[0]);
             if ev.verdict == CaseVerdict::Pass {
@@ -1308,18 +1522,21 @@ pub fn run_ci_matrix(
         }
     }
 
-    MatrixSummary {
+    Ok(MatrixSummary {
         profile: LabProfile::Ci,
         seed_count: seeds.len(),
         total_cases: passed_cases + failed_cases,
         passed_cases,
         failed_cases,
+        exact_replays,
+        complete_catalog: recipes == FaultRecipe::ci_boundary_recipes().as_slice(),
         boundary_hits,
         matrix_digest: h.finalize(),
         first_failure,
+        first_divergence,
         total_vt_ns,
         elapsed_ms: format_elapsed_ms(wall_start.elapsed()),
-    }
+    })
 }
 
 fn run_concurrent_protocol_in_lab(
@@ -1338,7 +1555,7 @@ fn run_concurrent_protocol_in_lab(
         invariant_ok: bool,
     }
     let mut sup = NodeSupervisor::new();
-    let _ = sup.register_writer("CELL-FIL", "w-dpor", 0);
+    let registered = sup.register_writer("CELL-FIL", "w-dpor", 0).is_ok();
     let shared = Arc::new(Mutex::new(SharedProto {
         fs: FaultDurableFs::new(FlushMode::PosixFsyncDir),
         sup,
@@ -1346,7 +1563,7 @@ fn run_concurrent_protocol_in_lab(
         committed: false,
         published: false,
         log: Vec::new(),
-        invariant_ok: true,
+        invariant_ok: registered,
     }));
 
     // Primary writer: reserve -> yield -> durable commit (idempotent preserve_existing=true).
@@ -1373,11 +1590,13 @@ fn run_concurrent_protocol_in_lab(
                 );
                 match res {
                     Ok(r) => {
-                        if g.committed && !r.preserved_existing {
+                        if g.committed != r.preserved_existing {
                             g.invariant_ok = false;
                         }
                         if !g.committed {
-                            let _ = g.sup.record_verified_commit("CELL-FIL", 1);
+                            if g.sup.record_verified_commit("CELL-FIL", 1).is_err() {
+                                g.invariant_ok = false;
+                            }
                             g.committed = true;
                         }
                         g.log.push((ProtocolBoundary::Commit, "w1.commit"));
@@ -1406,11 +1625,13 @@ fn run_concurrent_protocol_in_lab(
             );
             match res {
                 Ok(r) => {
-                    if g.committed && !r.preserved_existing {
+                    if g.committed != r.preserved_existing {
                         g.invariant_ok = false;
                     }
                     if !g.committed {
-                        let _ = g.sup.record_verified_commit("CELL-FIL", 1);
+                        if g.sup.record_verified_commit("CELL-FIL", 1).is_err() {
+                            g.invariant_ok = false;
+                        }
                         g.committed = true;
                     }
                     g.log.push((ProtocolBoundary::Commit, "w2.retry"));
@@ -1492,7 +1713,11 @@ fn run_concurrent_protocol_in_lab(
         reg.set_state(RegionState::Closed);
     }
     let g = shared.lock().expect("dpor proto lock");
-    let final_ok = settled_ok && g.invariant_ok && g.reserved && g.committed && g.published;
+    let final_ok = settled_ok && g.invariant_ok && g.reserved && g.committed && g.published
+        && g.fs.durable_files().len() == 1
+        && g.fs.durable_files().get(Path::new("/lab/dpor/seg-000001.bin"))
+            .is_some_and(|bytes| hash(bytes) == payload_digest)
+        && g.log.iter().filter(|(b, _)| *b == ProtocolBoundary::Commit).count() == 2;
     let seen: BTreeSet<ProtocolBoundary> = g.log.iter().map(|(b, _)| *b).collect();
     let order: Vec<&'static str> = g.log.iter().map(|(_, tag)| *tag).collect();
     (seen, order, final_ok)
@@ -1560,14 +1785,15 @@ pub fn run_dpor_exploration(base_seed: u64, max_runs: usize) -> DporSummary {
             // each unique discovered seed with all 12 runtime-fed oracles enabled (`BD-029` AC-3)
             // and verify exact schedule-order reproduction (`W15-LAB-3`).
             let mut olab = LabRuntime::new(build_lab_config(run.seed, ChaosProfile::Off, 4096, 4096));
-            let (_, o_order, o_inv_ok) = run_concurrent_protocol_in_lab(&mut olab);
+            let (o_seen, o_order, o_inv_ok) = run_concurrent_protocol_in_lab(&mut olab);
             let orep = olab.report();
             let order_matches = exp_order.is_some_and(|eo| eo == o_order.as_slice());
             let oracles_ok = o_inv_ok
                 && order_matches
+                && ProtocolBoundary::ALL.iter().all(|b| o_seen.contains(b))
                 && orep.invariant_violations.is_empty()
                 && extract_runtime_fed_observations(Some(&orep.oracle_report))
-                    .is_ok_and(|obs| obs.len() == 12 && obs.iter().all(|o| o.passed));
+                    .is_ok_and(|obs| crate::oracles::all_observed_and_passed(&obs));
             if failed_seeds.contains(&run.seed) || !outcome_ok || !oracles_ok {
                 violations += 1;
             }

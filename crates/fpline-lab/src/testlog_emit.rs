@@ -221,8 +221,7 @@ pub fn record_from_case(
         .map(|b| b.as_str())
         .collect::<Vec<_>>()
         .join(",");
-    let oracles_all_passed = ev.oracle_observations.len() == crate::oracles::RUNTIME_FED_ORACLE_COUNT
-        && ev.oracle_observations.iter().all(|o| o.passed);
+    let oracles_all_passed = crate::oracles::all_observed_and_passed(&ev.oracle_observations);
     let expected = Value::Object(vec![
         ("t".into(), Value::string("map")),
         (
@@ -304,7 +303,12 @@ pub fn record_from_case(
                     "reconciled_batch_id".into(),
                     Value::Object(vec![
                         ("t".into(), Value::string("str")),
-                        ("v".into(), Value::string(ev.reconciled_batch_id.clone())),
+                        ("v".into(), Value::string(if sealed_commitment.is_some() {
+                            // Reference batch IDs contain the open seed.
+                            format!("blake3:{}", hash(ev.reconciled_batch_id.as_bytes()).to_hex())
+                        } else {
+                            ev.reconciled_batch_id.clone()
+                        })),
                     ]),
                 ),
                 (
@@ -331,21 +335,13 @@ pub fn record_from_case(
         .propagated_refusal
         .as_ref()
         .map(|r| (r.code, r.title.as_str()));
-    let decision = match ev.verdict {
-        CaseVerdict::Pass => "admitted",
-        CaseVerdict::Fail => ev
-            .failure_reason
-            .as_ref()
-            .map_or("rejected", crate::runner::CaseFailureReason::code),
-    };
     let reason = match ev.verdict {
-        CaseVerdict::Pass => None,
-        CaseVerdict::Fail => Some(
-            ev.failure_reason
-                .as_ref()
-                .map_or("case_failed", crate::runner::CaseFailureReason::code),
-        ),
+        CaseVerdict::Fail => Some(ev.failure_reason.as_ref()
+            .map_or("case_failed", crate::runner::CaseFailureReason::code)),
+        CaseVerdict::Pass if ev.trace_digest != expected_trace_digest => Some("trace_digest_mismatch"),
+        CaseVerdict::Pass => ev.inconsistent_field(),
     };
+    let decision = reason.unwrap_or("admitted");
     build_verified_record(TestlogStep {
         ts,
         run_id,
@@ -360,7 +356,7 @@ pub fn record_from_case(
         observed,
         cmp: "eq",
         tolerance_id: None,
-        verdict: ev.verdict.as_str(),
+        verdict: if reason.is_none() { "PASS" } else { "FAIL" },
         decision,
         reason,
         refusal,
