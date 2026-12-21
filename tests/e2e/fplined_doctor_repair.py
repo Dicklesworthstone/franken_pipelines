@@ -29,7 +29,10 @@ BASE_DOCTOR_IDS = [
     "CHK-ROLE-ISOLATION",
     "CHK-SUPERVISOR-01",
 ]
-FAULT_LIB_DIGEST = tl.blake3_bytes(b"bd046.doctor_repair_fault_library.v1")
+REPAIR_FAULTS = {
+    "fault.tear_tail": ("torn_tail", "f2a_quarantine"),
+    "fault.corrupt_committed": ("corrupt_range_b", "publication_stop"),
+}
 SPEC_TITLES = {
     "FPLINE-REF-221": "VintageUnspecified",
     "FPLINE-REF-305": "WorldMismatch",
@@ -126,6 +129,41 @@ def _queued_read_survives_trickle(sock_path: Path, cred: dict[str, Any], cut: st
                 and bool(cut) and envelope.get("anchor") == cut)
 
 
+def _registered_faults() -> tuple[dict[str, Any] | None, dict[str, str]]:
+    """The Cargo test supplies BD-043's CAS-backed V-10 registration."""
+    manifest = os.environ.get("FPLINE_BD046_FAULTS")
+    cas_root = os.environ.get("FPLINE_BD046_CAS")
+    if manifest is None and cas_root is None:
+        # A standalone run can still exercise the ordinary service contract.
+        # It cannot claim the registered fault trials.
+        return None, {}
+    if not manifest or not cas_root or not tl.BLAKE3_RE.fullmatch("blake3:" + cas_root):
+        raise ValueError("incomplete BD-046 registration")
+    try:
+        library = json.loads(manifest)
+    except ValueError as exc:
+        raise ValueError("malformed BD-046 fault library") from exc
+    if (not isinstance(library, dict) or library.get("schema") != "fpline.fault_library_v10/1"
+            or library.get("library_name") != "bd046-service-ledger-v1"
+            or not isinstance(library.get("classes"), dict)
+            or set(library["classes"]) != {pair[0] for pair in REPAIR_FAULTS.values()}):
+        raise ValueError("wrong BD-046 fault library")
+    digest = library.get("library_digest")
+    if not isinstance(digest, str) or not tl.BLAKE3_RE.fullmatch(digest):
+        raise ValueError("wrong BD-046 library digest")
+    for name, control in REPAIR_FAULTS.values():
+        entry = library["classes"][name]
+        if (not isinstance(entry, dict) or entry.get("owner_bead") != "BD-046"
+                or entry.get("kind") != "deterministic" or entry.get("trials") != 1
+                or entry.get("controls") != [control]):
+            raise ValueError("wrong BD-046 class registration")
+        tl.validate_fault_against_library(
+            {"class": name, "control": control, "trial": 0, "library": digest}, library, digest, 0,
+        )
+    return library, {"mutation_library": digest, "mutation_cas": "blake3:" + cas_root,
+                     "repair_fixture": tl.blake3_file(__file__)}
+
+
 def _ingest_fact(
     cli: km.Client,
     cred: Path,
@@ -185,12 +223,16 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
     expected_doctor_ids = sorted(BASE_DOCTOR_IDS + (["CHK-AUTHZ-CATALOG"] if expect_m0 else []))
     doctor_fixture_bytes = json.dumps(expected_doctor_ids, separators=(",", ":")).encode("utf-8")
     fixtures_dig = tl.blake3_bytes(doctor_fixture_bytes)
+    try:
+        library, fault_pins = _registered_faults()
+    except (ValueError, AssertionError) as exc:
+        raise RuntimeError("invalid BD-043 repair registration") from exc
 
     start_inputs: dict[str, str] = {
         "bin:fplined": fplined_dig,
         "commit": commit_dig,
         "fixtures": fixtures_dig,
-        "mutation_library": FAULT_LIB_DIGEST,
+        **fault_pins,
         "registry": verbs_dig,
         "stack_lock": lock_dig,
     }
@@ -218,6 +260,12 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         reason: str | None = None,
         src: str = "spec:BD-046",
     ) -> None:
+        fault = None
+        if step in REPAIR_FAULTS:
+            name, control = REPAIR_FAULTS[step]
+            fault = {"class": name, "library": fault_pins["mutation_library"],
+                     "trial": 0, "control": control if cond else "missed"}
+            decision = "caught" if cond else "missed"
         writer.emit(
             step=step,
             inputs=inputs or {},
@@ -228,7 +276,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             decision=decision,
             reason=None if cond else (reason or f"{step} assertion failed"),
             refusal=refusal,
-            fault=None,
+            fault=fault,
             exec_rec=_public_exec(exec_rec),
             elapsed_ms=elapsed_ms,
         )
@@ -518,7 +566,94 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                     and data.get("vintage") == 4 and data.get("served_from") == "ledger_cut"
                 ), "measured", ms, exec_rec=ex)
 
-            # 6. Repair prepare, unprepared-digest refusal, repair run, and idempotent replay.
+            # 6. Only the Cargo wrapper can supply the registered BD-043 trials.
+            # The daemon created this ledger in the private test directory.
+            if library is not None:
+                segment = data_dir / "ledger" / "CELL-FIL" / "gen-000001.seg"
+                original = segment.read_bytes()
+                verify = ["log", "verify", "--context", "CELL-FIL"]
+                context = {"context": "CELL-FIL"}
+                rc, healthy, _, _, _ = cli.invoke(
+                    op_cred, verify, "log.verify", context, None, anchor_before=post_append_anc,
+                )
+                prefix = (healthy.get("data") or {}).get("verified_seq")
+                if (rc != 0 or not original or not isinstance(prefix, int) or prefix < 3
+                        or healthy["data"].get("damage_class") != "healthy"):
+                    raise RuntimeError("fault fixture requires a verified ledger prefix")
+                backend_pin = "blake3:" + expected_backend["digest"]
+
+                def run_verify():
+                    return cli.invoke(
+                        op_cred, [*verify, "--quarantine-torn-tail"], "log.verify",
+                        {**context, "quarantine_torn_tail": True}, None, anchor_before=post_append_anc,
+                    )
+
+                def diagnostic_refusal(reply: dict[str, Any]) -> dict[str, str] | None:
+                    code, title = km._refusal_pair(reply)
+                    return {"code": code, "title": title} if tl.REFUSAL_CODE_RE.fullmatch(code) and title else None
+
+                # Three bytes of a little-endian frame length cannot complete
+                # a record. Retain those exact bytes on both diagnosis attempts.
+                tail = b"\x01\x00\x00"
+                with segment.open("ab") as test_segment:
+                    test_segment.write(tail)
+                torn = original + tail
+                saved = data_dir / "quarantine" / f"torn-cell-fil-{len(original)}-{tl.blake3_hex(tail)}.bin"
+                first_rc, first, _, first_ex, first_ms = run_verify()
+                saved_once = saved.is_file() and saved.read_bytes() == tail
+                repeat_rc, repeat, _, _, repeat_ms = run_verify()
+                caught = saved_once and saved.read_bytes() == tail and segment.read_bytes() == torn
+                for status, response in [(first_rc, first), (repeat_rc, repeat)]:
+                    evidence = response.get("data") or {}
+                    caught = caught and (
+                        status == 0 and evidence.get("damage_class") == "F2(a):torn_tail"
+                        and evidence.get("verified_prefix_seq") == prefix
+                        and evidence.get("torn_offset") == len(original)
+                        and evidence.get("torn_tail_bytes") == len(tail)
+                        and evidence.get("quarantined_file") == saved.name
+                    )
+                emit_bool("fault.tear_tail", caught, "caught", first_ms + repeat_ms, exec_rec=first_ex,
+                          refusal=diagnostic_refusal(first),
+                          inputs={"backend_manifest": backend_pin, "source_segment": tl.blake3_bytes(original),
+                                  "damaged_segment": tl.blake3_file(str(segment)), "tail": tl.blake3_bytes(tail)})
+                if not caught:
+                    raise RuntimeError("torn tail was not preserved")
+
+                # Completing the length and adding a full invalid frame after
+                # the published footer makes this F2(b), not a proven tear.
+                # Leave the acknowledged batches intact for reviewed recovery.
+                suffix = b"\x00\xff"
+                with segment.open("ab") as test_segment:
+                    test_segment.write(suffix)
+                damaged = torn + suffix
+                bad_rc, corrupt, _, bad_ex, bad_ms = run_verify()
+                diagnosis = corrupt.get("data") or {}
+                batches = d_pg1.get("batches")
+                if not isinstance(batches, list) or len(batches) != 1 or not isinstance(batches[0], dict):
+                    raise RuntimeError("expected a retained batch from page one")
+                batch_id = batches[0].get("batch_id")
+                if not isinstance(batch_id, str) or not batch_id:
+                    raise RuntimeError("missing retained batch identifier")
+                stop_rc, stopped, _, stop_ex, stop_ms = cli.invoke(
+                    op_cred, ["log", "show", "--context", "CELL-FIL", "--batch", batch_id],
+                    "log.show", {**context, "batch": batch_id}, None, anchor_before=post_append_anc,
+                )
+                check_refusal("daemon.damaged_lookup", stop_rc, stopped, stop_ex, stop_ms, 4, {"FPLINE-REF-542"})
+                caught = (
+                    bad_rc == 0 and diagnosis.get("damage_class") == "F2(b):possibly_committed"
+                    and diagnosis.get("damaged_seq") == prefix + 1 and diagnosis.get("auto_repaired") is False
+                    and "quarantined_file" not in diagnosis and saved.read_bytes() == tail
+                    and stop_rc == 4 and km._refusal_pair(stopped) == ("FPLINE-REF-542", "WriterDegraded")
+                    and cli.current_anchor(op_cred) == post_append_anc and segment.read_bytes() == damaged
+                )
+                emit_bool("fault.corrupt_committed", caught, "caught", bad_ms + stop_ms, exec_rec=bad_ex,
+                          refusal=diagnostic_refusal(corrupt),
+                          inputs={"backend_manifest": backend_pin, "source_segment": tl.blake3_bytes(torn),
+                                  "damaged_segment": tl.blake3_file(str(segment))})
+                if not caught:
+                    raise RuntimeError("ambiguous segment did not stop publication")
+
+            # Repair prepare, unprepared-digest refusal, repair run, and idempotent replay.
             prep_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046plan1:NT:g0"
             rc_p, e_p, _, ex_p, ms_p = cli.invoke(
                 op_cred,
@@ -531,7 +666,9 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             plan_dig = str((e_p.get("data") or {}).get("plan_digest", ""))
             emit_bool(
                 "daemon.repair_prepare",
-                rc_p == 0 and len(plan_dig) == 64,
+                rc_p == 0 and len(plan_dig) == 64
+                and (library is None or ((e_p.get("data") or {}).get("verified_prefix_seq") == prefix
+                                         and segment.read_bytes() == damaged)),
                 "accepted",
                 ms_p,
                 exec_rec=ex_p,
@@ -578,6 +715,26 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 exec_rec=ex_r,
                 reason=f"rc={rc_r} data={e_r.get('data')!r}",
             )
+            if library is not None:
+                restored = segment.with_name("gen-000002.seg")
+                def generations_match() -> bool:
+                    return (
+                        sorted(segment.parent.glob("gen-*.seg")) == [segment, restored]
+                        and segment.read_bytes() == damaged and saved.read_bytes() == tail
+                        and restored.read_bytes() == original
+                    )
+
+                checked_rc, checked, _, checked_ex, checked_ms = cli.invoke(
+                    op_cred, verify, "log.verify", context, None, anchor_before=anc_post_run,
+                )
+                recheck = checked.get("data") or {}
+                emit_bool("daemon.repair_retained", (
+                    checked_rc == 0 and recheck.get("damage_class") == "healthy"
+                    and recheck.get("verified_seq") == prefix and generations_match()
+                ), "measured", checked_ms, exec_rec=checked_ex,
+                    refusal=diagnostic_refusal(checked),
+                    inputs={"recovered_segment": tl.blake3_bytes(original),
+                            "forensic_segment": tl.blake3_file(str(segment))})
 
             rc_rep, e_rep, _, ex_rep, ms_rep = cli.invoke(
                 op_cred,
@@ -590,7 +747,8 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             anc_post_rep = cli.current_anchor(op_cred)
             emit_bool(
                 "daemon.repair_replay",
-                rc_rep == 0 and (e_rep.get("data") or {}).get("already_prepared") is True and anc_post_rep == anc_post_run,
+                rc_rep == 0 and (e_rep.get("data") or {}).get("already_prepared") is True
+                and anc_post_rep == anc_post_run and (library is None or generations_match()),
                 "already_prepared",
                 ms_rep,
                 exec_rec=ex_rep,
@@ -761,6 +919,8 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         expected_bead="BD-046",
         expected_bin_digests=expected_bins,
         log_path=staged,
+        fault_library=library,
+        require_fault_steps=frozenset(REPAIR_FAULTS) if library and summary["verdict"] == "PASS" else frozenset(),
     )
     if destination.is_symlink() or (destination.exists() and not destination.is_file()):
         raise RuntimeError("refusing non-regular log destination")
@@ -776,6 +936,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         "steps_fail": summary["steps_fail"],
         "client_transport": "fpline-cli" if fpline_bin else "unix-socket-ndjson",
         "scope_note": "live_socket_doctor_repair_cursors_f1_subset",
+        "registered_faults": library is not None,
         "raw_log_digest": log_dig,
         "trace_digest": trace_dig,
     }

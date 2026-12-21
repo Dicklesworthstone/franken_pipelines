@@ -7,10 +7,47 @@
 //! same-UID credential isolation, cut-pinned `log.show` pagination, F1 public snapshot export,
 //! and daemon-down exit-4 checks, and verifies the emitted `FMT-TESTLOG-1` NDJSON records.
 
-use fpline_core::hash::hash;
+use fpline_core::hash::{Digest, Hasher, hash};
+use fpline_coupon::mutation::{LibraryRegistry, MutationLibrary, RegisteredLibrary, pr3_consumer_extension_entries};
 use fpline_formats::testlog::{Value, parse_source_json};
+use fpline_object::CasStore;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn file_digest(path: &Path) -> Digest {
+    let mut file = std::fs::File::open(path).unwrap();
+    let mut hasher = Hasher::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer).unwrap();
+        if n == 0 {
+            return hasher.finalize();
+        }
+        hasher.update(&buffer[..n]);
+    }
+}
+
+// Register the consumer entries before starting either the daemon or a trial.
+// Pin the actual service executable, verb registry and fault-producing driver.
+fn register_faults(root: &Path, binary: &Path, log: &Path) -> RegisteredLibrary {
+    let fixture = file_digest(&root.join("tests/e2e/fplined_doctor_repair.py"));
+    let entries = pr3_consumer_extension_entries(fixture)
+        .into_iter()
+        .filter(|entry| entry.owner_bead == "BD-046")
+        .collect();
+    let library = MutationLibrary::build(
+        "bd046-service-ledger-v1",
+        file_digest(binary),
+        file_digest(&root.join("registries/verbs.toml")),
+        entries,
+    )
+    .unwrap();
+    let mut cas = CasStore::open(log.with_extension("faults.cas")).unwrap();
+    let registered = LibraryRegistry::new().register_in_cas(&mut cas, library).unwrap();
+    assert_eq!(registered.entry_count, 2);
+    registered
+}
 
 #[cfg(unix)]
 #[test]
@@ -57,11 +94,14 @@ fn e2e_bd_046_fplined_doctor_repair() {
     let script = repo_root.join("tests/e2e/fplined_doctor_repair");
     let fplined_bin = PathBuf::from(env!("CARGO_BIN_EXE_fplined"));
     let out_log = std::env::temp_dir().join(format!("fpline_bd046_{}.ndjson", std::process::id()));
+    let registered = register_faults(repo_root, &fplined_bin, &out_log);
 
     let mut cmd = Command::new("bash");
     cmd.arg(&script)
         .arg(&out_log)
         .env("FPLINED_BIN", &fplined_bin)
+        .env("FPLINE_BD046_FAULTS", registered.library.to_v10_json())
+        .env("FPLINE_BD046_CAS", registered.cas_root.to_hex())
         .env("FPLINE_EXPECT_M0", if cfg!(feature = "m0") { "1" } else { "0" });
 
     if std::env::var_os("FPLINE_BIN").is_none()
@@ -122,6 +162,34 @@ fn e2e_bd_046_fplined_doctor_repair() {
         record
     };
     step("daemon.peer_deadline");
+    let pins = step("run.start").get("inputs").unwrap();
+    let library = Value::string(registered.library.digest_prefixed());
+    assert_eq!(pins.get("mutation_library"), Some(&library));
+    for (pin, digest) in [
+        ("mutation_cas", registered.cas_root),
+        ("bin:fplined", registered.library.candidate_digest),
+        ("registry", registered.library.registry_digest),
+        ("repair_fixture", registered.library.get("torn_tail").unwrap().fixture_digest),
+    ] {
+        assert_eq!(pins.get(pin), Some(&Value::string(format!("blake3:{}", digest.to_hex()))));
+    }
+    for (name, class, control) in [
+        ("fault.tear_tail", "torn_tail", "f2a_quarantine"),
+        ("fault.corrupt_committed", "corrupt_range_b", "publication_stop"),
+    ] {
+        let row = step(name);
+        assert_eq!(row.get("decision").and_then(Value::as_str), Some("caught"));
+        let fault = row.get("fault").unwrap();
+        assert_eq!(fault.get("class").and_then(Value::as_str), Some(class));
+        assert_eq!(fault.get("control").and_then(Value::as_str), Some(control));
+        assert_eq!(fault.get("library"), Some(&library));
+        assert_eq!(fault.get("trial"), Some(&Value::unsigned(0)));
+        let inputs = row.get("inputs").unwrap();
+        assert_eq!(inputs.get("backend_manifest"), step("daemon.doctor").get("inputs").unwrap().get("backend_manifest"));
+        assert_ne!(inputs.get("source_segment"), inputs.get("damaged_segment"));
+    }
+    step("daemon.repair_retained");
+    step("daemon.repair_replay");
     step("daemon.snapshot_auto");
     step("daemon.page_restart");
     let question = step("daemon.question_cut");
