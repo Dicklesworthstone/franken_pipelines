@@ -281,7 +281,7 @@ export class Boards {
     const [x, y, w, h] = this.pane(g, box, "Compressor station", "unit 2 running, 1 and 3 ready");
     const u = box[3] / 342;
     const s = w / 1172;
-    const mid = y + h * 0.42;
+    const mid = y + h * 0.37;
     const pipe = (points: [number, number][], colour: string) => {
       g.strokeStyle = colour;
       g.lineWidth = 7 * u;
@@ -290,12 +290,12 @@ export class Boards {
       for (const [a, b] of points) g.lineTo(x + a * s, mid + b * u);
       g.stroke();
     };
-    pipe([[0, 0], [330, 0], [330, -78], [430, -78]], C.blue);
+    pipe([[0, 0], [330, 0], [330, -64], [430, -64]], C.blue);
     pipe([[330, 0], [430, 0]], C.blue);
-    pipe([[330, 0], [330, 78], [430, 78]], C.blue);
-    pipe([[610, -78], [700, -78], [700, 0], [1172, 0]], C.warm);
+    pipe([[330, 0], [330, 64], [430, 64]], C.blue);
+    pipe([[610, -64], [700, -64], [700, 0], [1172, 0]], C.warm);
     pipe([[610, 0], [700, 0]], C.warm);
-    pipe([[610, 78], [700, 78], [700, 0]], C.warm);
+    pipe([[610, 64], [700, 64], [700, 0]], C.warm);
     const body = (a: number, b: number, bw: number, bh: number, on: boolean, name: string) => {
       g.fillStyle = on ? "#2d4b45" : "#262e34";
       g.strokeStyle = on ? C.gas : C.dim;
@@ -307,7 +307,7 @@ export class Boards {
       write(g, name, x + (a + bw / 2) * s, mid + (b + 7) * u, 20 * u, on ? C.bright : C.dim, { align: "center", bold: on });
     };
     body(130, 0, 120, 62, true, "Filter");
-    [-78, 0, 78].forEach((b, i) => body(430, b, 180, 54, i === 1, `Unit ${i + 1}`));
+    [-64, 0, 64].forEach((b, i) => body(430, b, 180, 46, i === 1, `Unit ${i + 1}`));
     body(790, 0, 150, 62, true, "Cooler");
     const low = y + h - 6 * u;
     (["suction", "through", "speed", "brake", "discharge"] as const).forEach((n, i) => {

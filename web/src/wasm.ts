@@ -9,7 +9,7 @@
  */
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const web = resolve(import.meta.dir, "..");
 const repo = resolve(web, "..");
@@ -26,6 +26,7 @@ const newest = (crate: string) =>
 const opt = Bun.which("wasm-opt") ?? "/opt/homebrew/bin/wasm-opt";
 // rustc's own defaults for this target, named one by one so that wasm-opt adds nothing the input did not need.
 const features = ["bulk-memory", "bulk-memory-opt", "multivalue", "mutable-globals", "nontrapping-float-to-int", "reference-types", "sign-ext"];
+const enable = features.map((f) => `--enable-${f}`);
 const kb = (n: number) => (n / 1024).toFixed(0) + " KB";
 
 /** The FrankenSim checkout next to this repository, with a mark if it holds uncommitted work. */
@@ -36,6 +37,29 @@ function frankensim() {
     return run.stdout.toString().trim();
   };
   return git("rev-parse", "HEAD") + (git("status", "--porcelain", "--untracked-files=no", "--", "crates") ? " with uncommitted changes" : "");
+}
+
+/** What machines.wasm offers the page. */
+const MACHINES = ["memory", ...["names", "numbers", "open", "out", "room", "set", "shape", "step", "text", "text_len"].map((n) => `mc_${n}`)];
+/**
+ * Cuts machines.wasm loose from the browser. FrankenSim's executor links wasm-bindgen's glue, whose own tool would tidy
+ * it away; the machines never use it. So only the page's own calls are kept, with what they need. One shim stays in the
+ * table, for a callback from the browser that nothing here makes, and the three calls inside it become traps. Any other
+ * import still needed is left in, and refused below.
+ */
+async function alone(built: string) {
+  const at = (name: string) => join(base, `rch_target_fpline_web_machines/${name}`);
+  await Bun.write(
+    at("glue.wat"),
+    `(module
+  (func (export "__wbg___wbindgen_throw_4c88d8bf264fd984") (param i32 i32) unreachable)
+  (func (export "__wbindgen_object_drop_ref") (param i32) unreachable))`,
+  );
+  await Bun.write(at("table.wat"), `(module (func (export "__wbindgen_externref_statics_end") (result i32) unreachable))`);
+  await sh([join(dirname(opt), "wasm-merge"), ...enable, built, "machines", at("glue.wat"), "__wbindgen_placeholder__", at("table.wat"), "__wbindgen_externref_xform__", "-o", at("merged.wasm")]);
+  await Bun.write(at("keep.json"), JSON.stringify([{ name: "page", root: true, reaches: MACHINES }, ...MACHINES.map((name) => ({ name, export: name }))]));
+  await sh([join(dirname(opt), "wasm-metadce"), ...enable, at("merged.wasm"), "--quiet", "--graph-file", at("keep.json"), "-o", at("alone.wasm")]);
+  return at("alone.wasm");
 }
 
 /**
@@ -59,7 +83,7 @@ async function module(name: "engine" | "terminal" | "machines") {
   if (!existsSync(built)) throw Error(`${built} is missing: did rch copy it back?`);
   if (statSync(built).mtimeMs < newest(crate)) throw Error(`${built} is older than its sources`);
   mkdirSync(join(web, crate, "dist"), { recursive: true });
-  await sh([opt, "-Oz", ...features.map((f) => `--enable-${f}`), "--strip-debug", "--strip-producers", built, "-o", out]);
+  await sh([opt, "-Oz", ...enable, "--strip-debug", "--strip-producers", crate === "machines" ? await alone(built) : built, "-o", out]);
   const bytes = await Bun.file(out).bytes();
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes));
   if (imports.length) throw Error(`${name}.wasm must import nothing, but imports ${JSON.stringify(imports)}`);

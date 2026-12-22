@@ -418,19 +418,19 @@ impl Lowering {
         );
         for (i, rig) in self.rigs.iter().enumerate() {
             let n = i + 1;
-            b.put(&format!("r{n}.tip"), rig.tip[0]);
-            b.put(&format!("r{n}.high"), rig.tip[1]);
-            b.put(&format!("r{n}.boom"), rig.boom);
-            b.put(&format!("r{n}.pull"), rig.pull / 1.0e3);
-            b.put(&format!("r{n}.under"), rig.under);
-            b.put(&format!("r{n}.hook"), rig.hook);
-            b.put(&format!("r{n}.boomed"), rig.boomed);
-            b.put(&format!("r{n}.pitch"), rig.pitch);
-            b.put(&format!("r{n}.weight"), rig.counterweight);
+            b.put(format_args!("r{n}.tip"), rig.tip[0]);
+            b.put(format_args!("r{n}.high"), rig.tip[1]);
+            b.put(format_args!("r{n}.boom"), rig.boom);
+            b.put(format_args!("r{n}.pull"), rig.pull / 1.0e3);
+            b.put(format_args!("r{n}.under"), rig.under);
+            b.put(format_args!("r{n}.hook"), rig.hook);
+            b.put(format_args!("r{n}.boomed"), rig.boomed);
+            b.put(format_args!("r{n}.pitch"), rig.pitch);
+            b.put(format_args!("r{n}.weight"), rig.counterweight);
         }
         for i in 0..=ELEMENTS {
-            b.put(&format!("p{i}.y"), self.high[2 * i]);
-            b.put(&format!("p{i}.z"), self.side[2 * i]);
+            b.put(format_args!("p{i}.y"), self.high[2 * i]);
+            b.put(format_args!("p{i}.z"), self.side[2 * i]);
         }
         self.board = b;
     }

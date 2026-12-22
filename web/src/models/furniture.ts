@@ -3,7 +3,7 @@
  * Sizes are those of ordinary makes: work surfaces 737 mm up, a 27-inch monitor's picture 598 by 336 mm, a 55-inch wall
  * display's 1210 by 680 mm, racks 600 by 1070 by 2000 mm. Every piece stands on the floor at its own origin, facing +z.
  */
-import { CONSOLE, DISPLAY, MONITOR } from "./room-plan";
+import { BEND, CONSOLE, DISPLAY, MONITOR } from "./room-plan";
 import { bars, bend, block, bore, cut, fuse, hull, Model, paint, pane, prism, rod, skin, sweep, TAU, type Solid, type Vec3 } from "./shop";
 
 const spow = (x: number, p: number) => Math.sign(x) * Math.abs(x) ** p;
@@ -72,22 +72,31 @@ function sheet(grid: Vec3[][], thick: number): Solid[] {
   })));
 }
 
-/** One bay of a control console: cabinet, knee space, work surface with a soft nose, and a slotted wall for monitor arms. */
-export function console_(): Solid[] {
-  const { wide: w, deep, top } = CONSOLE;
+/** One bay of a control console: cabinet, knee space, work surface with a soft nose, and a slotted wall for monitor arms.
+ * Its ends are cut to the angle of the joint, so that bays in an arc meet along their whole depth; `ends` says which of
+ * them, left and right, meet a neighbour. */
+export function console_(ends: [boolean, boolean]): Solid[] {
+  const { deep, top } = CONSOLE;
+  // Everything is made too long and then cut.
+  const w = CONSOLE.wide + 0.2;
+  const mitred = (solid: Solid) =>
+    ends.reduce((made, meets, i) => {
+      const lean = meets ? BEND / 2 : 0;
+      return made.trimByPlane([(i ? -1 : 1) * Math.cos(lean), 0, -Math.sin(lean)], 0.0015 - (CONSOLE.wide / 2) * Math.cos(lean));
+    }, solid);
   const parts: Solid[] = [];
-  parts.push(paint("laminate", block([w - 0.003, 0.032, deep - 0.19], [0, top - 0.016, 0.045], { edge: 0.0015 })));
-  parts.push(paint("rubber", hull([[-w / 2 + 0.0015, top, deep / 2 - 0.05], [w / 2 - 0.0015, top, deep / 2 - 0.05], [-w / 2 + 0.0015, top - 0.032, deep / 2 - 0.05], [w / 2 - 0.0015, top - 0.032, deep / 2 - 0.05], [-w / 2 + 0.0015, top - 0.004, deep / 2 - 0.012], [w / 2 - 0.0015, top - 0.004, deep / 2 - 0.012], [-w / 2 + 0.0015, top - 0.022, deep / 2 - 0.004], [w / 2 - 0.0015, top - 0.022, deep / 2 - 0.004]])));
+  parts.push(paint("laminate", mitred(block([w, 0.032, deep - 0.19], [0, top - 0.016, 0.045], { edge: 0.0015 }))));
+  parts.push(paint("rubber", mitred(hull([[-w / 2, top, deep / 2 - 0.05], [w / 2, top, deep / 2 - 0.05], [-w / 2, top - 0.032, deep / 2 - 0.05], [w / 2, top - 0.032, deep / 2 - 0.05], [-w / 2, top - 0.004, deep / 2 - 0.012], [w / 2, top - 0.004, deep / 2 - 0.012], [-w / 2, top - 0.022, deep / 2 - 0.004], [w / 2, top - 0.022, deep / 2 - 0.004]]))));
   // The cabinet behind the knees, with vented doors, on a dark plinth.
-  parts.push(paint("black", block([w - 0.01, 0.09, 0.4], [0, 0.045, -deep / 2 + 0.28])));
-  const vents = bars(Array.from({ length: 22 }, (_, i): [Vec3, Vec3] => [[0.3, 0.006, 0.05], [(i < 11 ? -1 : 1) * w * 0.25, 0.16 + (i % 11) * 0.014, -0.5 * deep + 0.51]]));
-  parts.push(paint("enamelGrey", cut(block([w - 0.008, top - 0.125, 0.46], [0, 0.09 + (top - 0.125) / 2, -deep / 2 + 0.27], { edge: 0.002 }), vents)));
+  parts.push(paint("black", mitred(block([w, 0.09, 0.4], [0, 0.045, -deep / 2 + 0.28]))));
+  const vents = bars(Array.from({ length: 22 }, (_, i): [Vec3, Vec3] => [[0.3, 0.006, 0.05], [(i < 11 ? -1 : 1) * CONSOLE.wide * 0.25, 0.16 + (i % 11) * 0.014, -0.5 * deep + 0.51]]));
+  parts.push(paint("enamelGrey", cut(mitred(block([w, top - 0.125, 0.46], [0, 0.09 + (top - 0.125) / 2, -deep / 2 + 0.27], { edge: 0.002 })), vents)));
   parts.push(paint("black", ...[-1, 1].map((s) => block([0.004, top - 0.17, 0.004], [s * 0.004, 0.09 + (top - 0.125) / 2, -deep / 2 + 0.501], { edge: 0 })), ...[-1, 1].map((s) => block([0.012, 0.12, 0.014], [s * 0.04, 0.45, -deep / 2 + 0.507], { edge: 0.004 }))));
   // The wall that carries the monitors, with its slots.
   const tall = 0.52;
-  parts.push(paint("frame", block([w - 0.006, tall, 0.05], [0, top + tall / 2 - 0.05, -deep / 2 + 0.16], { edge: 0.003 })));
-  for (const y of [0.09, 0.33]) parts.push(paint("aluminium", block([w - 0.03, 0.05, 0.012], [0, top + y, -deep / 2 + 0.19], { edge: 0.002 })), paint("black", block([w - 0.034, 0.012, 0.003], [0, top + y, -deep / 2 + 0.1968], { edge: 0 })));
-  parts.push(paint("aluminium", block([w - 0.004, 0.018, 0.075], [0, top + tall - 0.045, -deep / 2 + 0.16], { edge: 0.004 })));
+  parts.push(paint("frame", mitred(block([w, tall, 0.05], [0, top + tall / 2 - 0.05, -deep / 2 + 0.16], { edge: 0.003 }))));
+  for (const y of [0.09, 0.33]) parts.push(paint("aluminium", mitred(block([w, 0.05, 0.012], [0, top + y, -deep / 2 + 0.19], { edge: 0.002 }))), paint("black", mitred(block([w, 0.012, 0.003], [0, top + y, -deep / 2 + 0.1968], { edge: 0 }))));
+  parts.push(paint("aluminium", mitred(block([w, 0.018, 0.075], [0, top + tall - 0.045, -deep / 2 + 0.16], { edge: 0.004 }))));
   return parts;
 }
 /** The panel that closes a console's end. */

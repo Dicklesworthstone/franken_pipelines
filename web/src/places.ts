@@ -27,7 +27,7 @@ export const PHOTOS: Record<string, Photo> = {
   tanks: { place: "tanks", marks: ["light", "heavy", "blend"] },
   power: { place: "power", marks: ["stack", "town"], after: 40 },
   office: { place: "office", marks: ["roof", "door"], after: 6 },
-  control: { place: "control", marks: ["screens", "desk"] },
+  control: { place: "control", marks: ["screens", "desk"], after: 6 },
   model: { place: "model", marks: ["roof", "truck"] },
   spread: { place: "spread", marks: ["laid", "strung", "staked"] },
   town: { place: "town", marks: [], after: 6 },

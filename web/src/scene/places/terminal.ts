@@ -10,6 +10,8 @@ import { Terminal } from "../terminal";
 import { TERMINAL, YARDS } from "./yards";
 
 const FLOAT = [8, -50] as const;
+/** Where each pump's shaft runs, in the pumps' own frame. */
+const SHAFTS = [0, 2.4, 4.8].map((z) => [-0.35, 0.95, z] as const);
 const FENCE = TERMINAL.fence;
 export async function terminal(kit: Kit): Promise<Place> {
   const names = ["tractor", "trailer", "rack", "tank", "gate-valve", "pumps", "cone-tank", "switchgear"];
@@ -29,7 +31,14 @@ export async function terminal(kit: Kit): Promise<Place> {
   set(tank!, "roof", still, [0, level, 0]);
   set(tank!, "product", still, [0, level - 0.02, 0]);
   set(tank!, "ladder", still, [19.4, 13.09, 0]).rotation.z = Math.asin((13.09 - level - 0.45) / 13);
-  set(pumps!, "pumps", group, [-19, 0, -7.6], -Math.PI / 2);
+  const house = new THREE.Group();
+  house.position.set(-19, 0, -7.6);
+  house.rotation.y = -Math.PI / 2;
+  group.add(house);
+  set(pumps!, "pumps", house);
+  // The pumps' shafts, which turn the way their casings widen.
+  const spindles = SHAFTS.map((at, i) => ({ mesh: set(pumps!, "spindle", house, at), angle: machine.index(`pump${i + 1}.angle`) }));
+  const spin = () => spindles.forEach(({ mesh, angle }) => (mesh.rotation.x = machine.value(angle)));
   set(pumps!, "light", group, [-9.5, 0, -6]);
   set(pumps!, "light", group, [16, 0, 13], Math.PI);
   for (const n of office!.names) set(office!, n, group, [30, 0, 14], 0);
@@ -43,6 +52,7 @@ export async function terminal(kit: Kit): Promise<Place> {
     scene.pose(1 / 60);
     loader.step(1 / 60);
   }
+  spin();
   return {
     site: "terminal",
     group,
@@ -57,6 +67,7 @@ export async function terminal(kit: Kit): Promise<Place> {
     step(seconds) {
       machine.step(seconds);
       scene.pose(seconds);
+      spin();
       loader.step(seconds);
       hands.miners[1]!.update(Math.min(seconds, 0.1));
     },

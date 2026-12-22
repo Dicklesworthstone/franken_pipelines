@@ -131,6 +131,11 @@ function gather(root: THREE.Object3D, to: Soup, stray = STRAY) {
         const root3 = [own.r, own.g, own.b].map(Math.sqrt);
         for (let k = 0; k < shape.at.length; k += 3) {
           p.fromArray(shape.at, k).applyMatrix4(m);
+          if (!Number.isFinite(p.x + p.y + p.z)) {
+            const chain: string[] = [];
+            for (let up: THREE.Object3D | null = o; up; up = up.parent) chain.unshift(up.name || up.type);
+            throw Error(`${chain.join(" / ")}, painted ${paint.name}, copy ${i}: a corner stands nowhere`);
+          }
           to.at.push(p.x, p.y, p.z);
           p.fromArray(shape.out, k).applyMatrix3(normal).normalize();
           to.out.push(p.x, p.y, p.z);

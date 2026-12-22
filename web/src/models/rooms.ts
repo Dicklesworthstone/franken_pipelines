@@ -91,7 +91,7 @@ export function controlRoom(): Model {
   m.still("ceiling", paint("acoustic", bars(cloud)), paint("white", bars(grid), ...grille), paint("lamp", ...lamps));
 
   /* What stands on the floor, in one piece so that each shades the next. */
-  const things: Solid[] = BAYS.flatMap((bay) => stood(console_(), bay));
+  const things: Solid[] = BAYS.flatMap((bay, i) => stood(console_([i > 0, i < BAYS.length - 1]), bay));
   for (const s of [-1, 1]) things.push(...stood(consoleEnd(), { at: from(BAYS[s < 0 ? 0 : 3]!, s * (CONSOLE.wide / 2 + 0.017), 0, 0), turn: BAYS[s < 0 ? 0 : 3]!.turn }));
   things.push(...MONITORS.flatMap((one) => stood(monitor(false), one)), ...stood(desk(), DESK));
   things.push(...OWN.flatMap((one) => stood(monitor(true), one)));

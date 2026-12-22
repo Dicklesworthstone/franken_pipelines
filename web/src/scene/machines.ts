@@ -41,6 +41,8 @@ export class Machine {
     return i;
   }
   value(at: number | string): number {
+    // Another machine may have made the memory grow, which leaves this view of it empty.
+    if (!this.out.length) this.out = this.shop.numbers(this.id, this.count);
     return this.out[typeof at === "string" ? this.index(at) : at]!;
   }
   set(control: string, value: number) {
@@ -51,7 +53,6 @@ export class Machine {
   /** Advances the machine by `dt` of its own seconds. */
   step(dt: number) {
     this.shop.step(this.id, dt);
-    // The memory may have grown, which leaves the old view empty.
     this.out = this.shop.numbers(this.id, this.count);
   }
 }

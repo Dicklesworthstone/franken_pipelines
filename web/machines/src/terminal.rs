@@ -5,10 +5,13 @@
 //! trailers settle on their springs, and comes up again when a batch runs in through the gate valve. Slow things run on a
 //! faster clock (the `haste` control), and only them: valves, trucks and springs keep real time.
 //!
+//! The rack's pumps start across the line when a hose is home and a preset asks for product: a squirrel-cage motor pulls
+//! its shaft up against the pump's own load, and the load alone brings it to rest again.
+//!
 //! Sizes: tank 134 x 40 ft; 12 in rising-stem gate valve on the receipt line; MAC 9,500-gallon trailer in four
-//! compartments behind a 6x4 day cab.
+//! compartments behind a 6x4 day cab; three 150 hp, four-pole pumpsets.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use crate::{Board, Machine, Refused};
 
@@ -215,6 +218,45 @@ impl Truck {
     }
 }
 
+/// Pumpsets that feed the rack. One carries it; the next takes over with each truck, so that they wear alike.
+pub const PUMPS: usize = 3;
+/// Speed of the motor's field, four poles on 60 Hz, rad/s.
+const FIELD: f64 = 60.0 * PI;
+/// Most torque the motor pulls, N m: 2.2 times what 150 hp takes at full load.
+const BREAKDOWN: f64 = 1_320.0;
+/// Speed, rad/s, flow, gal/min, and shaft torque, N m, that the pump is built for.
+const DUTY: [f64; 3] = [186.4, 2_400.0, 560.0];
+/// Rotor, coupling and impeller, kg m2.
+const SPINNING: f64 = 3.8;
+/// Drag of the shaft's seal and bearings, N m, the same at any speed: it is what stops the shaft at last.
+const RUBBING: f64 = 5.0;
+/// A pumpset's shaft: its speed, rad/s, and how far round it stands.
+#[derive(Clone, Copy, Default)]
+struct Shaft {
+    speed: f64,
+    turned: f64,
+}
+impl Shaft {
+    /// Torque of the motor by Kloss's rule. The bars are deep, so the slip it pulls hardest at is greater at a standing
+    /// start, when the current crowds to their tops.
+    fn pull(self) -> f64 {
+        let slip = (1.0 - self.speed / FIELD).max(1.0e-6);
+        let best = 0.05 + 0.25 * slip;
+        2.0 * BREAKDOWN / (slip / best + best / slip)
+    }
+    /// Torque the pump takes at a flow in gal/min: it goes as the speed squared, two fifths of it even with nothing moving.
+    fn load(self, gpm: f64) -> f64 {
+        let share = self.speed / DUTY[0];
+        let through = (gpm / DUTY[1] / share.max(0.05)).min(1.2);
+        DUTY[2] * share * share * (0.42 + 0.58 * through) + RUBBING
+    }
+    fn turn(&mut self, live: bool, gpm: f64, dt: f64) {
+        let pull = if live { self.pull() } else { 0.0 };
+        self.speed = (self.speed + (pull - self.load(gpm)) / SPINNING * dt).max(0.0);
+        self.turned = (self.turned + self.speed * dt) % TAU;
+    }
+}
+
 pub struct Terminal {
     roof: f64,
     /// True from the scheduler opening the receipt valve until the batch is in.
@@ -225,6 +267,9 @@ pub struct Terminal {
     time: f64,
     haste: f64,
     trucks: Vec<Truck>,
+    pumps: [Shaft; PUMPS],
+    /// Trucks that have come to the rack, which says whose turn it is to pump.
+    served: usize,
     sold: f64,
     /// Taken in from the pipeline, m3.
     received: f64,
@@ -253,6 +298,8 @@ impl Terminal {
                 Truck::at(STOP, Turn::Loading, 0.15),
                 Truck::at(STOP - 62.0, Turn::Coming, 0.0),
             ],
+            pumps: [Shaft::default(); PUMPS],
+            served: 0,
             sold: 0.0,
             received: 0.0,
             left: 0.0,
@@ -266,6 +313,9 @@ impl Terminal {
         self.time += dt;
         let area = PI * TANK[0] * TANK[0];
         let mut drawn = 0.0;
+        // Whether a hose is home for a preset to draw through, and what all of them draw, gal/min.
+        let (mut asked, mut rate) = (false, 0.0);
+        let proved = self.pumps[self.served % PUMPS].speed > 0.9 * FIELD;
 
         for i in 0..self.trucks.len() {
             let ahead = (0..self.trucks.len())
@@ -299,6 +349,7 @@ impl Terminal {
                     if t.along > STOP - 0.06 && t.speed < 0.05 {
                         t.turn = Turn::Loading;
                         t.wait = 0.0;
+                        self.served += 1;
                     }
                 }
                 Turn::Loading => {
@@ -314,8 +365,9 @@ impl Terminal {
                         for (k, [volume, _]) in COMPARTMENTS.iter().enumerate() {
                             // Two arms at a time. Each preset opens slowly to keep static down, runs at 600 gallons a
                             // minute, and throttles for the last 150.
-                            // A preset opens only on a hose that is home.
-                            let turn = t.hose >= k as f64 + 0.98
+                            // A preset opens only on a hose that is home, once the pump is up to speed.
+                            let turn = proved
+                                && t.hose >= k as f64 + 0.98
                                 && (k < 2
                                     || t.held[k - 2] >= COMPARTMENTS[k - 2][0] * FILL - 1.0e-6);
                             let gone = t.held[k] * GALLONS;
@@ -334,6 +386,8 @@ impl Terminal {
                             drawn += add;
                             self.sold += add;
                         }
+                        asked |= t.hose >= 0.98;
+                        rate += t.flow.iter().sum::<f64>();
                     } else {
                         t.flow = [0.0; 4];
                     }
@@ -348,6 +402,11 @@ impl Terminal {
                 }
             }
             t.ride(dt);
+        }
+        let lead = self.served % PUMPS;
+        for (i, shaft) in self.pumps.iter_mut().enumerate() {
+            let on = asked && i == lead;
+            shaft.turn(on, if on { rate } else { 0.0 }, dt);
         }
 
         // The motor runs the gate at one speed. A gate cut by a round bore clears it slowly at first and then fast, and the
@@ -383,6 +442,10 @@ impl Terminal {
         b.put("batch", self.batch * 3_600.0 * 6.289_81);
         b.put("received", self.received * 6.289_81);
         b.put("sold", self.sold * GALLONS);
+        for (i, shaft) in self.pumps.iter().enumerate() {
+            b.put(format_args!("pump{}.angle", i + 1), shaft.turned);
+            b.put(format_args!("pump{}.rpm", i + 1), shaft.speed * 30.0 / PI);
+        }
         for (i, t) in self.trucks.iter().enumerate() {
             let name = |part: &str| format!("t{}.{part}", i + 1);
             b.put(&name("along"), t.along);
@@ -528,6 +591,52 @@ mod tests {
             t.tractor - t.trailer
         );
         assert!(t.tail[1].abs() < 0.8, "tail {} m off the lane", t.tail[1]);
+    }
+
+    #[test]
+    fn a_pumpset_starts_runs_and_coasts_as_its_motor_and_pump_would() {
+        let mut shaft = Shaft::default();
+        // Locked, a design B motor pulls a little over its full-load torque, which is 600 N m.
+        assert!((600.0..900.0).contains(&shaft.pull()));
+        let mut starting = 0.0;
+        while shaft.speed < 0.98 * FIELD {
+            shaft.turn(true, 0.0, STEP);
+            starting += STEP;
+            assert!(starting < 5.0, "stuck at {} rad/s", shaft.speed);
+        }
+        assert!(starting > 0.4, "up to speed in {starting} s");
+        for _ in 0..2_400 {
+            shaft.turn(true, 1_200.0, STEP);
+        }
+        let rpm = shaft.speed * 30.0 / PI;
+        assert!((1_770.0..1_795.0).contains(&rpm), "{rpm} rev/min");
+        let power = shaft.load(1_200.0) * shaft.speed;
+        assert!((60.0e3..90.0e3).contains(&power), "{power} W");
+        let mut coasting = 0.0;
+        while shaft.speed > 0.0 {
+            shaft.turn(false, 0.0, STEP);
+            coasting += STEP;
+            assert!(coasting < 90.0, "still at {} rad/s", shaft.speed);
+        }
+        assert!(coasting > 5.0, "stopped dead in {coasting} s");
+    }
+
+    #[test]
+    fn the_pumps_take_turns_and_run_only_for_a_truck() {
+        let mut t = Terminal::new().unwrap();
+        let mut ran = [false; PUMPS];
+        for _ in 0..12_000 {
+            t.step(1.0 / 60.0).unwrap();
+            let flow = read(&t, "t1.flow") + read(&t, "t2.flow");
+            let up: Vec<usize> = (0..PUMPS)
+                .filter(|i| read(&t, &format!("pump{}.rpm", i + 1)) > 1_700.0)
+                .collect();
+            if flow > 400.0 {
+                assert_eq!(up.len(), 1, "{flow} gal/min with pumps {up:?} up");
+                ran[up[0]] = true;
+            }
+        }
+        assert!(ran.iter().filter(|r| **r).count() >= 2, "ran: {ran:?}");
     }
 
     #[test]

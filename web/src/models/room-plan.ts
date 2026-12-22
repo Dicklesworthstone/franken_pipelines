@@ -15,7 +15,7 @@ export interface Stood {
 export const from = (s: Stood, x: number, y: number, z: number): [number, number, number] => [s.at[0] + x * Math.cos(s.turn) + z * Math.sin(s.turn), s.at[1] + y, s.at[2] - x * Math.sin(s.turn) + z * Math.cos(s.turn)];
 
 /** Four bays in a shallow arc that faces the wall. */
-const BEND = 0.115;
+export const BEND = 0.115;
 const RADIUS = CONSOLE.wide / 2 / Math.tan(BEND / 2);
 export const BAYS: Stood[] = [-1.5, -0.5, 0.5, 1.5].map((k) => {
   const a = k * BEND;

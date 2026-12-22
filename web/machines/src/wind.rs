@@ -109,8 +109,8 @@ impl Wind {
             board: Board::default(),
         };
         // Let the trees and wires find their feet before anyone looks.
-        for _ in 0..600 {
-            w.advance(4)?;
+        for _ in 0..300 {
+            w.advance(8)?;
         }
         w.report();
         Ok(w)
@@ -179,14 +179,14 @@ impl Wind {
         b.put("time", self.tick as f64 * TICK);
         b.put("mean", self.speed);
         for (n, [angle, _]) in self.swing.iter().enumerate() {
-            b.put(&format!("span{n}"), *angle);
+            b.put(format_args!("span{n}"), *angle);
         }
         for (i, [u, w]) in self.gust.iter().enumerate() {
-            b.put(&format!("g{i}.u"), *u);
-            b.put(&format!("g{i}.w"), *w);
+            b.put(format_args!("g{i}.u"), *u);
+            b.put(format_args!("g{i}.w"), *w);
             for (k, sway) in self.trees[i].iter().enumerate() {
-                b.put(&format!("g{i}.t{k}.x"), sway.at[0]);
-                b.put(&format!("g{i}.t{k}.z"), sway.at[1]);
+                b.put(format_args!("g{i}.t{k}.x"), sway.at[0]);
+                b.put(format_args!("g{i}.t{k}.z"), sway.at[1]);
             }
         }
         self.board = b;

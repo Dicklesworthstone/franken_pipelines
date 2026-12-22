@@ -431,10 +431,35 @@ function motor(): Parts {
       ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => block([0.1, 0.2, 0.1], [x, -0.17, s * 0.19], { edge: 0.008 }))), ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => block([0.13, 0.03, 0.17], [x, -0.265, s * 0.215], { edge: 0.004 }))),
       block([0.27, 0.26, 0.17], [0.34, 0.06, 0.345], { edge: 0.008, round: 0.02, up: "z" }), block([0.29, 0.28, 0.022], [0.34, 0.06, 0.438], { edge: 0.004, round: 0.02, up: "z" }), rod("z", 0.05, 0.2, 0.3, { at: [0.34, 0.06, 0] }),
     ),
-    paint("black", rod("x", 0.27, 0.735, 0.76, { edge: 0 })), paint("steel", rod("x", 0.0428, -0.2, 0, { edge: 0.002 }), ring3([0.38, 0.305, 0])),
+    paint("steel", ring3([0.38, 0.305, 0])),
     paint("zinc", ...ring(0.0127, 8, 0.225, "x", [0.036, 0, 0], -1, { washer: false }), ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => nut(0.019, { stud: 0.012 }).translate([x, -0.25, s * 0.262]))), ...[-1, 1].flatMap((i) => [-1, 1].map((k) => face(nut(0.008, { washer: false }), [0.34 + i * 0.122, 0.06 + k * 0.117, 0.449], [0, 0, 1])))),
     paint("polished", block([0.13, 0.08, 0.002], [0, 0, 0], { edge: 0 }).rotate([-32, 0, 0]).translate([0.52, 0.153, 0.243])),
     paint("galvanized", sweep(bend([[0.34, -0.07, 0.36], [0.34, -0.25, 0.36], [0.34, -0.25, 0.68], [0.34, -0.95, 0.68]], 0.1), 0.03, { n: 12 })),
+  ];
+}
+/**
+ * All that turns in a pumpset, about the pump's shaft: the shaft with its seal's sleeve and the slinger that keeps product
+ * out of the bearings, a spacer coupling that flexes in two packs of thin discs, the motor's shaft, and the fan behind it.
+ */
+function spindle(): Parts {
+  const fan = 1.07 + 0.735;
+  const pack = (x: number): Parts => [
+    paint("polished", ...[0, 1, 2, 3, 4].map((i) => rod("x", 0.084, x + 0.0012 + i * 0.0028, x + 0.003 + i * 0.0028, { edge: 0 }))),
+    // Bolts go through the pack by turns: one holds it to the hub, the next to the spacer.
+    paint("zinc", ...ring(0.0095, 3, 0.069, "x", [x - 0.015, 0, 0], -1, { washer: false, first: 0 }), ...ring(0.0095, 3, 0.069, "x", [x + 0.03, 0, 0], 1, { washer: false, first: 60 }), ...Array.from({ length: 6 }, (_, i) => rod("x", 0.0048, x - 0.015, x + 0.03, { edge: 0, at: [0, 0.069 * Math.cos((i * TAU) / 6), 0.069 * Math.sin((i * TAU) / 6)] }))),
+  ];
+  return [
+    paint("steel", rod("x", 0.03, 0.15, 0.7, { edge: 0 }), rod("x", 0.0428, 0.98, 1.1, { edge: 0 }), rod("x", 0.041, 0.232, 0.258, { edge: 0.002 }), rod("x", 0.03, fan - 0.02, fan + 0.06, { edge: 0.002 })),
+    paint("zinc", ...[0, 1, 2].map((i) => face(nut(0.005, { washer: false }), [0.245, 0.04 * Math.cos((i * TAU) / 3), 0.04 * Math.sin((i * TAU) / 3)], [0, Math.cos((i * TAU) / 3), Math.sin((i * TAU) / 3)]))),
+    paint("black", rod("x", 0.05, 0.282, 0.29, { edge: 0.002 })),
+    paint("forged",
+      turn("x", round([[0, 0.655], [0.054, 0.655], [0.054, 0.725], [0.088, 0.735], [0.088, 0.75], [0, 0.75]], [0, 0.003, 0.004, 0.002, 0.002, 0])),
+      turn("x", round([[0, 0.765], [0.088, 0.765], [0.088, 0.78], [0.05, 0.788], [0.05, 0.902], [0.088, 0.91], [0.088, 0.925], [0, 0.925]], [0, 0.002, 0.002, 0.004, 0.004, 0.002, 0.002, 0])),
+      turn("x", round([[0, 0.94], [0.088, 0.94], [0.088, 0.955], [0.066, 0.965], [0.066, 1.04], [0, 1.04]], [0, 0.002, 0.002, 0.004, 0.003, 0])),
+    ),
+    ...pack(0.75), ...pack(0.925),
+    // Straight vanes blow the same whichever way the motor is wired to run.
+    paint("black", rod("x", 0.075, fan - 0.01, fan + 0.055, { edge: 0.004 }), rod("x", 0.24, fan, fan + 0.006, { edge: 0.001 }), ...Array.from({ length: 7 }, (_, i) => block([0.055, 0.18, 0.006], [fan + 0.03, 0.155, 0], { edge: 0.002 }).rotate([(360 * i) / 7, 0, 0]))),
   ];
 }
 /** A lifting eye standing on `at`. */
@@ -458,14 +483,13 @@ export function pumps(): Model {
     ),
     paint("zinc", ...ring(0.019, 16, 0.282, "x", [0.155, 0, 0], 1, { washer: false, stud: 0.01 }), ...ring(0.0127, 8, 0.178, "x", [0.172, 0, 0], 1, { washer: false }), ...ring(0.0095, 6, 0.09, "x", [0.617, 0, 0], 1, { washer: false }), ...[-1, 1].flatMap((s) => [-0.05, 0.05].map((x) => nut(0.022, { stud: 0.014 }).translate([x, 0.025, s * 0.4]))), ...[-1, 1].map((s) => nut(0.016, { stud: 0.01 }).translate([0.54, -0.487, s * 0.075]))),
     // The seal's gland on the shaft, seen through the bracket's window, flushed from the discharge through a restriction.
-    paint("steel", rod("x", 0.03, 0.15, 0.74, { edge: 0 }), rod("x", 0.082, 0.19, 0.225, { edge: 0.002 }), sweep(bend([[0.0, 0.41, 0.09], [0.0, 0.41, 0.2], [0.12, 0.41, 0.2], [0.12, 0.2, 0.2], [0.207, 0.2, 0.2], [0.207, 0.05, 0.2], [0.207, 0.03, 0.07]], 0.03), 0.0064, { n: 8 }), rod("y", 0.016, 0.285, 0.325, { at: [0.12, 0, 0.2], n: 6 }), rod("z", 0.014, 0.12, 0.15, { at: [0, 0.41, 0], n: 6 })),
+    paint("steel", rod("x", 0.082, 0.19, 0.225, { edge: 0.002 }), sweep(bend([[0.0, 0.41, 0.09], [0.0, 0.41, 0.2], [0.12, 0.41, 0.2], [0.12, 0.2, 0.2], [0.207, 0.2, 0.2], [0.207, 0.05, 0.2], [0.207, 0.03, 0.07]], 0.03), 0.0064, { n: 8 }), rod("y", 0.016, 0.285, 0.325, { at: [0.12, 0, 0.2], n: 6 }), rod("z", 0.014, 0.12, 0.15, { at: [0, 0.41, 0], n: 6 })),
     paint("zinc", ...ring(0.0095, 4, 0.066, "x", [0.225, 0, 0], 1, { washer: false })),
     // Oil: a bottle that keeps the level, a sight glass, a breather and a drain.
     paint("pane", rod("y", 0.032, -0.1, 0.0, { at: [0.44, 0, 0.19], edge: 0.008 })), paint("oil", rod("y", 0.028, -0.098, -0.03, { at: [0.44, 0, 0.19] }), rod("z", 0.019, 0.1, 0.104, { at: [0.54, -0.1, 0] })), paint("bronze", rod("y", 0.035, -0.125, -0.098, { at: [0.44, 0, 0.19] }), rod("z", 0.009, 0.09, 0.17, { at: [0.44, -0.112, 0] })), paint("chrome", cut(rod("z", 0.027, 0.095, 0.106, { at: [0.54, -0.1, 0] }), rod("z", 0.019, 0.1, 0.12, { at: [0.54, -0.1, 0], edge: 0 }))), paint("black", rod("y", 0.02, 0.12, 0.165, { at: [0.41, 0, 0], edge: 0.004 }), rod("x", 0.011, 0.585, 0.605, { at: [0, -0.18, 0], n: 6 })),
     // Coupling guard: a sheet rolled over the spacer, split along the middle and bolted down.
     paint("yellow", cut(rod("x", 0.15, 0.635, 1.075, { edge: 0.002 }), rod("x", 0.147, 0.6, 1.1, { edge: 0 }), block([0.6, 0.3, 0.6], [0.85, -0.29, 0], { edge: 0 })), ...[-1, 1].flatMap((s) => [block([0.44, 0.004, 0.05], [0.855, -0.002, s * 0.17], { edge: 0 }), ...[0.68, 1.03].map((x) => block([0.04, 0.5, 0.005], [x, -0.25, s * 0.15], { edge: 0 }))])),
     paint("zinc", ...[-1, 1].flatMap((s) => [0.68, 0.855, 1.03].map((x) => nut(0.008).translate([x, 0, s * 0.18])))),
-    paint("steel", ...[0.7, 0.98].map((x) => rod("x", 0.075, x - 0.045, x + 0.045, { edge: 0.004 })), rod("x", 0.05, 0.74, 0.94)),
     ...shift(motor(), [1.07, 0, 0]),
     // The suction and discharge flanges, a spring check valve clamped between the two on top, and a gauge at each.
     ...flanged(12, [-0.6, 0, 0], [1, 0, 0], "piping"),
@@ -491,6 +515,7 @@ export function pumps(): Model {
     // Each header is capped at one end and goes underground at the other: one comes from the tanks, one goes to the rack.
     "piping", pipe([[-5.6, 0.95, 5.6], [-5.6, 0.95, -3.0], [-5.6, -0.4, -3.0]], 16), head(OD[16]! / 2, "z", [-5.6, 0.95, 5.6], 1), pipe([[-0.35, 2.3, 5.5], [-0.35, 2.3, -5.8], [-0.35, -0.4, -5.8]], 16), head(OD[16]! / 2, "z", [-0.35, 2.3, 5.5], 1), bead(16, [-5.6, 0.95, 1.2], [0, 0, 1]), bead(16, [-0.35, 2.3, 1.2], [0, 0, 1]),
   ), ...[-1.2, 3.6].flatMap((z) => support(16, [0, 0.95, 0], 0, "z").map((p) => p.translate([-5.6, 0, z]))));
+  m.moving("spindle", ...spindle());
   m.moving("light", ...mast(9, 2));
   m.moving("steps", paint("galvanized", ladder(1.6, false)));
   return m;

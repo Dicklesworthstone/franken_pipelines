@@ -48,13 +48,14 @@ impl Board {
     pub fn start(&mut self) {
         self.values.clear();
     }
-    /// Reports one number. The first report settles the names; later ones must come in the same order.
-    pub fn put(&mut self, name: &str, value: f64) {
+    /// Reports one number. The first report settles the names; later ones must come in the same order, and never spell
+    /// theirs out: a frame's two thousand names cost more than its physics.
+    pub fn put(&mut self, name: impl std::fmt::Display, value: f64) {
         let at = self.values.len();
         if at == self.names.len() {
             self.names.push(name.to_string());
         }
-        debug_assert_eq!(self.names[at], name);
+        debug_assert_eq!(self.names[at], name.to_string());
         self.values.push(value);
     }
     pub fn names(&self) -> Vec<String> {

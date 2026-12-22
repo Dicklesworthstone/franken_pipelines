@@ -6,7 +6,9 @@
 
 use fs_machine::MachineFrameSpec;
 use fs_machine::gears::{InvoluteGearSpec, InvolutePairSpec, analyze_involute_pair, involute_fn};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+#[cfg(test)]
+use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::Refused;
 

@@ -13,7 +13,7 @@
 //! pass, resists them in proportion to the cut, rides in the bucket, and falls on a heap that slides to its own slope.
 
 use fs_flux::hydraulics::{HydraulicFluidCard, HydraulicValveKind, evaluate_hydraulic_valve};
-use fs_ga::{Mat3, Se3, So3, Vec3};
+use fs_ga::{Mat3, Se3, So3, Vec3, Wrench};
 use fs_mbd::articulated::{
     ArticulatedModel, BaseState, JointModel, Link, SpatialInertia, inverse_dynamics,
 };
@@ -530,7 +530,8 @@ impl Digger {
                 &self.rates,
                 push,
                 Vec3::new(0.0, -G, 0.0),
-                &[],
+                // The soil's push is taken at the pins below, so nothing else bears on the links.
+                &[Wrench::default(); 4],
             )
             .map(|d| d.generalized_force)
             .map_err(|e| format!("{e:?}"))
@@ -788,10 +789,10 @@ impl Digger {
         b.put("rounds", self.rounds);
         b.put("job", f64::from(self.job as u8));
         for (i, h) in self.ground.iter().enumerate() {
-            b.put(&format!("ground{i}"), *h);
+            b.put(format_args!("ground{i}"), *h);
         }
         for (i, h) in self.heap.iter().enumerate() {
-            b.put(&format!("heap{i}"), *h);
+            b.put(format_args!("heap{i}"), *h);
         }
         self.board = b;
     }

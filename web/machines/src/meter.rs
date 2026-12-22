@@ -217,7 +217,7 @@ impl Meter {
         for k in 0..8 {
             let digit = (self.volume / 10_f64.powi(k)).floor().rem_euclid(10.0);
             let shown = digit + carry;
-            b.put(&format!("digit{k}"), shown);
+            b.put(format_args!("digit{k}"), shown);
             carry = (shown - 9.0).max(0.0);
         }
         self.board = b;

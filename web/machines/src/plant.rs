@@ -494,10 +494,10 @@ impl Plant {
         b.put("reject", (self.heat - self.steam) / 1.0e6);
         b.put("warm", self.warm);
         for (k, p) in self.tower.iter().enumerate() {
-            b.put(&format!("p{k}.along"), p.along);
-            b.put(&format!("p{k}.up"), p.up);
-            b.put(&format!("p{k}.radius"), p.radius);
-            b.put(&format!("p{k}.cloud"), p.cloud);
+            b.put(format_args!("p{k}.along"), p.along);
+            b.put(format_args!("p{k}.up"), p.up);
+            b.put(format_args!("p{k}.radius"), p.radius);
+            b.put(format_args!("p{k}.cloud"), p.cloud);
         }
         b.put(
             "smoke",
