@@ -1,0 +1,92 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6OperatingExpense" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingExpenseAccounts" xlink:href="sched-302_2025-04-01.xsd#OperatingExpenseAccounts" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingExpenseAccounts" xlink:type="extended">
+    <link:loc xlink:label="ns4_GeneralExpenseAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralExpenseAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_EmployeeBenefitsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_EmployeeBenefitsGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_EmployeeBenefitsGeneralExpense" order="7" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesDomain" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CrudeOilMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CrudeOilMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ProductsAndServicesDomain" xlink:to="ns4_CrudeOilMember" order="1"/>
+    <link:loc xlink:label="ns4_SalariesAndWagesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_SalariesAndWagesGeneralExpense" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OperatingExpenseLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingExpenseLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_GeneralExpenseAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralExpenseAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperatingExpenseLineItems" xlink:to="ns4_GeneralExpenseAbstract_1" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_RentalsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalsGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_RentalsGeneralExpense" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" order="13" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleOperatingExpenseAccountsAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OperatingExpenseTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingExpenseTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:to="ns4_OperatingExpenseTable" order="1"/>
+    <link:loc xlink:label="ns4_OperationsAndMaintenanceAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperationsAndMaintenanceAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OperationsAndMaintenanceExpensesOil" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperationsAndMaintenanceExpensesOil" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_OperationsAndMaintenanceExpensesOil" order="8" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_MaterialsAndSuppliesGeneralExpense" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OilLossesAndShortagesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilLossesAndShortagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_OilLossesAndShortagesOperationsAndMaintenance" order="5" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_CrudeOilGatheringMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CrudeOilGatheringMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_CrudeOilMember" xlink:to="ns4_CrudeOilGatheringMember" order="1"/>
+    <link:loc xlink:label="ns4_GeneralExpensesOil" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralExpensesOil" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_GeneralExpensesOil" order="14" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_CrudeOilTrunkMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CrudeOilTrunkMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_CrudeOilMember" xlink:to="ns4_CrudeOilTrunkMember" order="2"/>
+    <link:loc xlink:label="ns4_InsuranceGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InsuranceGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_InsuranceGeneralExpense" order="8" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_CrudeOilDeliveryMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CrudeOilDeliveryMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_CrudeOilMember" xlink:to="ns4_CrudeOilDeliveryMember" order="3"/>
+    <link:loc xlink:label="ns4_DepreciationAndAmortizationGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DepreciationAndAmortizationGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_DepreciationAndAmortizationGeneralExpense" order="5" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OilProductsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilProductsMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ProductsAndServicesDomain" xlink:to="ns4_OilProductsMember" order="2"/>
+    <link:loc xlink:label="ns4_CasualtyAndOtherLossesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CasualtyAndOtherLossesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_CasualtyAndOtherLossesGeneralExpense" order="9" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OilProductsTrunkMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilProductsTrunkMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OilProductsMember" xlink:to="ns4_OilProductsTrunkMember" order="1"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperatingExpenseTable" xlink:to="ns4_ProductsAndServicesAxis" order="1"/>
+    <link:loc xlink:label="ns4_OutsideServicesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OutsideServicesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_OutsideServicesOperationsAndMaintenance" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_RentalsOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalsOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_RentalsOperationsAndMaintenance" order="6" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OperationsAndMaintenanceAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperationsAndMaintenanceAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperatingExpenseLineItems" xlink:to="ns4_OperationsAndMaintenanceAbstract_1" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OilProductsDeliveryMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilProductsDeliveryMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OilProductsMember" xlink:to="ns4_OilProductsDeliveryMember" order="2"/>
+    <link:loc xlink:label="ns4_PipelineTaxesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_PipelineTaxesGeneralExpense" order="10" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OutsideServicesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OutsideServicesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_OutsideServicesGeneralExpense" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_DepreciationExpenseForAssetRetirementCosts" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DepreciationExpenseForAssetRetirementCosts" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_DepreciationExpenseForAssetRetirementCosts" order="6" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OperatingExpenseLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingExpenseLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperatingExpenseTable" xlink:to="ns4_OperatingExpenseLineItems_1" order="2"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesDomain" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ProductsAndServicesAxis" xlink:to="ns4_ProductsAndServicesDomain_1" order="1"/>
+    <link:loc xlink:label="ns4_OtherExpensesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherExpensesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_OtherExpensesGeneralExpense" order="11" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_SalariesAndWagesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_SalariesAndWagesOperationsAndMaintenance" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OperatingExpenses" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingExpenses" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperatingExpenseLineItems" xlink:to="ns4_OperatingExpenses" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_OtherExpensesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherExpensesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_OtherExpensesOperationsAndMaintenance" order="7" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_MaterialsAndSuppliesOperationsAndMaintenance" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_OperatingFuelAndPowerOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingFuelAndPowerOperationsAndMaintenance" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceAbstract" xlink:to="ns4_OperatingFuelAndPowerOperationsAndMaintenance" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+    <link:loc xlink:label="ns4_AccretionExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccretionExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_GeneralExpenseAbstract" xlink:to="ns4_AccretionExpense" order="12" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingExpenseAccounts" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleOperatingExpenseAccountsAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+    <link:loc xlink:label="ns4_Form6QAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6QAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:to="ns4_Form6QAbstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

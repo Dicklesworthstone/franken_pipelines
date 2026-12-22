@@ -1,0 +1,164 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/ComparativeBalanceSheet" xlink:href="sched-110_2025-04-01.xsd#ComparativeBalanceSheet" xlink:type="simple"/>
+  <link:calculationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/ComparativeBalanceSheet" xlink:type="extended">
+    <link:loc xlink:label="ns4_InvestmentsAndSpecialFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsAndSpecialFunds" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_Liabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Liabilities" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NoncurrentLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncurrentLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Liabilities" xlink:to="ns4_NoncurrentLiabilities" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherAssetsAndDeferredCharges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAssetsAndDeferredCharges" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_DerivativeInstrumentAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_DerivativeInstrumentAssets" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_LiabilitiesAndStockholdersEquity" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_LiabilitiesAndStockholdersEquity" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Liabilities_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Liabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_LiabilitiesAndStockholdersEquity" xlink:to="ns4_Liabilities_1" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_DerivativeInstrumentAssetsHedges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentAssetsHedges" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_DerivativeInstrumentAssetsHedges" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherInvestmentsStocks" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsStocks" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_OtherInvestmentsStocks" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_Assets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Assets" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAssetsAndDeferredCharges_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAssetsAndDeferredCharges" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Assets" xlink:to="ns4_OtherAssetsAndDeferredCharges_1" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherInvestmentsBonds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsBonds" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_OtherInvestmentsBonds" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_StockholdersEquity" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StockholdersEquity" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStock" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_CapitalStock" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_CurrentLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CurrentLiabilities" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NotesPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NotesPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_NotesPayable" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_CurrentAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CurrentAssets" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Cash" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Cash" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_Cash" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherInvestmentsOtherSecuredObligations" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsOtherSecuredObligations" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_OtherInvestmentsOtherSecuredObligations" order="9" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherInvestmentsUnsecuredNotes" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsUnsecuredNotes" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_OtherInvestmentsUnsecuredNotes" order="10" weight="1.0"/>
+    <link:loc xlink:label="ns4_PremiumsOnCapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PremiumsOnCapitalStock" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_PremiumsOnCapitalStock" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompanies" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_PayablesToAffiliatedCompanies" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccumulatedProvisionForUncollectibleAccounts" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccumulatedProvisionForUncollectibleAccounts" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_AccumulatedProvisionForUncollectibleAccounts" order="7" weight="-1.0"/>
+    <link:loc xlink:label="ns4_OtherInvestmentsInvestmentAdvances" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsInvestmentAdvances" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_OtherInvestmentsInvestmentAdvances" order="11" weight="1.0"/>
+    <link:loc xlink:label="ns4_CapitalStockSubscriptions" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSubscriptions" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_CapitalStockSubscriptions" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccountsPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccountsPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_AccountsPayable" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_SinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SinkingAndOtherFunds" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_SinkingAndOtherFunds" order="12" weight="1.0"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapital" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapital" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_AdditionalPaidInCapital" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_SalariesAndWagesPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_SalariesAndWagesPayable" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_SpecialDeposits" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SpecialDeposits" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_SpecialDeposits" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentsAndSpecialFunds_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsAndSpecialFunds" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Assets" xlink:to="ns4_InvestmentsAndSpecialFunds_1" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_AppropriatedRetainedIncome" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_InterestPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_InterestPayable" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_TemporaryInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TemporaryInvestments" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_TemporaryInvestments" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_CarrierPropertyNet" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CarrierPropertyNet" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CarrierProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CarrierPropertyNet" xlink:to="ns4_CarrierProperty" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_DividendsPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendsPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_DividendsPayable" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_NotesReceivable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NotesReceivable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_NotesReceivable" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_TreasuryStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TreasuryStock" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_TreasuryStock" order="7" weight="-1.0"/>
+    <link:loc xlink:label="ns4_TaxesPayable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TaxesPayable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_TaxesPayable" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_ReceivablesFromAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ReceivablesFromAffiliatedCompanies" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_ReceivablesFromAffiliatedCompanies" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccruedDepreciationCarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CarrierPropertyNet" xlink:to="ns4_AccruedDepreciationCarrierProperty" order="2" weight="-1.0"/>
+    <link:loc xlink:label="ns4_AccumulatedOtherComprehensiveIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccumulatedOtherComprehensiveIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_StockholdersEquity" xlink:to="ns4_AccumulatedOtherComprehensiveIncome" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_LongTermDebtPayableWithinOneYear" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_LongTermDebtPayableWithinOneYear" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_LongTermDebtPayableWithinOneYear" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccountsReceivable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccountsReceivable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_AccountsReceivable" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccruedAmortizationCarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccruedAmortizationCarrierProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CarrierPropertyNet" xlink:to="ns4_AccruedAmortizationCarrierProperty" order="3" weight="-1.0"/>
+    <link:loc xlink:label="ns4_StockholdersEquity_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StockholdersEquity" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_LiabilitiesAndStockholdersEquity" xlink:to="ns4_StockholdersEquity_1" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherCurrentLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherCurrentLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_OtherCurrentLiabilities" order="9" weight="1.0"/>
+    <link:loc xlink:label="ns4_InterestAndDividendsReceivable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendsReceivable" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_InterestAndDividendsReceivable" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_TangibleProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TangibleProperty" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CarrierPropertyNet_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CarrierPropertyNet" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_TangibleProperty" xlink:to="ns4_CarrierPropertyNet_1" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_DeferredIncomeTaxLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeferredIncomeTaxLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentLiabilities" xlink:to="ns4_DeferredIncomeTaxLiabilities" order="10" weight="1.0"/>
+    <link:loc xlink:label="ns4_OilInventory" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilInventory" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_OilInventory" order="9" weight="1.0"/>
+    <link:loc xlink:label="ns4_CurrentLiabilities_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CurrentLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Liabilities" xlink:to="ns4_CurrentLiabilities_1" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_MaterialAndSupplies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MaterialAndSupplies" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_MaterialAndSupplies" order="10" weight="1.0"/>
+    <link:loc xlink:label="ns4_OperatingOilSupply" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingOilSupply" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_TangibleProperty" xlink:to="ns4_OperatingOilSupply" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_Prepayments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Prepayments" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_Prepayments" order="11" weight="1.0"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyNet" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyNet" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NoncarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncarrierPropertyNet" xlink:to="ns4_NoncarrierProperty" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_LongTermDebtPayableAfterOneYear" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_LongTermDebtPayableAfterOneYear" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_LongTermDebtPayableAfterOneYear" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherCurrentAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherCurrentAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_OtherCurrentAssets" order="12" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccruedDepreciationNoncarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccruedDepreciationNoncarrierProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncarrierPropertyNet" xlink:to="ns4_AccruedDepreciationNoncarrierProperty" order="2" weight="-1.0"/>
+    <link:loc xlink:label="ns4_DeferredIncomeTaxAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeferredIncomeTaxAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_CurrentAssets" xlink:to="ns4_DeferredIncomeTaxAssets" order="13" weight="1.0"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyNet_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyNet" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_TangibleProperty" xlink:to="ns4_NoncarrierPropertyNet_1" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_UnamortizedPremiumOnLongTermDebt" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnamortizedPremiumOnLongTermDebt" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_UnamortizedPremiumOnLongTermDebt" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_CurrentAssets_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CurrentAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Assets" xlink:to="ns4_CurrentAssets_1" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_TangibleProperty_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TangibleProperty" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_Assets" xlink:to="ns4_TangibleProperty_1" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_UnamortizedDiscountOnLongTermDebtDebit" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnamortizedDiscountOnLongTermDebtDebit" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_UnamortizedDiscountOnLongTermDebtDebit" order="3" weight="-1.0"/>
+    <link:loc xlink:label="ns4_OrganizationCostsAndOtherIntangibles" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrganizationCostsAndOtherIntangibles" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_OrganizationCostsAndOtherIntangibles" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherNoncurrentLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherNoncurrentLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_OtherNoncurrentLiabilities" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesStocks" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesStocks" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentsInAffiliatedCompaniesStocks" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccumulatedDeferredIncomeTaxLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccumulatedDeferredIncomeTaxLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_AccumulatedDeferredIncomeTaxLiabilities" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccruedAmortizationOfIntangibles" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccruedAmortizationOfIntangibles" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_AccruedAmortizationOfIntangibles" order="2" weight="-1.0"/>
+    <link:loc xlink:label="ns4_DerivativeInstrumentLiabilities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentLiabilities" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_DerivativeInstrumentLiabilities" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentInAffiliatedCompaniesBonds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentInAffiliatedCompaniesBonds" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentInAffiliatedCompaniesBonds" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_MiscellaneousOtherAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MiscellaneousOtherAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_MiscellaneousOtherAssets" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_DerivativeInstrumentLiabilitiesHedges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentLiabilitiesHedges" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_DerivativeInstrumentLiabilitiesHedges" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherDeferredCharges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredCharges" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_OtherDeferredCharges" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_AssetRetirementObligations" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AssetRetirementObligations" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NoncurrentLiabilities" xlink:to="ns4_AssetRetirementObligations" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_InvestmentsAndSpecialFunds" xlink:to="ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccumulatedDeferredIncomeTaxAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccumulatedDeferredIncomeTaxAssets" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OtherAssetsAndDeferredCharges" xlink:to="ns4_AccumulatedDeferredIncomeTaxAssets" order="5" weight="1.0"/>
+  </link:calculationLink>
+</link:linkbase>

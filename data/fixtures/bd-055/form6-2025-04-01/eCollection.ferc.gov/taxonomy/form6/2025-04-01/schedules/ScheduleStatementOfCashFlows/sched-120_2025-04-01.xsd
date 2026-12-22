@@ -1,0 +1,59 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:sched-schedulestatementofcashflows="http://ferc.gov/form/2025-04-01/sched-ScheduleStatementOfCashFlows" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://ferc.gov/form/2025-04-01/sched-ScheduleStatementOfCashFlows" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:appinfo>
+      <linkbase:linkbaseRef xlink:href="sched-120_2025-04-01_cal.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:linkbaseRef xlink:href="sched-120_2025-04-01_def.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:linkbaseRef xlink:href="sched-120_2025-04-01_pre.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows" id="StatementOfCashFlows">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows</linkbase:definition>
+        <linkbase:usedOn>linkbase:calculationLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsCashProvidedByOtherSources" id="StatementOfCashFlowsCashProvidedByOtherSources">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Cash Provided by Other Sources</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsConstructionAndAcquisitionOfPlant" id="StatementOfCashFlowsConstructionAndAcquisitionOfPlant">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Construction and Acquisition of Plant</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsNonCashCharges" id="StatementOfCashFlowsNonCashCharges">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Non Cash Charges</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentToShortTermDebt" id="StatementOfCashFlowsOtherAdjustmentToShortTermDebt">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Other Adjustment to Short-Term Debt</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToFinancingActivities" id="StatementOfCashFlowsOtherAdjustmentsToFinancingActivities">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Other Adjustments to Financing Activities</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows" id="StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Other Adjustments to Investing Cash flows</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows" id="StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Other Adjustments to Operating Cash Charges</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities" id="StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities">
+        <linkbase:definition>120 - Schedule - Statement of Cash Flows - Other Payment for Retirement to Financing Acitivities</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:linkbase>
+        <linkbase:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+      </linkbase:linkbase>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

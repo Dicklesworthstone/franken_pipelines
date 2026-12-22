@@ -1,0 +1,20 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenues" xlink:href="sched-300_2025-04-01.xsd#OperatingRevenues" xlink:type="simple"/>
+  <link:calculationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenues" xlink:type="extended">
+    <link:loc xlink:label="ns4_OperatingRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenues" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AllowanceOilRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AllowanceOilRevenue" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_AllowanceOilRevenue" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_IncidentalRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncidentalRevenue" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_IncidentalRevenue" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_RentalRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalRevenue" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_RentalRevenue" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_TrunkRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TrunkRevenues" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_TrunkRevenues" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_StorageAndDemurrageRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StorageAndDemurrageRevenue" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_StorageAndDemurrageRevenue" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_DeliveryRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeliveryRevenues" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_DeliveryRevenues" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_GatheringRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GatheringRevenues" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="ns4_GatheringRevenues" order="1" weight="1.0"/>
+  </link:calculationLink>
+</link:linkbase>

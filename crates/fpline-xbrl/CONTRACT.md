@@ -30,6 +30,12 @@ explicitly defined by `package_manifest_sha256`; it is separate from any ZIP or
 acquisition-archive digest. Expected production pins must come from upstream
 reviewed evidence, not a digest calculated from newly discovered remote bytes.
 
+`taxonomy_files::DocumentList::parse` reads a reviewed package list in `sha256sum`
+form, one address per document, and `find` picks those documents out of a caller's
+files by SHA-256. File names and folders carry no meaning, extra files are ignored,
+and a listed document with no matching file is refused by address. The result is the
+input of `TaxonomySet::load`, which still checks the whole list against its pin.
+
 `decode_xbrl(bytes, &TaxonomySet)` and `decode_xbrl_with_limits` accept an instance
 and the verified local package set. The instance's schema references select the
 exact admitted entrypoints. No document location, vintage or schema fallback is

@@ -1,0 +1,54 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapital" xlink:href="sched-254_2025-04-01.xsd#AdditionalPaidInCapital" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalAdditions" xlink:href="sched-254_2025-04-01.xsd#AdditionalPaidInCapitalAdditions" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalDeductions" xlink:href="sched-254_2025-04-01.xsd#AdditionalPaidInCapitalDeductions" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalAdditions" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalAdditionsAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalAdditionsAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalTable" xlink:to="ns4_AdditionalPaidInCapitalAdditionsAxis" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_ScheduleAdditionalPaidInCapitalTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalDescription" order="2"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalContraAccountNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalContraAccountNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalContraAccountNumber" order="3"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalAdditions" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalAdditions" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalAdditions" order="4"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapital" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_ScheduleAdditionalPaidInCapitalTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapital" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapital" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapital" order="1"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalAdditionsAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalAdditionsAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalAdditionsAbstract" order="2"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalAdditions" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalAdditions" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalAdditions" order="3"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDeductionsAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDeductionsAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalDeductionsAbstract" order="4"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDeductions" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDeductions" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalDeductions" order="5"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalDeductions" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalDescription" order="2"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalContraAccountNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalContraAccountNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalContraAccountNumber" order="3"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDeductions" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDeductions" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems" xlink:to="ns4_AdditionalPaidInCapitalDeductions" order="4"/>
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDeductionsAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDeductionsAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalTable" xlink:to="ns4_AdditionalPaidInCapitalDeductionsAxis" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalLineItems_1" xlink:to="ns4_ScheduleAdditionalPaidInCapitalTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

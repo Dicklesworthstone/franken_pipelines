@@ -1,0 +1,41 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PaymentsForServicesRenderedByOtherThanEmployees" xlink:href="sched-351_2025-04-01.xsd#PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PaymentsForServicesRenderedByOtherThanEmployeesTotal" xlink:href="sched-351_2025-04-01.xsd#PaymentsForServicesRenderedByOtherThanEmployeesTotal" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PaymentsForServicesRendered" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6PaymentsForServicesRendered" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="extended">
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" order="2"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployees" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployees" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PaymentsForServicesRendered"/>
+    <link:loc xlink:label="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployees_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployees_1" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable_1" order="1"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployeesAxis" order="1"/>
+    <link:loc xlink:label="ns4_NatureOfService" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NatureOfService" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:to="ns4_NatureOfService" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PaymentsForServicesRendered"/>
+    <link:loc xlink:label="ns4_NameOfRecipient" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfRecipient" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:to="ns4_NameOfRecipient" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PaymentsForServicesRendered"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PaymentsForServicesRenderedByOtherThanEmployeesTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" order="2"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesTable" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" order="1"/>
+    <link:loc xlink:label="ns4_PaymentsForServicesRenderedByOtherThanEmployees" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PaymentsForServicesRenderedByOtherThanEmployeesLineItems" xlink:to="ns4_PaymentsForServicesRenderedByOtherThanEmployees" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PaymentsForServicesRenderedByOtherThanEmployees" xlink:type="extended">
+    <link:loc xlink:label="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

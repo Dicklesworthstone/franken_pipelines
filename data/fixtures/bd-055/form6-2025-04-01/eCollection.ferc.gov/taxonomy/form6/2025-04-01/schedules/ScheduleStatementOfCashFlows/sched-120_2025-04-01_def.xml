@@ -1,0 +1,235 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsNonCashCharges" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsNonCashCharges" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToFinancingActivities" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsOtherAdjustmentsToFinancingActivities" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlows" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentToShortTermDebt" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsOtherAdjustmentToShortTermDebt" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsCashProvidedByOtherSources" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsCashProvidedByOtherSources" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsConstructionAndAcquisitionOfPlant" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsConstructionAndAcquisitionOfPlant" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities" xlink:href="sched-120_2025-04-01.xsd#StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsFromInvestmentActivitiesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" order="1"/>
+    <link:loc xlink:label="ns4_AcquisitionOfOtherNoncurrentAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AcquisitionOfOtherNoncurrentAssets" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_AcquisitionOfOtherNoncurrentAssets" order="2"/>
+    <link:loc xlink:label="ns4_ProceedsFromDisposalOfNoncurrentAssets" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromDisposalOfNoncurrentAssets" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_ProceedsFromDisposalOfNoncurrentAssets" order="3"/>
+    <link:loc xlink:label="ns4_InvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_InvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" order="4"/>
+    <link:loc xlink:label="ns4_ContributionsAndAdvancesFromAssociatedAndSubsidiaryCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ContributionsAndAdvancesFromAssociatedAndSubsidiaryCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_ContributionsAndAdvancesFromAssociatedAndSubsidiaryCompanies" order="5"/>
+    <link:loc xlink:label="ns4_DispositionOfInvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DispositionOfInvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_DispositionOfInvestmentsInAndAdvancesToAssociatedAndSubsidiaryCompanies" order="6"/>
+    <link:loc xlink:label="ns4_PurchaseOfInvestmentSecurities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PurchaseOfInvestmentSecurities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_PurchaseOfInvestmentSecurities" order="7"/>
+    <link:loc xlink:label="ns4_ProceedsFromSalesOfInvestmentSecurities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromSalesOfInvestmentSecurities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_ProceedsFromSalesOfInvestmentSecurities" order="8"/>
+    <link:loc xlink:label="ns4_LoansMadeOrPurchased" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_LoansMadeOrPurchased" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_LoansMadeOrPurchased" order="9"/>
+    <link:loc xlink:label="ns4_CollectionsOnLoans" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CollectionsOnLoans" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_CollectionsOnLoans" order="10"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInReceivablesInvestingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInReceivablesInvestingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInReceivablesInvestingActivities" order="11"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInInventoryInvestingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInInventoryInvestingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInInventoryInvestingActivities" order="12"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInPayablesAndAccruedExpensesInvestingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInPayablesAndAccruedExpensesInvestingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInPayablesAndAccruedExpensesInvestingActivities" order="13"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" order="14"/>
+    <link:loc xlink:label="ns4_CashFlowsProvidedFromUsedInInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsProvidedFromUsedInInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromInvestmentActivitiesAbstract" xlink:to="ns4_CashFlowsProvidedFromUsedInInvestmentActivities" order="15"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInCashAndCashEquivalents" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInCashAndCashEquivalents" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract" xlink:to="ns4_NetIncreaseDecreaseInCashAndCashEquivalents" order="1"/>
+    <link:loc xlink:label="ns4_CashAndCashEquivalents" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashAndCashEquivalents" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract" xlink:to="ns4_CashAndCashEquivalents" order="2"/>
+    <link:loc xlink:label="ns4_NoncashChargesCreditsToIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashChargesCreditsToIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_DepreciationAndDepletion" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DepreciationAndDepletion" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NoncashChargesCreditsToIncomeAbstract" xlink:to="ns4_DepreciationAndDepletion" order="1"/>
+    <link:loc xlink:label="ns4_Amortization" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Amortization" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NoncashChargesCreditsToIncomeAbstract" xlink:to="ns4_Amortization" order="2"/>
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_GrossAdditionsToCarrierPropertyInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GrossAdditionsToCarrierPropertyInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:to="ns4_GrossAdditionsToCarrierPropertyInvestmentActivities" order="1"/>
+    <link:loc xlink:label="ns4_GrossAdditionsToNoncarrierPropertyInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GrossAdditionsToNoncarrierPropertyInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:to="ns4_GrossAdditionsToNoncarrierPropertyInvestmentActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:to="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" order="3"/>
+    <link:loc xlink:label="ns4_CashOutflowsForPlant" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashOutflowsForPlant" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ConstructionAndAcquisitionOfPlantIncludingLandAbstract" xlink:to="ns4_CashOutflowsForPlant" order="4"/>
+    <link:loc xlink:label="ns4_NetIncreaseInShortTermDebt" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseInShortTermDebt" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetIncreaseInShortTermDebt" xlink:to="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" order="1"/>
+    <link:loc xlink:label="ns4_PaymentsForRetirementAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForRetirementAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PaymentsForRetirementOfLongTermDebtFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForRetirementOfLongTermDebtFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PaymentsForRetirementAbstract" xlink:to="ns4_PaymentsForRetirementOfLongTermDebtFinancingActivities" order="1"/>
+    <link:loc xlink:label="ns4_PaymentForRetirementOfCapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentForRetirementOfCapitalStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PaymentsForRetirementAbstract" xlink:to="ns4_PaymentForRetirementOfCapitalStock" order="2"/>
+    <link:loc xlink:label="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PaymentsForRetirementAbstract" xlink:to="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" order="3"/>
+    <link:loc xlink:label="ns4_ProceedsFromIssuanceAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromIssuanceAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ProceedsFromIssuanceOfLongTermDebtFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromIssuanceOfLongTermDebtFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ProceedsFromIssuanceAbstract" xlink:to="ns4_ProceedsFromIssuanceOfLongTermDebtFinancingActivities" order="1"/>
+    <link:loc xlink:label="ns4_ProceedsFromIssuanceOfCapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromIssuanceOfCapitalStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ProceedsFromIssuanceAbstract" xlink:to="ns4_ProceedsFromIssuanceOfCapitalStock" order="2"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ProceedsFromIssuanceAbstract" xlink:to="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" order="3"/>
+    <link:loc xlink:label="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsFromFinancingActivitiesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ProceedsFromIssuanceAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProceedsFromIssuanceAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_ProceedsFromIssuanceAbstract_1" order="1"/>
+    <link:loc xlink:label="ns4_NetIncreaseInShortTermDebt_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseInShortTermDebt" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_NetIncreaseInShortTermDebt_1" order="2"/>
+    <link:loc xlink:label="ns4_CashProvidedByOutsideSources" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashProvidedByOutsideSources" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_CashProvidedByOutsideSources" order="3"/>
+    <link:loc xlink:label="ns4_PaymentsForRetirementAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PaymentsForRetirementAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_PaymentsForRetirementAbstract_1" order="4"/>
+    <link:loc xlink:label="ns4_NetDecreaseInShortTermDebt" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetDecreaseInShortTermDebt" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_NetDecreaseInShortTermDebt" order="5"/>
+    <link:loc xlink:label="ns4_DividendsOnCapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendsOnCapitalStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_DividendsOnCapitalStock" order="6"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" order="7"/>
+    <link:loc xlink:label="ns4_CashFlowsProvidedFromUsedInFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsProvidedFromUsedInFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowsFromFinancingActivitiesAbstract" xlink:to="ns4_CashFlowsProvidedFromUsedInFinancingActivities" order="8"/>
+    <link:loc xlink:label="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetCashFlowFromOperatingActivitiesAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_NetCashFlowFromOperatingActivitiesAbstract" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowsFromInvestmentActivitiesAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsFromInvestmentActivitiesAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowsFromInvestmentActivitiesAbstract_1" order="2"/>
+    <link:loc xlink:label="ns4_CashFlowsFromFinancingActivitiesAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowsFromFinancingActivitiesAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowsFromFinancingActivitiesAbstract_1" order="3"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_NetIncreaseDecreaseInCashAndCashEquivalentsAbstract_1" order="4"/>
+    <link:loc xlink:label="ns4_NetIncomeLoss" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncomeLoss" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NetIncomeLoss" order="1"/>
+    <link:loc xlink:label="ns4_NoncashChargesCreditsToIncomeAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashChargesCreditsToIncomeAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NoncashChargesCreditsToIncomeAbstract_1" order="2"/>
+    <link:loc xlink:label="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" order="3"/>
+    <link:loc xlink:label="ns4_DeferredIncomeTaxesNet" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeferredIncomeTaxesNet" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_DeferredIncomeTaxesNet" order="4"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInReceivablesOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInReceivablesOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInReceivablesOperatingActivities" order="5"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInInventoryOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInInventoryOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInInventoryOperatingActivities" order="6"/>
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInPayablesAndAccruedExpensesOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInPayablesAndAccruedExpensesOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NetIncreaseDecreaseInPayablesAndAccruedExpensesOperatingActivities" order="7"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" order="8"/>
+    <link:loc xlink:label="ns4_NetCashProvidedByUsedInOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetCashProvidedByUsedInOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_NetCashFlowFromOperatingActivitiesAbstract" xlink:to="ns4_NetCashProvidedByUsedInOperatingActivities" order="9"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToFinancingActivities" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromFinancingActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivitiesDescription" order="3"/>
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromFinancingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems_1" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsNonCashCharges" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" order="2"/>
+    <link:loc xlink:label="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivitiesDescription" order="3"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsCashProvidedByOtherSources" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" order="2"/>
+    <link:loc xlink:label="ns4_DescriptionForOtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DescriptionForOtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_DescriptionForOtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" order="3"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentToShortTermDebt" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesDescription" order="3"/>
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems_1" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsConstructionAndAcquisitionOfPlant" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesDescription" order="3"/>
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems_1" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" order="2"/>
+    <link:loc xlink:label="ns4_DescriptionOfOtherRetirementsImpactingCashFlowsFromFinancingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DescriptionOfOtherRetirementsImpactingCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_DescriptionOfOtherRetirementsImpactingCashFlowsFromFinancingActivities" order="3"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromOperatingActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromOperatingActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivitiesDescription" order="3"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows" xlink:type="extended">
+    <link:loc xlink:label="ns4_CashFlowTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CashFlowTable" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesAxis" order="1"/>
+    <link:loc xlink:label="ns4_CashFlowLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CashFlowLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_CashFlowTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" order="2"/>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CashFlowLineItems" xlink:to="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivitiesDescription" order="3"/>
+  </link:definitionLink>
+</link:linkbase>

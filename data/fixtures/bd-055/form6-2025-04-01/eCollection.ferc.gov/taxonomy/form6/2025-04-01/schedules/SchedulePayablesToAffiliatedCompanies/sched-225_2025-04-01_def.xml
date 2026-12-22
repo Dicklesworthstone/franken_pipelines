@@ -1,0 +1,30 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PayablesToAffiliatedCompaniesTotal" xlink:href="sched-225_2025-04-01.xsd#PayablesToAffiliatedCompaniesTotal" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PayablesToAffiliatedCompanies" xlink:href="sched-225_2025-04-01.xsd#PayablesToAffiliatedCompanies" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PayablesToAffiliatedCompanies" xlink:type="extended">
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesTable" xlink:to="ns4_PayablesToAffiliatedCompaniesAxis" order="1"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_PayablesToAffiliatedCompaniesTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_NameOfCreditor" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfCreditor" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_NameOfCreditor" order="2"/>
+    <link:loc xlink:label="ns4_DescriptionOfTransaction" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DescriptionOfTransaction" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_DescriptionOfTransaction" order="3"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_PayablesToAffiliatedCompanies" order="4"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PayablesToAffiliatedCompaniesTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems" xlink:to="ns4_PayablesToAffiliatedCompanies" order="1"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompaniesLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompaniesLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompaniesLineItems_1" xlink:to="ns4_PayablesToAffiliatedCompaniesTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

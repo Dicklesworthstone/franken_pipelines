@@ -1,0 +1,23 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CompaniesControlledByRespondent" xlink:href="sched-103_2025-04-01.xsd#CompaniesControlledByRespondent" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CompaniesControlledByRespondent" xlink:type="extended">
+    <link:loc xlink:label="ns4_CompaniesControlledByRespondentTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CompaniesControlledByRespondentTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CompaniesControlledByRespondentAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CompaniesControlledByRespondentAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentTable" xlink:to="ns4_CompaniesControlledByRespondentAxis" order="1"/>
+    <link:loc xlink:label="ns4_CompaniesControlledByRespondentLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CompaniesControlledByRespondentLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_CompaniesControlledByRespondentTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_NameOfCompanyControlledByRespondent" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfCompanyControlledByRespondent" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_NameOfCompanyControlledByRespondent" order="2"/>
+    <link:loc xlink:label="ns4_StateOfIncorporation" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StateOfIncorporation" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_StateOfIncorporation" order="3"/>
+    <link:loc xlink:label="ns4_CompanyControlledByRespondentKindOfBusinessDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CompanyControlledByRespondentKindOfBusinessDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_CompanyControlledByRespondentKindOfBusinessDescription" order="4"/>
+    <link:loc xlink:label="ns4_VotingStockOwnedByRespondentPercentage" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_VotingStockOwnedByRespondentPercentage" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CompaniesControlledByRespondentLineItems" xlink:to="ns4_VotingStockOwnedByRespondentPercentage" order="5"/>
+  </link:definitionLink>
+</link:linkbase>

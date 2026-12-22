@@ -1,0 +1,24 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:reference="http://www.ferc.gov/form/roles/reference" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://www.ferc.gov/form/roles/reference" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:documentation>This schema contains roles for references.</xs:documentation>
+    <xs:appinfo>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/reference/account" id="account">
+        <linkbase:definition>Account</linkbase:definition>
+        <linkbase:usedOn>linkbase:reference</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails" id="columnDetails">
+        <linkbase:definition>Column Details</linkbase:definition>
+        <linkbase:usedOn>linkbase:reference</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence" id="elementSequence">
+        <linkbase:definition>Element Sequence</linkbase:definition>
+        <linkbase:usedOn>linkbase:reference</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/reference/formLocation" id="formLocation">
+        <linkbase:definition>Form Location</linkbase:definition>
+        <linkbase:usedOn>linkbase:reference</linkbase:usedOn>
+      </linkbase:roleType>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

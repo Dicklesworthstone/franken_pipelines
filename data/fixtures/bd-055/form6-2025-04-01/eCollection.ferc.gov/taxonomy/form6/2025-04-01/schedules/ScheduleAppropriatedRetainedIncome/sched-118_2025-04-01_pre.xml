@@ -1,0 +1,65 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncomeOtherAppropriations" xlink:href="sched-118_2025-04-01.xsd#AppropriatedRetainedIncomeOtherAppropriations" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6AppropriatedRetainedIncome" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncome" xlink:href="sched-118_2025-04-01.xsd#AppropriatedRetainedIncome" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncomeOtherAppropriations" xlink:type="extended">
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ClassOfOtherAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfOtherAppropriationAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfOtherAppropriationAxis" order="2"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAppropriationsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAppropriationsMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherAppropriationsMember" order="1"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAppropriatedRetainedIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:to="ns4_AppropriatedRetainedIncomeTable_1" order="1"/>
+    <link:loc xlink:label="ns4_ClassOfOtherAppropriationOfRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfOtherAppropriationOfRetainedIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_ClassOfOtherAppropriationOfRetainedIncome" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_AppropriatedRetainedIncomeLineItems_1" order="3"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfAppropriationAxis" order="1"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_AppropriatedRetainedIncome" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain_1" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncome" xlink:type="extended">
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherAppropriationsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAppropriationsMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherAppropriationsMember" order="6" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_SinkingFundsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SinkingFundsMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_SinkingFundsMember" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfAppropriationAxis" order="1"/>
+    <link:loc xlink:label="ns4_OtherFundsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherFundsMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherFundsMember" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_DebtRetainedThroughRetainedIncomeMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DebtRetainedThroughRetainedIncomeMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_DebtRetainedThroughRetainedIncomeMember" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_AdditionsToPropertyThroughRetainedIncomeMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionsToPropertyThroughRetainedIncomeMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_AdditionsToPropertyThroughRetainedIncomeMember" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_AppropriatedRetainedIncomeLineItems" order="2"/>
+    <link:loc xlink:label="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAppropriatedRetainedIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:to="ns4_AppropriatedRetainedIncomeTable_1" order="1"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" order="5" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:to="ns4_AppropriatedRetainedIncome" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_AppropriatedRetainedIncome_1" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain_1" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncome" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleAppropriatedRetainedIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

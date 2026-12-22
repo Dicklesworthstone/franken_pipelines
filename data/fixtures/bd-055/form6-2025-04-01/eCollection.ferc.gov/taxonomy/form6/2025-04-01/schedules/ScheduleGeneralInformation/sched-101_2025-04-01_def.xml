@@ -1,0 +1,25 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/GeneralInformation" xlink:href="sched-101_2025-04-01.xsd#GeneralInformation" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/GeneralInformation" xlink:type="extended">
+    <link:loc xlink:label="ns4_GeneralInformationLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralInformationLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NameOfPipelineCompanyMakingReport" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfPipelineCompanyMakingReport" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_NameOfPipelineCompanyMakingReport" order="1"/>
+    <link:loc xlink:label="ns4_IncorporationDate" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncorporationDate" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_IncorporationDate" order="2"/>
+    <link:loc xlink:label="ns4_SpecialLawRespondentIncorporatedUnder" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SpecialLawRespondentIncorporatedUnder" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_SpecialLawRespondentIncorporatedUnder" order="3"/>
+    <link:loc xlink:label="ns4_NamesOfConstituentAndMergedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NamesOfConstituentAndMergedCompanies" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_NamesOfConstituentAndMergedCompanies" order="4"/>
+    <link:loc xlink:label="ns4_DateAndAuthorityForEachConsolidationAndForEachMergerEffected" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DateAndAuthorityForEachConsolidationAndForEachMergerEffected" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_DateAndAuthorityForEachConsolidationAndForEachMergerEffected" order="5"/>
+    <link:loc xlink:label="ns4_NameOfOriginalCorporation" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfOriginalCorporation" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_NameOfOriginalCorporation" order="6"/>
+    <link:loc xlink:label="ns4_IndicationRespondentConductedBusinessInDifferentNames" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IndicationRespondentConductedBusinessInDifferentNames" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems" xlink:to="ns4_IndicationRespondentConductedBusinessInDifferentNames" order="7"/>
+    <link:loc xlink:label="ns4_GeneralInformationTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralInformationTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_GeneralInformationLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralInformationLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_GeneralInformationLineItems_1" xlink:to="ns4_GeneralInformationTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

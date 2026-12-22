@@ -1,0 +1,54 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InterestAndDividendIncomeTable" xlink:href="sched-336_2025-04-01.xsd#InterestAndDividendIncomeTable" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InterestAndDividendIncome" xlink:href="sched-336_2025-04-01.xsd#InterestAndDividendIncome" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6InterestAndDividendIncome" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InterestAndDividendIncomeTable" xlink:type="extended">
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeTable" xlink:to="ns4_InterestAndDividendIncomeLineItems" order="2"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeTable" xlink:to="ns4_InterestAndDividendIncomeAxis" order="1"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeDescription" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestAndDividendIncomeDescription" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_InterestIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestIncome" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_DividendIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_DividendIncome" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleInterestAndDividendIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:to="ns4_InterestAndDividendIncomeTable_1" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InterestAndDividendIncome" xlink:type="extended">
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InterestIncomeFromTemporaryCashInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestIncomeFromTemporaryCashInvestments" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestIncomeFromTemporaryCashInvestments" order="6"/>
+    <link:loc xlink:label="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleInterestAndDividendIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:to="ns4_InterestAndDividendIncomeTable" order="1"/>
+    <link:loc xlink:label="ns4_DividendIncomeFromOtherSecuritiesInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendIncomeFromOtherSecuritiesInvestments" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_DividendIncomeFromOtherSecuritiesInvestments" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_DividendIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_DividendIncome" order="7" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_DividendIncomeSecuritiesInvestedInAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendIncomeSecuritiesInvestedInAffiliatedCompanies" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_DividendIncomeSecuritiesInvestedInAffiliatedCompanies" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_InterestIncomeFromOtherSecuritiesInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestIncomeFromOtherSecuritiesInvestments" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestIncomeFromOtherSecuritiesInvestments" order="4"/>
+    <link:loc xlink:label="ns4_InterestIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestIncome" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestIncome" order="8" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_DividendIncomeFromTemporaryCashInvestments" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendIncomeFromTemporaryCashInvestments" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_DividendIncomeFromTemporaryCashInvestments" order="5" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome"/>
+    <link:loc xlink:label="ns4_InterestIncomeSecuritiesInvestedInAffiliatedCompanies" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestIncomeSecuritiesInvestedInAffiliatedCompanies" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeLineItems" xlink:to="ns4_InterestIncomeSecuritiesInvestedInAffiliatedCompanies" order="2"/>
+    <link:loc xlink:label="ns4_InterestAndDividendIncomeLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncomeLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncomeTable" xlink:to="ns4_InterestAndDividendIncomeLineItems_1" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InterestAndDividendIncome" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleInterestAndDividendIncomeAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

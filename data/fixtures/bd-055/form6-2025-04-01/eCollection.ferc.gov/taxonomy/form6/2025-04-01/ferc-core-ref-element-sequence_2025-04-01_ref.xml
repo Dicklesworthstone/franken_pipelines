@@ -1,0 +1,82 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:parts="http://www.ferc.gov/form/parts" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd http://www.ferc.gov/form/parts ferc-core-ref-parts_2025-04-01.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence" xlink:href="ferc-core-ref-roles_2025-04-01.xsd#elementSequence" xlink:type="simple"/>
+  <link:referenceLink xlink:role="http://www.xbrl.org/2003/role/link" xlink:type="extended">
+    <link:loc xlink:label="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:to="lbl_ref_ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherConstructionAndAcquisitionOfPlantInvestmentActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsConstructionAndAcquisitionOfPlant</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:to="lbl_ref_ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherAdjustmentByShortTermDebtToCashFlowsFromFinancingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentToShortTermDebt</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:to="lbl_ref_ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherRetirementsOfBalancesImpactingCashFlowsFromFinancingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherPaymentForRetirementToFinancingAcitivities</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalAdditionsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalAdditionsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AdditionalPaidInCapitalAdditionsAbstract" xlink:to="lbl_ref_ns4_AdditionalPaidInCapitalAdditionsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AdditionalPaidInCapitalAdditionsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapital</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalAdditions</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapitalDeductionsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapitalDeductionsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AdditionalPaidInCapitalDeductionsAbstract" xlink:to="lbl_ref_ns4_AdditionalPaidInCapitalDeductionsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AdditionalPaidInCapitalDeductionsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapital</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AdditionalPaidInCapitalDeductions</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:to="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromInvestmentActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToInvestingCashFlows</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:to="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromFinancingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToFinancingActivities</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPipelineTaxExpenseAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPipelineTaxExpenseAbstract" xlink:to="lbl_ref_ns4_OtherPipelineTaxExpenseAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPipelineTaxExpenseAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineTaxesUsGovernmentTaxes</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineOtherUSTaxes</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:to="lbl_ref_ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsCashProvidedByOtherSources</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:to="lbl_ref_ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_NoncashAdjustmentsToCashFlowsFromOperatingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsNonCashCharges</parts:SequenceRole>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:to="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherAdjustmentsToCashFlowsFromOperatingActivities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/elementSequence">
+      <parts:Form>Form 6</parts:Form>
+      <parts:ScheduleRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlows</parts:ScheduleRole>
+      <parts:SequenceRole>http://ferc.gov/form/2020-01-01/roles/Schedule/F6/StatementOfCashFlowsOtherAdjustmentsToOperatingCashFlows</parts:SequenceRole>
+    </link:reference>
+  </link:referenceLink>
+</link:linkbase>

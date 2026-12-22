@@ -1,0 +1,2144 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:parts="http://www.ferc.gov/form/parts" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd http://www.ferc.gov/form/parts ferc-core-ref-parts_2025-04-01.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails" xlink:href="ferc-core-ref-roles_2025-04-01.xsd#columnDetails" xlink:type="simple"/>
+  <link:referenceLink xlink:role="http://www.xbrl.org/2003/role/link" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:to="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfAccountAndDescriptionOfCapitalStockItems</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Class of Stock</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:to="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfControlHowEstablished</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>How Established</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAdditionalPaidInCapitalAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAdditionalPaidInCapitalAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAdditionalPaidInCapitalAbstract" xlink:to="lbl_ref_ns4_ScheduleAdditionalPaidInCapitalAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAdditionalPaidInCapitalAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>254 - Schedule - Additional Paid-in Capital</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleCarrierPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleCarrierPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleCarrierPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleCarrierPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Expenditures for Existing Property Purchased or Otherwise Acquired</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleOilOperatingRevenuesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleOilOperatingRevenuesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleOilOperatingRevenuesAbstract" xlink:to="lbl_ref_ns4_ScheduleOilOperatingRevenuesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOilOperatingRevenuesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>300 - Schedule - Operating Revenues</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleUndividedJointInterestPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Expenditures for Existing Property Purchased or Otherwise Acquired</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleOperatingRevenueAccountsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:to="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Operating Revenue Accounts</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Debit From Retirement of Carrier Property (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleOperatingExpenseAccountsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:to="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Operating Expenses Accounts</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_SchedulePipelineTaxesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_SchedulePipelineTaxesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SchedulePipelineTaxesAbstract" xlink:to="lbl_ref_ns4_SchedulePipelineTaxesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePipelineTaxesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>305 - Schedule - Pipeline Taxes (Other than Income Taxes)</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfState</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of State</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Debit From Retirement of Carrier Property (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:to="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>o</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DecreaseMilesOfTrunkLinesForProductsOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Products</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleIncomeFromNoncarrierPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>335 - Schedule - Income From Noncarrier Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NoncarrierPropertyDescription</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>General Description of Property</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAmortizationBaseAndReserveAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:to="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DecreaseInDepreciationAndAmortizationExpenseIncludingDepreciationExpenseForAssetRetirementCosts</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Credits During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleInterestAndDividendIncomeAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:to="lbl_ref_ns4_ScheduleInterestAndDividendIncomeAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>336 - Schedule - Interest and Dividend Income</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:InterestAndDividendIncomeDescription</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleNoncarrierPropertyAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleNoncarrierPropertyAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleNoncarrierPropertyAbstract" xlink:to="lbl_ref_ns4_ScheduleNoncarrierPropertyAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>220 - Schedule - Noncarrier Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NoncarrierPropertyRemarks</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Remarks</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:to="lbl_ref_ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>351 - Schedule - Payments for Services Rendered by Other than Employees</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfRecipient</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Recipient</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleLongTermDebtAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleLongTermDebtAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleLongTermDebtAbstract" xlink:to="lbl_ref_ns4_ScheduleLongTermDebtAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>In Treasury</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleStatisticsOfOperationsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleStatisticsOfOperationsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleStatisticsOfOperationsAbstract" xlink:to="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfOrigin</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>State of Origin</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:to="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>230 - Schedule - Analysis of Federal Income and Other Taxes Deferred</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Adjustments (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:to="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfOriginOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>State of Origin</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleCapitalStockAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleCapitalStockAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleCapitalStockAbstract" xlink:to="lbl_ref_ns4_ScheduleCapitalStockAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockCallPrice</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Call Price at End of Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameAndStateOfCompany</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Company and State</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesIssued</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Number of Shares</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleControlOverRespondentAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleControlOverRespondentAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleControlOverRespondentAbstract" xlink:to="lbl_ref_ns4_ScheduleControlOverRespondentAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:VotingStockOfRespondentOwnedByOthersPercentage</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Percent Voting Stock Owned</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:to="lbl_ref_ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>700 - Schedule - Annual Cost of Service Based Analysis Schedule</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOilOperatingRevenuesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>300 - Schedule - Operating Revenues</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Year to Date Quarter (b) + (c)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:to="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Cash Flow Hedges [Insert Footnote at Line 1 to specify]</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:to="lbl_ref_ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Column>a</parts:Column>
+      <parts:ColumnName>Account No.</parts:ColumnName>
+      <parts:ElementName>ferc:MiscellaneousItemsAccountNumber</parts:ElementName>
+      <parts:Form>Form 6</parts:Form>
+      <parts:Period>Current</parts:Period>
+      <parts:Schedule>337 - Schedule - Miscellaneous Items in Income and Retained Income Accounts for the Year</parts:Schedule>
+      <parts:ValueType>Column</parts:ValueType>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:to="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Book Value</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Column>b</parts:Column>
+      <parts:ColumnName>Item</parts:ColumnName>
+      <parts:ElementName>ferc:DescriptionOfMiscellaneousItem</parts:ElementName>
+      <parts:Form>Form 6</parts:Form>
+      <parts:Period>Current</parts:Period>
+      <parts:Schedule>337 - Schedule - Miscellaneous Items in Income and Retained Income Accounts for the Year</parts:Schedule>
+      <parts:ValueType>Column</parts:ValueType>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Delivery</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Column>c</parts:Column>
+      <parts:ColumnName>Debits (in dollars)</parts:ColumnName>
+      <parts:ElementName>ferc:DecreaseInMiscellaneousItemsInIncomeAndRetainedIncomeAccounts</parts:ElementName>
+      <parts:Form>Form 6</parts:Form>
+      <parts:Period>Current</parts:Period>
+      <parts:Schedule>337 - Schedule - Miscellaneous Items in Income and Retained Income Accounts for the Year</parts:Schedule>
+      <parts:ValueType>Column</parts:ValueType>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>335 - Schedule - Income From Noncarrier Property</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NetIncomeLossFromNoncarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Income (Loss) (in dollars) (b - c)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:to="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMiscellaneousItemsInIncomeAndRetainedIncomeAccountsForTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Column>d</parts:Column>
+      <parts:ColumnName>Credits (in dollars)</parts:ColumnName>
+      <parts:ElementName>ferc:IncreaseInMiscellaneousItemsInIncomeAndRetainedIncomeAccounts</parts:ElementName>
+      <parts:Form>Form 6</parts:Form>
+      <parts:Period>Current</parts:Period>
+      <parts:Schedule>337 - Schedule - Miscellaneous Items in Income and Retained Income Accounts for the Year</parts:Schedule>
+      <parts:ValueType>Column</parts:ValueType>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedOnGatheringLines</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Adjustments, Transfers, and Clearances (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Adjustments, Transfers, and Clearances (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedOnGatheringLinesOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Annual Composite/Component Rates (in percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:MilesOfGatheringLinesOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Miles</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfIncorporationDirectParent</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>State of Incorporation, Direct Parent</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleStatementOfIncomeAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleStatementOfIncomeAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleStatementOfIncomeAbstract" xlink:to="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Prior 3 months ended Quarterly only no 4th Quarter</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Annual Composite/Component Rates (in percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Cash Flow Hedges Interest Rate Swaps</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IncreaseInAccruedAmortizationCarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Credits During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Book Value of Investments Made During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Payable within 1 Yr. (acc. 57)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesHeldAsReacquiredStock</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Shares</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NetDiscountPremiumOnCapitalStock</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Total Discounts or Premiums (Exclude entries in column (h); enter premiums in parentheses) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AdjustmentForInvestmentsInCommonStocksOfAffiliatedCompaniesDisposedOfOrWrittenDown</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Adjustment for Investments Disposed of or Written Down During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars) (c + e)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CompaniesControlledByRespondentRemarks</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Remarks</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Delivery (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net (c + d - e)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutToConnectingCarriers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>To Connecting Carriers</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>PROP CHNGS DUR YR Net (c + d - e)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutToConnectingCarriersOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>To Connecting Carriers</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Income (Carried Forward from Page 114, Line 29)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DirectParentName</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Direct Parent</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (b + c + d + e) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:SizeOfTrunkLinesForCrudeOilOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Size of Lines (in inches)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Rate (in percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current 3 months ended Quarterly only no 4th Quarter</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleListOfSchedulesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleListOfSchedulesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleListOfSchedulesAbstract" xlink:to="lbl_ref_ns4_ScheduleListOfSchedulesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>F6Q - 002 - Schedule - List of Schedules</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Date Revised</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars) (b +/- h)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Adjustments</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (b + c + d + e) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars) (b +/- h)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Book Value of Investments At End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AccruedAmortizationCarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AccruedAmortizationCarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AmortizationForInvestmentInCommonStocksOfAffiliatedCompanies</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amortization During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Pledged as Collateral</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Rate Per Annum (in percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfControlExtentOfControl</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Extent of Control (In percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStock</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesHeldInSinkingAndOtherFunds</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Shares</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Property Sold, Abandoned, or Otherwise Retired During the Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockIssuedOtherPropertyAcquiredOrServicesReceived</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Cash Value of Other Property Acquired or Services Received as Consideration for Issue (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesReacquired</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Number of Shares</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Property Sold, Abandoned, or Otherwise Retired During the Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars) (b + d)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Adjustments (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Grand Total (e + h)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>002 - Schedule - List of Schedule</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Date Revised</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceived</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Received (c + d + e)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutOnTrunkLines</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IntermediateName</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Intermediate Parent</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Adjustments (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Received (c + d + e)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleCompaniesControlledByRespondentAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:to="lbl_ref_ns4_ScheduleCompaniesControlledByRespondentAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>103 - Schedule - Companies Controlled by Respondent</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CompanyControlledByRespondentKindOfBusinessDescription</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Kind of Business</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DepreciationAndAmortizationExpenseIncludingDepreciationExpenseForAssetRetirementCosts</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:MilesOfTrunkLinesForCrudeOilOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Miles</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutOnTrunkLinesOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk Lines</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleOfficersAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleOfficersAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleOfficersAbstract" xlink:to="lbl_ref_ns4_ScheduleOfficersAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOfficersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>104 - Schedule - Principal General Officers</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AddressOfPrincipalOfficeAtEndOfPeriod</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Office Address</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Sinking, Other Funds</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>F6Q - 002 - Schedule - List of Schedules</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Reference Page No.</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>i</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:SizeOfTrunkLinesForProductsOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Size of Line (in inches)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleDirectorsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleDirectorsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleDirectorsAbstract" xlink:to="lbl_ref_ns4_ScheduleDirectorsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleDirectorsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>105 - Schedule - Directors</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:ChairmanOfTheExecutiveCommittee</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Chairman of the executive committee</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>230 - Schedule - Analysis of Federal Income and Other Taxes Deferred</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>End of Year Balance (b + c + d) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleComparativeBalanceSheetAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleComparativeBalanceSheetAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleComparativeBalanceSheetAbstract" xlink:to="lbl_ref_ns4_ScheduleComparativeBalanceSheetAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleComparativeBalanceSheetAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>110 - Schedule - Comparative Balance Sheet</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year End of Quarter/Year Balance (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesOutstanding</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Shares</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total current year to date Balance for Quarter/Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockIssuedConsiderationReceived</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Proceeds Received for Issue (Cash or its Equivalent) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Minimum Pension liabililty Adjustment (net amount)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleAppropriatedRetainedIncomeAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:to="lbl_ref_ns4_ScheduleAppropriatedRetainedIncomeAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>118 - Schedule - Appropriated Retained Income</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Previous Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total (b + c + d)</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:to="lbl_ref_ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>119 - Schedule - Unappropriated Retained Income Statement</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Quarter/Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedOnTrunkLines</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk Lines</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleStatementOfCashFlowsAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleStatementOfCashFlowsAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleStatementOfCashFlowsAbstract" xlink:to="lbl_ref_ns4_ScheduleStatementOfCashFlowsAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfCashFlowsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>120 - Schedule - Statement of Cash Flows</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Quarter/Year Amount</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:to="lbl_ref_ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>200 - Schedule - Receivables from Affiliated Companies</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:ReceivablesFromAffiliatedCompanies</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedOnTrunkLinesOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:SizeOfGatheringLinesOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Size of Line (in inches)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfIssuingCompanyAndDescriptionOfSecurityHeld</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Issuing Company and Description of Security Held, Also Lien Reference, If Any</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>F6Q - 002 - Schedule - List of Schedules</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Title of Schedule</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AdjustmentForInvestmentsQualifyingForEquityMethod</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Adjustment for Investments Qualifying for Equity Method (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfControlOtherPartiesToJointAgreementForControl</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Other Parties, if Any, to Joint Agreement for Control</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>002 - Schedule - List of Schedule</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Reference Page No.</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Expenditures for New Construction, Additions, and Improvements</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfIncorporation</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>State of Incorporation</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Expenditures for New Construction, Additions, and Improvements</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>103 - Schedule - Companies Controlled by Respondent</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfIncorporation</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>State of Incorporation</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Debits to Account Nos. 540 and 541 of USofA (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOfficersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>104 - Schedule - Principal General Officers</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:OfficerName</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Person Holding Office at End of Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleDirectorsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>105 - Schedule - Directors</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PrincipalBusinessAddress</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Office Address (Street, city, state, zip)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Debits to Account No. 540 and 541 of U.S. of A. (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleComparativeBalanceSheetAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>110 - Schedule - Comparative Balance Sheet</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Reference Page No. for Annual</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IncreaseInDepreciationAndAmortizationExpenseIncludingDepreciationExpenseForAssetRetirementCosts</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Debits During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Comprehensive Income</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Reference Page No. in Annual Report</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>220 - Schedule - Noncarrier Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NoncarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Book Cost at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount Credited to Income (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Unrealized Gains and Losses on available-for-sale securities</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:to="lbl_ref_ns4_SchedulePayablesToAffiliatedCompaniesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>225 - Schedule - Payables to Affiliated Companies</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PayablesToAffiliatedCompanies</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Dates Due</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>118 - Schedule - Appropriated Retained Income</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at End of Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Date of Maturity</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockValueHeldInSinkingAndOtherFunds</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockReacquiredPurchasePrice</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Purchase Price (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>230 - Schedule - Analysis of Federal Income and Other Taxes Deferred</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Net Change for the Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>119 - Schedule - Unappropriated Retained Income Statement</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Reference page no. for Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfCashFlowsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>120 - Schedule - Statement of Cash Flows</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Quarter/Year Amount</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockParOrStatedValuePerShare</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Par or Stated Value per Share</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>200 - Schedule - Receivables from Affiliated Companies</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfAssetsOrOfTransaction</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Description of Assets or of Transaction</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesIssuedDescription</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Purpose of the Issue, Authority, and Number and Date of Authorization</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOut</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Delivered Out (g + h + i)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:InvestmentClassificationCode</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Class No. (From 201)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAdditionalPaidInCapitalAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>254 - Schedule - Additional Paid-in Capital</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Delivered Out (g + h + i)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOilOperatingRevenuesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>300 - Schedule - Operating Revenues</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Products Current Year to Date Quarter</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>j</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IncreaseMilesOfGatheringLinesOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Prior</parts:Period>
+      <parts:ElementName>ferc:InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:SoleOrJointType</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Sole or Joint</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Trunk</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>335 - Schedule - Income From Noncarrier Property</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NoncarrierPropertyExpense</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Expenses (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>336 - Schedule - Interest and Dividend Income</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:InterestIncome</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Interest Income (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>351 - Schedule - Payments for Services Rendered by Other than Employees</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PaymentsForServicesRenderedByOtherThanEmployees</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount of Payment (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedFromConnectingCarriers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>From Connecting Carriers</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DepreciationAndAmortizationExpenseIncludingDepreciationExpenseForAssetRetirementCosts</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Balance at Beginning of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsReceivedFromConnectingCarriersOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>From Connecting Carriers</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>220 - Schedule - Noncarrier Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DateNoncarrierPropertyRecognized</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Date Included in Account No. 34</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PipelineEndPoint</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>TO -</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleOtherDeferredChargesAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleOtherDeferredChargesAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleOtherDeferredChargesAbstract" xlink:to="lbl_ref_ns4_ScheduleOtherDeferredChargesAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOtherDeferredChargesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>221 - Schedule - Other Deferred Charges</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:OtherDeferredCharges</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount at End of Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>700 - Schedule - Annual Cost of Service Based Analysis Schedule</parts:Schedule>
+      <parts:Column>c</parts:Column>
+      <parts:Row>0</parts:Row>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year Amount (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>225 - Schedule - Payables to Affiliated Companies</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfTransaction</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Description of Liability or of Transaction</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Nominal Date of Issue</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>230 - Schedule - Analysis of Federal Income and Other Taxes Deferred</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Beginning of Year Balance (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesAuthorized</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Number of Shares Authorized by Charter</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockSharesIssuedDate</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Date of Issue (Mo, Da, Yr)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAdditionalPaidInCapitalAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>254 - Schedule - Additional Paid-in Capital</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Contra Account Number</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOilOperatingRevenuesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>300 - Schedule - Operating Revenues</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Crude Oil Current Year to Date Quarter</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600)</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>k</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount of Interest Accrued During Year Charged to Income (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>k</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:RemarksCapitalStockChanges</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Remarks</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePipelineTaxesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>305 - Schedule - Pipeline Taxes (Other than Income Taxes)</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateLocalAndOtherPipelineTaxExpense</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>335 - Schedule - Income From Noncarrier Property</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NoncarrierPropertyRevenue</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total Revenues (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>k</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IncreaseMilesOfTrunkLinesForCrudeOilOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Crude Oil</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInterestAndDividendIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>336 - Schedule - Interest and Dividend Income</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DividendIncome</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Dividend Income (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePaymentsForServicesRenderedByOtherThanEmployeesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>351 - Schedule - Payments for Services Rendered by Other than Employees</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NatureOfService</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Nature of Service</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:RefinedProductType</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Type of Refined Products Transported</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Totals for each category of items recorded in Account 77</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:RefinedProductTypeOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Type of Refined Products Transported</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Selling Price</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PipelineStartPoint</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>From -</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Increase or Decrease During the Year (in dollars) (f +/- g)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnnualCostOfServiceBasedAnalysisScheduleAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>700 - Schedule - Annual Cost of Service Based Analysis Schedule</parts:Schedule>
+      <parts:Column>b</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year Amount (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Increase or Decrease During the Year (in dollars) (f +/- g)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DecreaseInAccruedAmortizationCarrierProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Debits During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>002 - Schedule - List of Schedule</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Title of Schedule</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Payable After 1 Yr. (acc. 60)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfCompanyControllingRespondent</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Controlling Company or Main Parent</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:TreasuryStock</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Cost</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>103 - Schedule - Companies Controlled by Respondent</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfCompanyControlledByRespondent</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Company Controlled</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockChangesDuringTheYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>252 - Schedule - Capital Stock Changes During the Year</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockExpense</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Expense of Issuing Capital Stock (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>l</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount of Int. Charged to Construction or Other Investment Account (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOfficersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>104 - Schedule - Principal General Officers</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:OfficerTitle</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Title of General Officer</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Operating Revenue Accounts</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>e</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleDirectorsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>105 - Schedule - Directors</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameAndTitleOfDirector</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name and Title of Director</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingExpenseAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>302 - Schedule - Operating Expense Accounts (Account 610)</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total (f + g) (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>l</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:IncreaseMilesOfTrunkLinesForProductsOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Products</parts:ColumnName>
+    </link:reference>
+    <link:loc xlink:label="ns4_ScheduleImportantChangesDuringTheQuarterYearAbstract" xlink:href="ferc-core_2025-04-01.xsd#ferc_ScheduleImportantChangesDuringTheQuarterYearAbstract" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ScheduleImportantChangesDuringTheQuarterYearAbstract" xlink:to="lbl_ref_ns4_ScheduleImportantChangesDuringTheQuarterYearAbstract"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleImportantChangesDuringTheQuarterYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>108 - Schedule - Important Changes During The Quarter Year</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StatementAboutImportantChangesDuringTheQuarterYearTextBlock</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Important Changes During the Quarter/Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600 - Schedule - Statistics of Operations</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutOnGatheringLines</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleComparativeBalanceSheetAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>110 - Schedule - Comparative Balance Sheet</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatisticsOfOperationsOwnedByRespondentButOperatedByOthersAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>600a - Schedule - Statistics of Operations - Operator</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NumberOfBarrelsDeliveredOutOnGatheringLinesOwnedByRespondentButOperatedByOthers</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>h</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:MilesOfTrunkLinesForProductsOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Miles</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAppropriatedRetainedIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>118 - Schedule - Appropriated Retained Income</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Class of Appropriation</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>F6Q - 002 - Schedule - List of Schedules</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Remarks</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>119 - Schedule - Unappropriated Retained Income Statement</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Item</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfCashFlowsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>120 - Schedule - Statement of Cash Flows</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Description (See Instructions No. 5 for Explanation of Codes)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleReceivableFromAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>200 - Schedule - Receivables from Affiliated Companies</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOrClassOfDebtors</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Debtor</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:AccountNumberInvestmentClassification</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account No.</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfIssuingCompanyAndDescriptionOfSecurityHeld</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Issuing Company and Description of Security Held</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>m</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Amount of Interest Paid During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>f</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Year (in dollars) (b + d)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestInComStocksOfAffiliatedCoCoControlledDirectlyByRespOtherThanThroughTitleToSecuritiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Companies Controlled Directly by Respondent Other than Through Title to Securities</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfCompanyControlledByRespondentOtherthanThroughTitletoSecurities</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Company Controlled</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>m</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DecreaseMilesOfGatheringLinesOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Gathering Lines</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>212 - Schedule - Carrier Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>214 - Schedule - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationCarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>216 - Schedule - Accrued Depreciation - Carrier Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAccruedDepreciationUndividedJointInterestPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>217 - Schedule - Accrued Depreciation - Undivided Joint Interest Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Account</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleListOfSchedulesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>002 - Schedule - List of Schedule</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Remarks</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAmortizationBaseAndReserveAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>218 - Schedule - Amortization Base and Reserve</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DescriptionOfPipelineProperty</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Items</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleControlOverRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>102 - Schedule - Control Over Respondent</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:StateOfIncorporationIntermediate</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Intermediate, State of Incorporation</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCompaniesControlledByRespondentAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>103 - Schedule - Companies Controlled by Respondent</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:VotingStockOwnedByRespondentPercentage</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Percent Voting Stock Owned</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleNoncarrierPropertyAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>220 - Schedule - Noncarrier Property</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameAndDescriptionOfPhysicalPropertyHeldAsInvestment</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name and Description of Physical Property Held at End of Year as an Investment</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleDirectorsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>105 - Schedule - Directors</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:MemberOfTheExecutiveCommittee</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Member of the executive committee</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleComparativeBalanceSheetAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>110 - Schedule - Comparative Balance Sheet</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Prior Year End Balance 12/31 (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOtherDeferredChargesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>221 - Schedule - Other Deferred Charges</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOrClassOfDebtors</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Description and Type of Items: Names of Debtor (or Class of Debtors), If Any</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfIncomeAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>114 - Schedule - Income Statement</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Total prior year to date Balance for Quarter/Year</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleOperatingRevenueAccountsAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>301 - Schedule - Operating Revenue Accounts (Account 600) Interstate</parts:Schedule>
+      <parts:Column>g</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Current Year (in dollars) (c + e)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SchedulePayablesToAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>225 - Schedule - Payables to Affiliated Companies</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:NameOfCreditor</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name of Creditor</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleStatementOfAccumulatedOtherComprehensiveIncomeAndHedgingActivitiesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>116 - Schedule - Statement of Accumulated Other Comprehensive Income and Hedging Activities</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Foreign Currency Hedges</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleMilesOfPipelineOperatedAtEndOfYearAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>602 - Schedule - Miles of Pipeline Operated at end of Year</parts:Schedule>
+      <parts:Column>n</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:DecreaseMilesOfTrunkLinesForCrudeOilOperated</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Crude Oil</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleLongTermDebtAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>226 - Schedule - Long Term Debt - Mortgage Bonds</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Name and Description of Obligation</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleUnappropriatedRetainedIncomeStatementAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>119 - Schedule - Unappropriated Retained Income Statement</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Previous Quarter/Year (in dollars)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleAnalysisOfFederalIncomeAndOtherTaxesDeferredAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>230 - Schedule - Analysis of Federal Income and Other Taxes Deferred</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:ItemsCausingTemporaryDifferences</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Items Causing Temporary Differences</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>202 - Schedule - Investments in Affiliated Companies - Stock</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:PercentageOfControlInAffiliatedCompany</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Extent of Control (In percent)</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleCapitalStockAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>250 - Schedule - Capital Stock (Account 70)</parts:Schedule>
+      <parts:Column>a</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:CapitalStockDescription</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Class and Series of Stock and Name of Stock Exchange</parts:ColumnName>
+    </link:reference>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ScheduleInvestmentsInCommonStocksOfAffiliatedCompaniesAbstract" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/columnDetails">
+      <parts:Form>Form 6</parts:Form>
+      <parts:Schedule>204 - Schedule - Investments in Common Stocks of Affiliated Companies</parts:Schedule>
+      <parts:Column>d</parts:Column>
+      <parts:Period>Current</parts:Period>
+      <parts:ElementName>ferc:EquityInUndistributedEarningsLosses</parts:ElementName>
+      <parts:ValueType>Column</parts:ValueType>
+      <parts:ColumnName>Equity in Undistributed Earnings (Losses) During Year (in dollars)</parts:ColumnName>
+    </link:reference>
+  </link:referenceLink>
+</link:linkbase>

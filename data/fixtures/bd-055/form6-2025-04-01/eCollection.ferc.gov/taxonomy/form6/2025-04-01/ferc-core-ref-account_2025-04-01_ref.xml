@@ -1,0 +1,1434 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:parts="http://www.ferc.gov/form/parts" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd http://www.ferc.gov/form/parts ferc-core-ref-parts_2025-04-01.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/reference/account" xlink:href="ferc-core-ref-roles_2025-04-01.xsd#account" xlink:type="simple"/>
+  <link:referenceLink xlink:role="http://www.xbrl.org/2003/role/link" xlink:type="extended">
+    <link:loc xlink:label="ns4_CumulativeEffectOfChangesInAccountingPrinciplesLessApplicableIncomeTaxes" xlink:href="ferc-core_2025-04-01.xsd#ferc_CumulativeEffectOfChangesInAccountingPrinciplesLessApplicableIncomeTaxes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CumulativeEffectOfChangesInAccountingPrinciplesLessApplicableIncomeTaxes" xlink:to="lbl_ref_ns4_CumulativeEffectOfChangesInAccountingPrinciplesLessApplicableIncomeTaxes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CumulativeEffectOfChangesInAccountingPrinciplesLessApplicableIncomeTaxes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>697</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>183</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:to="lbl_ref_ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>700</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>184</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:href="ferc-core_2025-04-01.xsd#ferc_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:to="lbl_ref_ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>705</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>185</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherCreditsToRetainedIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherCreditsToRetainedIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherCreditsToRetainedIncome" xlink:to="lbl_ref_ns4_OtherCreditsToRetainedIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherCreditsToRetainedIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>710</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:to="lbl_ref_ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>700</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186.1</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherDebitsToRetainedIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherDebitsToRetainedIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherDebitsToRetainedIncome" xlink:to="lbl_ref_ns4_OtherDebitsToRetainedIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherDebitsToRetainedIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>720</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_RightOfWayGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>102</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AppropriationsOfRetainedIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_AppropriationsOfRetainedIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AppropriationsOfRetainedIncome" xlink:to="lbl_ref_ns4_AppropriationsOfRetainedIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AppropriationsOfRetainedIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>740</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>103</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DividendAppropriationsOfRetainedIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_DividendAppropriationsOfRetainedIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DividendAppropriationsOfRetainedIncome" xlink:to="lbl_ref_ns4_DividendAppropriationsOfRetainedIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DividendAppropriationsOfRetainedIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>750</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>104</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UndistributedEarningsLosses" xlink:href="ferc-core_2025-04-01.xsd#ferc_UndistributedEarningsLosses" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UndistributedEarningsLosses" xlink:to="lbl_ref_ns4_UndistributedEarningsLosses"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UndistributedEarningsLosses" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>700</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PipelineConstructionGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>105</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_LandGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>101</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>106</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_RightOfWayGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>102</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BoilersGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>107</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>103</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>108</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>104</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>109</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_PipelineConstructionGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>105</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>110</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>106</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OilTanksGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>111</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_BoilersGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>107</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>112</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>108</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>113</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>109</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>114</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>110</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>115</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_OilTanksGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>111</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>116</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>112</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>117</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>113</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_RightOfWayTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>152</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>114</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>153</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>115</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>154</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>116</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PipelineConstructionTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>155</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForGatheringLinesGatheringLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForGatheringLinesGatheringLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForGatheringLinesGatheringLinesCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForGatheringLinesGatheringLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForGatheringLinesGatheringLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>117</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>156</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_LandTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>151</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BoilersTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>157</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_RightOfWayTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>152</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>158</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>153</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>159</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>154</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>160</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_PipelineConstructionTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>155</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OilTanksTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>161</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>156</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>162</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_BoilersTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>157</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>163</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>158</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>164</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>159</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>165</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>160</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>166</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_OilTanksTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>161</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>167</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>162</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>176</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>163</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>179</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>164</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>183</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>165</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>184</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>166</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>185</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForTrunkLinesTrunkLinesCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForTrunkLinesTrunkLinesCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForTrunkLinesTrunkLinesCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForTrunkLinesTrunkLinesCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForTrunkLinesTrunkLinesCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>167</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandGeneralCarrierProperty" xlink:to="lbl_ref_ns4_LandGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>171</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsGeneralAccruedDepreciationUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsGeneralAccruedDepreciationUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186.1</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGeneralCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>176</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccruedInterestCollateralTrustBonds" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccruedInterestCollateralTrustBonds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccruedInterestCollateralTrustBonds" xlink:to="lbl_ref_ns4_AccruedInterestCollateralTrustBonds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccruedInterestCollateralTrustBonds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>2019-12-16 00:00:00</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_Cash" xlink:href="ferc-core_2025-04-01.xsd#ferc_Cash" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_Cash" xlink:to="lbl_ref_ns4_Cash"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_Cash" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>10</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGeneralCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>179</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestChargedToConstructionOrOtherInvestmentAccountCollateralTrustBonds" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestChargedToConstructionOrOtherInvestmentAccountCollateralTrustBonds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestChargedToConstructionOrOtherInvestmentAccountCollateralTrustBonds" xlink:to="lbl_ref_ns4_InterestChargedToConstructionOrOtherInvestmentAccountCollateralTrustBonds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestChargedToConstructionOrOtherInvestmentAccountCollateralTrustBonds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>2019-12-16 00:00:00</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_SpecialDeposits" xlink:href="ferc-core_2025-04-01.xsd#ferc_SpecialDeposits" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SpecialDeposits" xlink:to="lbl_ref_ns4_SpecialDeposits"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SpecialDeposits" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>10.5</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGeneralCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>183</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestPaidCollateralTrustBonds" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestPaidCollateralTrustBonds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestPaidCollateralTrustBonds" xlink:to="lbl_ref_ns4_InterestPaidCollateralTrustBonds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestPaidCollateralTrustBonds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>2019-12-16 00:00:00</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_TemporaryInvestments" xlink:href="ferc-core_2025-04-01.xsd#ferc_TemporaryInvestments" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_TemporaryInvestments" xlink:to="lbl_ref_ns4_TemporaryInvestments"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_TemporaryInvestments" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>11</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGeneralCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>184</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_GatheringRevenues" xlink:href="ferc-core_2025-04-01.xsd#ferc_GatheringRevenues" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_GatheringRevenues" xlink:to="lbl_ref_ns4_GatheringRevenues"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_GatheringRevenues" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>200</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_NotesReceivable" xlink:href="ferc-core_2025-04-01.xsd#ferc_NotesReceivable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_NotesReceivable" xlink:to="lbl_ref_ns4_NotesReceivable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_NotesReceivable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>12</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGeneralCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>185</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_TrunkRevenues" xlink:href="ferc-core_2025-04-01.xsd#ferc_TrunkRevenues" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_TrunkRevenues" xlink:to="lbl_ref_ns4_TrunkRevenues"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_TrunkRevenues" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>210</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_ReceivablesFromAffiliatedCompanies" xlink:href="ferc-core_2025-04-01.xsd#ferc_ReceivablesFromAffiliatedCompanies" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ReceivablesFromAffiliatedCompanies" xlink:to="lbl_ref_ns4_ReceivablesFromAffiliatedCompanies"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ReceivablesFromAffiliatedCompanies" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>13</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGeneralCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryRevenues" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryRevenues" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryRevenues" xlink:to="lbl_ref_ns4_DeliveryRevenues"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryRevenues" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>220</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccountsReceivable" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccountsReceivable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccountsReceivable" xlink:to="lbl_ref_ns4_AccountsReceivable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccountsReceivable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>14</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForGeneralPropertyGeneralCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForGeneralPropertyGeneralCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForGeneralPropertyGeneralCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForGeneralPropertyGeneralCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForGeneralPropertyGeneralCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186.1</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AllowanceOilRevenue" xlink:href="ferc-core_2025-04-01.xsd#ferc_AllowanceOilRevenue" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AllowanceOilRevenue" xlink:to="lbl_ref_ns4_AllowanceOilRevenue"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AllowanceOilRevenue" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>230</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccumulatedProvisionForUncollectibleAccounts" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccumulatedProvisionForUncollectibleAccounts" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccumulatedProvisionForUncollectibleAccounts" xlink:to="lbl_ref_ns4_AccumulatedProvisionForUncollectibleAccounts"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccumulatedProvisionForUncollectibleAccounts" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>14.5</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LandGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>101</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_StorageAndDemurrageRevenue" xlink:href="ferc-core_2025-04-01.xsd#ferc_StorageAndDemurrageRevenue" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_StorageAndDemurrageRevenue" xlink:to="lbl_ref_ns4_StorageAndDemurrageRevenue"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_StorageAndDemurrageRevenue" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>240</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestAndDividendsReceivable" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestAndDividendsReceivable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestAndDividendsReceivable" xlink:to="lbl_ref_ns4_InterestAndDividendsReceivable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestAndDividendsReceivable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>15</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_RightOfWayGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>102</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RentalRevenue" xlink:href="ferc-core_2025-04-01.xsd#ferc_RentalRevenue" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RentalRevenue" xlink:to="lbl_ref_ns4_RentalRevenue"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RentalRevenue" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>250</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilInventory" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilInventory" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilInventory" xlink:to="lbl_ref_ns4_OilInventory"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilInventory" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>16</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>103</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_IncidentalRevenue" xlink:href="ferc-core_2025-04-01.xsd#ferc_IncidentalRevenue" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_IncidentalRevenue" xlink:to="lbl_ref_ns4_IncidentalRevenue"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_IncidentalRevenue" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>260</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MaterialAndSupplies" xlink:href="ferc-core_2025-04-01.xsd#ferc_MaterialAndSupplies" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MaterialAndSupplies" xlink:to="lbl_ref_ns4_MaterialAndSupplies"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MaterialAndSupplies" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>17</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>104</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_SalariesAndWagesOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SalariesAndWagesOperationsAndMaintenance" xlink:to="lbl_ref_ns4_SalariesAndWagesOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SalariesAndWagesOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>300</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_Prepayments" xlink:href="ferc-core_2025-04-01.xsd#ferc_Prepayments" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_Prepayments" xlink:to="lbl_ref_ns4_Prepayments"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_Prepayments" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>18</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PipelineConstructionGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>105</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MaterialsAndSuppliesOperationsAndMaintenance" xlink:to="lbl_ref_ns4_MaterialsAndSuppliesOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MaterialsAndSuppliesOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>310</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherCurrentAssets" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherCurrentAssets" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherCurrentAssets" xlink:to="lbl_ref_ns4_OtherCurrentAssets"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherCurrentAssets" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>19</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>106</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OutsideServicesOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_OutsideServicesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OutsideServicesOperationsAndMaintenance" xlink:to="lbl_ref_ns4_OutsideServicesOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OutsideServicesOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>320</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeferredIncomeTaxAssets" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeferredIncomeTaxAssets" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeferredIncomeTaxAssets" xlink:to="lbl_ref_ns4_DeferredIncomeTaxAssets"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeferredIncomeTaxAssets" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>19.5</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BoilersGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>107</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OperatingFuelAndPowerOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_OperatingFuelAndPowerOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OperatingFuelAndPowerOperationsAndMaintenance" xlink:to="lbl_ref_ns4_OperatingFuelAndPowerOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OperatingFuelAndPowerOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>330</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesStocks" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesStocks" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentsInAffiliatedCompaniesStocks" xlink:to="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesStocks"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesStocks" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>108</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilLossesAndShortagesOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilLossesAndShortagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilLossesAndShortagesOperationsAndMaintenance" xlink:to="lbl_ref_ns4_OilLossesAndShortagesOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilLossesAndShortagesOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>340</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentInAffiliatedCompaniesBonds" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentInAffiliatedCompaniesBonds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentInAffiliatedCompaniesBonds" xlink:to="lbl_ref_ns4_InvestmentInAffiliatedCompaniesBonds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentInAffiliatedCompaniesBonds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>109</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RentalsOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_RentalsOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RentalsOperationsAndMaintenance" xlink:to="lbl_ref_ns4_RentalsOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RentalsOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>350</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:to="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesOtherSecuredObligations" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>110</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherExpensesOperationsAndMaintenance" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherExpensesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherExpensesOperationsAndMaintenance" xlink:to="lbl_ref_ns4_OtherExpensesOperationsAndMaintenance"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherExpensesOperationsAndMaintenance" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>390</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:to="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesUnsecuredNotes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OilTanksGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>111</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_SalariesAndWagesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SalariesAndWagesGeneralExpense" xlink:to="lbl_ref_ns4_SalariesAndWagesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SalariesAndWagesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>500</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:to="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesInvestmentAdvances" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>112</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MaterialsAndSuppliesGeneralExpense" xlink:to="lbl_ref_ns4_MaterialsAndSuppliesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MaterialsAndSuppliesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>510</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>113</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OutsideServicesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_OutsideServicesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OutsideServicesGeneralExpense" xlink:to="lbl_ref_ns4_OutsideServicesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OutsideServicesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>520</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:href="ferc-core_2025-04-01.xsd#ferc_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:to="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InvestmentsInAffiliatedCompaniesUndistributedEarningsFromCertainInvestments" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>20</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherInvestmentsStocks" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsStocks" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherInvestmentsStocks" xlink:to="lbl_ref_ns4_OtherInvestmentsStocks"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherInvestmentsStocks" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>21</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>114</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RentalsGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_RentalsGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RentalsGeneralExpense" xlink:to="lbl_ref_ns4_RentalsGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RentalsGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>530</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherInvestmentsBonds" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsBonds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherInvestmentsBonds" xlink:to="lbl_ref_ns4_OtherInvestmentsBonds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherInvestmentsBonds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>21</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>115</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DepreciationAndAmortizationGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_DepreciationAndAmortizationGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DepreciationAndAmortizationGeneralExpense" xlink:to="lbl_ref_ns4_DepreciationAndAmortizationGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DepreciationAndAmortizationGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>540</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherInvestmentsOtherSecuredObligations" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsOtherSecuredObligations" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherInvestmentsOtherSecuredObligations" xlink:to="lbl_ref_ns4_OtherInvestmentsOtherSecuredObligations"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherInvestmentsOtherSecuredObligations" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>21</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>116</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DepreciationExpenseForAssetRetirementCosts" xlink:href="ferc-core_2025-04-01.xsd#ferc_DepreciationExpenseForAssetRetirementCosts" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DepreciationExpenseForAssetRetirementCosts" xlink:to="lbl_ref_ns4_DepreciationExpenseForAssetRetirementCosts"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DepreciationExpenseForAssetRetirementCosts" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>541</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherInvestmentsUnsecuredNotes" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsUnsecuredNotes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherInvestmentsUnsecuredNotes" xlink:to="lbl_ref_ns4_OtherInvestmentsUnsecuredNotes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherInvestmentsUnsecuredNotes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>21</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForGatheringLinesGatheringLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForGatheringLinesGatheringLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForGatheringLinesGatheringLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForGatheringLinesGatheringLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForGatheringLinesGatheringLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>117</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_EmployeeBenefitsGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_EmployeeBenefitsGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_EmployeeBenefitsGeneralExpense" xlink:to="lbl_ref_ns4_EmployeeBenefitsGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_EmployeeBenefitsGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>550</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherInvestmentsInvestmentAdvances" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherInvestmentsInvestmentAdvances" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherInvestmentsInvestmentAdvances" xlink:to="lbl_ref_ns4_OtherInvestmentsInvestmentAdvances"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherInvestmentsInvestmentAdvances" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>21</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LandTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>151</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InsuranceGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_InsuranceGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InsuranceGeneralExpense" xlink:to="lbl_ref_ns4_InsuranceGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InsuranceGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>560</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_SinkingAndOtherFunds" xlink:href="ferc-core_2025-04-01.xsd#ferc_SinkingAndOtherFunds" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SinkingAndOtherFunds" xlink:to="lbl_ref_ns4_SinkingAndOtherFunds"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SinkingAndOtherFunds" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>22</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_RightOfWayTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>152</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CasualtyAndOtherLossesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_CasualtyAndOtherLossesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CasualtyAndOtherLossesGeneralExpense" xlink:to="lbl_ref_ns4_CasualtyAndOtherLossesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CasualtyAndOtherLossesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>570</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CarrierProperty" xlink:to="lbl_ref_ns4_CarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>30</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>153</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineTaxesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineTaxesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineTaxesGeneralExpense" xlink:to="lbl_ref_ns4_PipelineTaxesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineTaxesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>580</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_AccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>31</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>154</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherExpensesGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherExpensesGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherExpensesGeneralExpense" xlink:to="lbl_ref_ns4_OtherExpensesGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherExpensesGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>590</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccruedAmortizationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccruedAmortizationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccruedAmortizationCarrierProperty" xlink:to="lbl_ref_ns4_AccruedAmortizationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccruedAmortizationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>32</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PipelineConstructionTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>155</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccretionExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccretionExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccretionExpense" xlink:to="lbl_ref_ns4_AccretionExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccretionExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>591</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OperatingOilSupply" xlink:href="ferc-core_2025-04-01.xsd#ferc_OperatingOilSupply" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OperatingOilSupply" xlink:to="lbl_ref_ns4_OperatingOilSupply"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OperatingOilSupply" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>33</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>156</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:to="lbl_ref_ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>592</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_NoncarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_NoncarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_NoncarrierProperty" xlink:to="lbl_ref_ns4_NoncarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_NoncarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>34</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BoilersTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>157</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommonStockIssued" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommonStockIssued" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommonStockIssued" xlink:to="lbl_ref_ns4_CommonStockIssued"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommonStockIssued" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>70</parts:Account>
+      <parts:Account>201</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccruedDepreciationNoncarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccruedDepreciationNoncarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccruedDepreciationNoncarrierProperty" xlink:to="lbl_ref_ns4_AccruedDepreciationNoncarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccruedDepreciationNoncarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>35</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>158</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PreferredStockIssued" xlink:href="ferc-core_2025-04-01.xsd#ferc_PreferredStockIssued" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PreferredStockIssued" xlink:to="lbl_ref_ns4_PreferredStockIssued"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PreferredStockIssued" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>70</parts:Account>
+      <parts:Account>201</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OrganizationCostsAndOtherIntangibles" xlink:href="ferc-core_2025-04-01.xsd#ferc_OrganizationCostsAndOtherIntangibles" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OrganizationCostsAndOtherIntangibles" xlink:to="lbl_ref_ns4_OrganizationCostsAndOtherIntangibles"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OrganizationCostsAndOtherIntangibles" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>40</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>159</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccruedAmortizationOfIntangibles" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccruedAmortizationOfIntangibles" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccruedAmortizationOfIntangibles" xlink:to="lbl_ref_ns4_AccruedAmortizationOfIntangibles"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccruedAmortizationOfIntangibles" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>41</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>160</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MiscellaneousOtherAssets" xlink:href="ferc-core_2025-04-01.xsd#ferc_MiscellaneousOtherAssets" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MiscellaneousOtherAssets" xlink:to="lbl_ref_ns4_MiscellaneousOtherAssets"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MiscellaneousOtherAssets" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>43</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OilTanksTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>161</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherDeferredCharges" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherDeferredCharges" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherDeferredCharges" xlink:to="lbl_ref_ns4_OtherDeferredCharges"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherDeferredCharges" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>44</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>162</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccumulatedDeferredIncomeTaxAssets" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccumulatedDeferredIncomeTaxAssets" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccumulatedDeferredIncomeTaxAssets" xlink:to="lbl_ref_ns4_AccumulatedDeferredIncomeTaxAssets"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccumulatedDeferredIncomeTaxAssets" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>45</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>163</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DerivativeInstrumentAssets" xlink:href="ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentAssets" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DerivativeInstrumentAssets" xlink:to="lbl_ref_ns4_DerivativeInstrumentAssets"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DerivativeInstrumentAssets" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>46</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>164</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DerivativeInstrumentAssetsHedges" xlink:href="ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentAssetsHedges" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DerivativeInstrumentAssetsHedges" xlink:to="lbl_ref_ns4_DerivativeInstrumentAssetsHedges"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DerivativeInstrumentAssetsHedges" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>47</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>165</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_NotesPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_NotesPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_NotesPayable" xlink:to="lbl_ref_ns4_NotesPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_NotesPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>50</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>166</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PayablesToAffiliatedCompanies" xlink:href="ferc-core_2025-04-01.xsd#ferc_PayablesToAffiliatedCompanies" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PayablesToAffiliatedCompanies" xlink:to="lbl_ref_ns4_PayablesToAffiliatedCompanies"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PayablesToAffiliatedCompanies" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>51</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForTrunkLinesTrunkLinesUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForTrunkLinesTrunkLinesUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForTrunkLinesTrunkLinesUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForTrunkLinesTrunkLinesUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForTrunkLinesTrunkLinesUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>167</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccountsPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccountsPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccountsPayable" xlink:to="lbl_ref_ns4_AccountsPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccountsPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>52</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LandGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LandGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LandGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_LandGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LandGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>171</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_SalariesAndWagesPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_SalariesAndWagesPayable" xlink:to="lbl_ref_ns4_SalariesAndWagesPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_SalariesAndWagesPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>53</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_BuildingsGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>176</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestPayable" xlink:to="lbl_ref_ns4_InterestPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>54</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>179</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DividendsPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_DividendsPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DividendsPayable" xlink:to="lbl_ref_ns4_DividendsPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DividendsPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>55</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>183</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_TaxesPayable" xlink:href="ferc-core_2025-04-01.xsd#ferc_TaxesPayable" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_TaxesPayable" xlink:to="lbl_ref_ns4_TaxesPayable"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_TaxesPayable" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>56</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>184</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LongTermDebtPayableWithinOneYear" xlink:href="ferc-core_2025-04-01.xsd#ferc_LongTermDebtPayableWithinOneYear" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LongTermDebtPayableWithinOneYear" xlink:to="lbl_ref_ns4_LongTermDebtPayableWithinOneYear"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LongTermDebtPayableWithinOneYear" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>57</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>185</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherCurrentLiabilities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherCurrentLiabilities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherCurrentLiabilities" xlink:to="lbl_ref_ns4_OtherCurrentLiabilities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherCurrentLiabilities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>58</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_OtherPropertyGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeferredIncomeTaxLiabilities" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeferredIncomeTaxLiabilities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeferredIncomeTaxLiabilities" xlink:to="lbl_ref_ns4_DeferredIncomeTaxLiabilities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeferredIncomeTaxLiabilities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>59</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsForGeneralPropertyGeneralUndividedJointInterestProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsForGeneralPropertyGeneralUndividedJointInterestProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsForGeneralPropertyGeneralUndividedJointInterestProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsForGeneralPropertyGeneralUndividedJointInterestProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsForGeneralPropertyGeneralUndividedJointInterestProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>186.1</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LongTermDebtPayableAfterOneYear" xlink:href="ferc-core_2025-04-01.xsd#ferc_LongTermDebtPayableAfterOneYear" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LongTermDebtPayableAfterOneYear" xlink:to="lbl_ref_ns4_LongTermDebtPayableAfterOneYear"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LongTermDebtPayableAfterOneYear" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>60</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_RightOfWayGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>102</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnamortizedPremiumOnLongTermDebt" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnamortizedPremiumOnLongTermDebt" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnamortizedPremiumOnLongTermDebt" xlink:to="lbl_ref_ns4_UnamortizedPremiumOnLongTermDebt"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnamortizedPremiumOnLongTermDebt" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>61</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>103</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnamortizedDiscountOnLongTermDebtDebit" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnamortizedDiscountOnLongTermDebtDebit" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnamortizedDiscountOnLongTermDebtDebit" xlink:to="lbl_ref_ns4_UnamortizedDiscountOnLongTermDebtDebit"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnamortizedDiscountOnLongTermDebtDebit" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>62</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>104</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherNoncurrentLiabilities" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherNoncurrentLiabilities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherNoncurrentLiabilities" xlink:to="lbl_ref_ns4_OtherNoncurrentLiabilities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherNoncurrentLiabilities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>63</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_PipelineConstructionGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>105</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccumulatedDeferredIncomeTaxLiabilities" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccumulatedDeferredIncomeTaxLiabilities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccumulatedDeferredIncomeTaxLiabilities" xlink:to="lbl_ref_ns4_AccumulatedDeferredIncomeTaxLiabilities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccumulatedDeferredIncomeTaxLiabilities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>64</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>106</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DerivativeInstrumentLiabilities" xlink:href="ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentLiabilities" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DerivativeInstrumentLiabilities" xlink:to="lbl_ref_ns4_DerivativeInstrumentLiabilities"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DerivativeInstrumentLiabilities" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>65</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_BoilersGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>107</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DerivativeInstrumentLiabilitiesHedges" xlink:href="ferc-core_2025-04-01.xsd#ferc_DerivativeInstrumentLiabilitiesHedges" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DerivativeInstrumentLiabilitiesHedges" xlink:to="lbl_ref_ns4_DerivativeInstrumentLiabilitiesHedges"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DerivativeInstrumentLiabilitiesHedges" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>66</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>108</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementObligations" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementObligations" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementObligations" xlink:to="lbl_ref_ns4_AssetRetirementObligations"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementObligations" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>67</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>109</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CapitalStock" xlink:href="ferc-core_2025-04-01.xsd#ferc_CapitalStock" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CapitalStock" xlink:to="lbl_ref_ns4_CapitalStock"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CapitalStock" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>70</parts:Account>
+      <parts:Account>201</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>110</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PremiumsOnCapitalStock" xlink:href="ferc-core_2025-04-01.xsd#ferc_PremiumsOnCapitalStock" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PremiumsOnCapitalStock" xlink:to="lbl_ref_ns4_PremiumsOnCapitalStock"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PremiumsOnCapitalStock" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>71</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OilTanksGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>111</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CapitalStockSubscriptions" xlink:href="ferc-core_2025-04-01.xsd#ferc_CapitalStockSubscriptions" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CapitalStockSubscriptions" xlink:to="lbl_ref_ns4_CapitalStockSubscriptions"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CapitalStockSubscriptions" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>72</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>112</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AdditionalPaidInCapital" xlink:href="ferc-core_2025-04-01.xsd#ferc_AdditionalPaidInCapital" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AdditionalPaidInCapital" xlink:to="lbl_ref_ns4_AdditionalPaidInCapital"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AdditionalPaidInCapital" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>73</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>113</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncome" xlink:to="lbl_ref_ns4_AppropriatedRetainedIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AppropriatedRetainedIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>74</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>114</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:to="lbl_ref_ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnappropriatedRetainedIncomeAndEquityInUndistributedEarningsLossesOfAffiliatedCompany" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>75</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>115</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_TreasuryStock" xlink:href="ferc-core_2025-04-01.xsd#ferc_TreasuryStock" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_TreasuryStock" xlink:to="lbl_ref_ns4_TreasuryStock"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_TreasuryStock" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>76</parts:Account>
+      <parts:Account>217</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>116</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AccumulatedOtherComprehensiveIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_AccumulatedOtherComprehensiveIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AccumulatedOtherComprehensiveIncome" xlink:to="lbl_ref_ns4_AccumulatedOtherComprehensiveIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AccumulatedOtherComprehensiveIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>77</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsGatheringLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsGatheringLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>117</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OperatingRevenues" xlink:href="ferc-core_2025-04-01.xsd#ferc_OperatingRevenues" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OperatingRevenues" xlink:to="lbl_ref_ns4_OperatingRevenues"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OperatingRevenues" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>600</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_RightOfWayTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_RightOfWayTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_RightOfWayTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_RightOfWayTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_RightOfWayTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>152</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OperatingExpenses" xlink:href="ferc-core_2025-04-01.xsd#ferc_OperatingExpenses" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OperatingExpenses" xlink:to="lbl_ref_ns4_OperatingExpenses"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OperatingExpenses" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>610</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>153</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_IncomeNetFromNoncarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_IncomeNetFromNoncarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_IncomeNetFromNoncarrierProperty" xlink:to="lbl_ref_ns4_IncomeNetFromNoncarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_IncomeNetFromNoncarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>620</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_LinePipeFittingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_LinePipeFittingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_LinePipeFittingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_LinePipeFittingsTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_LinePipeFittingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>154</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestAndDividendIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestAndDividendIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestAndDividendIncome" xlink:to="lbl_ref_ns4_InterestAndDividendIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestAndDividendIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>630</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PipelineConstructionTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PipelineConstructionTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PipelineConstructionTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_PipelineConstructionTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PipelineConstructionTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>155</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MiscellaneousIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_MiscellaneousIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MiscellaneousIncome" xlink:to="lbl_ref_ns4_MiscellaneousIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MiscellaneousIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>640</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>156</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnusualOrInfrequentItemsCredit" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnusualOrInfrequentItemsCredit" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnusualOrInfrequentItemsCredit" xlink:to="lbl_ref_ns4_UnusualOrInfrequentItemsCredit"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnusualOrInfrequentItemsCredit" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>645</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BoilersTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BoilersTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BoilersTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_BoilersTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BoilersTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>157</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_InterestExpense" xlink:href="ferc-core_2025-04-01.xsd#ferc_InterestExpense" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_InterestExpense" xlink:to="lbl_ref_ns4_InterestExpense"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_InterestExpense" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>650</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_PumpingEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_PumpingEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_PumpingEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_PumpingEquipmentTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_PumpingEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>158</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MiscellaneousIncomeCharges" xlink:href="ferc-core_2025-04-01.xsd#ferc_MiscellaneousIncomeCharges" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MiscellaneousIncomeCharges" xlink:to="lbl_ref_ns4_MiscellaneousIncomeCharges"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MiscellaneousIncomeCharges" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>660</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>159</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_UnusualOrInfrequentItemsDebit" xlink:href="ferc-core_2025-04-01.xsd#ferc_UnusualOrInfrequentItemsDebit" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_UnusualOrInfrequentItemsDebit" xlink:to="lbl_ref_ns4_UnusualOrInfrequentItemsDebit"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_UnusualOrInfrequentItemsDebit" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>665</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherStationEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherStationEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>160</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DividendIncomeEquityInvestments" xlink:href="ferc-core_2025-04-01.xsd#ferc_DividendIncomeEquityInvestments" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DividendIncomeEquityInvestments" xlink:to="lbl_ref_ns4_DividendIncomeEquityInvestments"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DividendIncomeEquityInvestments" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>630</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OilTanksTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OilTanksTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OilTanksTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OilTanksTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OilTanksTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>161</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_EquityInEarningsLossesOfAffiliatedCompaniesIncludingDividendIncome" xlink:href="ferc-core_2025-04-01.xsd#ferc_EquityInEarningsLossesOfAffiliatedCompaniesIncludingDividendIncome" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_EquityInEarningsLossesOfAffiliatedCompaniesIncludingDividendIncome" xlink:to="lbl_ref_ns4_EquityInEarningsLossesOfAffiliatedCompaniesIncludingDividendIncome"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_EquityInEarningsLossesOfAffiliatedCompaniesIncludingDividendIncome" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>720</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_DeliveryFacilitiesTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_DeliveryFacilitiesTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>162</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_FederalIncomeTaxesOnIncomeFromContinuingOperations" xlink:href="ferc-core_2025-04-01.xsd#ferc_FederalIncomeTaxesOnIncomeFromContinuingOperations" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_FederalIncomeTaxesOnIncomeFromContinuingOperations" xlink:to="lbl_ref_ns4_FederalIncomeTaxesOnIncomeFromContinuingOperations"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_FederalIncomeTaxesOnIncomeFromContinuingOperations" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>670</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_CommunicationSystemsTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_CommunicationSystemsTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_CommunicationSystemsTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_CommunicationSystemsTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_CommunicationSystemsTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>163</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_ProvisionForDeferredTaxes" xlink:href="ferc-core_2025-04-01.xsd#ferc_ProvisionForDeferredTaxes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ProvisionForDeferredTaxes" xlink:to="lbl_ref_ns4_ProvisionForDeferredTaxes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ProvisionForDeferredTaxes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>671</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OfficeFurnitureAndEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>164</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_IncomeLossFromOperationsOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:href="ferc-core_2025-04-01.xsd#ferc_IncomeLossFromOperationsOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_IncomeLossFromOperationsOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:to="lbl_ref_ns4_IncomeLossFromOperationsOfDiscontinuedSegmentsLessApplicableIncomeTaxes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_IncomeLossFromOperationsOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>675</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_VehiclesAndOtherWorkEquipmentTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>165</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_GainLossFromDispositionOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:href="ferc-core_2025-04-01.xsd#ferc_GainLossFromDispositionOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_GainLossFromDispositionOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:to="lbl_ref_ns4_GainLossFromDispositionOfDiscontinuedSegmentsLessApplicableIncomeTaxes"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_GainLossFromDispositionOfDiscontinuedSegmentsLessApplicableIncomeTaxes" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>676</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_OtherPropertyTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_OtherPropertyTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_OtherPropertyTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_OtherPropertyTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_OtherPropertyTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>166</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_ExtraordinaryItemsNet" xlink:href="ferc-core_2025-04-01.xsd#ferc_ExtraordinaryItemsNet" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ExtraordinaryItemsNet" xlink:to="lbl_ref_ns4_ExtraordinaryItemsNet"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ExtraordinaryItemsNet" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>680</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_AssetRetirementCostsTrunkLinesAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_AssetRetirementCostsTrunkLinesAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>167</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_IncomeTaxesOnExtraordinaryItems" xlink:href="ferc-core_2025-04-01.xsd#ferc_IncomeTaxesOnExtraordinaryItems" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_IncomeTaxesOnExtraordinaryItems" xlink:to="lbl_ref_ns4_IncomeTaxesOnExtraordinaryItems"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_IncomeTaxesOnExtraordinaryItems" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>695</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_BuildingsGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_BuildingsGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_BuildingsGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_BuildingsGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_BuildingsGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>176</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_ProvisionForDeferredTaxesExtraordinaryItems" xlink:href="ferc-core_2025-04-01.xsd#ferc_ProvisionForDeferredTaxesExtraordinaryItems" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_ProvisionForDeferredTaxesExtraordinaryItems" xlink:to="lbl_ref_ns4_ProvisionForDeferredTaxesExtraordinaryItems"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_ProvisionForDeferredTaxesExtraordinaryItems" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>696</parts:Account>
+    </link:reference>
+    <link:loc xlink:label="ns4_MachineToolsAndMachineryGeneralAccruedDepreciationCarrierProperty" xlink:href="ferc-core_2025-04-01.xsd#ferc_MachineToolsAndMachineryGeneralAccruedDepreciationCarrierProperty" xlink:type="locator"/>
+    <link:referenceArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-reference" xlink:type="arc" xlink:from="ns4_MachineToolsAndMachineryGeneralAccruedDepreciationCarrierProperty" xlink:to="lbl_ref_ns4_MachineToolsAndMachineryGeneralAccruedDepreciationCarrierProperty"/>
+    <link:reference xlink:type="resource" xlink:label="lbl_ref_ns4_MachineToolsAndMachineryGeneralAccruedDepreciationCarrierProperty" xlink:role="http://ferc.gov/form/2020-01-01/roles/reference/account">
+      <parts:Account>179</parts:Account>
+    </link:reference>
+  </link:referenceLink>
+</link:linkbase>

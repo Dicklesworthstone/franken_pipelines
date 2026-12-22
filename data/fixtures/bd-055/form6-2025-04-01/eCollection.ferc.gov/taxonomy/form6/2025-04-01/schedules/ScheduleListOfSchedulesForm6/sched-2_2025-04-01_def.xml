@@ -1,0 +1,20 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/ListOfSchedule" xlink:href="sched-2_2025-04-01.xsd#ListOfSchedule" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/ListOfSchedule" xlink:type="extended">
+    <link:loc xlink:label="ns4_RemarksLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RemarksLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Remarks" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Remarks" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_RemarksLineItems" xlink:to="ns4_Remarks" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleWaiver" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleWaiver" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_RemarksLineItems" xlink:to="ns4_ScheduleWaiver" order="2"/>
+    <link:loc xlink:label="ns4_ScheduleExemption" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleExemption" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_RemarksLineItems" xlink:to="ns4_ScheduleExemption" order="3"/>
+    <link:loc xlink:label="ns4_ScheduleRemarksTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleRemarksTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ScheduleRemarksAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleRemarksAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_ScheduleRemarksTable" xlink:to="ns4_ScheduleRemarksAxis" order="1"/>
+    <link:loc xlink:label="ns4_RemarksLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RemarksLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_RemarksLineItems_1" xlink:to="ns4_ScheduleRemarksTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

@@ -1,0 +1,51 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/IncomeFromNoncarrierProperty" xlink:href="sched-335_2025-04-01.xsd#IncomeFromNoncarrierProperty" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeFromNoncarrierProperty" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6IncomeFromNoncarrierProperty" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/IncomeFromNoncarrierPropertyTotal" xlink:href="sched-335_2025-04-01.xsd#IncomeFromNoncarrierPropertyTotal" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/IncomeFromNoncarrierProperty" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyRevenue" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_NoncarrierPropertyRevenue" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyRevenue_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyRevenue" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_NoncarrierPropertyRevenue_1" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeFromNoncarrierProperty"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_NoncarrierPropertyExpense" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyTable" xlink:to="ns4_IncomeFromNoncarrierPropertyLineItems_1" order="2"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyTable" xlink:to="ns4_IncomeFromNoncarrierPropertyAxis" order="1"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyExpense_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_NoncarrierPropertyExpense_1" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeFromNoncarrierProperty"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_IncomeFromNoncarrierPropertyTable_1" order="1"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyDescription" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_NoncarrierPropertyDescription" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeFromNoncarrierProperty"/>
+    <link:loc xlink:label="ns4_IncomeNetFromNoncarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeNetFromNoncarrierProperty" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_IncomeNetFromNoncarrierProperty" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/IncomeFromNoncarrierPropertyTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyTable" xlink:to="ns4_IncomeFromNoncarrierPropertyLineItems" order="1"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyRevenue" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_NoncarrierPropertyRevenue" order="1"/>
+    <link:loc xlink:label="ns4_NoncarrierPropertyExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NoncarrierPropertyExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_NoncarrierPropertyExpense" order="2"/>
+    <link:loc xlink:label="ns4_IncomeNetFromNoncarrierProperty" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeNetFromNoncarrierProperty" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_IncomeFromNoncarrierPropertyLineItems" xlink:to="ns4_IncomeNetFromNoncarrierProperty" order="3"/>
+    <link:loc xlink:label="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_IncomeFromNoncarrierPropertyTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncomeFromNoncarrierPropertyTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_IncomeFromNoncarrierPropertyTable_1" order="2"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/IncomeFromNoncarrierProperty" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleIncomeFromNoncarrierPropertyAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

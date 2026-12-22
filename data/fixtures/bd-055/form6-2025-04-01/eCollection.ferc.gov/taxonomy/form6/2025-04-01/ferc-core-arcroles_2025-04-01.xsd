@@ -1,0 +1,14 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:core="http://ferc.gov/form/2025-04-01/arcroles/core" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:generic="http://xbrl.org/2008/generic" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://ferc.gov/form/2025-04-01/arcroles/core" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:documentation>This schema contains ferc arcrole role definitions</xs:documentation>
+    <xs:appinfo>
+      <linkbase:arcroleType arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" cyclesAllowed="none" id="schedule-form">
+        <linkbase:definition>Links schedules to forms</linkbase:definition>
+        <linkbase:usedOn>linkbase:presentationArc</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:definitionArc</linkbase:usedOn>
+        <linkbase:usedOn>generic:arc</linkbase:usedOn>
+      </linkbase:arcroleType>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

@@ -1,0 +1,24 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/Directors" xlink:href="sched-105_2025-04-01.xsd#Directors" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/Directors" xlink:type="extended">
+    <link:loc xlink:label="ns4_DirectorLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DirectorLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_DirectorLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_NameAndTitleOfDirector" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameAndTitleOfDirector" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_DirectorLineItems" xlink:to="ns4_NameAndTitleOfDirector" order="2"/>
+    <link:loc xlink:label="ns4_PrincipalBusinessAddress" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PrincipalBusinessAddress" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_DirectorLineItems" xlink:to="ns4_PrincipalBusinessAddress" order="3"/>
+    <link:loc xlink:label="ns4_ChairmanOfTheExecutiveCommittee" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ChairmanOfTheExecutiveCommittee" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_DirectorLineItems" xlink:to="ns4_ChairmanOfTheExecutiveCommittee" order="4"/>
+    <link:loc xlink:label="ns4_MemberOfTheExecutiveCommittee" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MemberOfTheExecutiveCommittee" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_DirectorLineItems" xlink:to="ns4_MemberOfTheExecutiveCommittee" order="5"/>
+    <link:loc xlink:label="ns4_DirectorTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DirectorTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_DirectorAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DirectorAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_DirectorTable" xlink:to="ns4_DirectorAxis" order="1"/>
+    <link:loc xlink:label="ns4_DirectorLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DirectorLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_DirectorLineItems_1" xlink:to="ns4_DirectorTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

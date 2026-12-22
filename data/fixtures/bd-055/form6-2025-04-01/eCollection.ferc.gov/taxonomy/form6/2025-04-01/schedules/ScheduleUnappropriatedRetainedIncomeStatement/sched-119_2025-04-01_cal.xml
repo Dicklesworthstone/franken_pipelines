@@ -1,0 +1,24 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/UnappropriatedRetainedIncomeStatement" xlink:href="sched-119_2025-04-01.xsd#UnappropriatedRetainedIncomeStatement" xlink:type="simple"/>
+  <link:calculationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/UnappropriatedRetainedIncomeStatement" xlink:type="extended">
+    <link:loc xlink:label="ns4_NetIncreaseDecreaseInUnappropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NetIncreaseDecreaseInUnappropriatedRetainedIncome" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_DeductionsFromUnappropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeductionsFromUnappropriatedRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NetIncreaseDecreaseInUnappropriatedRetainedIncome" xlink:to="ns4_DeductionsFromUnappropriatedRetainedIncome" order="2" weight="-1.0"/>
+    <link:loc xlink:label="ns4_AdditionsToUnappropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionsToUnappropriatedRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_NetIncreaseDecreaseInUnappropriatedRetainedIncome" xlink:to="ns4_AdditionsToUnappropriatedRetainedIncome" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeCreditTransferredFromIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_AdditionsToUnappropriatedRetainedIncome" xlink:to="ns4_UnappropriatedRetainedIncomeCreditTransferredFromIncome" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherDebitsToRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDebitsToRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_DeductionsFromUnappropriatedRetainedIncome" xlink:to="ns4_OtherDebitsToRetainedIncome" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_AdditionsToUnappropriatedRetainedIncome" xlink:to="ns4_PriorPeriodAdjustmentsToBeginningRetainedIncomeAccount" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_DividendAppropriationsOfRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DividendAppropriationsOfRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_DeductionsFromUnappropriatedRetainedIncome" xlink:to="ns4_DividendAppropriationsOfRetainedIncome" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnappropriatedRetainedIncomeDebitTransferredFromIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_DeductionsFromUnappropriatedRetainedIncome" xlink:to="ns4_UnappropriatedRetainedIncomeDebitTransferredFromIncome" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherCreditsToRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherCreditsToRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_AdditionsToUnappropriatedRetainedIncome" xlink:to="ns4_OtherCreditsToRetainedIncome" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_AppropriationsOfRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriationsOfRetainedIncome" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_DeductionsFromUnappropriatedRetainedIncome" xlink:to="ns4_AppropriationsOfRetainedIncome" order="3" weight="1.0"/>
+  </link:calculationLink>
+</link:linkbase>

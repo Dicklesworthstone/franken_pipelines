@@ -1,0 +1,52 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:sched-scheduleinvestmentsinaffiliatedcompanies="http://ferc.gov/form/2025-04-01/sched-ScheduleInvestmentsInAffiliatedCompanies" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://ferc.gov/form/2025-04-01/sched-ScheduleInvestmentsInAffiliatedCompanies" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:appinfo>
+      <linkbase:linkbaseRef xlink:href="sched-202_2025-04-01_def.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:linkbaseRef xlink:href="sched-202_2025-04-01_pre.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesBonds" id="InvestmentsInAffiliatedCompaniesBonds">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Bonds (Including U.S. Government Bonds)</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesDataConversion" id="InvestmentsInAffiliatedCompaniesDataConversion">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesInvestmentAdvances" id="InvestmentsInAffiliatedCompaniesInvestmentAdvances">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Investment Advances</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesOtherSecuredObligations" id="InvestmentsInAffiliatedCompaniesOtherSecuredObligations">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Other Secured Obligations</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesStock" id="InvestmentsInAffiliatedCompaniesStock">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Stock</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesTotals" id="InvestmentsInAffiliatedCompaniesTotals">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Totals</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInAffiliatedCompaniesUnsecuredNotes" id="InvestmentsInAffiliatedCompaniesUnsecuredNotes">
+        <linkbase:definition>202 - Schedule - Investments in Affiliated Companies - Unsecured Notes</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/InvestmentsInSinkingAndOtherFunds" id="InvestmentsInSinkingAndOtherFunds">
+        <linkbase:definition>202 - Schedule - Investments in Sinking and Other Funds</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:linkbase>
+        <linkbase:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+      </linkbase:linkbase>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

@@ -1,0 +1,52 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingExpenseAccounts" xlink:href="sched-302_2025-04-01.xsd#OperatingExpenseAccounts" xlink:type="simple"/>
+  <link:calculationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingExpenseAccounts" xlink:type="extended">
+    <link:loc xlink:label="ns4_GeneralExpensesOil" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralExpensesOil" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InsuranceGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InsuranceGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_InsuranceGeneralExpense" order="8" weight="1.0"/>
+    <link:loc xlink:label="ns4_OperationsAndMaintenanceExpensesOil" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperationsAndMaintenanceExpensesOil" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_SalariesAndWagesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_SalariesAndWagesOperationsAndMaintenance" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_MaterialsAndSuppliesGeneralExpense" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_OilLossesAndShortagesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilLossesAndShortagesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_OilLossesAndShortagesOperationsAndMaintenance" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_CasualtyAndOtherLossesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CasualtyAndOtherLossesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_CasualtyAndOtherLossesGeneralExpense" order="9" weight="1.0"/>
+    <link:loc xlink:label="ns4_OutsideServicesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OutsideServicesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_OutsideServicesGeneralExpense" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_RentalsOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalsOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_RentalsOperationsAndMaintenance" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_PipelineTaxesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_PipelineTaxesGeneralExpense" order="10" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherExpensesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherExpensesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_OtherExpensesOperationsAndMaintenance" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_RentalsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalsGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_RentalsGeneralExpense" order="4" weight="1.0"/>
+    <link:loc xlink:label="ns4_OperatingExpenses" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingExpenses" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OperationsAndMaintenanceExpensesOil_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperationsAndMaintenanceExpensesOil" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingExpenses" xlink:to="ns4_OperationsAndMaintenanceExpensesOil_1" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_OtherExpensesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherExpensesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_OtherExpensesGeneralExpense" order="11" weight="1.0"/>
+    <link:loc xlink:label="ns4_DepreciationAndAmortizationGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DepreciationAndAmortizationGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_DepreciationAndAmortizationGeneralExpense" order="5" weight="1.0"/>
+    <link:loc xlink:label="ns4_AccretionExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AccretionExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_AccretionExpense" order="12" weight="1.0"/>
+    <link:loc xlink:label="ns4_MaterialsAndSuppliesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_MaterialsAndSuppliesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_MaterialsAndSuppliesOperationsAndMaintenance" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_DepreciationExpenseForAssetRetirementCosts" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DepreciationExpenseForAssetRetirementCosts" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_DepreciationExpenseForAssetRetirementCosts" order="6" weight="1.0"/>
+    <link:loc xlink:label="ns4_SalariesAndWagesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SalariesAndWagesGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_SalariesAndWagesGeneralExpense" order="1" weight="1.0"/>
+    <link:loc xlink:label="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_GainsOrLossesOnAssetRetirementObligationsGeneralExpense" order="13" weight="1.0"/>
+    <link:loc xlink:label="ns4_OutsideServicesOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OutsideServicesOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_OutsideServicesOperationsAndMaintenance" order="3" weight="1.0"/>
+    <link:loc xlink:label="ns4_EmployeeBenefitsGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_EmployeeBenefitsGeneralExpense" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_GeneralExpensesOil" xlink:to="ns4_EmployeeBenefitsGeneralExpense" order="7" weight="1.0"/>
+    <link:loc xlink:label="ns4_GeneralExpensesOil_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeneralExpensesOil" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperatingExpenses" xlink:to="ns4_GeneralExpensesOil_1" order="2" weight="1.0"/>
+    <link:loc xlink:label="ns4_OperatingFuelAndPowerOperationsAndMaintenance" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingFuelAndPowerOperationsAndMaintenance" xlink:type="locator"/>
+    <link:calculationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:type="arc" xlink:from="ns4_OperationsAndMaintenanceExpensesOil" xlink:to="ns4_OperatingFuelAndPowerOperationsAndMaintenance" order="4" weight="1.0"/>
+  </link:calculationLink>
+</link:linkbase>

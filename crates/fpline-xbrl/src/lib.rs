@@ -9,6 +9,7 @@
 pub mod dbf;
 pub mod sha256;
 pub mod taxonomy;
+pub mod taxonomy_files;
 pub mod xbrl;
 pub mod xml;
 

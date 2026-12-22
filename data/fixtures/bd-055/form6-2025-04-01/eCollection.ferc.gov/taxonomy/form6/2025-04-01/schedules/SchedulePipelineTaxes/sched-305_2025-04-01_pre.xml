@@ -1,0 +1,74 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineTaxes" xlink:href="sched-305_2025-04-01.xsd#PipelineTaxes" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineOtherUSTaxes" xlink:href="sched-305_2025-04-01.xsd#PipelineOtherUSTaxes" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineTaxesUsGovernmentTaxes" xlink:href="sched-305_2025-04-01.xsd#PipelineTaxesUsGovernmentTaxes" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6PipelineTaxes" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineOtherUSTaxes" xlink:type="extended">
+    <link:loc xlink:label="ns4_FederalPipelineTaxesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxesLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherTaxExpenseDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherTaxExpenseDescription" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxesLineItems" xlink:to="ns4_OtherTaxExpenseDescription" order="2"/>
+    <link:loc xlink:label="ns4_OtherPipelineTaxExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherPipelineTaxExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxesLineItems" xlink:to="ns4_OtherPipelineTaxExpense" order="3"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxesLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_PipelineTaxesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_FederalPipelineTaxesLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesTable" xlink:to="ns4_FederalPipelineTaxesLineItems_1" order="2"/>
+    <link:loc xlink:label="ns4_SchedulePipelineTaxesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePipelineTaxesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PipelineTaxesTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePipelineTaxesAbstract" xlink:to="ns4_PipelineTaxesTable_1" order="1"/>
+    <link:loc xlink:label="ns4_FederalPipelineTaxesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxesAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesTable" xlink:to="ns4_FederalPipelineTaxesAxis" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineTaxesUsGovernmentTaxes" xlink:type="extended">
+    <link:loc xlink:label="ns4_FederalPipelineTaxExpenseAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_UnemploymentInsuranceTaxExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_UnemploymentInsuranceTaxExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxExpenseAbstract" xlink:to="ns4_UnemploymentInsuranceTaxExpense" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_PipelineTaxesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_StateLocalAndOtherPipelineTaxExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StateLocalAndOtherPipelineTaxExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesLineItems" xlink:to="ns4_StateLocalAndOtherPipelineTaxExpense" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_OtherPipelineTaxExpenseAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxExpenseAbstract" xlink:to="ns4_OtherPipelineTaxExpenseAbstract" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_OldAgeRetirementTaxExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OldAgeRetirementTaxExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxExpenseAbstract" xlink:to="ns4_OldAgeRetirementTaxExpense" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_SchedulePipelineTaxesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePipelineTaxesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PipelineTaxesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePipelineTaxesAbstract" xlink:to="ns4_PipelineTaxesTable" order="1"/>
+    <link:loc xlink:label="ns4_PipelineTaxesGeneralExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesGeneralExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesLineItems" xlink:to="ns4_PipelineTaxesGeneralExpense" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_FederalPipelineTaxExpenseIncludingOldAgeRetirementsAndUnemploymentInsuranceTaxes" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxExpenseIncludingOldAgeRetirementsAndUnemploymentInsuranceTaxes" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_FederalPipelineTaxExpenseAbstract" xlink:to="ns4_FederalPipelineTaxExpenseIncludingOldAgeRetirementsAndUnemploymentInsuranceTaxes" order="4" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_FederalPipelineTaxExpenseAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_FederalPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesLineItems" xlink:to="ns4_FederalPipelineTaxExpenseAbstract_1" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_PipelineTaxesLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesTable" xlink:to="ns4_PipelineTaxesLineItems_1" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineTaxes" xlink:type="extended">
+    <link:loc xlink:label="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_StateLocalAndOtherPipelineTaxExpense" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StateLocalAndOtherPipelineTaxExpense" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:to="ns4_StateLocalAndOtherPipelineTaxExpense" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_PipelineTaxesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PipelineTaxesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesTable" xlink:to="ns4_PipelineTaxesAxis" order="1"/>
+    <link:loc xlink:label="ns4_PipelineTaxesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesTable" xlink:to="ns4_PipelineTaxesLineItems" order="2"/>
+    <link:loc xlink:label="ns4_SchedulePipelineTaxesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePipelineTaxesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PipelineTaxesTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PipelineTaxesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_SchedulePipelineTaxesAbstract" xlink:to="ns4_PipelineTaxesTable_1" order="1"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_PipelineTaxesLineItems" xlink:to="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract_1" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+    <link:loc xlink:label="ns4_NonStateFlag" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NonStateFlag" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:to="ns4_NonStateFlag" order="2"/>
+    <link:loc xlink:label="ns4_NameOfState" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOfState" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_StateLocalAndOtherPipelineTaxExpenseAbstract" xlink:to="ns4_NameOfState" order="1" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/PipelineOtherUSTaxes" xlink:type="extended">
+    <link:loc xlink:label="ns4_SchedulePipelineTaxesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SchedulePipelineTaxesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_SchedulePipelineTaxesAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+</link:linkbase>

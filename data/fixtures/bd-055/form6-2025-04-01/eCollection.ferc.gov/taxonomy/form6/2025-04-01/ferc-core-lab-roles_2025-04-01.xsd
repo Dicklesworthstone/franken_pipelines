@@ -1,0 +1,284 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:label="http://www.ferc.gov/form/roles/label" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://www.ferc.gov/form/roles/label" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:documentation>This schema contains roles for labels.</xs:documentation>
+    <xs:appinfo>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/EntryPoint" id="EntryPoint">
+        <linkbase:definition>EntryPoint description.</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/EntryPointPath" id="EntryPointPath">
+        <linkbase:definition>EntryPoint path. Path name for entry point under form. i.e. "form1Q/form-1Q"</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AOCI" id="F6AOCI">
+        <linkbase:definition>Form 6 AOCI labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Account" id="F6Account">
+        <linkbase:definition>Form 6 Account labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AdditionalPaidInCapital" id="F6AdditionalPaidInCapital">
+        <linkbase:definition>Form 6 Additional Paid In Capital labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AmortizationBaseAndReserve" id="F6AmortizationBaseAndReserve">
+        <linkbase:definition>Form 6 Amortization Base And Reserve labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AnnualCostOfServiceBasedAnalysis" id="F6AnnualCostOfServiceBasedAnalysis">
+        <linkbase:definition>Form 6 Annual Cost Of Service Based Analysis labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6AppropriatedRetainedIncome" id="F6AppropriatedRetainedIncome">
+        <linkbase:definition>Form 6 Appropriated Retained Income labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6BalanceSheet" id="F6BalanceSheet">
+        <linkbase:definition>Comparative Balance Sheet labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6BeginningBalance" id="F6BeginningBalance">
+        <linkbase:definition>Form 6 Beginning Balance labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6BeginningBalance2" id="F6BeginningBalance2">
+        <linkbase:definition>Form 6 Beginning Balance2 labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6CapitalStock" id="F6CapitalStock">
+        <linkbase:definition>Form 6 Capital Stock labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6CapitalStockChanges" id="F6CapitalStockChanges">
+        <linkbase:definition>Form 6 Capital Stock Changes labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6CarrierProperty" id="F6CarrierProperty">
+        <linkbase:definition>Form 6 Carrier Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6CashFlows" id="F6CashFlows">
+        <linkbase:definition>Form 6 CashFlows labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6CompaniesControlledByRespondent" id="F6CompaniesControlledByRespondent">
+        <linkbase:definition>Form 6 Companies Controlled By Respondent labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6ControlOverRespondent" id="F6ControlOverRespondent">
+        <linkbase:definition>Form 6 Control Over Respondent labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Current" id="F6Current">
+        <linkbase:definition>Form 6 Current labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6DateRevised" id="F6DateRevised">
+        <linkbase:definition>Form 6 Date Revised labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6DepreciationCarrierProperty" id="F6DepreciationCarrierProperty">
+        <linkbase:definition>Form 6 Accrued Depreciation - Carrier Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6DepreciationUndividedJointInterestProperty" id="F6DepreciationUndividedJointInterestProperty">
+        <linkbase:definition>Form 6 Depreciation Undivided Joint Interest Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Directors" id="F6Directors">
+        <linkbase:definition>Form 6 Directors labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6EndingBalance" id="F6EndingBalance">
+        <linkbase:definition>Form 6 Ending Balance labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6EndingBalance2" id="F6EndingBalance2">
+        <linkbase:definition>Form 6 Ending Balance2 labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6FederalDeferredIncomeTax" id="F6FederalDeferredIncomeTax">
+        <linkbase:definition>Form 6 Federal Deferred Income Tax labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6FormNoQuarter" id="F6FormNoQuarter">
+        <linkbase:definition>Form 6 Form Quarter labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6FormNoYear" id="F6FormNoYear">
+        <linkbase:definition>Form 6 Form Year labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6GeneralInformation" id="F6GeneralInformation">
+        <linkbase:definition>Form 6 General Information labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Header" id="F6Header">
+        <linkbase:definition>Form 6 Header labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Identification" id="F6Identification">
+        <linkbase:definition>Form 6 Identification labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6ImportantChanges" id="F6ImportantChanges">
+        <linkbase:definition>Form 6 Important Changes labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeFromNoncarrierProperty" id="F6IncomeFromNoncarrierProperty">
+        <linkbase:definition>Form 6 Income From Noncarrier Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6IncomeStatement" id="F6IncomeStatement">
+        <linkbase:definition>Schedule Income Statement For Year labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Instructions" id="F6Instructions">
+        <linkbase:definition>Form 6 Instruction labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6InterestAndDividendIncome" id="F6InterestAndDividendIncome">
+        <linkbase:definition>Form 6 Interest And Dividend Income labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6InvestCommonStock" id="F6InvestCommonStock">
+        <linkbase:definition>Form 6 Invest Common Stock labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6InvestmentsAffiliatedCompanies" id="F6InvestmentsAffiliatedCompanies">
+        <linkbase:definition>Form 6 Investments Affiliated Companies labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6LongTermDebt" id="F6LongTermDebt">
+        <linkbase:definition>Form 6 Long Term Debt labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6MilesOfPipelineOperated" id="F6MilesOfPipelineOperated">
+        <linkbase:definition>Form 6 Miles Of Pipeline Operated labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6MiscellaneousItemsInIncomeAndRetainedIncome" id="F6MiscellaneousItemsInIncomeAndRetainedIncome">
+        <linkbase:definition>Form 6 Miscellaneous Items In Income And Retained Income labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6NoncarrierProperty" id="F6NoncarrierProperty">
+        <linkbase:definition>Form 6 Noncarrier Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Notes" id="F6Notes">
+        <linkbase:definition>Form 6 Notes labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OilOperatingRevenues" id="F6OilOperatingRevenues">
+        <linkbase:definition>Form 6 Oil Operating Revenues labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingExpense" id="F6OperatingExpense">
+        <linkbase:definition>Form 6 Operating Expense labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OperatingRevenueAccounts" id="F6OperatingRevenueAccounts">
+        <linkbase:definition>Form 6 Operating Revenue Accounts labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OtherDeferredCharges" id="F6OtherDeferredCharges">
+        <linkbase:definition>Form 6 Other Deferred Charges labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Page" id="F6Page">
+        <linkbase:definition>Form 6 Page Number labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PageRange" id="F6PageRange">
+        <linkbase:definition>Form 6 Page Range labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PageRange2" id="F6PageRange2">
+        <linkbase:definition>Form 6 Page Range labels 2</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PayablestoAffiliatedCompanies" id="F6PayablestoAffiliatedCompanies">
+        <linkbase:definition>Form 6 Payables to Affiliated Companies labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PaymentsForServicesRendered" id="F6PaymentsForServicesRendered">
+        <linkbase:definition>Form 6 Payments For Services Rendered labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PipelineTaxes" id="F6PipelineTaxes">
+        <linkbase:definition>Form 6 Pipeline Taxes labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6PrincipalGeneralOfficers" id="F6PrincipalGeneralOfficers">
+        <linkbase:definition>Form 6 Principal General Officers labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Prior" id="F6Prior">
+        <linkbase:definition>Form 6 Prior labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6QIdentification" id="F6QIdentification">
+        <linkbase:definition>Form 6Q Identification labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6QScheduleTitle" id="F6QScheduleTitle">
+        <linkbase:definition>Form 6Q Schedule Title labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6ReceivablesFromAffiliatedCompanies" id="F6ReceivablesFromAffiliatedCompanies">
+        <linkbase:definition>Form 6 Receivables From Affiliated Companies labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6RetainedIncomeStatement" id="F6RetainedIncomeStatement">
+        <linkbase:definition>Form 6 Retained Income Statement labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6RollforwardHeader" id="F6RollforwardHeader">
+        <linkbase:definition>Form 6 Roll Forward Header labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Schedule" id="F6Schedule">
+        <linkbase:definition>Form 6 Schedule labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6ScheduleTitle" id="F6ScheduleTitle">
+        <linkbase:definition>Form 6 Schedule Title labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6StatisticsOfOperations" id="F6StatisticsOfOperations">
+        <linkbase:definition>Form 6 Statistics Of Operations labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6TaggingInstructions" id="F6TaggingInstructions">
+        <linkbase:definition>Form 6 Tagging Instruction labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" id="F6Total">
+        <linkbase:definition>Form 6 Total Label</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total1" id="F6Total1">
+        <linkbase:definition>Form 6 Total1 labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total2" id="F6Total2">
+        <linkbase:definition>Form 6 Total2 labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6UndividedJointInterestProperty" id="F6UndividedJointInterestProperty">
+        <linkbase:definition>Form 6 Undivided Joint Interest Property labels</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/Units" id="Units">
+        <linkbase:definition>Unit labels that describe the units that can be used with an element.</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/label/eForm" id="eForm">
+        <linkbase:definition>Link to eForm system.</linkbase:definition>
+        <linkbase:usedOn>linkbase:label</linkbase:usedOn>
+      </linkbase:roleType>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

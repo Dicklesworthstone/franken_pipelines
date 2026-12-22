@@ -1,0 +1,40 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6Total" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6Total" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/label/F6OtherDeferredCharges" xlink:href="../../ferc-core-lab-roles_2025-04-01.xsd#F6OtherDeferredCharges" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OtherDeferredCharges" xlink:href="sched-221_2025-04-01.xsd#OtherDeferredCharges" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OtherDeferredChargesTotal" xlink:href="sched-221_2025-04-01.xsd#OtherDeferredChargesTotal" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OtherDeferredCharges" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleOtherDeferredChargesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleOtherDeferredChargesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleOtherDeferredChargesAbstract" xlink:to="ns4_OtherDeferredChargesTable" order="1"/>
+    <link:loc xlink:label="ns4_OtherDeferredCharges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredCharges" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleOtherDeferredChargesAbstract" xlink:to="ns4_OtherDeferredCharges" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6Total"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesAxis" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesTable" xlink:to="ns4_OtherDeferredChargesAxis" order="1"/>
+    <link:loc xlink:label="ns4_NameOrClassOfDebtors" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_NameOrClassOfDebtors" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesLineItems" xlink:to="ns4_NameOrClassOfDebtors" order="2" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OtherDeferredCharges"/>
+    <link:loc xlink:label="ns4_OtherDeferredCharges_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredCharges" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesLineItems" xlink:to="ns4_OtherDeferredCharges_1" order="3" preferredLabel="http://ferc.gov/form/2020-01-01/roles/label/F6OtherDeferredCharges"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesTable" xlink:to="ns4_OtherDeferredChargesLineItems_1" order="2"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OtherDeferredCharges" xlink:type="extended">
+    <link:loc xlink:label="ns4_ScheduleOtherDeferredChargesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleOtherDeferredChargesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_Form6Abstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_Form6Abstract" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:type="arc" xlink:from="ns4_ScheduleOtherDeferredChargesAbstract" xlink:to="ns4_Form6Abstract" order="1"/>
+  </link:presentationLink>
+  <link:presentationLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OtherDeferredChargesTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_OtherDeferredChargesTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesLineItems" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesTable" xlink:to="ns4_OtherDeferredChargesLineItems" order="1"/>
+    <link:loc xlink:label="ns4_OtherDeferredCharges" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredCharges" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_OtherDeferredChargesLineItems" xlink:to="ns4_OtherDeferredCharges" order="1"/>
+    <link:loc xlink:label="ns4_ScheduleOtherDeferredChargesAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ScheduleOtherDeferredChargesAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OtherDeferredChargesTable_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherDeferredChargesTable" xlink:type="locator"/>
+    <link:presentationArc xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:type="arc" xlink:from="ns4_ScheduleOtherDeferredChargesAbstract" xlink:to="ns4_OtherDeferredChargesTable_1" order="2"/>
+  </link:presentationLink>
+</link:linkbase>

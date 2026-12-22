@@ -1,0 +1,56 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncomeOtherAppropriations" xlink:href="sched-118_2025-04-01.xsd#AppropriatedRetainedIncomeOtherAppropriations" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncome" xlink:href="sched-118_2025-04-01.xsd#AppropriatedRetainedIncome" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#dimension-domain" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#dimension-default" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncome" xlink:type="extended">
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_AppropriatedRetainedIncome" order="1"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfAppropriationAxis" order="1"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems_1" xlink:to="ns4_AppropriatedRetainedIncomeTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain" order="1"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain_1" order="1"/>
+    <link:loc xlink:label="ns4_AdditionsToPropertyThroughRetainedIncomeMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AdditionsToPropertyThroughRetainedIncomeMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_AdditionsToPropertyThroughRetainedIncomeMember" order="1"/>
+    <link:loc xlink:label="ns4_DebtRetainedThroughRetainedIncomeMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DebtRetainedThroughRetainedIncomeMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_DebtRetainedThroughRetainedIncomeMember" order="2"/>
+    <link:loc xlink:label="ns4_SinkingFundsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_SinkingFundsMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_SinkingFundsMember" order="3"/>
+    <link:loc xlink:label="ns4_OtherFundsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherFundsMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherFundsMember" order="4"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_AppropriatedRetainedIncomeNotSpecificallyInvestedMember" order="5"/>
+    <link:loc xlink:label="ns4_OtherAppropriationsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAppropriationsMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherAppropriationsMember" order="6"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/AppropriatedRetainedIncomeOtherAppropriations" xlink:type="extended">
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfAppropriationAxis" order="1"/>
+    <link:loc xlink:label="ns4_ClassOfOtherAppropriationAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfOtherAppropriationAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeTable" xlink:to="ns4_ClassOfOtherAppropriationAxis" order="2"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncomeLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncomeLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_AppropriatedRetainedIncomeTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain" order="1"/>
+    <link:loc xlink:label="ns4_ClassOfAppropriationDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfAppropriationDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationAxis" xlink:to="ns4_ClassOfAppropriationDomain_1" order="1"/>
+    <link:loc xlink:label="ns4_OtherAppropriationsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OtherAppropriationsMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ClassOfAppropriationDomain" xlink:to="ns4_OtherAppropriationsMember" order="1"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_ClassOfOtherAppropriationOfRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ClassOfOtherAppropriationOfRetainedIncome" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_ClassOfOtherAppropriationOfRetainedIncome" order="2"/>
+    <link:loc xlink:label="ns4_AppropriatedRetainedIncome" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AppropriatedRetainedIncome" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_AppropriatedRetainedIncomeLineItems" xlink:to="ns4_AppropriatedRetainedIncome" order="3"/>
+  </link:definitionLink>
+</link:linkbase>

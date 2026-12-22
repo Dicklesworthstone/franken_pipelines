@@ -1,0 +1,143 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockCommonStockTotal" xlink:href="sched-250_2025-04-01.xsd#CapitalStockCommonStockTotal" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockTotal" xlink:href="sched-250_2025-04-01.xsd#CapitalStockTotal" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockPreferredStock" xlink:href="sched-250_2025-04-01.xsd#CapitalStockPreferredStock" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockCommonStock" xlink:href="sched-250_2025-04-01.xsd#CapitalStockCommonStock" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStock" xlink:href="sched-250_2025-04-01.xsd#CapitalStock" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockPreferredStockTotal" xlink:href="sched-250_2025-04-01.xsd#CapitalStockPreferredStockTotal" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStock" xlink:type="extended">
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_CapitalStockDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockDescription" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesAuthorized" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockParOrStatedValuePerShare" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockParOrStatedValuePerShare" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockParOrStatedValuePerShare" order="4"/>
+    <link:loc xlink:label="ns4_CapitalStockCallPrice" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockCallPrice" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockCallPrice" order="5"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesOutstanding" order="6"/>
+    <link:loc xlink:label="ns4_CapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStock" order="7"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldAsReacquiredStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldAsReacquiredStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesHeldAsReacquiredStock" order="8"/>
+    <link:loc xlink:label="ns4_TreasuryStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TreasuryStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_TreasuryStock" order="9"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" order="10"/>
+    <link:loc xlink:label="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" order="11"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CapitalStockTable" xlink:to="ns4_CapitalStockAxis" order="1"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockCommonStock" xlink:type="extended">
+    <link:loc xlink:label="ns4_CommonStockAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockDescription" order="1"/>
+    <link:loc xlink:label="ns4_CommonStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CommonStockSharesAuthorized" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockParOrStatedValuePerShare" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockParOrStatedValuePerShare" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockParOrStatedValuePerShare" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockCallPrice" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockCallPrice" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockCallPrice" order="4"/>
+    <link:loc xlink:label="ns4_CommonStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CommonStockSharesOutstanding" order="5"/>
+    <link:loc xlink:label="ns4_CommonStockIssued" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockIssued" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CommonStockIssued" order="6"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldAsReacquiredStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldAsReacquiredStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockSharesHeldAsReacquiredStock" order="7"/>
+    <link:loc xlink:label="ns4_TreasuryStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TreasuryStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_TreasuryStock" order="8"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" order="9"/>
+    <link:loc xlink:label="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CommonStockAbstract" xlink:to="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" order="10"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_CommonStockAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CommonStockAbstract_1" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CommonStockAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CapitalStockTable" xlink:to="ns4_CommonStockAxis" order="1"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockPreferredStock" xlink:type="extended">
+    <link:loc xlink:label="ns4_PreferredStockAbstract" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockAbstract" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockDescription" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockDescription" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockDescription" order="1"/>
+    <link:loc xlink:label="ns4_PreferredStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_PreferredStockSharesAuthorized" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockParOrStatedValuePerShare" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockParOrStatedValuePerShare" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockParOrStatedValuePerShare" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockCallPrice" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockCallPrice" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockCallPrice" order="4"/>
+    <link:loc xlink:label="ns4_PreferredStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_PreferredStockSharesOutstanding" order="5"/>
+    <link:loc xlink:label="ns4_PreferredStockIssued" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockIssued" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_PreferredStockIssued" order="6"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldAsReacquiredStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldAsReacquiredStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockSharesHeldAsReacquiredStock" order="7"/>
+    <link:loc xlink:label="ns4_TreasuryStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TreasuryStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_TreasuryStock" order="8"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockSharesHeldInSinkingAndOtherFunds" order="9"/>
+    <link:loc xlink:label="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockValueHeldInSinkingAndOtherFunds" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_PreferredStockAbstract" xlink:to="ns4_CapitalStockValueHeldInSinkingAndOtherFunds" order="10"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_OrderNumber" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OrderNumber" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_OrderNumber" order="1"/>
+    <link:loc xlink:label="ns4_PreferredStockAbstract_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockAbstract" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_PreferredStockAbstract_1" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PreferredStockAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_CapitalStockTable" xlink:to="ns4_PreferredStockAxis" order="1"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockCommonStockTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CommonStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CommonStockSharesOutstanding" order="1"/>
+    <link:loc xlink:label="ns4_CommonStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CommonStockSharesAuthorized" order="2"/>
+    <link:loc xlink:label="ns4_CommonStockIssued" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CommonStockIssued" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CommonStockIssued" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStock" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStock" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStock" order="1"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesOutstanding" order="2"/>
+    <link:loc xlink:label="ns4_CapitalStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_CapitalStockSharesAuthorized" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/CapitalStockPreferredStockTotal" xlink:type="extended">
+    <link:loc xlink:label="ns4_CapitalStockLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_PreferredStockSharesOutstanding" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockSharesOutstanding" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_PreferredStockSharesOutstanding" order="1"/>
+    <link:loc xlink:label="ns4_PreferredStockIssued" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockIssued" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_PreferredStockIssued" order="2"/>
+    <link:loc xlink:label="ns4_PreferredStockSharesAuthorized" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_PreferredStockSharesAuthorized" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems" xlink:to="ns4_PreferredStockSharesAuthorized" order="3"/>
+    <link:loc xlink:label="ns4_CapitalStockTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_CapitalStockLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CapitalStockLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_CapitalStockLineItems_1" xlink:to="ns4_CapitalStockTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>

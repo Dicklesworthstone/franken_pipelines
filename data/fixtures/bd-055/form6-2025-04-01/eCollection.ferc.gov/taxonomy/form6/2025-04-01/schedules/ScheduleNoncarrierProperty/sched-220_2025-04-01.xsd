@@ -1,0 +1,22 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:sched-schedulenoncarrierproperty="http://ferc.gov/form/2025-04-01/sched-ScheduleNoncarrierProperty" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://ferc.gov/form/2025-04-01/sched-ScheduleNoncarrierProperty" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:appinfo>
+      <linkbase:linkbaseRef xlink:href="sched-220_2025-04-01_def.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:linkbaseRef xlink:href="sched-220_2025-04-01_pre.xml" xlink:arcrole="http://www.w3.org/1999/xlink/properties/linkbase" xlink:type="simple"/>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/NoncarrierProperty" id="NoncarrierProperty">
+        <linkbase:definition>220 - Schedule - Noncarrier Property</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:roleType roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/NoncarrierPropertyTotal" id="NoncarrierPropertyTotal">
+        <linkbase:definition>220 - Schedule - Noncarrier Property - Totals</linkbase:definition>
+        <linkbase:usedOn>linkbase:definitionLink</linkbase:usedOn>
+        <linkbase:usedOn>linkbase:presentationLink</linkbase:usedOn>
+      </linkbase:roleType>
+      <linkbase:linkbase>
+        <linkbase:arcroleRef arcroleURI="http://eforms.ferc.gov/form/2020-01-01/arcroles/schedule-form" xlink:href="../../ferc-core-arcroles_2025-04-01.xsd#schedule-form" xlink:type="simple"/>
+      </linkbase:linkbase>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+</xs:schema>

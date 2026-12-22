@@ -1,0 +1,68 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:parts="http://www.ferc.gov/form/parts" xmlns:linkbase="http://www.xbrl.org/2003/linkbase" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" targetNamespace="http://www.ferc.gov/form/parts" elementFormDefault="qualified" attributeFormDefault="unqualified">
+  <xs:annotation>
+    <xs:documentation>This schema contains ferc reference parts.</xs:documentation>
+  </xs:annotation>
+  <xs:import namespace="http://www.xbrl.org/2003/linkbase" schemaLocation="http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd"/>
+  <xs:element name="Account" id="ferc-part_Account" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="Column" id="ferc-part_Column" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="ColumnName" id="ferc-part_ColumnName" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="Dimension" id="ferc-part_Dimension" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="DoNotConvert" id="ferc-part_DoNotConvert" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="ElementName" id="ferc-part_ElementName" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="FixedMember" id="ferc-part_FixedMember" type="xs:string" substitutionGroup="linkbase:part"/>
+  <xs:element name="Form" id="ferc-part_Form" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="MemberValue" id="ferc-part_MemberValue" type="xs:string" substitutionGroup="linkbase:part"/>
+  <xs:element name="Period" id="ferc-part_Period" substitutionGroup="linkbase:part">
+    <xs:simpleType>
+			<xs:restriction base="xs:token">
+				<xs:enumeration value="Current"/>
+				<xs:enumeration value="Prior"/>
+				<xs:enumeration value="Prior2"/>
+				<xs:enumeration value="prior12MonthsInstant"/>
+				<xs:enumeration value="prior24MonthsInstant"/>
+				<xs:enumeration value="Current 3M"/>
+				<xs:enumeration value="Prior 3M"/>
+				<xs:enumeration value="QYCurrent"/>
+				<xs:enumeration value="QYPrior"/>
+				<xs:enumeration value="Month1"/>
+				<xs:enumeration value="Month2"/>
+				<xs:enumeration value="Month3"/>
+				<xs:enumeration value="Quarter1"/>
+				<xs:enumeration value="Quarter2"/>
+				<xs:enumeration value="Quarter3"/>
+				<xs:enumeration value="Quarter4"/>
+				<xs:enumeration value="CumQuarter1"/>
+				<xs:enumeration value="CumQuarter2"/>
+				<xs:enumeration value="CumQuarter3"/>
+				<xs:enumeration value="CumQuarter4"/>
+				<xs:enumeration value="3D"/>
+				<xs:enumeration value="Hour"/>
+				<xs:enumeration value="Day"/>
+			</xs:restriction>
+		</xs:simpleType>
+  </xs:element>
+  <xs:element name="Row" id="ferc-part_Row" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="RowEnd" id="ferc-part_RowEnd" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="RowStart" id="ferc-part_RowStart" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="Schedule" id="ferc-part_Schedule" type="xs:token" substitutionGroup="linkbase:part"/>
+  <xs:element name="ScheduleRole" id="ferc-part_ScheduleRole" type="xs:anyURI" substitutionGroup="linkbase:part"/>
+  <xs:element name="SequenceRole" id="ferc-part_SequenceRole" type="xs:anyURI" substitutionGroup="linkbase:part"/>
+  <xs:element name="Sign" id="ferc-part_Sign" substitutionGroup="linkbase:part">
+    <xs:simpleType>
+			<xs:restriction base="xs:token">
+				<xs:enumeration value="Negate"/>
+				<xs:enumeration value="Positive"/>
+			</xs:restriction>
+		</xs:simpleType>
+  </xs:element>
+  <xs:element name="ValueType" id="ferc-part_ValueType" substitutionGroup="linkbase:part">
+    <xs:simpleType>
+			<xs:restriction base="xs:token">
+				<xs:enumeration value="Value"/>
+				<xs:enumeration value="Label"/>
+				<xs:enumeration value="Account"/>
+				<xs:enumeration value="Column"/>
+			</xs:restriction>
+		</xs:simpleType>
+  </xs:element>
+</xs:schema>

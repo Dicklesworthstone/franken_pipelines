@@ -1,0 +1,66 @@
+<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xsi:schemaLocation="http://www.xbrl.org/2003/linkbase http://www.xbrl.org/2003/xbrl-linkbase-2003-12-31.xsd">
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenueAccounts" xlink:href="sched-301_2025-04-01.xsd#OperatingRevenueAccounts" xlink:type="simple"/>
+  <link:roleRef roleURI="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenueAccountsInterstate" xlink:href="sched-301_2025-04-01.xsd#OperatingRevenueAccountsInterstate" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/domain-member" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#domain-member" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#dimension-domain" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/all" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#all" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#dimension-default" xlink:type="simple"/>
+  <link:arcroleRef arcroleURI="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:href="http://www.xbrl.org/2005/xbrldt-2005.xsd#hypercube-dimension" xlink:type="simple"/>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenueAccountsInterstate" xlink:type="extended">
+    <link:loc xlink:label="ns4_GeographicDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeographicDomain" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_InterstateTransportationMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_InterstateTransportationMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeographicDomain" xlink:to="ns4_InterstateTransportationMember" order="1"/>
+    <link:loc xlink:label="ns4_IntrastateTransportationMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IntrastateTransportationMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_GeographicDomain" xlink:to="ns4_IntrastateTransportationMember" order="2"/>
+    <link:loc xlink:label="ns4_OperatingRevenueAccountsTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenueAccountsTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_GeographicAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeographicAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsTable" xlink:to="ns4_GeographicAxis" order="1"/>
+    <link:loc xlink:label="ns4_OperatingRevenueAccountsLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenueAccountsLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_OperatingRevenueAccountsTable" order="1" xbrldt:contextElement="segment"/>
+    <link:loc xlink:label="ns4_GatheringRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GatheringRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_GatheringRevenues" order="1"/>
+    <link:loc xlink:label="ns4_TrunkRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TrunkRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_TrunkRevenues" order="2"/>
+    <link:loc xlink:label="ns4_DeliveryRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeliveryRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_DeliveryRevenues" order="3"/>
+    <link:loc xlink:label="ns4_GatheringTrunkAndDeliveryRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GatheringTrunkAndDeliveryRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_GatheringTrunkAndDeliveryRevenues" order="4"/>
+    <link:loc xlink:label="ns4_GeographicDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeographicDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:type="arc" xlink:from="ns4_GeographicAxis" xlink:to="ns4_GeographicDomain_1" order="1"/>
+    <link:loc xlink:label="ns4_GeographicDomain_2" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GeographicDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:type="arc" xlink:from="ns4_GeographicAxis" xlink:to="ns4_GeographicDomain_2" order="1"/>
+  </link:definitionLink>
+  <link:definitionLink xlink:role="http://ferc.gov/form/2020-01-01/roles/Schedule/F6/OperatingRevenueAccounts" xlink:type="extended">
+    <link:loc xlink:label="ns4_OperatingRevenueAccountsLineItems" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenueAccountsLineItems" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_GatheringRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_GatheringRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_GatheringRevenues" order="1"/>
+    <link:loc xlink:label="ns4_TrunkRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_TrunkRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_TrunkRevenues" order="2"/>
+    <link:loc xlink:label="ns4_DeliveryRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_DeliveryRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_DeliveryRevenues" order="3"/>
+    <link:loc xlink:label="ns4_AllowanceOilRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_AllowanceOilRevenue" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_AllowanceOilRevenue" order="4"/>
+    <link:loc xlink:label="ns4_StorageAndDemurrageRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_StorageAndDemurrageRevenue" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_StorageAndDemurrageRevenue" order="5"/>
+    <link:loc xlink:label="ns4_RentalRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_RentalRevenue" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_RentalRevenue" order="6"/>
+    <link:loc xlink:label="ns4_IncidentalRevenue" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_IncidentalRevenue" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_IncidentalRevenue" order="7"/>
+    <link:loc xlink:label="ns4_OperatingRevenues" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenues" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems" xlink:to="ns4_OperatingRevenues" order="8"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesAxis" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesAxis" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesDomain" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-domain" xlink:type="arc" xlink:from="ns4_ProductsAndServicesAxis" xlink:to="ns4_ProductsAndServicesDomain" order="1"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesDomain_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesDomain" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/dimension-default" xlink:type="arc" xlink:from="ns4_ProductsAndServicesAxis" xlink:to="ns4_ProductsAndServicesDomain_1" order="1"/>
+    <link:loc xlink:label="ns4_CrudeOilMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_CrudeOilMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ProductsAndServicesDomain" xlink:to="ns4_CrudeOilMember" order="1"/>
+    <link:loc xlink:label="ns4_OilProductsMember" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OilProductsMember" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/domain-member" xlink:type="arc" xlink:from="ns4_ProductsAndServicesDomain" xlink:to="ns4_OilProductsMember" order="2"/>
+    <link:loc xlink:label="ns4_OperatingRevenueAccountsTable" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenueAccountsTable" xlink:type="locator"/>
+    <link:loc xlink:label="ns4_ProductsAndServicesAxis_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_ProductsAndServicesAxis" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/hypercube-dimension" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsTable" xlink:to="ns4_ProductsAndServicesAxis_1" order="1"/>
+    <link:loc xlink:label="ns4_OperatingRevenueAccountsLineItems_1" xlink:href="../../ferc-core_2025-04-01.xsd#ferc_OperatingRevenueAccountsLineItems" xlink:type="locator"/>
+    <link:definitionArc xlink:arcrole="http://xbrl.org/int/dim/arcrole/all" xlink:type="arc" xlink:from="ns4_OperatingRevenueAccountsLineItems_1" xlink:to="ns4_OperatingRevenueAccountsTable" order="1" xbrldt:contextElement="segment"/>
+  </link:definitionLink>
+</link:linkbase>
