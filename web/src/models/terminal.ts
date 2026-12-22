@@ -8,7 +8,7 @@
  * valve. Pontoon proportions, legs and the valve's insides are estimates of the usual kind.
  */
 import { bead, bollard, column, flanged, grating, ladder, mast, member, OD, pipe, rail, shift, spin, support, valve, type Parts } from "./kit";
-import { at, bars, bend, block, bore, cut, face, flange, FLANGES, fuse, Model, nut, paint, pane, prism, ring, rod, round, section, sweep, TAU, turn, type Outline, type Solid, type Vec3 } from "./shop";
+import { at, ball, bars, bend, block, bore, cut, face, flange, FLANGES, fuse, Model, nut, paint, pane, prism, ring, rod, round, section, sweep, TAU, turn, type Outline, type Solid, type Vec3 } from "./shop";
 
 export const TANK = { r: 20.42, shell: 12.19, ladder: 13.0, rail: 0.45, platform: 13.09, pontoon: 2.5, rim: 0.2 } as const;
 const circle = (r: number, y: number, n = 144, from = 0, to = TAU): Vec3[] => Array.from({ length: n + (to - from < TAU - 1e-6 ? 1 : 0) }, (_, i) => {
@@ -212,16 +212,70 @@ function rolling(): Parts {
 /* ---------- Loading rack ---------- */
 
 export const RACK = { z: 3.05, half: 0.6, clear: 5.2, long: 13.4, lane: 6.1, arms: [1.45, 0.7, -0.05, -0.8], riser: [2.5, 2.78, 2.5, 2.78], reach: 1.52, hose: 2.18, park: { x: [-0.11, -0.41, -0.71, -1.01], y: 0.88, z: 2.5 } } as const;
+/** Where the canopy's columns stand: the middle one between a meter and a preset, not in the way of either. */
+const COLUMNS = [-5.5, 1.88, 5.5] as const;
+
+/** Two 4 in class 150 flanges bolted face to face across `along`: 229 mm over all, eight 5/8 in studs on 190.5 mm. */
+function bolted(at: Vec3, along: "y" | "z", body: "piping" | "skid" = "piping"): Parts {
+  const half = (s: 1 | -1) => rod("y", 0.1145, s * 0.0015, s * 0.0254, { edge: 0.0015 });
+  const steel = fuse(half(1), half(-1), rod("y", 0.078, -0.04, 0.04, { edge: 0.004 }));
+  const studs = fuse(ring(0.0159, 8, 0.095_25, "y", [0, 0.0254, 0], 1, { washer: false, stud: 0.006 }), ring(0.0159, 8, 0.095_25, "y", [0, -0.0254, 0], -1, { washer: false, stud: 0.006 }));
+  const put = (s: Solid) => (along === "y" ? s : s.rotate([90, 0, 0])).translate(at);
+  return [paint(body, put(steel)), paint("zinc", put(studs))];
+}
+
+/**
+ * One product's run up the island at `x`: a basket strainer, a positive-displacement meter with its pulse transmitter, and
+ * a set-stop valve that a preset opens and closes in two stages through a pair of solenoids; then the riser to the arm.
+ */
+function metered(x: number, top: number, band: "red" | "white" | "yellow" | "enamel"): Parts {
+  const [back, front, y] = [RACK.z + 0.42, RACK.z - 0.3, 0.88];
+  const meter = RACK.z + 0.08;
+  const cap = (s: 1 | -1) =>
+    fuse(
+      rod("x", 0.182, s * 0.105, s * 0.128, { edge: 0.003 }), turn("x", [[0, s > 0 ? 0.12 : -0.165], [0.1, s > 0 ? 0.12 : -0.165], [0.15, s > 0 ? 0.12 : -0.13], [0.15, s > 0 ? 0.13 : -0.12], [0.1, s > 0 ? 0.165 : -0.12], [0, s > 0 ? 0.165 : -0.12]]),
+      ...Array.from({ length: 6 }, (_, i) => block([0.03, 0.13, 0.01], [s * 0.135, 0.085, 0], { edge: 0.002 }).rotate([i * 60, 0, 0])),
+    ).translate([x, y, meter]);
+  // The valve's piston lies across the flow at half a right angle, its bonnet towards the lane.
+  const lean = (s: Solid) => s.rotate([-45, 0, 0]).translate([x, 1.42, front]);
+  const coils: Vec3[] = [[x - 0.1, 1.36, front - 0.04], [x + 0.1, 1.36, front - 0.04]];
+  return [
+    paint(
+      "piping",
+      rod("y", 0.057, -0.2, 0.36, { at: [x, 0, back], edge: 0 }), turn("y", round([[0, 0.36], [0.075, 0.36], [0.135, 0.42], [0.135, 1.0], [0.165, 1.0], [0.165, 1.022], [0, 1.022]], 0.004)).translate([x, 0, back]),
+      rod("z", 0.057, back - 0.2, back - 0.1, { at: [x, y, 0], edge: 0 }), rod("z", 0.057, meter - 0.2, meter - 0.14, { at: [x, y, 0], edge: 0 }),
+      pipe([[x, y, meter - 0.19], [x, y, front], [x, 1.2, front]], 4, { radius: 0.13 }), rod("y", 0.057, 1.6, top - 0.09, { at: [x, 0, front], edge: 0 }),
+    ),
+    ...bolted([x, 0.27, back], "y"), ...bolted([x, y, back - 0.2], "z"), ...bolted([x, y, meter - 0.2], "z"), ...bolted([x, 1.215, front], "y"), ...bolted([x, 1.63, front], "y"),
+    // The strainer's cover, held by swing bolts, with a vent and a drain.
+    paint("skid", turn("y", round([[0, 1.024], [0.165, 1.024], [0.165, 1.046], [0.11, 1.05], [0, 1.062]], 0.003)).translate([x, 0, back]), sweep(bend([[x - 0.05, 1.05, back], [x - 0.05, 1.11, back], [x + 0.05, 1.11, back], [x + 0.05, 1.05, back]], 0.02), 0.007, { n: 8 })),
+    paint("zinc", ...ring(0.016, 8, 0.148, "y", [x, 1.046, back], 1, { stud: 0.012 }), rod("y", 0.012, 0.3, 0.38, { at: [x + 0.09, 0, back + 0.05] }), rod("z", 0.01, back + 0.13, back + 0.17, { at: [x, 0.5, 0] })),
+    // The meter: a round case across the flow, ribbed covers, and on top the shaft's gland and the transmitter it drives.
+    paint("enamel", rod("x", 0.16, x - 0.11, x + 0.11, { at: [0, y, meter], edge: 0 }), cap(1), cap(-1), rod("z", 0.075, meter - 0.19, meter + 0.19, { at: [x, y, 0], edge: 0.003 }), rod("y", 0.05, y + 0.13, y + 0.215, { at: [x, 0, meter] })),
+    paint("zinc", ...([1, -1] as const).flatMap((s) => ring(0.0127, 14, 0.166, "x", [x + s * 0.128, y, meter], s, { washer: false })), ...ring(0.008, 6, 0.058, "y", [x, y + 0.228, meter], 1, { washer: false })),
+    paint("skid", rod("y", 0.07, y + 0.21, y + 0.228, { at: [x, 0, meter] }), rod("y", 0.052, y + 0.228, y + 0.35, { at: [x, 0, meter], edge: 0.004 }), rod("y", 0.058, y + 0.335, y + 0.362, { at: [x, 0, meter], n: 8, edge: 0.003 })),
+    paint("polished", block([0.09, 0.045, 0.002], [x, y + 0.045, meter - 0.1605], { edge: 0 })),
+    // The set-stop valve.
+    paint("skid", rod("y", 0.066, 1.24, 1.6, { at: [x, 0, front], edge: 0.003 }), ball(0.108, [x, 1.42, front]), lean(rod("y", 0.088, 0, 0.17, { edge: 0.004 })), lean(rod("y", 0.108, 0.15, 0.172, { edge: 0.003 })), lean(turn("y", round([[0, 0.172], [0.108, 0.172], [0.108, 0.19], [0.06, 0.198], [0.06, 0.225], [0, 0.23]], 0.003)))),
+    paint("zinc", ...ring(0.0127, 8, 0.095, "y", [0, 0.19, 0], 1, { washer: false }).map(lean)),
+    paint("black", ...coils.flatMap(([a, b, c]) => [rod("y", 0.024, b, b + 0.075, { at: [a, 0, c], edge: 0.004 }), rod("y", 0.014, b - 0.035, b, { at: [a, 0, c], n: 6 })])),
+    // Pilot tubing from above and below the piston to each solenoid, and conduit to both and to the transmitter.
+    paint("steel", ...coils.flatMap(([a, b, c], i) => [sweep(bend([[a, b - 0.03, c], [a, b - 0.08, c], [x, b - 0.1, c], [x, b - 0.1, front + 0.02]], 0.02), 0.0048, { n: 6 }), sweep(bend([[a + (i ? 0.02 : -0.02), b - 0.015, c], [a + (i ? 0.045 : -0.045), b - 0.015, c], [a + (i ? 0.045 : -0.045), b + 0.2, c - 0.02], [x + (i ? 0.05 : -0.05), b + 0.2, front - 0.09]], 0.02), 0.0048, { n: 6 })])),
+    paint("galvanized", sweep(bend([[x - 0.05, y + 0.3, meter], [x - 0.2, y + 0.3, meter], [x - 0.2, y + 0.3, back + 0.1], [x - 0.2, 0.24, back + 0.1]], 0.06), 0.0134, { n: 8 }), ...coils.map(([a, b, c], i) => sweep(bend([[a, b + 0.075, c], [a, b + 0.13 + i * 0.03, c], [x - 0.2, b + 0.13 + i * 0.03, c + 0.02], [x - 0.2, b + 0.13 + i * 0.03, meter + (i ? 0.05 : 0.09)], [x - 0.2, y + 0.3, meter + (i ? 0.05 : 0.09)]], 0.03), 0.007, { n: 6 }))),
+    paint(band, rod("y", 0.0585, 2.0, 2.18, { at: [x, 0, front] })),
+  ];
+}
+
 /** Two lanes under a canopy, an island between them, and on it the meters, presets and hose arms. x runs with the lane. */
 export function rack(): Model {
   const m = new Model("rack", 0.4);
   const { z, half, clear, long } = RACK;
   const [L, W] = [long / 2, 6.2];
   const islands = [z, z + RACK.lane].map((c) => prism("y", round([[-L, c - half], [L, c - half], [L, c + half], [-L, c + half]], half * 0.9), -0.3, 0.16, { edge: 0.02 }));
-  const posts = [-L + 1.2, 0, L - 1.2].flatMap((x) => [z, z + RACK.lane].map((c) => column("W10", [x, 0.16, c], clear + 0.25)));
+  const posts = COLUMNS.flatMap((x) => [z, z + RACK.lane].map((c) => column("W10", [x, 0.16, c], clear + 0.25)));
   const beams = [
     ...[z, z + RACK.lane].map((c) => member("W14", [-L + 0.2, clear + 0.42, c], [L - 0.2, clear + 0.42, c])),
-    ...[-L + 1.2, -L / 3, 0, L / 3, L - 1.2].map((x) => member("W14", [x, clear + 0.78, z - 4.6], [x, clear + 0.78, z + RACK.lane + 2.2])),
+    ...[COLUMNS[0], -1.81, COLUMNS[1], COLUMNS[2]].map((x) => member("W14", [x, clear + 0.78, z - 4.6], [x, clear + 0.78, z + RACK.lane + 2.2])),
     ...Array.from({ length: 9 }, (_, i) => z - 4.5 + (i * (RACK.lane + 6.6)) / 8).map((c) => member("C8", [-L, clear + 1.08, c], [L, clear + 1.08, c])),
   ];
   const middle = z + (RACK.lane - 2.4) / 2;
@@ -236,21 +290,22 @@ export function rack(): Model {
   ];
   const stripes = [...[-1, 1].map((s) => block([2 * L + 0.72, 0.14, 0.06], [0, clear + 0.74, middle + s * (deep + 0.03)], { edge: 0 })), ...[-1, 1].map((s) => block([0.06, 0.14, 2 * deep + 0.06], [s * (L + 0.33), clear + 0.74, middle], { edge: 0 }))];
   const lamps = [-L / 2, 0, L / 2].flatMap((x) => [z - 2.4, z + 3.0].map((c): Vec3 => [x + 0.9, clear + 0.93, c]));
-  // Four products come up the island, each through a strainer, a meter and a valve that a preset works in two stages.
-  const works: Parts = [];
-  const metal: Solid[] = [];
-  RACK.arms.forEach((x, i) => {
-    const c = z + 0.16;
-    metal.push(
-      pipe([[x - 0.05, -0.2, c + 0.2], [x - 0.05, 0.55, c + 0.2], [x - 0.05, 0.55, c - 0.02]], 4, { radius: 0.15 }), rod("x", 0.11, x - 0.2, x + 0.1, { at: [0, 0.75, c + 0.02], edge: 0.01 }), rod("y", 0.057, 0.55, 0.75, { at: [x - 0.05, 0, c] }),
-      pipe([[x, 1.15, c - 0.02], [x, 1.62, c - 0.02], [x, 1.62, z - 0.3], [x, RACK.riser[i]!, z - 0.3]], 4, { radius: 0.13 }),
-    );
-    works.push(
-      paint("enamel", rod("x", 0.165, x - 0.15, x + 0.15, { at: [0, 0.95, c], edge: 0.01 }), rod("x", 0.21, x - 0.02, x + 0.02, { at: [0, 0.95, c] }), rod("y", 0.07, 1.05, 1.2, { at: [x, 0, c] })), paint("zinc", ...ring(0.012, 12, 0.19, "x", [x + 0.02, 0.95, c], 1, { washer: false })),
-      paint("skid", rod("y", 0.055, 1.72, 1.94, { at: [x, 0, z - 0.02] }), rod("z", 0.07, z - 0.12, z + 0.1, { at: [x, 1.62, 0] })), paint((["red", "white", "yellow", "enamel"] as const)[i]!, rod("y", 0.0585, 2.05, 2.25, { at: [x, 0, z - 0.3] })),
-    );
+  // Four products come up the island, and a conduit along its back gathers their wiring.
+  const works: Parts = [...RACK.arms.flatMap((x, i) => metered(x, RACK.riser[i]!, (["red", "white", "yellow", "enamel"] as const)[i]!)), paint("galvanized", rod("x", 0.024, -1.75, 2.35, { at: [0, 0.24, z + 0.52] }), ...[2.35, -1.75].map((x) => sweep(bend([[x, 0.24, z + 0.52], [x, 0.24, z - 0.38], [x, 0.5, z - 0.38]], 0.06), 0.02, { n: 10 }))), paint("skid", ...RACK.arms.map((x) => block([0.09, 0.08, 0.07], [x - 0.2, 0.24, z + 0.52], { edge: 0.006 })))];
+  // Presets: a cast housing, its cover held by a bolt every few inches, a two-line display, a keypad and a card slot.
+  const presets = [2.35, -1.75].flatMap((x): Parts => {
+    const f = z - 0.53;
+    const rim = [...Array.from({ length: 5 }, (_, i) => [-0.2 + i * 0.1, 0.275]), ...Array.from({ length: 5 }, (_, i) => [-0.2 + i * 0.1, -0.275]), ...Array.from({ length: 4 }, (_, i) => [-0.215, -0.17 + i * 0.113]), ...Array.from({ length: 4 }, (_, i) => [0.215, -0.17 + i * 0.113])];
+    return [
+      paint("frame", block([0.46, 0.6, 0.25], [x, 1.5, z - 0.365], { edge: 0.012, round: 0.03, up: "z" }), block([0.47, 0.61, 0.035], [x, 1.5, f + 0.025], { edge: 0.006, round: 0.03, up: "z" }), rod("y", 0.045, 0.16, 1.22, { at: [x, 0, z - 0.38] }), rod("y", 0.11, 0.16, 0.175, { at: [x, 0, z - 0.38] })),
+      paint("zinc", ...rim.map(([a, b]) => face(nut(0.008, { washer: false }), [x + a!, 1.5 + b!, f + 0.007], [0, 0, -1])), ...ring(0.0127, 4, 0.085, "y", [x, 0.175, z - 0.38], 1)),
+      paint("black", block([0.33, 0.17, 0.012], [x, 1.64, f + 0.004], { edge: 0.003, round: 0.012, up: "z" }), block([0.2, 0.19, 0.01], [x - 0.05, 1.42, f + 0.005], { edge: 0.002, round: 0.01, up: "z" }), block([0.09, 0.012, 0.012], [x + 0.13, 1.36, f + 0.003])),
+      paint("glass", block([0.29, 0.13, 0.004], [x, 1.64, f - 0.002], { edge: 0 })),
+      paint("white", ...Array.from({ length: 16 }, (_, i) => block([0.036, 0.034, 0.006], [x - 0.119 + (i % 4) * 0.046, 1.489 - Math.floor(i / 4) * 0.046, f - 0.001], { edge: 0.0015 }))),
+      paint("red", face(rod("y", 0.016, 0, 0.016), [x + 0.13, 1.47, f + 0.006], [0, 0, -1])),
+      paint("steel", block([0.5, 0.012, 0.16], [x, 1.83, f + 0.05], { edge: 0.002 }).rotate([0, 0, 0])),
+    ];
   });
-  const presets = [2.35, -1.75].flatMap((x): Parts => [paint("frame", block([0.46, 0.6, 0.3], [x, 1.5, z - 0.38], { edge: 0.01 }), rod("y", 0.045, 0.16, 1.22, { at: [x, 0, z - 0.38] })), paint("glass", block([0.3, 0.14, 0.01], [x, 1.63, z - 0.531])), paint("black", ...Array.from({ length: 12 }, (_, i) => block([0.03, 0.022, 0.012], [x - 0.07 + (i % 4) * 0.045, 1.47 - Math.floor(i / 4) * 0.036, z - 0.532])))]);
   const extras: Parts = [
     // Ground clamp on its reel, a stop button, an extinguisher, a drain across the lane and posts at the island's ends.
     paint("red", block([0.16, 0.2, 0.1], [-2.85, 1.35, z - 0.45]), rod("y", 0.09, 0.2, 0.78, { at: [-3.6, 0, z], edge: 0.02 })), paint("yellow", rod("z", 0.16, z - 0.5, z - 0.38, { at: [-2.4, 1.75, 0] }), ...[-L - 0.1, L + 0.1].flatMap((x) => [z, z + RACK.lane].map((c) => bollard([x, 0, c])))),
@@ -260,10 +315,14 @@ export function rack(): Model {
     ...[z - 2.45, z + 3.05].map((c) => paint("grate", grating([-L + 0.6, c - 0.18], [L - 0.6, c + 0.18], 0.002, "z"))),
   ];
   const vapour = [pipe([[-1.4, -0.2, z + 0.3], [-1.4, 2.9, z + 0.3], [-1.4, 2.9, z - 0.3]], 4, { radius: 0.15 })];
-  m.still("rack", paint("concrete", ...islands, ...posts.map((p) => p.concrete)), paint("white", ...posts.map((p) => p.steel), ...beams), paint("zinc", ...posts.map((p) => p.zinc)), paint("roofing", roof), paint("white", ...fascia), paint("trim", ...stripes), paint("skid", ...lamps.map((p) => block([0.6, 0.1, 0.34], [p[0], p[1] - 0.12, p[2]], { edge: 0.01 }))), paint("lamp", ...lamps.map((p) => block([0.5, 0.01, 0.26], [p[0], p[1] - 0.175, p[2]]))), paint("piping", ...metal, ...vapour), ...works, ...presets, ...extras);
+  m.still("rack", paint("concrete", ...islands, ...posts.map((p) => p.concrete)), paint("white", ...posts.map((p) => p.steel), ...beams), paint("zinc", ...posts.map((p) => p.zinc)), paint("roofing", roof), paint("white", ...fascia), paint("trim", ...stripes), paint("skid", ...lamps.map((p) => block([0.6, 0.1, 0.34], [p[0], p[1] - 0.12, p[2]], { edge: 0.01 }))), paint("lamp", ...lamps.map((p) => block([0.5, 0.01, 0.26], [p[0], p[1] - 0.175, p[2]]))), paint("piping", ...vapour), ...works, ...presets, ...extras);
   // One arm: it swings about its riser, a sprung cylinder carries it, and the page hangs the hose from its end.
   const e = RACK.reach;
-  m.moving("arm", paint("aluminium", rod("y", 0.057, -0.1, 0.1), rod("y", 0.082, 0.06, 0.16), pipe([[0, 0.12, 0], [0, 0.26, 0], [e, 0.26, 0], [e, 0.1, 0]], 4, { radius: 0.13 }), rod("y", 0.07, 0.08, 0.16, { at: [e, 0, 0] })), paint("skid", rod("x", 0.05, 0.15, 0.85, { at: [0, 0.42, 0] }), block([0.05, 0.2, 0.05], [0.18, 0.34, 0]), block([0.05, 0.2, 0.05], [0.95, 0.34, 0])), paint("chrome", rod("x", 0.016, 0.8, 0.98, { at: [0, 0.42, 0] })));
+  const swivel = (at: Vec3): Parts => [
+    paint("aluminium", turn("y", round([[0.05, -0.065], [0.07, -0.065], [0.07, -0.05], [0.088, -0.046], [0.088, 0.024], [0.079, 0.028], [0.079, 0.034], [0.088, 0.038], [0.088, 0.052], [0.066, 0.06], [0.05, 0.06]], 0.002)).translate(at)),
+    paint("zinc", ...[-0.028, 0.006].map((y) => face(nut(0.01, { washer: false }), [at[0], at[1] + y, at[2] + 0.086], [0, 0, 1])), face(rod("y", 0.004, 0, 0.016), [at[0] + 0.086, at[1] - 0.011, at[2]], [1, 0, 0])),
+  ];
+  m.moving("arm", ...swivel([0, 0, 0]), ...swivel([e, 0.12, 0]), paint("aluminium", rod("y", 0.057, -0.1, 0.1), pipe([[0, 0.12, 0], [0, 0.26, 0], [e, 0.26, 0], [e, 0.1, 0]], 4, { radius: 0.13 })), paint("skid", rod("x", 0.05, 0.15, 0.85, { at: [0, 0.42, 0] }), block([0.05, 0.2, 0.05], [0.18, 0.34, 0]), block([0.05, 0.2, 0.05], [0.95, 0.34, 0])), paint("chrome", rod("x", 0.016, 0.8, 0.98, { at: [0, 0.42, 0] })));
   m.moving("coupler", paint("aluminium", rod("z", 0.062, -0.02, 0.2), rod("z", 0.085, -0.06, 0.02)), paint("bronze", rod("z", 0.066, 0.1, 0.13)), paint("black", sweep(bend([[0.07, 0.02, 0.05], [0.16, 0.08, 0.05], [0.16, 0.08, 0.2]], 0.04), 0.012, { n: 8 }), sweep(bend([[-0.07, 0, 0.12], [-0.13, 0, 0.12], [-0.13, 0, 0.2], [0.13, 0, 0.2], [0.13, 0, 0.12], [0.07, 0, 0.12]], 0.03), 0.01, { n: 8 })));
   return m;
 }

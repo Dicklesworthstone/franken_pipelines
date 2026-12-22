@@ -3,6 +3,8 @@
  * loading arms with their hoses, each where the solver (web/machines/src/terminal.rs) says it is.
  */
 import * as THREE from "three";
+import { CAB } from "../models/truck-plan";
+import { Driver } from "./driver";
 import type { Machine } from "./machines";
 import { material } from "./material";
 import type { Model } from "./model";
@@ -23,6 +25,8 @@ class Truck {
   private readonly barrel: THREE.Mesh;
   private readonly steer: { hub: THREE.Group; wheel: THREE.Mesh; way: number }[] = [];
   private readonly wheels: { wheel: THREE.Mesh; way: number }[] = [];
+  private readonly driver: Driver;
+  private readonly ahead = new THREE.Vector3();
   private readonly at: Record<"x" | "z" | "tractor" | "tailx" | "tailz" | "trailer" | "steer" | "wheels" | "sink" | "nod" | "trailernod" | "hose" | "along" | "speed", number>;
   constructor(
     models: { tractor: Model; trailer: Model },
@@ -38,6 +42,9 @@ class Truck {
     this.tractor.name = "tractor";
     this.trailer.name = "trailer";
     this.tractor.add(this.cab);
+    // The driver rides on the cab's springs, out of the wind and into every nod.
+    this.driver = new Driver(models.tractor, CAB.seat, { seed: name === "t1" ? 21 : 34, cohort: name === "t1" ? "p50" : "p95", wheel: CAB.wheel });
+    this.cab.add(this.driver.group);
     this.trailer.add(this.barrel);
     into.add(this.tractor, this.trailer);
     for (const s of [1, -1]) {
@@ -69,7 +76,7 @@ class Truck {
   get hose() {
     return this.machine.value(this.at.hose);
   }
-  pose() {
+  pose(dt: number) {
     const v = (k: keyof typeof this.at) => this.machine.value(this.at[k]);
     this.tractor.position.set(v("x"), 0, v("z"));
     this.tractor.rotation.y = -v("tractor");
@@ -90,6 +97,12 @@ class Truck {
       spin(wheel, way);
     }
     for (const { wheel, way } of this.wheels) spin(wheel, way);
+    // The steering box turns the road wheels a degree for every eighteen of the steering wheel; eyes lead into the bend.
+    this.driver.steer(v("steer") * CAB.ratio);
+    this.driver.look(this.ahead.set(20 * Math.cos(1.4 * v("steer")), 1.7, 20 * Math.sin(1.4 * v("steer")) - 0.5));
+    // While the truck loads, its driver is out at the hoses.
+    this.driver.here = !this.standing;
+    this.driver.step(dt);
   }
 }
 
@@ -320,7 +333,7 @@ export class Terminal {
   }
   pose(dt: number) {
     const { machine } = this;
-    for (const truck of this.trucks) truck.pose();
+    for (const truck of this.trucks) truck.pose(dt);
     const roof = machine.value(this.at.roof);
     this.roof.position.y = roof;
     this.product.position.y = roof - 0.02;

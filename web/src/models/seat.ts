@@ -6,8 +6,8 @@ import { SEAT } from "./spread-plan";
 import { block, cast, face, meet, paint, prism, rod, round, sweep, turn, type Solid, type Vec3 } from "./shop";
 import type { Parts } from "./kit";
 
-/** The seat over a floor `floor` metres below its cushion: bellows over the suspension, a console at each hand. */
-export function seat(floor: number): Parts {
+/** The seat over a floor `floor` metres below its cushion: bellows over the suspension, and unless `plain` a console at each hand. */
+export function seat(floor: number, plain = false): Parts {
   const cushion = cast(
     ([x, y, z]) => meet(0.04, x + 0.25, 0.27 - x, 0.255 - Math.abs(z), y + 0.13, 0.03 * Math.min(1, Math.abs(z) / 0.25) ** 3 - 0.045 * Math.max(0, (x - 0.12) / 0.15) ** 2 - y),
     { min: [-0.29, -0.17, -0.29], max: [0.31, 0.07, 0.29] },
@@ -37,7 +37,7 @@ export function seat(floor: number): Parts {
     paint("chrome", ...[-0.07, 0.07].map((z) => lean(rod("y", 0.006, 0.6, 0.74, { at: [-0.035, 0, z] })))),
     paint("rubber", ...ribs),
     paint("skid", block([0.46, 0.06, 0.44], [0, floor + 0.03, 0], { edge: 0.008 }), block([0.44, 0.03, 0.42], [0, -0.135, 0], { edge: 0.006 })),
-    ...sides,
+    ...(plain ? [] : sides),
     // Belt reels at the hips.
     paint("black", ...[-1, 1].map((s) => block([0.09, 0.08, 0.035], [-0.2, -0.03, s * 0.275], { edge: 0.006 }))),
   ];

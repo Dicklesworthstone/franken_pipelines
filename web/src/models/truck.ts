@@ -6,12 +6,40 @@
  * 178 in wheelbase); MAC 9,500-gallon DOT 406 trailer (45 ft, compartments of 3,500, 2,000, 1,200 and 2,800 gallons,
  * axles 49 in apart); 295/75R22.5 tyres. Shapes are of the usual kind and no maker's.
  */
-import { member, pipe, type Parts } from "./kit";
-import { around, ball, bend, block, bore, cast, cut, fuse, Manifold, meet, Model, paint, pane, prism, ring, rod, round, skin, sweep, TAU, turn, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
+import { figure } from "./gears";
+import { member, pipe, shift, spin, type Parts } from "./kit";
+import { gauge, pedal, seat } from "./seat";
+import { CAB } from "./truck-plan";
+import { around, ball, bend, block, bore, cast, cut, face, fuse, Manifold, meet, Model, nut, paint, pane, prism, ring, rod, round, skin, sweep, TAU, turn, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
 
 export const TRUCK = { base: 4.52, fifth: 0.35, pin: 11.0, tandem: 1.3, axles: 1.245, tyre: 0.508, coupler: 1.22 } as const;
 /** Where the hoses couple under the trailer: along it from its tandem, height, out to the right. */
 export const ADAPTERS = { x: [5.86, 5.56, 5.26, 4.96], y: 0.88, z: 1.1 } as const;
+
+/* ---------- What the law hangs on a tank truck ---------- */
+
+/**
+ * The placard for gasoline (49 CFR 172.519 and 172.542): 273 mm square on its point, red, a flame, the number 1203 in
+ * figures 88 mm tall on a white panel, and the class in the bottom corner. It faces +z, clipped to its holder.
+ */
+function placard(): Parts {
+  const diamond = (w: number): Outline => round([[0, -w], [w, 0], [0, w], [-w, 0]], 0.006);
+  const flame: Outline = [[-0.027, 0.068], [0.027, 0.068], [0.036, 0.083], [0.031, 0.102], [0.021, 0.113], [0.02, 0.099], [0.013, 0.118], [0.005, 0.15], [-0.007, 0.13], [-0.015, 0.117], [-0.02, 0.127], [-0.031, 0.106], [-0.036, 0.086]];
+  const print = (k: number, tall: number, x: number, y: number, z: number, weight?: number) => figure(k, tall, weight).extrude(0.0005).translate([x, y, z]);
+  return [
+    paint("aluminium", prism("z", round([[0.06, -0.2], [0.2, -0.06], [0.2, 0.06], [0.06, 0.2], [-0.06, 0.2], [-0.2, 0.06], [-0.2, -0.06], [-0.06, -0.2]], 0.01), -0.0025, 0, { edge: 0 }), ...[-1, 1].map((s) => block([0.03, 0.26, 0.014], [s * 0.1, 0, -0.009], { edge: 0.001 }))),
+    paint("red", prism("z", diamond(0.193), 0, 0.0014, { edge: 0 })),
+    paint("white", prism("z", diamond(0.1753), 0, 0.0018, { edge: 0, holes: [diamond(0.1718)] }), block([0.215, 0.1, 0.0018], [0, 0, 0.0009], { edge: 0 }), prism("z", flame, 0, 0.0018, { edge: 0 }), block([0.07, 0.005, 0.0018], [0, 0.0605, 0.0009], { edge: 0 }), print(3, 0.041, 0, -0.118, 0.0014)),
+    paint("black", ...[1, 2, 0, 3].map((k, i) => print(k, 0.088, (i - 1.5) * 0.0505, 0, 0.0018, 0.23))),
+    paint("zinc", ...[45, 135, 225, 315].map((a) => block([0.018, 0.034, 0.005], [0.14, 0, 0.001], { edge: 0.001 }).rotate([0, 0, a]))),
+  ];
+}
+/** Reflective tape, 49 CFR 393.13: 280 mm of red, then 180 mm of white. Answers each length's middle. */
+const taped = (from: number, to: number): { red: number[]; white: number[] } => {
+  const n = Math.floor((to - from) / 0.46);
+  const at = (add: number) => Array.from({ length: n }, (_, i) => from + ((to - from - n * 0.46) / 2) + i * 0.46 + add);
+  return { red: at(0.14), white: at(0.37) };
+};
 
 /* ---------- Wheels ---------- */
 
@@ -63,14 +91,27 @@ export function tractor(): Model {
   };
   const bumper = (p: Vec3) => meet(0.05, 5.66 - p[0] - 0.1 * p[2] ** 2, p[0] - 5.28, 1.2 - Math.abs(p[2]), p[1] - 0.36, 0.74 - p[1]);
   const fairing = (p: Vec3) => meet(0.12, 0.9 - Math.abs(p[2]), p[0] - 2.72, 3.03 - p[1] - 0.16 * (p[0] - 2.72) ** 2 - 0.08 * p[2] ** 2, p[1] - 2.75, 3.75 - p[0]);
+  // The headlamps' housing stands between the hood and the fender, and falls back towards the side.
+  const housing = (p: Vec3) => {
+    const z = Math.abs(p[2]);
+    return meet(0.06, 5.47 - p[0] - 0.55 * Math.max(0, z - 0.6) ** 2, p[0] - 4.75, p[1] - 0.8, 1.2 + 0.12 * (5.47 - p[0]) - p[1], z - 0.36, 1.12 - 0.2 * (p[0] - 4.9) - z);
+  };
+  const cabin = (p: Vec3) => {
+    const [x, y] = [p[0], p[1]];
+    const z = Math.abs(p[2]);
+    return meet(0.07, y - CAB.seat.floor, x - 2.69, 2.84 - y - 0.05 * z * z - 0.03 * (4 - x), ca * (4.36 - x) + sa * (1.94 - y) - 0.07 * z * z - 0.05, 1.03 - z - 0.075 * Math.max(0, y - 1.9), 4.2 - x);
+  };
   const join = (a: number, b: number, r: number) => {
     const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (a - b)) / r));
     return a * h + b * (1 - h) + r * h * (1 - h);
   };
-  const body = (p: Vec3) => join(join(join(cab(p), hood(p), 0.03), fender(p), 0.09), fairing(p), 0.05);
+  const body = (p: Vec3) => join(join(join(join(cab(p), hood(p), 0.03), fender(p), 0.09), housing(p), 0.05), fairing(p), 0.05);
   const bounds = { min: [2.5, 0.6, -1.3] as Vec3, max: [5.7, 3.15, 1.3] as Vec3 };
-  const whole = cast(body, bounds, 0.034);
-  const under = cast((p) => body(p) - 0.014, bounds, 0.034);
+  const whole = cast(body, bounds, 0.022);
+  const under = cast((p) => body(p) - 0.014, bounds, 0.022);
+  // Glass is 6 mm thick and lies 14 mm behind the skin; what stands on the skin follows it, `proud` of it.
+  const pane6 = cut(under, cast((p) => body(p) - 0.02, bounds, 0.022));
+  const proud = (by: number, ...on: Solid[]) => Manifold.intersection(cut(cast((p) => body(p) + by, bounds, 0.022), under), fuse(on));
   const sideGlass = (z: 1 | -1) => prism("z", round([[2.98, 1.92], [3.94, 1.92], [4.02, 2.0], [3.78, 2.6], [2.98, 2.64]], [0.05, 0.03, 0.05, 0.07, 0.06]), z * 0.6, z * 1.4, { edge: 0 });
   // The windscreen's opening is a band square to the glass.
   const screen = prism("x", round([[-0.93, -0.4], [0.93, -0.4], [0.84, 0.34], [-0.84, 0.34]], 0.09), -0.35, 0.5, { edge: 0 }).rotate([0, 0, (0.572 * 180) / Math.PI]).translate([4.07, 2.38, 0]);
@@ -83,26 +124,76 @@ export function tractor(): Model {
     const line: Vec3[] = [[2.9, 1.14, z], [2.9, 1.88, z], [2.9, 2.68, s * 1.035], [3.8, 2.68, s * 1.035], [4.09, 1.96, z], [4.1, 1.5, z], [3.98, 1.14, z], [2.9, 1.14, z]];
     return [groove(line)];
   });
-  const lamps = [1, -1].map((s) => block([0.3, 0.16, 0.42], [5.32, 1.12, s * 0.83], { edge: 0.01, round: 0.05 }).rotate([0, s * -16, 0]).translate([0.03, 0, s * 1.42]));
-  const grille = prism("x", round([[-0.48, 0.86], [0.48, 0.86], [0.42, 1.5], [-0.42, 1.5]], 0.07), 5.2, 5.7, { edge: 0 });
-  const skinned = cut(paint("cab", whole), paint("cab", ...panes, ...doors, grille), paint("black", ...wells));
-  const inner = cut(whole, cast((p) => body(p) - 0.05, bounds, 0.034));
-  const front = Manifold.intersection(paint("black", under), paint("black", grille));
+  // A seam runs across the cowl and down each side where the hood tips forward.
+  const seams = cut(block([0.007, 1.4, 2.6], [4.29, 1.5, 0], { edge: 0 }), cast((p) => body(p) - 0.011, bounds, 0.022));
+  // Each headlamp: two chromed bowls, a bulb at the focus of each, and a clear lens that carries on the housing's skin.
+  const pocket = (s: number, by = 0) => prism("x", pane(0.4 - by, 0.23 - by, 0.055, [s * 0.76, 1.01]), 5.2, 5.7, { edge: 0 });
+  const bowl = turn("x", [[0, 0], [0.03, 0.009], [0.055, 0.0302], [0.075, 0.0563], [0.088, 0.0774], [0.092, 0.0774], [0.079, 0.0555], [0.058, 0.0272], [0.032, 0.0045], [0, -0.004]]);
+  const beams = [1, -1].flatMap((s) => [0.665, 0.855].map((z): Vec3 => [5.215, 1.01, s * z]));
+  const grille = (by: number) => prism("x", round([[-0.5 - by, 0.85 - by], [0.5 + by, 0.85 - by], [0.44 + by, 1.5 + by], [-0.44 - by, 1.5 + by]], 0.07), 5.1, 5.7, { edge: 0 });
+  const mouth = grille(0);
+  const skinned = cut(paint("cab", whole), paint("cab", ...panes, ...doors, mouth), paint("black", ...wells, seams, cast(cabin, bounds, 0.022), pocket(1), pocket(-1)));
+  const inner = cut(whole, cast((p) => body(p) - 0.05, bounds, 0.022));
+  const front = Manifold.intersection(paint("black", under), paint("black", mouth));
   m.moving(
     "tractor",
     skinned,
-    ...panes.map((g) => Manifold.intersection(paint("glass", under), paint("glass", g))),
+    ...[...panes, pocket(1), pocket(-1)].map((g) => Manifold.intersection(paint("pane", pane6), paint("pane", g))),
     front,
     // Bars across the grille follow the hood's own curve.
-    paint("chrome", ...Array.from({ length: 9 }, (_, i) => Manifold.intersection(inner, prism("x", pane(0.96, 0.02, 0, [0, 0.92 + i * 0.068]), 5.2, 5.7, { edge: 0 })))),
-    paint("white", ...lamps.map((l) => Manifold.intersection(cast((p) => body(p) + 0.006, { min: [5.0, 0.95, -1.2], max: [5.7, 1.3, 1.2] }, 0.03), l))),
-    paint("chrome", cast(bumper, { min: [5.2, 0.3, -1.3], max: [5.75, 0.8, 1.3] }, 0.03)),
+    paint("chrome", ...Array.from({ length: 13 }, (_, i) => Manifold.intersection(inner, meet2(mouth, block([0.6, 0.016, 1.2], [5.4, 0.886 + i * 0.048, 0], { edge: 0 })))), proud(0.012, cut(grille(0.028), mouth)), ...beams.map((at) => bowl.translate(at))),
+    paint("frame", ...[-0.3, -0.1, 0.1, 0.3].map((z) => Manifold.intersection(inner, meet2(mouth, block([0.3, 0.8, 0.012], [5.28, 1.18, z], { edge: 0 }))))),
+    paint("white", ...beams.flatMap(([x, y, z]) => [ball(0.011, [x + 0.026, y, z], 14), rod("x", 0.006, x, x + 0.024, { at: [0, y, z] })])),
+    // Turn signals at the corners, a latch each side of the hood, and the wipers at rest across the glass.
+    paint("amber", proud(0.006, ...[1, -1].map((s) => block([0.12, 0.13, 0.12], [5.22, 1.01, s * 1.045], { edge: 0 })))),
+    paint("rubber", proud(0.016, ...[1, -1].map((s) => block([0.12, 0.035, 0.3], [4.29, 1.4, s * 1.05], { edge: 0 }))), ...[-0.02, -0.78].flatMap((z) => {
+      const on = (up: number, side: number, off: number): Vec3 => [4.36 - sa * up + ca * (off - 0.07 * side * side - 0.014), 1.94 + ca * up + sa * (off - 0.07 * side * side - 0.014), side];
+      return [sweep([on(-0.035, z, 0.02), on(0.0, z + 0.06, 0.045), on(0.05, z + 0.24, 0.042), on(0.075, z + 0.34, 0.028)], 0.006, { n: 6 }), sweep(Array.from({ length: 9 }, (_, i) => on(0.085 - 0.004 * i, z + 0.06 + 0.07 * i, 0.014)), 0.0075, { n: 6 })];
+    })),
+    // The bumper: an air slot, a fog lamp at each end, hooks to tow by, and the plate.
+    ...(() => {
+      const bar = cast(bumper, { min: [5.2, 0.3, -1.3], max: [5.75, 0.8, 1.3] }, 0.014);
+      const slot = prism("x", pane(0.8, 0.09, 0.03, [0, 0.45]), 5.5, 5.8, { edge: 0 });
+      const wells = [1, -1].flatMap((s) => [rod("x", 0.062, 5.52, 5.8, { at: [0, 0.55, s * 0.86], edge: 0 }), prism("x", pane(0.07, 0.16, 0.02, [s * 0.56, 0.55]), 5.52, 5.8, { edge: 0 })]);
+      return [
+        cut(paint("chrome", bar), paint("black", slot, ...wells)),
+        paint("chrome", ...[1, -1].map((s) => bowl.scale([0.6, 0.6, 0.6]).translate([5.53, 0.55, s * 0.86]))), paint("pane", ...[1, -1].map((s) => rod("x", 0.06, 5.575, 5.581, { at: [0, 0.55, s * 0.86] }))),
+        paint("red", ...[1, -1].map((s) => sweep(bend([[5.5, 0.5, s * 0.56], [5.66, 0.5, s * 0.56], [5.66, 0.6, s * 0.56], [5.5, 0.6, s * 0.56]], 0.04), 0.013, { n: 8 }))),
+        paint("white", block([0.004, 0.152, 0.305], [5.665, 0.625, 0], { edge: 0.001 })), paint("zinc", ...[-0.09, 0.09].map((z) => face(nut(0.007, { washer: false }), [5.667, 0.685, z], [1, 0, 0]))),
+      ];
+    })(),
+    ...inside(),
     ...chassis(base, tandem, fifth),
     ...dressing(),
+  );
+  // The steering wheel, about its own middle with its axis up: a padded rim, four spokes and the horn.
+  const { r, rim } = CAB.wheel;
+  m.moving(
+    "wheel",
+    paint("black", turn("y", Array.from({ length: 14 }, (_, i): Vec2 => [r + rim * Math.cos((TAU * i) / 14), rim * Math.sin((TAU * i) / 14)])), turn("y", round([[0, -0.05], [0.05, -0.05], [0.075, -0.03], [0.07, -0.004], [0, 0.002]], 0.004)), rod("y", 0.022, -0.16, -0.04)),
+    paint("skid", ...[35, 145, 215, 325].map((a) => sweep([[0.05, -0.03, 0], [0.12, -0.022, 0], [r - 0.004, 0, 0]], 0.0095, { n: 8 }).rotate([0, a, 0]))),
   );
   m.marks.cab = [3.4, 2.3, 1.1];
   return m;
 }
+const meet2 = (a: Solid, b: Solid) => Manifold.intersection(a, b);
+
+/** Inside the cab: two sprung seats, the dash with its gauges, the column, pedals and mats. */
+function inside(): Parts {
+  const { at, floor } = CAB.seat;
+  const w = CAB.wheel;
+  const dash = prism("z", round([[3.86, 1.6], [3.8, 1.84], [3.93, 1.985], [4.17, 2.0], [4.19, 1.6]], 0.03), -0.985, 0.985, { edge: 0.02 });
+  const lean: Vec3 = [-0.707, 0.707, 0];
+  const post: Vec3 = [w.at[0] + Math.sin(w.tilt) * 0.12, w.at[1] - Math.cos(w.tilt) * 0.12, w.at[2]];
+  return [
+    ...[at[2], -at[2]].flatMap((z) => shift(seat(floor - at[1], true), [at[0], at[1], z])),
+    paint("skid", dash, rod("y", 0.045, 0, 0.3).rotate([0, 0, (w.tilt * 180) / Math.PI]).translate([post[0] + Math.sin(w.tilt) * 0.3, post[1] - Math.cos(w.tilt) * 0.3, post[2]])),
+    paint("black", block([0.05, 0.2, 0.66], [3.858, 1.905, at[2]], { edge: 0.01 }).translate([-3.858, -1.905, 0]).rotate([0, 0, 45]).translate([3.868, 1.915, 0]), block([0.03, 0.12, 0.2], [3.845, 1.88, 0.02], { edge: 0.006 }), ...[-0.5, 0.5].map((z) => block([0.7, 0.012, 0.5], [3.45, floor + 0.006, z], { edge: 0.004 }))),
+    ...[[-0.23, 0.62, 0.03], [-0.12, 0.18, 0.05], [0.0, 0.0, 0.05], [0.11, 0.45, 0.03], [0.19, 0.6, 0.03], [0.26, 0.52, 0.03]].flatMap(([z, shows, r]) => gauge([3.852, 1.933, at[2] + z!], lean, shows!, r!)),
+    ...pedal([3.74, floor + 0.13, at[2] + 0.12], [-0.8, 0.6, 0], [3.9, floor + 0.2, at[2] + 0.12]), ...pedal([3.72, floor + 0.15, at[2] - 0.05], [-0.8, 0.6, 0], [3.9, floor + 0.24, at[2] - 0.05]),
+  ];
+}
+
 function chassis(base: number, tandem: number, fifth: number): Parts {
   const steel: Solid[] = [
     ...[-0.425, 0.425].map((z) => member("C10", [-1.15, 0.92, z], [base + 0.75, 0.92, z], [0, 1, 0])),
@@ -128,12 +219,12 @@ function dressing(): Parts {
   const right = [1, -1];
   return [
     // Fuel tanks with their straps, a step on each, and the battery box behind.
-    paint("aluminium", ...right.map((s) => rod("x", 0.31, 2.05, 3.55, { at: [0, 0.74, s * 0.86], edge: 0.03 })), ...right.flatMap((s) => [2.35, 3.25].map((x) => rod("x", 0.318, x - 0.025, x + 0.025, { at: [0, 0.74, s * 0.86] }))), ...right.flatMap((s) => [0.5, 0.86].map((y) => block([0.75, 0.03, 0.26], [3.3, y, s * 1.08], { edge: 0.004 }))), block([0.75, 0.006, 1.1], [1.75, 1.08, 0])),
+    paint("aluminium", ...right.map((s) => rod("x", 0.31, 2.05, 3.55, { at: [0, 0.74, s * 0.86], edge: 0.03 })), ...right.flatMap((s) => [2.35, 3.25].map((x) => rod("x", 0.318, x - 0.025, x + 0.025, { at: [0, 0.74, s * 0.86] }))), ...right.flatMap((s) => [[0.49, 1.05], [0.87, 1.13]].map(([y, z]) => block([0.66, 0.028, 1.285 - z!], [2.8, y!, (s * (1.285 + z!)) / 2], { edge: 0.004 }))), ...right.flatMap((s) => [2.475, 3.125].map((x) => prism("x", ([[1.24, 0.47], [1.285, 0.47], [1.285, 0.89], [1.24, 0.89]] as Vec2[]).map(([z, y]): Vec2 => [s * z, y]), x - 0.006, x + 0.006, { edge: 0 }))), block([0.75, 0.006, 1.1], [1.75, 1.08, 0])),
     // Exhaust: one stack behind the cab with its guard and a turned end.
-    paint("chrome", rod("y", 0.065, 1.55, 3.3, { at: [2.42, 0, 0.92] }), sweep(bend([[2.42, 3.25, 0.92], [2.42, 3.42, 0.92], [2.28, 3.52, 0.98]], 0.1), 0.065), rod("y", 0.115, 1.35, 2.3, { at: [2.42, 0, 0.92] }), rod("x", 0.055, 4.62, 5.0, { at: [0, 1.52, 0.98], edge: 0.02 })),
+    paint("chrome", rod("y", 0.065, 1.55, 3.3, { at: [2.42, 0, 0.92] }), sweep(bend([[2.42, 3.25, 0.92], [2.42, 3.42, 0.92], [2.28, 3.52, 0.98]], 0.1), 0.065), rod("y", 0.115, 1.35, 2.3, { at: [2.42, 0, 0.92] })),
     // Mirrors on their arms, grab rails, marker lamps on the roof.
     paint("black", ...right.flatMap((s) => [block([0.1, 0.4, 0.2], [4.12, 2.2, s * 1.42], { edge: 0.02, round: 0.04 }), sweep(bend([[4.05, 1.88, s * 1.05], [4.14, 1.98, s * 1.35], [4.12, 2.05, s * 1.42]], 0.06), 0.016, { n: 8 }), sweep(bend([[3.98, 2.46, s * 1.02], [4.12, 2.44, s * 1.3], [4.12, 2.36, s * 1.42]], 0.06), 0.012, { n: 8 })])),
-    paint("chrome", ...right.map((s) => sweep(bend([[2.72, 1.4, s * 1.09], [2.72, 1.42, s * 1.15], [2.72, 2.4, s * 1.13], [2.72, 2.42, s * 1.05]], 0.03), 0.014, { n: 8 })), ...right.map((s) => block([0.09, 0.025, 0.03], [3.0, 1.66, s * 1.095]))),
+    paint("chrome", ...right.map((s) => block([0.004, 0.35, 0.16], [4.068, 2.2, s * 1.42], { edge: 0 })), ...right.map((s) => sweep(bend([[2.72, 1.4, s * 1.09], [2.72, 1.42, s * 1.15], [2.72, 2.4, s * 1.13], [2.72, 2.42, s * 1.05]], 0.03), 0.014, { n: 8 })), ...right.map((s) => block([0.09, 0.025, 0.03], [3.0, 1.66, s * 1.095]))),
     paint("lamp", ...[-0.66, -0.2, 0, 0.2, 0.66].map((z) => block([0.05, 0.03, 0.08], [3.64, 2.915, z], { edge: 0.005 }))),
     // Air and electric lines coil from the cab to the trailer.
     ...(["red", "black", "yellow"] as const).map((c, i) => paint(c, sweep(Array.from({ length: 60 }, (_, k): Vec3 => {
@@ -163,7 +254,10 @@ export function trailer(): Model {
   const rings: Vec3[][] = [];
   const bulge = (k: number) => 0.2 * Math.sqrt(1 - k * k);
   for (const k of [0.2, 0.5, 0.75, 0.9, 0.97]) rings.push(ringAt(rear, k, -bulge(k)));
-  for (let i = 0; i <= 26; i++) rings.push(ringAt(rear + ((nose - rear) * i) / 26, 1));
+  // Rings stand closer where something hangs on the shell, so that its shade falls where it should.
+  const marked = [rear + 0.35, 4.0, 6.2, nose - 0.35];
+  const spans = [...Array.from({ length: 27 }, (_, i) => rear + ((nose - rear) * i) / 26), ...marked.flatMap((x) => [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3].map((d) => x + d))].filter((x) => x >= rear && x <= nose).sort((a, b) => a - b).filter((x, i, all) => !i || x - all[i - 1]! > 0.02);
+  for (const x of spans) rings.push(ringAt(x, 1));
   for (const k of [0.97, 0.9, 0.75, 0.5, 0.2]) rings.push(ringAt(nose, k, bulge(k)));
   const shell = skin(rings);
   // Bands where the bulkheads between compartments are welded in, and the rolled edge at each end.
@@ -173,7 +267,17 @@ export function trailer(): Model {
   // Overturn rails along the top guard the lids; each compartment has one, on a flanged neck.
   const rails = [-1, 1].map((s) => prism("x", round([[s * 0.42, 2.82], [s * 0.52, 2.8], [s * 0.49, 2.98], [s * 0.44, 2.98]].sort((a, b) => a[1]! - b[1]!) as Outline, 0), rear + 0.5, nose - 0.5, { edge: 0 }));
   const coaming = [rear + 0.5, nose - 0.5].map((x) => block([0.03, 0.16, 0.98], [x, 2.9, 0]));
-  const lids = [pin - 1.35, pin - 5.25, pin - 7.55, pin - 10.45].flatMap((x) => [rod("y", 0.27, 2.82, 2.9, { at: [x, 0, 0] }), rod("y", 0.255, 2.9, 2.925, { at: [x, 0, 0] }), rod("y", 0.12, 2.92, 2.95, { at: [x + 0.06, 0, 0] }), rod("y", 0.05, 2.84, 2.97, { at: [x - 0.42, 0, 0.12] })]);
+  const lids = [pin - 1.35, pin - 5.25, pin - 7.55, pin - 10.45].flatMap((x) => [rod("y", 0.27, 2.82, 2.9, { at: [x, 0, 0] }), rod("y", 0.232, 2.9, 2.925, { at: [x, 0, 0] }), rod("y", 0.12, 2.92, 2.95, { at: [x + 0.06, 0, 0] }), sweep(bend([[x - 0.09, 2.94, 0], [x - 0.09, 2.985, 0], [x + 0.2, 2.985, 0], [x + 0.2, 2.93, 0]], 0.02), 0.011, { n: 8 }), rod("y", 0.05, 2.84, 2.97, { at: [x - 0.42, 0, 0.12] })]);
+  const hatches = [pin - 1.35, pin - 5.25, pin - 7.55, pin - 10.45];
+  // Vapor pushed out by the gasoline leaves each compartment through a line along the top, then down to its own coupler.
+  const fall = 4.3;
+  const drop = ringAt(fall, 1).slice(0, 72).map(([x, y, z]): Vec3 => [x, 2.04 + (y - 2.04) * 1.05, z * 1.035]);
+  const way: Vec3[] = [[fall, 2.935, 0.3], ...drop.slice(0, 14).reverse().filter((v) => v[2] > 0.42), ...drop.slice(60, 72).reverse()];
+  const vapor = [sweep([[hatches[3]! - 0.42, 2.935, 0.3], [hatches[0]! - 0.42, 2.935, 0.3]], 0.038, { n: 14 }), ...hatches.map((x) => rod("z", 0.03, 0.12, 0.3, { at: [x - 0.42, 2.935, 0] })), sweep(way, 0.036, { n: 14 }), sweep(bend([way.at(-1)!, [fall, 0.88, way.at(-1)![2]], [fall, 0.88, 1.04]], 0.07), 0.036, { n: 14 })];
+  const strip = skin(spans.map((x) => ringAt(x, 1.0028)));
+  const tape = taped(rear + 0.25, nose - 0.25);
+  const lay = (at: readonly number[], w: number) => [1, -1].map((s) => meet2(strip, fuse(at.map((x) => block([w, 0.05, 0.8], [x, 1.56, s * 1.2], { edge: 0 })))));
+  const bar = taped(-1.14, 1.14);
   const cabinet = [block([1.62, 0.5, 0.3], [ADAPTERS.x[1]! - 0.15, 0.86, 0.9], { edge: 0.006 })];
   const [ax, ay, az] = [ADAPTERS.x, ADAPTERS.y, ADAPTERS.z];
   const couplers = ax.map((x) => fuse(rod("z", 0.07, az - 0.12, az - 0.02, { at: [x, ay, 0] }), rod("z", 0.058, az - 0.04, az, { at: [x, ay, 0] })));
@@ -191,14 +295,19 @@ export function trailer(): Model {
   const guard = (s: 1 | -1) => cut(prism("z", round([[-1.28, 0.62], [-1.24, 1.02], [-0.98, 1.16], [0.98, 1.16], [1.24, 1.02], [1.28, 0.62], [1.25, 0.62], [1.21, 0.99], [0.96, 1.13], [-0.96, 1.13], [-1.21, 0.99], [-1.25, 0.62]], 0.03), s * 0.62, s * 1.24, { edge: 0 }));
   const steps = [0.7, 1.0, 1.3, 1.6, 1.9, 2.2, 2.5].map((y) => rod("z", 0.012, 0.38, 0.78, { at: [rear - 0.27, y, 0] }));
   const climb = [0.38, 0.78].map((z) => sweep(bend([[rear - 0.12, 0.62, z], [rear - 0.27, 0.66, z], [rear - 0.27, 2.78, z], [rear + 0.2, 3.12, z], [rear + 0.62, 2.9, z]], 0.12), 0.016, { n: 8 }));
-  const lights = [-1, 1].flatMap((s) => [0.62, 0.78, 0.94].map((z) => rod("x", 0.052, rear - 0.17, rear - 0.15, { at: [0, 0.78, s * z] })));
-  const box = block([0.03, 0.16, 0.56], [rear - 0.135, 0.78, 0.78]);
+  const lights = [-1, 1].flatMap((s) => [0.62, 0.78, 0.94].map((z) => rod("x", 0.05, rear - 0.176, rear - 0.15, { at: [0, 0.78, s * z], edge: 0.006 })));
+  const box = fuse([-1, 1].flatMap((s) => [block([0.03, 0.16, 0.56], [rear - 0.135, 0.78, s * 0.78], { edge: 0.004 }), ...[0.62, 0.78, 0.94].map((z) => rod("x", 0.06, rear - 0.165, rear - 0.14, { at: [0, 0.78, s * z], edge: 0.004 }))]), block([0.04, 0.05, 1.7], [rear - 0.1, 0.84, 0]));
+  const markers = (at: readonly number[]) => at.flatMap((x) => [-1, 1].map((s) => block([0.13, 0.045, 0.03], [0, 0, 0], { edge: 0.006 }).rotate([s * 28, 0, 0]).translate([x, 1.44, s * 0.998])));
   const tubes = [rod("x", 0.095, 1.4, 7.4, { at: [0, 0.98, -0.86] }), rod("x", 0.095, 1.4, 7.4, { at: [0, 0.78, -0.86] })];
   m.moving(
     "trailer",
     paint("polished", shell), paint("polished", ...seams), paint("aluminium", ...rails, ...coaming, ...lids, ...tubes, guard(1), guard(-1), ...climb, ...steps, ...cabinet.map((c) => cut(c, block([1.5, 0.4, 0.4], [ADAPTERS.x[1]! - 0.15, 0.86, 1.06], { edge: 0 })))),
-    paint("chrome", ...couplers), paint("aluminium", ...drains), paint("black", ...frame, box, ...[-1, 1].map((s) => block([0.012, 0.55, 0.6], [-1.34, 0.62, s * 0.92]))), paint("red", ...lights, ...[rear + 0.4, 3.6, 7.0].flatMap((x) => [-1, 1].map((s) => block([0.09, 0.03, 0.02], [x, 1.24, s * 1.05])))),
-    paint("white", ...[-1, 1].map((s) => block([0.27, 0.27, 0.004], [0, 0, 0]).rotate([0, 0, 45]).translate([6.2, 2.0, s * (halfWide + 0.004)]))),
+    paint("chrome", ...couplers), paint("aluminium", ...drains), paint("black", ...frame, box, ...[-1, 1].map((s) => block([0.012, 0.55, 0.6], [-1.34, 0.62, s * 0.92]))), paint("tailLens", ...lights, ...markers([marked[0]!])), paint("amber", ...markers([marked[1]!, marked[3]!])),
+    paint("aluminium", ...vapor), paint("chrome", rod("z", 0.05, 1.03, 1.1, { at: [fall, 0.88, 0] })), paint("black", rod("z", 0.058, 1.09, 1.125, { at: [fall, 0.88, 0], edge: 0.004 }), sweep(bend([[pin - 2.3, 0.95, 0.6], [pin - 2.3, 0.95, 0.86], [pin - 2.3, 0.72, 0.86], [pin - 2.3, 0.72, 0.98]], 0.02), 0.012, { n: 8 })),
+    paint("zinc", ...hatches.flatMap((x) => ring(0.0127, 16, 0.251, "y", [x, 2.9, 0], 1, { washer: false }))),
+    paint("red", ...lay(tape.red, 0.28), ...bar.red.map((z) => block([0.003, 0.05, 0.28], [rear - 0.151, 0.52, z], { edge: 0 }))),
+    paint("white", ...lay(tape.white, 0.18), ...bar.white.map((z) => block([0.003, 0.05, 0.18], [rear - 0.151, 0.52, z], { edge: 0 })), block([0.004, 0.152, 0.305], [rear - 0.122, 0.74, 0], { edge: 0.001 })),
+    ...shift(placard(), [6.2, 2.04, halfWide + 0.02]), ...shift(spin(placard(), 180), [6.2, 2.04, -halfWide - 0.02]), ...shift(spin(placard(), -90), [rear - 0.206, 2.04, -0.36]), ...shift(spin(placard(), 90), [nose + 0.206, 2.04, -0.3]),
   );
   m.marks.hatch = [pin - 5.25, 3.0, 0];
   wheels(m);

@@ -17,13 +17,15 @@ export interface Order {
   lit?: number;
   /** For what stands in such a room without being part of it: the light it is given, as `lit` measures it. */
   given?: number;
+  /** The finest detail in its shade, metres, where the usual one for its looseness is too coarse. */
+  grain?: number;
   flex?: (piece: string, x: number, y: number, z: number) => number;
 }
 const into = join(resolve(import.meta.dir, "../.."), "media/models");
 export async function bake(name: string, order: Order, dir = into) {
   const start = performance.now();
   const model = await (order.loose ? loosely(order.loose, order.make) : order.make());
-  const made = finish(model, { floor: order.floor, flex: order.flex, lit: order.lit, given: order.given, grain: order.loose && Math.max(0.09, order.loose * 500) });
+  const made = finish(model, { floor: order.floor, flex: order.flex, lit: order.lit, given: order.given, grain: order.grain ?? (order.loose && Math.max(0.09, order.loose * 500)) });
   mkdirSync(dir, { recursive: true });
   // Zipped here: the site's host sends files of this kind as they are.
   await Bun.write(join(dir, `${name}.bin.gz`), Bun.gzipSync(Buffer.from(made.file), { level: 9 }));
