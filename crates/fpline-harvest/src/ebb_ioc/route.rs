@@ -87,10 +87,15 @@ impl Posting {
             .origin
             .strip_prefix("https://")
             .ok_or(Error::Unavailable)?;
-        if host == "data.ferc.gov" || host.starts_with("data.ferc.gov:") || access_wall(&path) {
+        let name = host.split(':').next().ok_or(Error::Unavailable)?;
+        if matches!(name, "data.ferc.gov" | "api.data.ferc.gov")
+            || name.ends_with(".data.ferc.gov")
+            || access_wall(&path)
+        {
             return Err(Error::Refused(342));
         }
-        if !self.endpoints.contains(raw)
+        if name != host
+            || !self.endpoints.contains(raw)
             || raw != url.text
             || path.contains(['?', '%'])
             || path.split('/').any(|part| {
@@ -154,6 +159,23 @@ impl Posting {
     /// Replay requires its own grant. A ceiling on coverage does not bar a
     /// lawful historical read, and a historical read cannot qualify as current.
     pub fn check(&self, req: &SourceRequest, access: &Access<'_>) -> Result<AdmissionView> {
+        // Policy details such as a cease notice, a new terms reading or a
+        // changed parser must not be an oracle for a hidden source.
+        visible(
+            access
+                .catalog
+                .guard_request(req, access.policy, access.context, None, |label| {
+                    Ok(self.check_visible(req, access, label))
+                }),
+        )?
+    }
+
+    fn check_visible(
+        &self,
+        req: &SourceRequest,
+        access: &Access<'_>,
+        label: &fpline_claim::Label,
+    ) -> Result<AdmissionView> {
         let key = req.primary().source_key();
         if key == "ferc.data_api.34" || key == "ferc.data_api" || req.spec.credential.is_some() {
             return Err(Error::Refused(342));
@@ -216,8 +238,10 @@ impl Posting {
                 return Err(Error::Stale);
             }
         }
-        let grant = visible(access.catalog.admit(req, access.policy, access.context))?;
-        let view = visible(grant.project(access.catalog, access.policy, access.context))?;
+        let view = access
+            .catalog
+            .evaluate(req, access.policy, access.context, label)
+            .map_err(harvest)?;
         if view.data.endpoint != endpoint.text || view.data.source_key != SOURCE {
             return Err(Error::Unavailable);
         }

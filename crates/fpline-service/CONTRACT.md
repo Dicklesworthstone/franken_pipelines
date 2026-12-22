@@ -1527,3 +1527,26 @@ successor leaves principal unattributed and the choice unresolved. An
 uncertainty or financing interval containing break-even also leaves the
 choice unresolved. The synthetic replay in `tests/e2e/bd_1018.sh` supplies
 no evidence about a live asset.
+
+## Posted index custody (BD-326, m0 and m1)
+
+`ServiceNode::run_harvest_attempt` uses the existing harvester session,
+policy lock and durable governor for an admitted quarterly posting.
+`GovernedCaptureStore::read_customer_index` reopens the committed raw
+object with its provenance, checks its receipt and material rights, and
+binds a `HarvestRun` to that exact request. The dated association must
+agree with both an admitted eTariff filer and an independently admitted
+eCollection or PUDL CID. The caller supplies the filing act and availability
+cut. No name-based inference or online lookup occurs during replay.
+
+A manual import requires a separate authorization reference supplied by
+the trusted operator, current registration permission, and matching bytes.
+Recovery checks the committed receipt and raw-object reference together.
+Replaying an import is a historical read. A historical snapshot cannot
+supply current coverage. A reported row alone establishes no capacity right.
+
+`e2e_bd_326` uses two synthetic [DESIGN] mirrors, including the fixture
+whose name carries the Northern pilot quarter. Neither fixture is a real
+download. The test offers a loopback transport, durable replay and
+validation of a content-addressed log. Its log is ineligible for live
+coverage and for a gate decision.

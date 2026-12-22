@@ -76,9 +76,10 @@ use fpline_claim::SourceSha256;
 fn outcome(r: &CaptureReceipt) -> u16 {
     assert!(r.raw.is_none() && r.observation.is_some());
     match &r.disposition {
-        CaptureDisposition::Response(ResponseDisposition::AdmissionRefused { code: Some(n) }) => *n,
-        _ => panic!("missing refusal"),
+        CaptureDisposition::Response(ResponseDisposition::AdmissionRefused { code }) => *code,
+        _ => None,
     }
+    .expect("response must carry a typed refusal")
 }
 
 fn harvest(trace: &mut Trace, p: Pilot, key: &str) -> (Digest, Digest, Digest) {
@@ -96,9 +97,7 @@ fn harvest(trace: &mut Trace, p: Pilot, key: &str) -> (Digest, Digest, Digest) {
             },
             &d,
         );
-        let Projected::Visible(r) = finish(&mut s, &d, &f, &t) else {
-            panic!("missing receipt")
-        };
+        let r = finish(&mut s, &d, &f, &t);
         assert!(matches!(
             &r.disposition,
             CaptureDisposition::Response(ResponseDisposition::Candidate)
@@ -274,9 +273,7 @@ fn plans(trace: &mut Trace) {
         let mut s = recover(West, &mut db, &mut cas);
         let d = dispatch(&mut s, West, &f, &plan);
         let t = fetch(key, &d);
-        let Projected::Visible(r) = finish(&mut s, &d, &f, &t) else {
-            panic!("wall receipt")
-        };
+        let r = finish(&mut s, &d, &f, &t);
         let code = outcome(&r);
         assert_eq!(r.status, Some(t.status));
         assert_eq!(r.received_bytes, t.body.len() as u64);
@@ -292,12 +289,11 @@ fn plans(trace: &mut Trace) {
                 .any(|d| d.kind == "harvest.store.raw")
         );
         let mut reopened = recover(West, &mut db, &mut cas);
-        let PrepareOutcome::Recorded(replayed) =
-            prepare(&mut reopened, West, &f, &plan, &f.request(), 0).unwrap()
-        else {
-            panic!("refused attempt was redispatched")
-        };
-        assert_eq!(replayed, r);
+        let replay = prepare(&mut reopened, West, &f, &plan, &f.request(), 0).unwrap();
+        assert!(
+            matches!(replay, PrepareOutcome::Recorded(old) if old == r),
+            "refused attempt must replay the exact original receipt"
+        );
         trace.emit(&format!("fault.{key}"), &f, West, code, 1, 0, None)
     }
 }
@@ -331,14 +327,13 @@ fn policy_race(trace: &mut Trace) {
     let mut s = recover(West, &mut db, &mut cas);
     let d = dispatch(&mut s, West, &f, &plan);
     let t = fetch("redirect", &d);
-    let Projected::Visible(r) = finish(&mut s, &d, &f, &t) else {
-        panic!("redirect receipt")
-    };
-    let CaptureDisposition::Response(ResponseDisposition::Redirect { location }) = &r.disposition
-    else {
-        panic!("redirect not recorded")
-    };
-    assert_eq!(location, &f.endpoint().replace("/2026/", "/2026-current/"));
+    let r = finish(&mut s, &d, &f, &t);
+    assert_eq!(
+        r.disposition,
+        CaptureDisposition::Response(ResponseDisposition::Redirect {
+            location: f.endpoint().replace("/2026/", "/2026-current/"),
+        })
+    );
     assert!(r.raw.is_none());
     trace.emit("observe.redirect", &f, West, 0, 1, 0, None);
 
@@ -409,10 +404,11 @@ fn policy_race(trace: &mut Trace) {
         time(&withdrawn),
     );
     let code = match result {
-        Err(fpline_service::harvest_store::CaptureError::Harvest(e)) => e.refusal_code().unwrap(),
-        Ok(Projected::Visible(r)) => outcome(&r),
-        _ => panic!("expected typed refused completion"),
-    };
+        Err(fpline_service::harvest_store::CaptureError::Harvest(e)) => e.refusal_code(),
+        Ok(Projected::Visible(r)) => Some(outcome(&r)),
+        _ => None,
+    }
+    .expect("expected typed refused completion");
     drop(s);
     let events = db.batches_for(ContextId::CellSrc);
     assert!(
@@ -440,9 +436,7 @@ fn cooldown(trace: &mut Trace) {
     let mut s = recover(West, &mut db, &mut cas);
     let d = dispatch(&mut s, West, &f, &plan);
     let t = fetch("limited", &d);
-    let Projected::Visible(r) = finish(&mut s, &d, &f, &t) else {
-        panic!("429 receipt")
-    };
+    let r = finish(&mut s, &d, &f, &t);
     assert!(r.raw.is_none() && r.status == Some(429));
     assert!(matches!(
         r.disposition,
@@ -456,14 +450,11 @@ fn cooldown(trace: &mut Trace) {
     let code = prepare(&mut s, West, &f, &plan, &retry, 1).err().unwrap();
     trace.refusal("fault.cooldown", &f, code);
     f.set_time(30);
-    let PrepareOutcome::Dispatch(d) = prepare(&mut s, West, &f, &plan, &retry, 1).unwrap() else {
-        panic!("retry after cooldown")
-    };
+    let d =
+        issued(prepare(&mut s, West, &f, &plan, &retry, 1).unwrap()).expect("retry after cooldown");
     trace.emit("plan.resumed", &f, West, 0, 0, 0, None);
     let t = fetch("s01", &d);
-    let Projected::Visible(ok) = finish(&mut s, &d, &f, &t) else {
-        panic!("retry receipt")
-    };
+    let ok = finish(&mut s, &d, &f, &t);
     let h = ok.raw.unwrap();
     assert_eq!(h.source_sha256, proof::sha(GTN));
     assert_eq!(ok.retrieved_at, at(30));
@@ -489,6 +480,11 @@ fn hand_entry(trace: &mut Trace) {
     trace.refusal("fault.wrong_manual", &f, code);
     let receipt = manual(&mut s, &f, GTN).unwrap();
     assert_eq!(manual(&mut s, &f, GTN).unwrap(), receipt);
+    drop(s);
+    let mut later = f.clone();
+    later.set_time(5);
+    let mut s = recover(West, &mut db, &mut cas);
+    assert_eq!(manual(&mut s, &later, GTN).unwrap(), receipt);
     assert_eq!(receipt.source_sha256, proof::sha(GTN));
     drop(s);
     assert_eq!(

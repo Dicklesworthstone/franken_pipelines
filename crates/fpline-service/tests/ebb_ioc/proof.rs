@@ -150,7 +150,7 @@ impl Proof {
             column: PudlColumnPeriod::Current,
             unit: "text".into(),
             scale: 0,
-            raw_token: "[DESIGN] synthetic operator".into(),
+            raw_token: artifact.trim_end().to_owned(),
             locator: PudlTableLocator::XbrlTable {
                 table: "raw_ferc2_xbrl__identification_001".into(),
                 row_id: 1,

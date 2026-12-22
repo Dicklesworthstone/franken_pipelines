@@ -766,3 +766,28 @@ The focused regression uses the captured two-day Emerson I excerpt and its
 pinned SHA, with synthetic publication, catalogue, admission and rights inputs.
 It also covers reinstatement, uncertain publication, delayed acquisition,
 source-card substitution, historical selection and revoked rights.
+
+## Quarterly posted customer indexes (BD-326)
+
+The only entry to an `ebb.ioc` fetch plan is `ebb_ioc::Posting::plan`.
+Its operator, CID, quarter, exact endpoints and layout are bound into the
+plan coordinate. Admission checks the currently visible policy for the
+concrete action and endpoint. The same rules apply at dispatch, on response
+and at manual registration. A login wall, script-only landing page or schema
+change cannot become an admitted index. The route never authorizes a D-13
+archive, a probe or a keyed dataset. An unresolved host has no effect on
+another host's plan.
+
+`parse` decodes a bounded UTF-8 capture without I/O. The standard tab
+layout follows the H/D/A/P/F record tables in the [May 2022 FERC filing
+manual](https://www.ferc.gov/sites/default/files/2022-05/Electronic%20Filing%20Instruction%20Manual_0.pdf).
+Flat exports use a pinned map of field names and delimiter. Each record
+retains the physical source span and index, including repeated contracts
+and individual point rows. An absent value is unknown. The parser neither
+sums path quantities nor interprets expiry as renewal.
+
+`Index::report` requires a supplied admitted filing act and cut. The service
+owns source identity and CAS verification. Projecting canonical rows requires
+current typed-value and free-text rights. The two wp15 index fixtures are
+synthetic schema examples. They do not authorize collection or establish
+the contents of any publisher's download.

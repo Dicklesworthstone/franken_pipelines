@@ -1047,3 +1047,12 @@ source-accuracy v2 bodies with exact identity and constructor revalidation.
 Numerical Claims restore only against a supplied
 matching replay; standalone computation reconstruction and an N-1 migration
 guarantee remain open. Published identities bind their explicit body version.
+
+## Captured text spans (BD-326)
+
+`TextCapture` borrows the immutable source bytes and computes SHA-256 once
+per capture. Each call to `admit` still checks the supplied source digest,
+the exact UTF-8 span, admission, label join and matcher. It returns the same
+`UntrustedText` as the single-use `from_utf8_source` constructor. Neither
+constructor attests who published the source. The consumer must guard each
+projection, including any structured data derived from the text.

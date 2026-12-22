@@ -120,7 +120,7 @@ fn prepare(
     let policy = f.policy();
     let c = f.context();
     s.record_policy_fence(&f.catalog, &policy, &c, time(f))
-        .map_err(|_| 344u16)?;
+        .expect("commit the policy fence before exercising a posting");
     plan.posting()
         .check(
             r,
@@ -142,13 +142,33 @@ fn prepare(
         &c,
         time(f),
     );
+    use fpline_service::harvest_store::CaptureError;
     match result {
-        Ok(Projected::Visible(out)) => Ok(out),
-        Ok(_) => Err(344),
-        Err(fpline_service::harvest_store::CaptureError::Harvest(e)) => {
-            Err(e.refusal_code().expect("typed refusal"))
+        Ok(out) => Ok(visible(out).expect("reservation must be visible to its owner")),
+        Err(error) => {
+            let code = match &error {
+                CaptureError::Harvest(e) => e.refusal_code(),
+                CaptureError::Governor(e) => e.refusal_code(),
+                _ => None,
+            };
+            Err(code
+                .ok_or(error)
+                .expect("expected a typed reservation refusal"))
         }
-        Err(other) => panic!("reservation failed {other:?}"),
+    }
+}
+fn visible<T>(out: Projected<T>) -> Option<T> {
+    match out {
+        Projected::Visible(value) => Some(value),
+        Projected::NotFound | Projected::Redacted { .. } => None,
+    }
+}
+fn issued(out: PrepareOutcome) -> Option<DurableRequest> {
+    match out {
+        PrepareOutcome::Dispatch(request) => Some(request),
+        PrepareOutcome::Pending(_)
+        | PrepareOutcome::Recorded(_)
+        | PrepareOutcome::Reconciled(_) => None,
     }
 }
 fn dispatch(
@@ -157,9 +177,7 @@ fn dispatch(
     f: &Fixture,
     plan: &Plan,
 ) -> DurableRequest {
-    let PrepareOutcome::Dispatch(d) = prepare(s, p, f, plan, &f.request(), 0).unwrap() else {
-        panic!("fresh reservation")
-    };
+    let d = issued(prepare(s, p, f, plan, &f.request(), 0).unwrap()).expect("fresh reservation");
     assert_eq!(d.prepared().dispatch().endpoint(), f.endpoint());
     assert_eq!(d.prepared().method(), "GET");
     assert_eq!(d.prepared().headers().user_agent(), "fpline-source");
@@ -171,28 +189,30 @@ fn finish(
     d: &DurableRequest,
     f: &Fixture,
     t: &TransportResponse,
-) -> Projected<CaptureReceipt> {
+) -> CaptureReceipt {
     let headers = t
         .headers
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect::<Vec<_>>();
-    s.finish_response(
-        d,
-        ReceivedResponse {
-            endpoint: d.prepared().dispatch().endpoint(),
-            status: t.status,
-            headers: &headers,
-            body: &t.body,
-            transfer_complete: t.transfer_complete,
-            retrieved_at: f.viewer.at(),
-        },
-        &f.catalog,
-        &f.policy(),
-        &f.context(),
-        time(f),
-    )
-    .unwrap()
+    let out = s
+        .finish_response(
+            d,
+            ReceivedResponse {
+                endpoint: d.prepared().dispatch().endpoint(),
+                status: t.status,
+                headers: &headers,
+                body: &t.body,
+                transfer_complete: t.transfer_complete,
+                retrieved_at: f.viewer.at(),
+            },
+            &f.catalog,
+            &f.policy(),
+            &f.context(),
+            time(f),
+        )
+        .unwrap();
+    visible(out).expect("completed capture must be visible to its owner")
 }
 
 fn read(
@@ -246,9 +266,11 @@ fn golden(p: Pilot, proof: &Proof, result: &Snapshot) -> Vec<u8> {
     {
         let value = json(line).unwrap();
         assert_eq!(line, encode_sorted(&value).unwrap());
-        let V::Object(mut fields) = value else {
-            panic!("reported row")
-        };
+        let mut fields = match value {
+            V::Object(fields) => Some(fields),
+            _ => None,
+        }
+        .expect("reported row must be an object");
         let pos = fields
             .iter()
             .position(|(k, _)| k == "harvest_run_id")

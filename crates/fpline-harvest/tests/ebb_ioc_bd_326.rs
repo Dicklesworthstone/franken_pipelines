@@ -187,6 +187,10 @@ fn ebb_oac_route_refuses_340_under_default() {
     }
     for (url, code) in [
         ("https://data.ferc.gov/IndexOfCustomers", 342),
+        ("https://api.data.ferc.gov/IndexOfCustomers", 342),
+        ("https://api.data.ferc.gov:9443/IndexOfCustomers", 342),
+        ("https://tcplus.com:9443/OTHER/IndexOfCustomers", 340),
+        ("https://northernnaturalgas.com:9443/IndexOfCustomers", 340),
         ("https://tcplus.com/OTHER/IndexOfCustomers", 340),
         ("https://tcplus.com/GTN/IndexOfCustomers?dataset=34", 340),
         ("https://tcplus.com/GTN/IndexOfCustomers?api_key=true", 342),
@@ -200,6 +204,20 @@ fn ebb_oac_route_refuses_340_under_default() {
         .err()
         .unwrap();
         assert_eq!(e.code(), code)
+    }
+}
+#[test]
+fn hidden_card_does_not_disclose_policy_state() {
+    for terms in ["permitted", "unknown"] {
+        let mut f = West.variant(terms, "posted", GTN);
+        f.current_rights.clear();
+        f.refresh_disclosure(2);
+        refused(&f, 344);
+        f.spec.states[0].cease = Some(CeaseNotice {
+            since: at(0),
+            record: digest("stop"),
+        });
+        refused(&f, 344);
     }
 }
 #[test]
