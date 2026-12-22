@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze calendar-2027 Form 2 page 520 forecasts from filed data (BD-444).
+"""Freeze calendar-2027 Form 2 page 520 and Form 6 page 700 forecasts (BD-444).
 
 A forecast of 2027 counts only if it was committed before 2027-01-01T00:00:00Z
 and an independent authority can prove it. This tool does the offline half. It
@@ -15,10 +15,15 @@ blinds each with its own nonce.
 It never opens a network connection. `freeze` also writes an RFC 3161 request
 over commitments.txt; sending it to an authority is a separate, manual step.
 openings.json holds the nonces. Without it no forecast can ever be revealed.
+
+To send the request, once the owner has approved it:
+    curl -sS -H 'Content-Type: application/timestamp-query' \\
+         --data-binary @commitments.tsq -o digicert.tsr http://timestamp.digicert.com
 """
 
 import argparse
 import collections
+import concurrent.futures
 import datetime
 import functools
 import hashlib
@@ -40,10 +45,16 @@ TARGET_END = 1_830_297_600  # 2028-01-01T00:00:00Z
 WORLD = "shp.prospective"
 AUTHOR = "forecast-desk"
 MIN_YEARS = 3
-MIN_COHORT = 40  # §19.8.7
-HEADER = "fpline calendar-2027 page 520 commitments v1"
-# The filed-data export names columns after the XBRL elements. Annual rows only.
-ANNUAL_ROWS = """
+HEADER = "fpline calendar-2027 filing commitments v1"
+DISCLOSURE_SEARCH = "ferc.ecollection.original-publication/1"
+# Plan section 55.11 keeps GTN out while its XPress resolution is doubtful.
+EXCLUDED = {"C000516": "excluded by plan section 55.11"}
+
+# The PUDL exports name columns after the XBRL elements. Annual rows only. In
+# Form 2, page 331 reuses the fuel element without a system axis, which PUDL
+# exports as `total`; page 520 rows carry the reporting system's name.
+ANNUAL_ROWS = {
+    "form2": """
 select entity_id as filer, end_date, publication_time, filing_name as filing,
        quantity_of_natural_gas_received_by_utility as received,
        quantity_of_natural_gas_delivered_by_utility_gas_used_for_compressor_station_fuel as page520_fuel,
@@ -52,29 +63,41 @@ from gas_account_natural_gas_520_duration
 where start_date like '%-01-01' and end_date like '%-12-31'
   and substr(start_date, 1, 4) = substr(end_date, 1, 4) and system_name_axis <> 'total'
 order by publication_time, filing_name
-"""
-DISCLOSURE_SEARCH = "ferc.ecollection.original-publication/1"
-# §55.11 keeps GTN out of these cohorts while its XPress resolution is doubtful.
-EXCLUDED = {"C000516": "excluded by plan section 55.11"}
+""",
+    "form6": """
+select entity_id as filer, end_date, publication_time, filing_name as filing, null as received,
+       cost_of_service as page700_cos, interstate_operating_revenues as page700_revenue,
+       number_of_barrel_miles_received_and_delivered_out_interstate as page700_barrel_miles
+from annual_cost_of_service_based_analysis_schedule_700_duration
+where start_date like '%-01-01' and end_date like '%-12-31'
+  and substr(start_date, 1, 4) = substr(end_date, 1, 4)
+order by publication_time, filing_name
+""",
+}
+# Section 19.8.7: at least 40 gas and 50 oil pipelines.
+MIN_COHORT = {"form2": 40, "form6": 50}
+FORM_NAME = {"form2": "FERC Form 2 or 2-A", "form6": "FERC Form 6"}
+AXIS = {"form2": "the respondent's named system, never the total axis", "form6": "no dimensions"}
 
-# quantity -> question, page 520 line, XBRL element
+Quantity = collections.namedtuple("Quantity", "form question page line element unit narrow wide")
+TIGHT, BROAD = (.02, .03, .04, .06, .08, .1, .13, .16, .2, .25, .3), (.3, .4, .6, .8, 1.2, 1.8, 2.5, 3.5, 5.)
 QUANTITIES = {
-    "page520_fuel": (
-        "CY2027-P520-FUEL", "28",
-        "QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel"),
-    "page520_filed_lauf": (
-        "CY2027-P520-LAUF", "32",
-        "GasAccountGasLossesAndGasUnaccountedForGasAccount"),
+    "page520_fuel": Quantity(
+        "form2", "CY2027-P520-FUEL", "520", "28",
+        "QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel", "Dth", TIGHT, BROAD),
+    "page520_filed_lauf": Quantity(
+        "form2", "CY2027-P520-LAUF", "520", "32",
+        "GasAccountGasLossesAndGasUnaccountedForGasAccount", "Dth",
+        (.1, .2, .3, .4, .5, .6, .8, 1., 1.3), (1.5, 2.5, 4., 6., 9., 13., 20., 30.)),
+    "page700_cos": Quantity(
+        "form6", "CY2027-P700-COS", "700", "9", "CostOfService", "USD", TIGHT, BROAD),
+    "page700_revenue": Quantity(
+        "form6", "CY2027-P700-REV", "700", "10", "InterstateOperatingRevenues", "USD", TIGHT, BROAD),
+    "page700_barrel_miles": Quantity(
+        "form6", "CY2027-P700-BBLMI", "700", "12",
+        "NumberOfBarrelMilesReceivedAndDeliveredOutInterstate", "bbl-mi", TIGHT, BROAD),
 }
-GRID_NARROW = {
-    "page520_fuel": (.04, .06, .08, .1, .13, .16, .2, .25, .3),
-    "page520_filed_lauf": (.1, .2, .3, .4, .5, .6, .8, 1., 1.3),
-}
-GRID_WIDE = {
-    "page520_fuel": (.4, .6, .8, 1.2, 1.8, 2.5, 3.5),
-    "page520_filed_lauf": (1.5, 2.5, 4., 6., 9., 13., 20.),
-}
-SHARES = (.5, .6, .7, .8, .9)
+SHARES = (.5, .6, .7, .8, .9, .95)
 # The scale of a losses forecast never falls below this share of gas received,
 # so one near-zero year cannot produce a near-certain forecast.
 LAUF_FLOOR = 0.001
@@ -108,7 +131,7 @@ def real(value):
 
 
 def law_bytes(quantity, law):
-    out = bytes([6]) + text(quantity) + text("Dth") + struct.pack("<Q", len(law))
+    out = bytes([6]) + text(quantity) + text(QUANTITIES[quantity].unit) + struct.pack("<Q", len(law))
     for mean, sd, weight in law:
         out += bytes([1]) + real(mean) + real(sd) + real(weight)
     return out + struct.pack("<Q", 0)
@@ -137,31 +160,39 @@ def commitment(nonce, record):
 
 # --- filed values ---
 
-def load(database, quantity, cutoff):
-    """The latest annual value of each year that was public at the cutoff.
-
-    Rows on the `total` axis belong to the compressor station schedule, which
-    reuses the fuel element. Page 520 rows carry the reporting system's name.
-    """
+def load(database, quantity):
+    """Every published value of each year, oldest first. A filing restates the year before it."""
     con = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    rows = con.execute(ANNUAL_ROWS).fetchall()
+    rows = con.execute(ANNUAL_ROWS[QUANTITIES[quantity].form]).fetchall()
     con.close()
-    filers = collections.defaultdict(dict)
+    filers = collections.defaultdict(lambda: collections.defaultdict(list))
     for row in rows:
-        stamp = datetime.datetime.fromisoformat(row["publication_time"]).replace(tzinfo=datetime.timezone.utc)
-        if row[quantity] is None or stamp.timestamp() >= cutoff:
-            continue
-        filers[row["filer"]][int(row["end_date"][:4])] = {
-            "filing": row["filing"], "published": row["publication_time"], "value": float(row[quantity]),
-            "received": None if row["received"] is None else float(row["received"])}
+        if row[quantity] is not None:
+            filers[row["filer"]][int(row["end_date"][:4])].append({
+                "filing": row["filing"], "published": row["publication_time"], "value": float(row[quantity]),
+                "received": None if row["received"] is None else float(row["received"])})
     return filers
+
+
+def utc(stamp):
+    return datetime.datetime.fromisoformat(stamp).replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+def as_of(years, cutoff):
+    """The latest value of each year that was public before the cutoff."""
+    rows = []
+    for year in sorted(years):
+        public = [row for row in years[year] if utc(row["published"]) < cutoff]
+        if public:
+            rows.append(dict(year=year, **public[-1]))
+    return rows
 
 
 def scale(quantity, rows):
     """Size of a pipeline's own history, or None when the law cannot use it."""
     values = [row["value"] for row in rows]
-    if quantity == "page520_fuel":
+    if quantity != "page520_filed_lauf":
         return statistics.fmean(values) if min(values) > 0 else None
     received = [row["received"] for row in rows if row["received"]]
     if not received:
@@ -188,14 +219,19 @@ def centre(blend, values):
 
 
 def past_cases(quantity, filers):
-    """Two-year-ahead cases, the horizon a December 2026 forecast of 2027 has."""
+    """What this forecast would have been in earlier Decembers.
+
+    History is what was public on 22 December of the year before the target.
+    The outcome is the first value published for the target year.
+    """
     cases = []
     for filer, years in sorted(filers.items()):
         for target in sorted(years):
-            rows = [years[y] for y in sorted(years) if y <= target - 2]
+            issued = datetime.datetime(target - 1, 12, 22, tzinfo=datetime.timezone.utc).timestamp()
+            rows = as_of(years, issued)
             size = scale(quantity, rows) if rows else None
             if size:
-                cases.append((target, [row["value"] for row in rows], years[target]["value"], size))
+                cases.append((target, [row["value"] for row in rows], years[target][0]["value"], size))
     return cases
 
 
@@ -203,7 +239,7 @@ def fit(quantity, cases, blends=None):
     best = None
     for blend in blends or [step / 10 for step in range(11)]:
         errors = [(actual - centre(blend, past)) / size for _, past, actual, size in cases]
-        for share, narrow, wide in itertools.product(SHARES, GRID_NARROW[quantity], GRID_WIDE[quantity]):
+        for share, narrow, wide in itertools.product(SHARES, QUANTITIES[quantity].narrow, QUANTITIES[quantity].wide):
             loss = statistics.fmean(crps(e, share, narrow, wide) for e in errors)
             if best is None or loss < best[0]:
                 best = (loss, blend, share, narrow, wide)
@@ -215,33 +251,33 @@ def mean_loss(cases, model):
     return [crps((actual - centre(blend, past)) / size, share, narrow, wide) for _, past, actual, size in cases]
 
 
-def backtest(database, cutoff):
-    for quantity, (_, line, _) in QUANTITIES.items():
-        cases = past_cases(quantity, load(database, quantity, cutoff))
-        print(f"{quantity} (page 520 line {line}), loss is CRPS divided by each pipeline's own size")
+def backtest(databases):
+    for quantity, about in QUANTITIES.items():
+        cases = past_cases(quantity, load(databases[about.form], quantity))
+        print(f"{quantity} (page {about.page} line {about.line}); loss is CRPS over each pipeline's own size")
         for target in (2024, 2025):
             train = [c for c in cases if c[0] < target]
             test = [c for c in cases if c[0] == target]
-            law = mean_loss(test, fit(quantity, train))
+            model = fit(quantity, train)
+            law = mean_loss(test, model)
             # The hard benchmark: persistence with its own fitted spread, not a bare number.
-            spread_persistence = mean_loss(test, fit(quantity, train, blends=[1.0]))
+            persistence = mean_loss(test, fit(quantity, train, blends=[1.0]))
             point = [abs(actual - past[-1]) / size for _, past, actual, size in test]
-            gap = [a - b for a, b in zip(law, point)]
+            gap = [a - b for a, b in zip(law, persistence)]
             error = statistics.stdev(gap) / math.sqrt(len(gap))
-            print(f"  {target}: {len(test)} pipelines, law {statistics.fmean(law):.4f}, "
-                  f"last value {statistics.fmean(point):.4f}, last value with spread "
-                  f"{statistics.fmean(spread_persistence):.4f}, "
-                  f"skill over last value {1 - statistics.fmean(law) / statistics.fmean(point):+.1%} "
-                  f"(gap {statistics.fmean(gap):+.4f}, standard error {error:.4f} if pipelines were independent)")
+            print(f"  {target}: {len(test)} pipelines; law {statistics.fmean(law):.4f}, last value with spread "
+                  f"{statistics.fmean(persistence):.4f}, bare last value {statistics.fmean(point):.4f}; "
+                  f"law minus last value with spread {statistics.fmean(gap):+.4f} "
+                  f"(standard error {error:.4f} if pipelines were independent)")
 
 
 # --- freeze and verify ---
 
 def source_policy(quantity):
-    _, line, element = QUANTITIES[quantity]
+    about = QUANTITIES[quantity]
     return canonical_json({
-        "form": "FERC Form 2 or 2-A", "page": "520", "line": line, "element": element,
-        "axis": "the respondent's named system, never the total axis", "unit": "Dth",
+        "form": FORM_NAME[about.form], "page": about.page, "line": about.line, "element": about.element,
+        "axis": AXIS[about.form], "unit": about.unit,
         "period": "2027-01-01 through 2027-12-31", "vintage": "first published",
         "search": DISCLOSURE_SEARCH})
 
@@ -263,20 +299,26 @@ def public_text(data):
 
 
 def build(quantity, filer, rows, model, cutoff, policy_digest, nonce, database_digest):
-    question, line, _ = QUANTITIES[quantity]
+    about = QUANTITIES[quantity]
     blend, share, narrow, wide = model
     values = [row["value"] for row in rows]
     mean, size = centre(blend, values), scale(quantity, rows)
     law = [[mean, narrow * size, share], [mean, wide * size, round(1 - share, 10)]]
     inputs = blake3(canonical_json(rows))
     record = record_bytes(
-        question, filer, f"anc_offline-{inputs.hex()[:16]}",
-        resolution_binding(question, filer, f"ferc-form2:{filer}:520:{line}:2027", cutoff,
+        about.question, filer, f"anc_offline-{inputs.hex()[:16]}",
+        resolution_binding(about.question, filer, f"ferc-{about.form}:{filer}:{about.page}:{about.line}:2027", cutoff,
                            blake3(source_policy(quantity)), policy_digest),
         quantity, law, [inputs, database_digest])
     digest = commitment(nonce, record)
     return {"id": f"fc_{digest.hex()[:16]}", "commitment": digest.hex(), "nonce": nonce.hex(),
             "record": record.hex(), "quantity": quantity, "respondent": filer, "law": law, "inputs": rows}
+
+
+def build_all(jobs):
+    # Each registration waits on b3sum twice; four at a time keeps this under a minute.
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        return list(pool.map(lambda job: build(*job), jobs))
 
 
 def freeze(args):
@@ -287,31 +329,33 @@ def freeze(args):
     if out.exists():
         fail(f"{out} exists; a frozen cohort is never rewritten")
     policy = Path(args.time_policy).read_bytes()
-    database = Path(args.database)
-    database_digest = blake3(database.read_bytes())
-    entries, left_out, models, persistence = [], [], {}, {}
-    for quantity in QUANTITIES:
-        filers = load(database, quantity, now)
+    databases = {"form2": args.form2, "form6": args.form6}
+    digests = {form: blake3(Path(path).read_bytes()) for form, path in databases.items()}
+    jobs, left_out, models, persistence = [], [], {}, {}
+    for quantity, about in QUANTITIES.items():
+        filers = load(databases[about.form], quantity)
         cases = past_cases(quantity, filers)
         models[quantity] = fit(quantity, cases)
         persistence[quantity] = fit(quantity, cases, blends=[1.0])
         kept = 0
         for filer, years in sorted(filers.items()):
-            rows = [dict(year=y, **years[y]) for y in sorted(years)]
+            rows = as_of(years, now)
             reason = (EXCLUDED.get(filer)
-                      or ("" if 2025 in years else "no 2025 value")
+                      or ("" if rows and rows[-1]["year"] == 2025 else "no 2025 value")
                       or ("" if len(rows) >= MIN_YEARS else f"fewer than {MIN_YEARS} annual values")
                       or ("" if scale(quantity, rows) else "history the law cannot scale"))
             if reason:
                 left_out.append({"quantity": quantity, "respondent": filer, "reason": reason})
                 continue
             kept += 1
-            entries.append(build(quantity, filer, rows, models[quantity], now, blake3(policy),
-                                 secrets.token_bytes(32), database_digest))
-        if kept < MIN_COHORT:
-            fail(f"{quantity}: {kept} pipelines qualify, {MIN_COHORT} are required")
+            jobs.append((quantity, filer, rows, models[quantity], now, blake3(policy),
+                         secrets.token_bytes(32), digests[about.form]))
+        if kept < MIN_COHORT[about.form]:
+            fail(f"{quantity}: {kept} pipelines qualify, {MIN_COHORT[about.form]} are required")
+        print(f"{quantity}: {kept} pipelines, blend/share/narrow/wide {models[quantity]}")
+    entries = build_all(jobs)
     out.mkdir(mode=0o700, parents=True)
-    data = {"information_cutoff_unix_secs": now, "database_blake3": database_digest.hex(),
+    data = {"information_cutoff_unix_secs": now, "database_blake3": {f: d.hex() for f, d in digests.items()},
             "time_policy": policy.decode(), "models": models, "persistence_models": persistence,
             "left_out": left_out, "source_policies": {q: source_policy(q).decode() for q in QUANTITIES},
             "cohort_nonce": secrets.token_hex(32), "registrations": entries}
@@ -330,11 +374,13 @@ def freeze(args):
 def verify_openings(directory):
     data = json.loads((directory / "openings.json").read_text())
     policy_digest = blake3(data["time_policy"].encode())
-    for entry in data["registrations"]:
-        rebuilt = build(entry["quantity"], entry["respondent"], entry["inputs"], data["models"][entry["quantity"]],
-                        data["information_cutoff_unix_secs"], policy_digest,
-                        bytes.fromhex(entry["nonce"]), bytes.fromhex(data["database_blake3"]))
-        if rebuilt != entry:
+    rebuilt = build_all([
+        (entry["quantity"], entry["respondent"], entry["inputs"], data["models"][entry["quantity"]],
+         data["information_cutoff_unix_secs"], policy_digest, bytes.fromhex(entry["nonce"]),
+         bytes.fromhex(data["database_blake3"][QUANTITIES[entry["quantity"]].form]))
+        for entry in data["registrations"]])
+    for entry, again in zip(data["registrations"], rebuilt, strict=True):
+        if again != entry:
             fail(f"{entry['id']} does not follow from its own inputs, model and nonce")
     if (directory / "commitments.txt").read_text() != public_text(data):
         fail("the openings and the public commitments differ")
@@ -398,7 +444,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("freeze")
-    sub.add_argument("--database", required=True, help="PUDL ferc2_xbrl.sqlite")
+    sub.add_argument("--form2", required=True, help="PUDL ferc2_xbrl.sqlite")
+    sub.add_argument("--form6", required=True, help="PUDL ferc6_xbrl.sqlite")
     sub.add_argument("--time-policy", required=True, help="the authorities and roots accepted as proof of time")
     sub.add_argument("--out", required=True, help="a new private directory")
     sub = commands.add_parser("verify")
@@ -406,7 +453,8 @@ def main():
     sub.add_argument("--receipt", help="RFC 3161 response over commitments.txt")
     sub.add_argument("--trust-root", help="PEM of the pinned root")
     sub = commands.add_parser("backtest")
-    sub.add_argument("--database", required=True)
+    sub.add_argument("--form2", required=True)
+    sub.add_argument("--form6", required=True)
     commands.add_parser("vector")
     args = parser.parse_args()
     if args.command == "freeze":
@@ -414,7 +462,7 @@ def main():
     elif args.command == "verify":
         verify(args)
     elif args.command == "backtest":
-        backtest(args.database, TARGET_START)
+        backtest({"form2": args.form2, "form6": args.form6})
     else:
         print(json.dumps(vector(), indent=1, sort_keys=True))
 
