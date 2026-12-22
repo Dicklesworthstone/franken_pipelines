@@ -22,7 +22,7 @@ test("every machine runs, and reports nothing but numbers", async () => {
     ["meter", "open", ["wheel", "volume", "digit0"]],
     ["unit", "run", ["rpm", "e1.pin", "c4.crank.pressure"]],
     ["digger", "run", ["boom", "arm.rod", "load"]],
-    ["lowering", "speed", ["walked", "r0.pull"]],
+    ["lowering", "speed", ["walked", "r1.pull"]],
     ["terminal", "haste", ["roof", "t2.steer", "pump1.rpm"]],
     ["plant", "load", ["gas", "steam", "p0.up"]],
   ] as const) {

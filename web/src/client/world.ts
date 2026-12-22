@@ -32,7 +32,7 @@ export const SHOTS: Record<Place, Shot> = {
   model: OVER,
   meter: { eye: [1.9, 1.95, 2.35], look: [-0.05, 1.3, 0.1], fov: 40, wide: 1.7 },
   station: { eye: [-6.5, 3.6, -6.4], look: [-0.6, 1.9, 0.4], fov: 46, wide: 1.7 },
-  trench: { eye: [27, 6.8, 1.5], look: [8.5, 0.2, -5], fov: 42, wide: 1.7 },
+  trench: { eye: [23, 2.6, -12.6], look: [9.9, -0.95, -5], fov: 50, wide: 1.7 },
   power: { eye: [22, 14, 92], look: [30, 15, -20], fov: 46, wide: 1.7 },
   control: { eye: [2.9, 2.05, 4.75], look: [-0.35, 1.35, -3.4], fov: 44, wide: 1.6 },
   office: { eye: [101, 11.2, 50.5], look: [140, 10.6, 27.5], fov: 42, wide: 1.7 },

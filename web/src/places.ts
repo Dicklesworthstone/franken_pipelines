@@ -21,7 +21,7 @@ export interface Photo {
 export const PHOTOS: Record<string, Photo> = {
   all: { place: "all", marks: ["meter", "station", "stack", "roof", "screens", "light", "truck"], after: 24 },
   meter: { place: "meter", marks: ["meter", "transmitter"] },
-  trench: { place: "trench", marks: ["pipe", "beyond"] },
+  trench: { place: "trench", marks: ["pipe", "beyond"], after: 8.6 },
   station: { place: "station", marks: ["station"] },
   rack: { place: "rack", marks: ["truck", "canopy"] },
   tanks: { place: "tanks", marks: ["light", "heavy", "blend"] },

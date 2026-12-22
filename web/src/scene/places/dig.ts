@@ -27,7 +27,7 @@ export async function dig(kit: Kit): Promise<Place> {
     [
       { role: "engineer", at: [hx + 0.35, floor, hz + 0.95], to: [hx + 0.35, HOLE.pipe.y, hz], work: "inspect", seed: 21 },
       { role: "surveyor", at: [hx - 1.9, floor, hz + 1.1], to: [hx, HOLE.pipe.y, hz], work: "tablet", seed: 33 },
-      { role: "supervisor", at: [hx + 6.5, 0, hz + 5.6], to: [hx - 6, 1, 0], work: "stand", seed: 7 },
+      { role: "supervisor", at: [hx - 3.4, 0, hz + 5.6], to: [hx, HOLE.pipe.y, hz], work: "stand", seed: 7 },
     ],
     group,
   );
@@ -51,7 +51,7 @@ export async function dig(kit: Kit): Promise<Place> {
       { at: [30.2, 0], half: [43, 1.35] },
       { at: [hx, hz], half: [HOLE.half[0] + HOLE.deep + 0.35, HOLE.half[1] + HOLE.deep + 0.35] },
     ],
-    marks: { pipe: V(hx + 0.4, HOLE.pipe.y + 0.3, hz), beyond: V(hx - 9.5, 0.3, hz) },
+    marks: { pipe: V(hx + 0.4, HOLE.pipe.y + 0.3, hz), beyond: V(-60, 0.3, hz) },
     step(seconds) {
       machine.step(seconds);
       digger.pose(seconds);
