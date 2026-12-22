@@ -79,7 +79,7 @@ export const scenery = (s: Scenery) =>
   `<div class="place"><div class="frame"><img src="/media/places/${s.name}.webp" alt="${escape(s.alt)}" width="1920" height="860" loading="lazy" decoding="async">${s.pins
     .map((p) => {
       const [left, top] = spot(s.name, p.mark);
-      return `<div class="pin" data-kind="${p.known}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%;--lean:${lean(left).toFixed(0)}%"${left > 78 ? " data-left" : ""}${left > 58 ? ` data-tail="${left > 85 ? "edge" : left > 66 ? "far" : "mid"}"` : ""}><i></i><div><small>${escape(p.label)}</small><b>${escape(p.value)}</b>${flag(p.known, p.tag)}</div></div>`;
+      return `<div class="pin" data-kind="${p.known}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%;--lean:${lean(left).toFixed(0)}%"${left > 78 ? " data-left" : ""}${left < 50 ? ' data-tail="near"' : left > 58 ? ` data-tail="${left > 85 ? "edge" : left > 66 ? "far" : "mid"}"` : ""}${top < 24 ? " data-high" : ""}><i></i><div><small>${escape(p.label)}</small><b>${escape(p.value)}</b>${flag(p.known, p.tag)}</div></div>`;
     })
     .join("")}</div></div>`;
 

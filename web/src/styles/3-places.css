@@ -105,6 +105,10 @@
   .opener-copy {
     max-width: 54%;
   }
+  /* The copy lies over it. */
+  .place .pin[data-tail="near"] {
+    display: none;
+  }
 }
 @media (min-width: 560px) and (max-width: 1199px) {
   .place::after {
@@ -124,6 +128,18 @@
   .place .pin > div {
     top: auto;
     bottom: 2.15rem;
+  }
+  @media (max-width: 767px) {
+    .place .pin[data-left] {
+      display: none;
+    }
+  }
+  /* Close under the picture's top edge the stem is short. */
+  .place .pin[data-high] > i {
+    height: 1rem;
+  }
+  .place .pin[data-high] > div {
+    bottom: 0.95rem;
   }
 }
 @media (max-width: 559px) {
@@ -149,7 +165,8 @@
   .place .pin .flag {
     display: none;
   }
-  .place .pin > div {
+  /* Named twice to outrank the wide screen's rule for labels near the picture's right edge. */
+  .place .pin.pin > div {
     left: 0;
     right: auto;
     transform: translateX(calc(var(--lean) * -1));
