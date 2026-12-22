@@ -7,7 +7,7 @@
  * Cargo always goes through rch when it is installed. rch may build on a worker and copy the artefact back, so the
  * script checks that the module it reads is newer than the bridge's sources.
  */
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -75,13 +75,16 @@ async function module(name: "engine" | "terminal" | "machines") {
   const source = crate === "machines" ? frankensim() : "";
   if (!process.argv.includes("--no-build")) {
     const cargo = ["cargo", "build", "--release", "-j", "1", "--target", "wasm32-unknown-unknown", "--manifest-path", join(home, "Cargo.toml")];
-    // From the crate's own folder, so that its .rch/config.toml holds for it and for nothing else here.
     if (name === "terminal") cargo.push("--features", "terminal");
-    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo], {}, home);
+    // The machines from their own folder, for its .rch/config.toml. The engine from the repository's: it reads files of
+    // crates it does not depend on, and rch sends a worker those only when the whole repository is the project.
+    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo], {}, crate === "machines" ? home : repo);
     else await sh(cargo, { CARGO_TARGET_DIR: target }, home);
   }
   if (!existsSync(built)) throw Error(`${built} is missing: did rch copy it back?`);
   if (statSync(built).mtimeMs < newest(crate)) throw Error(`${built} is older than its sources`);
+  // A worker once built the terminal from last night's copy of the command list, and nothing said so.
+  if (name === "terminal" && !readFileSync(built).includes(readFileSync(join(repo, "crates/fpline-cli/catalog/verbs.toml")))) throw Error(`${built} holds another version of the command catalog than crates/fpline-cli`);
   mkdirSync(join(web, crate, "dist"), { recursive: true });
   await sh([opt, "-Oz", ...enable, "--strip-debug", "--strip-producers", crate === "machines" ? await alone(built) : built, "-o", out]);
   const bytes = await Bun.file(out).bytes();
