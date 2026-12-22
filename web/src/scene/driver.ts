@@ -4,6 +4,7 @@
  */
 import * as THREE from "three";
 import { SEAT } from "../models/spread-plan";
+import { belt, LAP, ROAD } from "./belt";
 import type { Model } from "./model";
 import { DEG, newPose, plainDress, sgn, SIDES, Staff, standPose, V, type ArmPose, type Cohort } from "./people";
 import { makeMiner, type MinerRole } from "./workers";
@@ -25,6 +26,7 @@ export class Driver {
   /** Stands in the frame that carries the seat: +x the way the machine faces, z to the driver's right. */
   readonly group = new THREE.Group();
   private readonly staff;
+  private readonly belt: THREE.Group;
   private readonly sticks: THREE.Mesh[] = [];
   private readonly rim: THREE.Mesh | undefined;
   private readonly wheel: Wheel | undefined;
@@ -64,6 +66,9 @@ export class Driver {
       }
     this.time = o.seed * 2.3;
     this.step(0);
+    // Buckled up once seated: nothing the hands do moves the hips.
+    this.belt = belt(this.staff, seat.at, o.wheel ? ROAD : LAP);
+    this.group.add(this.belt);
   }
   /** Leans a stick (0 the left, 1 the right) ahead and to the right, each from -1 to 1. */
   hold(stick: 0 | 1, ahead: number, right: number) {
@@ -76,7 +81,7 @@ export class Driver {
   }
   /** Whether anyone is in the seat. */
   set here(yes: boolean) {
-    this.staff.group.visible = yes;
+    this.staff.group.visible = this.belt.visible = yes;
   }
   /** What to watch, in the frame the seat is in. */
   look(at: THREE.Vector3) {
