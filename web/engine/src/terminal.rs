@@ -20,14 +20,14 @@ struct Cli {
 }
 
 fn cli() -> Result<&'static Cli, Stop> {
-    static CLI: OnceLock<Option<Cli>> = OnceLock::new();
+    static CLI: OnceLock<Result<Cli, String>> = OnceLock::new();
     CLI.get_or_init(|| {
-        let snapshot = StackSnapshot::embedded().ok()?;
-        let catalog = catalog::build(&snapshot).ok()?;
-        Some(Cli { catalog, snapshot })
+        let snapshot = StackSnapshot::embedded().map_err(str::to_owned)?;
+        let catalog = catalog::build(&snapshot).map_err(|why| why.to_string())?;
+        Ok(Cli { catalog, snapshot })
     })
     .as_ref()
-    .ok_or_else(|| Stop::bad("the command catalogue did not build"))
+    .map_err(|why| Stop::bad(format!("the command catalogue did not build: {why}")))
 }
 
 /// Shell words: spaces separate, single or double quotes group. Nothing, if a quote is left open.

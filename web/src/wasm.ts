@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Engine, type Printed } from "./client/engine";
 
 const web = resolve(import.meta.dir, "..");
 const repo = resolve(web, "..");
@@ -62,6 +63,13 @@ async function alone(built: string) {
   return at("alone.wasm");
 }
 
+/** Starts the terminal and holds it to the catalog on disk. One was built that compiled well and then refused to start. */
+async function lists(bytes: ArrayBuffer) {
+  const { verbs } = (await Engine.fromBytes(bytes)).call<Printed>("fpline").body as { verbs: unknown[] };
+  const listed = readFileSync(join(repo, "crates/fpline-cli/catalog/verbs.toml"), "utf8").match(/^\[\[verbs\]\]$/gm)?.length;
+  if (verbs.length !== listed) throw Error(`terminal.wasm lists ${verbs.length} commands and the catalog ${listed}`);
+}
+
 /**
  * engine.wasm holds the figures' operations; terminal.wasm holds the command catalogue and loads with the terminal;
  * machines.wasm holds the machines and loads with the first scene.
@@ -85,11 +93,14 @@ async function module(name: "engine" | "terminal" | "machines") {
   if (statSync(built).mtimeMs < newest(crate)) throw Error(`${built} is older than its sources`);
   // A worker once built the terminal from last night's copy of the command list, and nothing said so.
   if (name === "terminal" && !readFileSync(built).includes(readFileSync(join(repo, "crates/fpline-cli/catalog/verbs.toml")))) throw Error(`${built} holds another version of the command catalog than crates/fpline-cli`);
-  mkdirSync(join(web, crate, "dist"), { recursive: true });
-  await sh([opt, "-Oz", ...enable, "--strip-debug", "--strip-producers", crate === "machines" ? await alone(built) : built, "-o", out]);
-  const bytes = await Bun.file(out).bytes();
+  const small = join(target, `${name}.wasm`);
+  await sh([opt, "-Oz", ...enable, "--strip-debug", "--strip-producers", crate === "machines" ? await alone(built) : built, "-o", small]);
+  const bytes = await Bun.file(small).bytes();
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes));
   if (imports.length) throw Error(`${name}.wasm must import nothing, but imports ${JSON.stringify(imports)}`);
+  if (name === "terminal") await lists(bytes.buffer);
+  mkdirSync(join(web, crate, "dist"), { recursive: true });
+  await Bun.write(out, bytes);
   if (source) await Bun.write(join(web, crate, "dist/frankensim.txt"), source + "\n");
   console.log(`${name}.wasm: ${kb(statSync(built).size)} built, ${kb(bytes.length)} after wasm-opt, ${kb(Bun.gzipSync(bytes).length)} gzipped`);
 }
