@@ -1,484 +1,264 @@
 #![cfg(feature = "testlog")]
 #![forbid(unsafe_code)]
 
-//! E2E Cargo wrapper & compiled probe for `tests/e2e/bd-031-spine-faults.sh` (`BD-031`).
-//! Exercises 1,000 seeds (`0..=999`) across BOTH candidate backend modes (`PosixFsyncDir`
-//! and `DarwinFullFsync`), all 5 PO-TRENCH-9 classes, and all 3 PO-TRENCH-10 F2 dispositions,
-//! staging evidence without mutating `CELL-GATE`, cross-validated by BOTH `BD-042`'s Rust
-//! validator AND `tests/e2e/testlog_v1.py`.
+//! M0 Trench rehearsal on two storage models. The Rust producer checks the
+//! durable objects and restores its own log. The Python reader independently
+//! checks the schedule, source pins, BDF-004 rows and result denominators.
 
-use fpline_core::hash::hash;
-use fpline_coupon::mutation::FaultLibrary;
-use fpline_coupon::testlog::{
-    RunnerManifest, Seed, StepInput, TestLog, TypedValue, ValidationContext, validate_log_bytes,
-};
-use fpline_lab::{DiskFaultMode, FaultDurableFs};
-use fpline_ledger::{
-    ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, verify_segment_bytes,
-};
-use fpline_object::CasStore;
-use fpline_projection::{
-    FilingFactRow, ProjectionBatch, ProjectionCut, ProjectionEvent, ProjectionStore,
-    RegisteredScale,
-};
-use fpline_runtime::storage::{
-    BackendManifest, BackendSupportStatus, DurabilityClass, FlushMode, IntegrityCheck,
-    publish_durable_with_fs,
-};
-use fpline_time::{Instant, TimeEvidence, TimeSource};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
+#[path = "bd031/cases.rs"]
+mod cases;
+#[path = "bd031/evidence.rs"]
+mod evidence;
 #[path = "rule9/faults.rs"]
 mod faults;
+#[path = "bd031/repairs.rs"]
+mod repairs;
+
+use fpline_core::{Digest, hash::hash};
+use fpline_coupon::{
+    mutation::FaultLibrary,
+    testlog::{RunnerManifest, TestLog, ValidationContext, format_elapsed_ms, validate_log_bytes},
+};
+use fpline_formats::testlog::decode;
+use fpline_ledger::{ContextId, LedgerStore};
+use fpline_object::CasStore;
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Instant, SystemTime},
+};
+
+const SCRIPT: &str = "tests/e2e/bd-031-spine-faults.sh";
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .and_then(Path::parent)
-        .expect("workspace root")
-        .to_path_buf()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned()
 }
 
-fn fresh_scratch(label: &str) -> PathBuf {
-    let base = std::env::var_os("BIG_SCRATCH")
+fn digest(d: Digest) -> String {
+    format!("blake3:{d}")
+}
+
+fn required(key: &str) -> String {
+    env::var(key).expect(key)
+}
+
+fn scratch(label: &str) -> PathBuf {
+    let base = env::var_os("BIG_SCRATCH")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = base.join(format!("fpline-bd031-{label}-{}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
-}
-
-fn b3(data: &[u8]) -> String {
-    format!("blake3:{}", hash(data).to_hex())
-}
-
-fn run_1000_seeds_for_mode(mode: FlushMode) -> (fpline_core::Digest, u64, u64, u64) {
-    let mut divergences = 0u64;
-    let mut duplicate_applies = 0u64;
-    let mut obligation_leaks = 0u64;
-    let mut h = fpline_core::hash::Hasher::new();
-    h.update(b"bd031.mode.v1\0");
-    h.update(mode.as_str().as_bytes());
-    let work = fresh_scratch(mode.as_str());
-    let mut cas = CasStore::open(work.join("cas")).expect("open CAS");
-    let scale = RegisteredScale::new("USD", 2).expect("scale");
-
-    for seed in 0u64..1_000 {
-        let mut fs = FaultDurableFs::new(mode);
-        let dir = Path::new("/trench/cell-fil");
-        let base_payload = format!("bd031|{}|seed={seed}|baseline", mode.as_str()).into_bytes();
-        let base_dig = hash(&base_payload);
-        // Baseline durable write + crash survival check.
-        let r0 = publish_durable_with_fs(
-            &mut fs,
-            dir,
-            "base.seg",
-            &base_payload,
-            IntegrityCheck::Blake3(base_dig),
-            DurabilityClass::Durable,
-            true,
-        )
-        .expect("baseline publish");
-        assert!(!r0.preserved_existing);
-        let mut proj = ProjectionStore::open_segments(scale.clone());
-        let pbatch = ProjectionBatch {
-            context: "CELL-FIL".into(),
-            seq: 1,
-            batch_digest: *base_dig.as_bytes(),
-            events: vec![ProjectionEvent::UpsertFilingFact(FilingFactRow {
-                fact_id: format!("ff-{seed}"),
-                context: "CELL-FIL".into(),
-                seq: 1,
-                company_id: "C000640".into(),
-                form_kind: "Form2".into(),
-                report_year: 2026,
-                schedule: "S200".into(),
-                line_code: "L010".into(),
-                account: "400".into(),
-                amount_mantissa: 1000 + i128::from(seed),
-                amount_scale: 2,
-                amount_unit: "USD".into(),
-                source_cas_digest: *base_dig.as_bytes(),
-                effective_utc_ns: 1_767_225_600_000_000_000,
-                decision_utc_ns: 1_767_225_600_000_000_000,
-            })],
-        };
-        proj.apply_batch(&pbatch).expect("apply baseline");
-        let target_cut = ProjectionCut::from_heads(
-            format!("anc_{seed:04}"),
-            proj.high_water_marks(),
-        );
-        let base_cut_dig = proj.seal_cut(target_cut.clone()).expect("seal cut");
-
-        let fault_payload = format!("bd031|seed={seed}|next").into_bytes();
-        let fault_dig = hash(&fault_payload);
-        match seed % 8 {
-            0 => {
-                // LostUnflushedWrite
-                fs.arm_fault(DiskFaultMode::LostUnflushedWrite);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-            1 => {
-                // ReorderedUnflushedWrite
-                fs.arm_fault(DiskFaultMode::ReorderedUnflushedWrite);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-            2 => {
-                // TornStageWrite
-                fs.arm_fault(DiskFaultMode::TornStageWrite);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-            3 => {
-                // DirFlushError (lost dirent pre-ack): un-synced rename disappears on crash!
-                fs.arm_fault(DiskFaultMode::DirFlushError);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-            4 => {
-                // FileFlushError
-                fs.arm_fault(DiskFaultMode::FileFlushError);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-            5 => {
-                // Inject LostUnflushedWrite during chunk stage, crash, then verify root absent
-                // and perform deterministic OB-SEAL abort vs restage+commit.
-                fs.arm_fault(DiskFaultMode::LostUnflushedWrite);
-                assert!(cas.stage_bytes_with_fs(&mut fs, &fault_payload, None).is_err());
-                fs.simulate_crash();
-                let (cm, ob_id) = cas.stage_bytes_with_fs(&mut fs, &fault_payload, None).expect("restage");
-                if seed % 16 == 5 {
-                    fs.arm_fault(DiskFaultMode::DirFlushError);
-                    assert!(cas.commit_root_with_fs(&mut fs, &cm, &ob_id).is_err());
-                    fs.simulate_crash();
-                    cas.abort_seal_with_fs(&mut fs, &ob_id).expect("abort seal");
-                } else {
-                    cas.commit_root_with_fs(&mut fs, &cm, &ob_id).expect("commit root");
-                }
-                if !cas.ob_seal_conservation().holds() || cas.ob_seal_conservation().live != 0 {
-                    obligation_leaks += 1;
-                }
-            }
-            6 => {
-                // Duplicate apply after crash -> preserved_existing == true, 1 effect.
-                fs.simulate_crash();
-                let dup = publish_durable_with_fs(&mut fs, dir, "base.seg", &base_payload, IntegrityCheck::Blake3(base_dig), DurabilityClass::Durable, true).expect("dup preserve");
-                if !dup.preserved_existing { duplicate_applies += 1; }
-            }
-            _ => {
-                // RenameError mid-commit -> base.seg intact, next.seg absent.
-                fs.arm_fault(DiskFaultMode::RenameError);
-                assert!(publish_durable_with_fs(&mut fs, dir, "next.seg", &fault_payload, IntegrityCheck::Blake3(fault_dig), DurabilityClass::Durable, false).is_err());
-                fs.simulate_crash();
-                if fs.durable_files().contains_key(&dir.join("next.seg")) { divergences += 1; }
-            }
-        }
-        // Rebuild projection from baseline log and verify exact parity.
-        let mut rebuilt = ProjectionStore::open_segments(scale.clone());
-        let rebuilt_dig = rebuilt
-            .rebuild_from_log(&[pbatch], target_cut)
-            .expect("rebuild")
-            .projection_digest;
-        if rebuilt_dig != base_cut_dig {
-            divergences += 1;
-        }
-        if fs.durable_files().get(&dir.join("base.seg")).map(Vec::as_slice) != Some(base_payload.as_slice()) {
-            divergences += 1;
-        }
-        h.update(&seed.to_le_bytes());
-        h.update(&rebuilt_dig);
-    }
-    let _ = std::fs::remove_dir_all(&work);
-    (h.finalize(), divergences, duplicate_applies, obligation_leaks)
+        .unwrap_or_else(env::temp_dir);
+    let ns = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = base.join(format!("bd031-{label}-{}-{ns}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    path
 }
 
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-031-spine-faults.sh"]
 fn bd031_probe_emit_e2e_log() {
-    let log_path = PathBuf::from(std::env::var("FPLINE_BD031_LOG_PATH").expect("FPLINE_BD031_LOG_PATH"));
-    let run_id = std::env::var("FPLINE_BD031_RUN_ID").expect("FPLINE_BD031_RUN_ID");
-    let ts = std::env::var("FPLINE_BD031_TS").expect("FPLINE_BD031_TS");
-    let work = fresh_scratch("e2e");
-    let mut cas = CasStore::open(work.join("cas")).expect("open CAS");
-    let mut ledger = LedgerStore::open(work.join("ledger"), "ext4-candidate").expect("open ledger");
-    let gate_head_before = ledger.head(ContextId::CellGate);
-
-    let flib = faults::registered("BD-031").unwrap();
-    let lib_dig = format!("blake3:{}", flib.library_digest().to_hex());
-    let base_inputs = BTreeMap::from([
-        ("commit".into(), b3(b"bd031.e2e.commit")),
-        ("fixtures".into(), b3(include_bytes!("../../../fixtures/trench/po-trench-9/01_lost_unflushed_write.toml"))),
-        ("mutation_library".into(), lib_dig.clone()),
-        ("registry".into(), b3(include_bytes!("../../../registries/refusals.toml"))),
-        ("stack_lock".into(), b3(include_bytes!("../../../franken-stack.lock"))),
+    let start = Instant::now();
+    let out = PathBuf::from(required("FPLINE_BD031_LOG_PATH"));
+    let storage = PathBuf::from(required("FPLINE_BD031_STORE"));
+    let revision = required("FPLINE_BD031_REVISION");
+    let ts = required("FPLINE_BD031_TS");
+    let run_id = required("FPLINE_BD031_RUN_ID");
+    let lane = required("FPLINE_BD031_LANE");
+    let work = scratch("model");
+    fs::create_dir(&storage).expect("fresh evidence store");
+    let mut cas = CasStore::open(&storage).unwrap();
+    let ledger = LedgerStore::open(work.join("observer"), "bd031-private").unwrap();
+    let before = ledger.head(ContextId::CellGate);
+    let library = faults::registered("BD-031").unwrap();
+    let lock = hash(include_bytes!("../../../franken-stack.lock"));
+    let mut pins = evidence::Pins::from([
+        ("commit".into(), digest(hash(revision.as_bytes()))),
+        ("stack_lock".into(), digest(lock)),
+        (
+            "registry".into(),
+            digest(hash(include_bytes!("../../../registries/refusals.toml"))),
+        ),
+        ("posting".into(), digest(hash(cases::POSTING.as_bytes()))),
+        (
+            "fixtures".into(),
+            digest(hash(evidence::SCHEDULE.as_bytes())),
+        ),
+        (
+            "lab_library".into(),
+            fpline_lab::reference_fault_library_digest(),
+        ),
+        ("mutation_library".into(), digest(library.library_digest())),
+        (
+            "driver".into(),
+            digest(hash(include_bytes!("../../../tests/e2e/bd_031.py"))),
+        ),
+        (
+            "probe".into(),
+            digest(hash(include_bytes!("e2e_bd_031.rs"))),
+        ),
+        (
+            "cases".into(),
+            digest(hash(include_bytes!("bd031/cases.rs"))),
+        ),
+        (
+            "evidence".into(),
+            digest(hash(include_bytes!("bd031/evidence.rs"))),
+        ),
+        (
+            "repairs".into(),
+            digest(hash(include_bytes!("bd031/repairs.rs"))),
+        ),
+        (
+            "catalog".into(),
+            digest(hash(include_bytes!("rule9/faults.rs"))),
+        ),
+        (
+            "runner_manifest".into(),
+            digest(ledger.backend_manifest_digest()),
+        ),
     ]);
+    #[cfg(unix)]
+    pins.insert(
+        "runner_device".into(),
+        digest(hash(
+            &ledger.verified_backend_device().unwrap().to_le_bytes(),
+        )),
+    );
+    let schedule = evidence::schedule(&mut pins);
     let runner = RunnerManifest {
-        operator: "owner".into(),
-        model_family: "gemini".into(),
-        odr: "odr_open_001_b_20261202_01".into(),
+        operator: required("FPLINE_BD031_OPERATOR"),
+        model_family: required("FPLINE_BD031_MODEL_FAMILY"),
+        odr: required("FPLINE_BD031_ODR"),
     };
     let mut log = TestLog::start(
         &ts,
         &run_id,
         "BD-031",
-        base_inputs,
-        "candidate-runner",
-        "x86_64-linux",
+        pins.clone(),
+        &lane,
+        &lane,
         "m0",
-        &b3(include_bytes!("../schema/testlog-1.json")),
+        &digest(hash(include_bytes!("../schema/testlog-1.json"))),
         &runner,
         Some(0),
     )
-    .expect("start BD-031 log");
-
-    let mut total_div = 0u64;
-    let mut total_dup = 0u64;
-    let mut total_leak = 0u64;
-    for (idx, (os, arch, fs_label, mode)) in [
-        ("linux", "x86_64", "ext4-local", FlushMode::PosixFsyncDir),
-        ("macos", "aarch64", "apfs-local", FlushMode::DarwinFullFsync),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let bm = BackendManifest {
-            os: os.into(),
-            arch: arch.into(),
-            filesystem_label: fs_label.into(),
-            flush_mode: mode,
-            support_status: BackendSupportStatus::CandidateOnly,
-        };
-        let (mode_dig, div, dup, leak) = run_1000_seeds_for_mode(mode);
-        total_div += div;
-        total_dup += dup;
-        total_leak += leak;
-        let ok = div == 0 && dup == 0 && leak == 0;
-        log.push_step(StepInput {
-            ts: ts.clone(),
-            gate: None,
-            stage: None,
-            step: format!("fault.matrix_{os}_{}", idx + 1),
-            seed: Seed::Generator { value: 0, range: Some((0, 999)) },
-            inputs: BTreeMap::from([
-                ("backend_manifest".into(), format!("blake3:{}", bm.digest().to_hex())),
-                ("mode_digest".into(), format!("blake3:{}", mode_dig.to_hex())),
-            ]),
-            expected: Some((TypedValue::Counts { n: 1000, pass: 1000, fail: 0, not_run: 0 }, "spec:BD-031".into())),
-            observed: Some(TypedValue::Counts { n: 1000, pass: if ok { 1000 } else { 0 }, fail: if ok { 0 } else { 1000 }, not_run: 0 }),
-            cmp: "eq".into(),
-            tolerance_id: None,
-            verdict: if ok { "PASS" } else { "FAIL" }.into(),
-            decision: if ok { "caught" } else { "missed" }.into(),
-            reason: (!ok).then(|| "spine_fault_invariant_violation".into()),
-            refusal: None,
-            fault: Some(("torn_segment".into(), lib_dig.clone(), 0, if ok { "f2a_quarantine_no_rewrite" } else { "missed" }.into())),
-            vt_ns: Some(((idx + 1) as u64) * 1_000_000),
-            elapsed_ms: "10".into(),
-            exec: None,
-        })
-        .expect("push mode step");
-    }
-
-    // PO-TRENCH-10 three F2 dispositions with zero source rewrite check.
-    let head = ledger.head(ContextId::CellFil);
-    let _ = ledger
-        .append_batch(
-            ContextId::CellFil,
-            "bat-t10-1",
-            "w-fil",
-            "rev1",
-            hash(b"lock"),
-            DurabilityClass::Durable,
-            vec![DeltaRecord {
-                kind: "filing.fact".into(),
-                lane: "public".into(),
-                subject: "s1".into(),
-                cas_root: None,
-                refs: vec![],
-                payload: b"{\"ok\":true}".to_vec(),
-            }],
-            vec![HeadWitness {
-                context: ContextId::CellFil,
-                subject: "*".into(),
-                expected_seq: head.seq,
-                expected_digest: head.digest,
-            }],
-            Some(
-                TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_731_200), None)
-                    .expect("time evidence"),
-            ),
-        )
-        .expect("append seed batch");
-    let seg_path = ledger.active_segment_path(ContextId::CellFil);
-    let orig_seg = std::fs::read(&seg_path).expect("read seg");
-    let mut torn = orig_seg.clone();
-    torn.extend_from_slice(b"partial-uncommitted-tail");
-    std::fs::write(&seg_path, &torn).expect("write torn tail to disk");
-    let pre_dig = hash(&torn);
-    let disp_a = ledger.log_verify_segment(ContextId::CellFil, 1, false).expect("log verify a");
-    let disp_b = ledger.log_verify_segment(ContextId::CellFil, 1, true).expect("log verify b");
-    let post_disk_dig = hash(&std::fs::read(&seg_path).expect("re-read seg from disk"));
-    let mut corrupt = orig_seg;
-    if let Some(first) = corrupt.first_mut() {
-        *first ^= 0xff;
-    }
-    std::fs::write(&seg_path, &corrupt).expect("write corrupt committed seg to disk");
-    let corrupt_pre = hash(&corrupt);
-    let disp_c = ledger.log_verify_segment(ContextId::CellFil, 1, false).expect("log verify c on disk");
-    let corrupt_post = hash(&std::fs::read(&seg_path).expect("re-read corrupt seg"));
-    let disp_c_mem = verify_segment_bytes(ContextId::CellFil, &corrupt, 1, false);
-    let source_rewrites = u64::from(post_disk_dig != pre_dig || corrupt_post != corrupt_pre);
-    let f2_ok = matches!(disp_a, F2Disposition::QuarantinedTornTail { .. })
-        && matches!(disp_b, F2Disposition::StoppedPossiblyCommitted { .. })
-        && matches!(disp_c, F2Disposition::RecordedLoss { .. })
-        && disp_c == disp_c_mem
-        && source_rewrites == 0;
-    log.push_step(StepInput {
-        ts: ts.clone(),
-        gate: None,
-        stage: None,
-        step: "po_trench_10.f2_dispositions".into(),
-        seed: Seed::Fixture("po-trench-10".into()),
-        inputs: BTreeMap::from([("torn_segment".into(), format!("blake3:{}", pre_dig.to_hex()))]),
-        expected: Some((TypedValue::Bool(true), "spec:BD-031".into())),
-        observed: Some(TypedValue::Bool(f2_ok)),
-        cmp: "eq".into(),
-        tolerance_id: None,
-        verdict: if f2_ok { "PASS" } else { "FAIL" }.into(),
-        decision: "measured".into(),
-        reason: (!f2_ok).then(|| "f2_disposition_mismatch".into()),
-        refusal: None,
-        fault: None,
-        exec: None,
-        vt_ns: Some(3_000_000),
-        elapsed_ms: "1".into(),
-    })
-    .expect("push po_trench_10");
-
-    // Exercise real LedgerStore::append_batch_with_fs under FaultDurableFs (W15-LD-3).
-    let mut fs_e2e = FaultDurableFs::new(FlushMode::PosixFsyncDir);
-    fs_e2e.arm_fault(DiskFaultMode::FileFlushError);
-    let mut ledger_fault = LedgerStore::open(work.join("ledger_fault"), "ext4-candidate").expect("open fault ledger");
-    let h_flt = ledger_fault.head(ContextId::CellFil);
-    let e2e_flt_res = ledger_fault.append_batch_with_fs(
-        &mut fs_e2e,
-        ContextId::CellFil,
-        "bat-e2e-flt",
-        "w-fil",
-        "rev1",
-        hash(b"lock"),
-        DurabilityClass::Durable,
-        vec![DeltaRecord {
-            kind: "filing.fact".into(),
-            lane: "public".into(),
-            subject: "s-flt".into(),
-            cas_root: None,
-            refs: vec![],
-            payload: b"{}".to_vec(),
-        }],
-        vec![HeadWitness {
-            context: ContextId::CellFil,
-            subject: "*".into(),
-            expected_seq: h_flt.seq,
-            expected_digest: h_flt.digest,
-        }],
-        Some(
-            TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_731_200), None)
-                .expect("time evidence"),
-        ),
-        None,
-    );
-    fs_e2e.simulate_crash();
-    let durable_absent = !fs_e2e
-        .durable_files()
-        .contains_key(&ledger_fault.active_segment_path(ContextId::CellFil));
-    let ledger_fault_ok = match e2e_flt_res {
-        Err(e) => {
-            fs_e2e.fault_fired()
-                && e.exit_code() == 9
-                && ledger_fault.is_degraded(ContextId::CellFil).is_some()
-                && durable_absent
-        }
-        Ok(_) => false,
+    .unwrap();
+    let run = evidence::Run {
+        ts: &ts,
+        revision: &revision,
+        lock,
+        work: &work,
+        schedule: &schedule,
     };
-    log.push_step(StepInput {
-        ts: ts.clone(),
-        gate: None,
-        stage: None,
-        step: "fault.ledger_flush_error".into(),
-        seed: Seed::Fixture("po-trench-9/05_flush_error".into()),
-        inputs: BTreeMap::new(),
-        expected: Some((TypedValue::Bool(true), "spec:BD-031".into())),
-        observed: Some(TypedValue::Bool(ledger_fault_ok)),
-        cmp: "eq".into(),
-        tolerance_id: None,
-        verdict: if ledger_fault_ok { "PASS" } else { "FAIL" }.into(),
-        decision: if ledger_fault_ok { "caught" } else { "missed" }.into(),
-        reason: (!ledger_fault_ok).then(|| "ledger_flush_error_not_degraded".into()),
-        refusal: None,
-        fault: Some((
-            "flush_error".into(),
-            lib_dig,
-            0,
-            if ledger_fault_ok { "writer_degraded_542_and_505" } else { "missed" }.into(),
-        )),
-        exec: None,
-        vt_ns: Some(3_500_000),
-        elapsed_ms: "1".into(),
-    })
-    .expect("push ledger_flush_error");
-
+    let mut counts = Vec::new();
     let mut ctx = ValidationContext {
-        fault_library: Some(&flib),
+        fault_library: Some(&library),
+        expected_inputs: pins,
         ..ValidationContext::default()
     };
-    let (bytes, rcpt) = log
-        .finish(&ts, Some("20"), None, "tests/e2e/bd-031-spine-faults.sh", &mut cas, &ctx)
-        .expect("finish BD-031 log");
-    let rep = validate_log_bytes(&bytes, &mut ctx);
-    let cell_gate_unchanged = ledger.head(ContextId::CellGate) == gate_head_before;
-    let raw_log_dig = b3(&bytes);
-    let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };
-    std::fs::write(&log_path, &bytes).expect("write BD-031 log");
-    println!(
-        "FPLINE_BD031_SUMMARY:{{\"seeds_per_mode\":1000,\"modes\":2,\"divergences\":{},\"duplicate_applies\":{},\"obligation_leaks\":{},\"source_rewrites\":{},\"cell_gate_unchanged\":{},\"rust_validator_ok\":{},\"support_status\":\"candidate_only_unsupported\",\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"verdict\":\"{}\"}}",
-        total_div, total_dup, total_leak, source_rewrites, cell_gate_unchanged, rep.valid, rcpt.log_digest, raw_log_dig, rcpt.trace_digest, end_verdict
+    let mut failures = evidence::Failures::default();
+    for os in ["linux", "macos"] {
+        let n = run.mode(&mut log, &mut cas, os, &mut failures);
+        ctx.require_fault_steps
+            .extend((0..n).map(|seed| format!("fault.{os}.{seed:04}")));
+        counts.push(n);
+    }
+    let rewrites = run.damage(&mut log, &mut cas);
+    ctx.require_fault_steps
+        .insert("fault.ledger_flush_error".into());
+    let unchanged = ledger.head(ContextId::CellGate) == before;
+    let elapsed = format_elapsed_ms(start.elapsed());
+    let (bytes, receipt) = log
+        .finish(&ts, Some(&elapsed), None, SCRIPT, &mut cas, &ctx)
+        .unwrap();
+    drop(cas);
+    let restored =
+        CasStore::inspect_existing(&storage, |store| receipt.restore_verified(store, &ctx))
+            .unwrap()
+            .unwrap();
+    assert_eq!(restored, bytes);
+    let report = validate_log_bytes(&bytes, &mut ctx);
+    assert!(report.valid, "{:?}", report.failures);
+    assert_eq!(receipt.raw_log_digest, digest(hash(&bytes)));
+    assert_eq!(receipt.log_digest, report.cas_root);
+    let records = decode(&bytes).unwrap();
+    let verdict = records
+        .last()
+        .unwrap()
+        .get("verdict")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&out)
+        .unwrap();
+    file.write_all(&bytes).unwrap();
+    file.sync_all().unwrap();
+    assert_eq!(counts, [1000, 1000]);
+    assert_eq!(
+        (failures.divergences, failures.duplicates, failures.leaks),
+        (0, 0, 0)
     );
-    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(report.counts, (2006, 2006, 0, 0));
+    assert_eq!(records.len(), 2008);
+    assert_eq!(rewrites, 0);
+    assert!(unchanged && receipt.crash_pack.is_none());
+    assert_eq!(verdict, "PASS");
+    println!(
+        concat!(
+            "FPLINE_BD031_SUMMARY:{{\"seeds_per_mode\":{},\"modes\":{},",
+            "\"divergences\":{},\"duplicate_applies\":{},\"obligation_leaks\":{},",
+            "\"source_rewrites\":{},\"cell_gate_unchanged\":{},\"rust_validator_ok\":{},",
+            "\"support_status\":\"candidate_only_unsupported\",\"log_digest\":\"{}\",",
+            "\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"validator_report\":\"{}\",",
+            "\"records\":{},\"verdict\":\"{}\"}}"
+        ),
+        counts[0],
+        counts.len(),
+        failures.divergences,
+        failures.duplicates,
+        failures.leaks,
+        rewrites,
+        unchanged,
+        report.valid,
+        receipt.log_digest,
+        receipt.raw_log_digest,
+        receipt.trace_digest,
+        receipt.validator_report_digest,
+        records.len(),
+        verdict
+    );
 }
 
 #[test]
 fn e2e_bd_031_spine_faults_matrix() {
-    let root = repo_root();
-    let self_exe = std::env::current_exe().expect("current_exe");
-    let work = fresh_scratch("wrapper");
-    let out_path = work.join("bd-031-spine-faults.ndjson");
-    let output = Command::new("bash")
-        .arg(root.join("tests/e2e/bd-031-spine-faults.sh"))
-        .arg(&out_path)
-        .env("FPLINE_BD031_PROBE_BIN", &self_exe)
+    let work = scratch("wrapper");
+    let log = work.join("bd-031-spine-faults.ndjson");
+    let result = Command::new("bash")
+        .arg(repo_root().join(SCRIPT))
+        .arg(&log)
+        .env("FPLINE_BD031_PROBE_BIN", env::current_exe().unwrap())
         .output()
-        .expect("spawn bd-031-spine-faults.sh");
+        .expect("BD-031 rehearsal");
     assert!(
-        output.status.success(),
-        "bd-031-spine-faults.sh failed (rc={:?})\nstdout: {}\nstderr: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        result.status.success(),
+        "BD-031 in {} ({:?})\n{}\n{}",
+        work.display(),
+        result.status.code(),
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
     );
-    assert!(out_path.is_file());
-    let _ = std::fs::remove_dir_all(&work);
+    assert!(log.is_file());
+    assert!(work.join("bd-031-spine-faults.ndjson.cas").is_dir());
+    println!("{}", String::from_utf8_lossy(&result.stdout));
 }

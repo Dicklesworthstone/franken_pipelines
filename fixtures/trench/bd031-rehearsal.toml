@@ -1,0 +1,38 @@
+# Independent no-fault answer per candidate. The range hashes bind, in seed order,
+# the LE u64 seed, raw filing digest, single-leaf FMT-CAS-1 root, LE i128
+# USD cents, and one outcome byte (0 timely posting, 1 aborted). No run metadata.
+# Host and device names are model inputs only. Neither grants support.
+schema = "fpline.bd031.rehearsal/1"
+seeds = 1000
+cas_abort_residue_mod_16 = 5
+cas_commit_residue_mod_16 = 13
+classes = ["lost_unflushed_write", "reordered_unflushed_write", "torn_segment", "failed_dir_publish", "flush_error", "lost_cas_chunk", "duplicate_apply", "mid_commit_crash"]
+recipes = ["commit-lost-write", "commit-reordered-write", "commit-torn-segment", "publish-failed-dir", "commit-flush-error", "commit-lost-write", "publish-duplicate-apply", "commit-crash"]
+
+[fixtures]
+lost_unflushed_write = "blake3:b58ba1a4f0e3f1454568ca63d74390aac767f50b1417c210b49ca155565cfc9e"
+reordered_unflushed_write = "blake3:7f30a7ee2b5856583743832cac134b13f2f00c54e6bfadb656e3728aed556817"
+torn_segment = "blake3:510650a95f1149cadcf065ff78debed2a8c2dfc70d128c2845bd6e2efc8f4708"
+failed_dir_publish = "blake3:ef87234277c8d816a289048bba9540e6081bcb54740ca18b950e2bb588747f38"
+flush_error = "blake3:a8a91acc13c3876dcc295499fecbb9888a2a9b20b05494235627b1a8f1cbf916"
+corrupt_before_receipt = "blake3:1fe6860bd894fa02cfb9e6acfa5768314da70f3d14bbf25ae4baa998812adabf"
+uncommitted_torn_tail = "blake3:ab29afe37c8065609ccfa67587d04ede515ddcbe6c8c97effaa13d6d0adeb601"
+staged_tx_ambiguous = "blake3:565b90bb06fb008892552719a1a6a0d467917008cb3465417ac582ef42fb0ffa"
+
+[linux]
+arch = "x86_64"
+filesystem = "ext4-local"
+flush_mode = "posix_fsync_file_and_dir"
+host = "model-linux"
+device = "model-disk-01"
+manifest = "blake3:fe1f55dee019329561b74338782fb9b695185453441a76fc2cb38886b219b5ce"
+baseline = "blake3:0b560fb1af30ce20413ddb24dd94376eb618590462fc40376ddc70ba9d448bb9"
+
+[macos]
+arch = "aarch64"
+filesystem = "apfs-local"
+flush_mode = "darwin_f_fullfsync_and_dir_sync"
+host = "model-darwin"
+device = "model-disk-02"
+manifest = "blake3:6980614d4b8ef520411a6f559bbdcfdba0611269f33816bca8b1c7237881351e"
+baseline = "blake3:48d8905d0a448819012d01dc8f644e418629e53819bd95eecb688e97a4d2eda3"

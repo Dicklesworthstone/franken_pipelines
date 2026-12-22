@@ -209,7 +209,6 @@ fn corrupted_committed_receipt() {
     let disp_b = verify_segment_bytes(ContextId::CellFil, &partial_b, independent_receipt_seq, true);
     assert!(matches!(disp_b, F2Disposition::StoppedPossiblyCommitted { .. }), "expected F2(b), got {disp_b:?}");
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -243,7 +242,6 @@ fn verified_torn_tail() {
     assert_ne!(store.active_segment_path(ContextId::CellFil), seg_path, "new chained segment published");
     assert_eq!(repair_rcpt.retained_old_digest, before_dig);
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -318,8 +316,6 @@ fn staged_tx_ambiguous() {
     assert!(matches!(disp, F2Disposition::StoppedPossiblyCommitted { .. }), "{disp:?}");
     let plan = store2.repair_prepare(ContextId::CellFil, &disp, vec!["anc_0001".into()]).expect("freeze plan");
     assert_eq!(plan.context, ContextId::CellFil);
-    let _ = std::fs::remove_dir_all(&work2);
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -352,7 +348,6 @@ fn changed_head_after_review() {
     );
     assert_eq!(err.exit_code(), 6);
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -390,7 +385,6 @@ fn duplicate_apply() {
     let p2 = publish_durable_with_fs(&mut fs, dir, "x.seg", payload, IntegrityCheck::Blake3(hash(payload)), DurabilityClass::Durable, true).unwrap();
     assert!(p2.preserved_existing);
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -434,7 +428,6 @@ fn lost_cas_chunk() {
     assert_eq!(cons.committed, 1);
     assert!(cons.aborted >= 1);
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 #[test]
@@ -482,7 +475,6 @@ fn flush_error_degraded_and_projection_540_541() {
     assert!(matches!(e541, ProjectionError::ProjectionRebuilding { .. }), "{e541:?}");
     assert_eq!(e541.exit_code(), 4);
 
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 // ---------------------------------------------------------------------------
@@ -587,7 +579,6 @@ fn run_matrix(mode: FlushMode) -> Digest {
     let seal = cas.ob_seal_conservation();
     assert!(seal.holds() && seal.reserved == 100 && seal.live == 0, "{seal:?}");
 
-    let _ = std::fs::remove_dir_all(&work);
     h.finalize()
 }
 
@@ -682,7 +673,8 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
         let mut store = LedgerStore::open(work.join("ledger"), "ext4-local").expect("open");
         let w = head_witness(&store, ContextId::CellFil);
         let mut fs = FaultDurableFs::new(FlushMode::PosixFsyncDir);
-        fs.arm_fault(mode);
+        // After confirming the ledger directory and its parent, fail publication itself.
+        fs.arm_fault_after(if mode == DiskFaultMode::DirFlushError { 2 } else { 0 }, mode);
         let err = store.append_batch_with_fs(
             &mut fs,
             ContextId::CellFil,
@@ -697,6 +689,10 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
             None,
         ).unwrap_err();
         assert!(fs.fault_fired(), "{name}: fault {mode:?} did not fire");
+        if mode == DiskFaultMode::DirFlushError {
+            assert_eq!(fs.counters().2, 1, "must reach the rename before failing sync");
+            assert!(fs.files().contains_key(&store.active_segment_path(ContextId::CellFil)));
+        }
         assert_eq!(err.exit_code(), 9, "{name}: expected 505 exit 9, got {err:?}");
         assert!(store.is_degraded(ContextId::CellFil).is_some(), "{name}: expected 542 writer degraded");
         fs.simulate_crash();
@@ -704,7 +700,6 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
             !fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellFil)),
             "{name}: crashed unacked write must not appear in durable files"
         );
-        let _ = std::fs::remove_dir_all(&work);
     }
 
     let t10_files = [
@@ -762,6 +757,5 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
             "c" => assert!(matches!(disp, F2Disposition::RecordedLoss { .. }), "{name}: {disp:?}"),
             _ => unreachable!(),
         }
-        let _ = std::fs::remove_dir_all(&work);
     }
 }
