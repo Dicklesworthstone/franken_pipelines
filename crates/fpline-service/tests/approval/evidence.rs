@@ -14,137 +14,332 @@ const LIBRARY: &str = "bd149-approval-v1";
 const PROBE: &str = "e2e_bd_149_worlds";
 const SCRIPT: &str = "tests/e2e/bd149_worlds_automaton.sh";
 
-macro_rules! pin {
-    ($name:literal, $path:literal) => {
-        ($name, $path, include_bytes!(concat!("../../../../", $path)))
-    };
-}
 const FILES: &[(&str, &str, &[u8])] = &[
-    pin!("fixtures", "fixtures/gym/approval/reviewers.json"),
-    pin!(
+    (
+        "fixtures",
+        "fixtures/gym/approval/reviewers.json",
+        include_bytes!("../../../../fixtures/gym/approval/reviewers.json"),
+    ),
+    (
         "seal",
-        "fixtures/gym/seal_receipt/v0/pre_retirement_sealed.bin"
+        "fixtures/gym/seal_receipt/v0/pre_retirement_sealed.bin",
+        include_bytes!("../../../../fixtures/gym/seal_receipt/v0/pre_retirement_sealed.bin"),
     ),
-    pin!("registry", "registries/refusals.toml"),
-    pin!("gates", "registries/gates.toml"),
-    pin!("profiles", "registries/m1/build_profiles.toml"),
-    pin!("authenticator", "crates/fpline-core/src/hash.rs"),
-    pin!("stack_lock", "franken-stack.lock"),
-    pin!("script", "tests/e2e/bd149_worlds_automaton.sh"),
-    pin!("driver", "tests/e2e/bd149_approval.py"),
-    pin!("cargo_parent", "tests/e2e/cargo_parent.py"),
-    pin!("testlog", "tests/e2e/testlog_v1.py"),
-    pin!("host", "crates/fpline-service/tests/e2e_bd_149_worlds.rs"),
-    pin!("lab", "crates/fpline-service/tests/custody/lab.rs"),
-    pin!("probe", "crates/fpline-service/tests/approval/probe.rs"),
-    pin!(
+    (
+        "registry",
+        "registries/refusals.toml",
+        include_bytes!("../../../../registries/refusals.toml"),
+    ),
+    (
+        "gates",
+        "registries/gates.toml",
+        include_bytes!("../../../../registries/gates.toml"),
+    ),
+    (
+        "profiles",
+        "registries/m1/build_profiles.toml",
+        include_bytes!("../../../../registries/m1/build_profiles.toml"),
+    ),
+    (
+        "authenticator",
+        "crates/fpline-core/src/hash.rs",
+        include_bytes!("../../../../crates/fpline-core/src/hash.rs"),
+    ),
+    (
+        "stack_lock",
+        "franken-stack.lock",
+        include_bytes!("../../../../franken-stack.lock"),
+    ),
+    (
+        "script",
+        "tests/e2e/bd149_worlds_automaton.sh",
+        include_bytes!("../../../../tests/e2e/bd149_worlds_automaton.sh"),
+    ),
+    (
+        "driver",
+        "tests/e2e/bd149_approval.py",
+        include_bytes!("../../../../tests/e2e/bd149_approval.py"),
+    ),
+    (
+        "cargo_parent",
+        "tests/e2e/cargo_parent.py",
+        include_bytes!("../../../../tests/e2e/cargo_parent.py"),
+    ),
+    (
+        "testlog",
+        "tests/e2e/testlog_v1.py",
+        include_bytes!("../../../../tests/e2e/testlog_v1.py"),
+    ),
+    (
+        "host",
+        "crates/fpline-service/tests/e2e_bd_149_worlds.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/e2e_bd_149_worlds.rs"),
+    ),
+    (
+        "lab",
+        "crates/fpline-service/tests/custody/lab.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/custody/lab.rs"),
+    ),
+    (
+        "probe",
+        "crates/fpline-service/tests/approval/probe.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/approval/probe.rs"),
+    ),
+    (
         "lifecycle",
-        "crates/fpline-service/tests/custody/lifecycle.rs"
+        "crates/fpline-service/tests/custody/lifecycle.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/custody/lifecycle.rs"),
     ),
-    pin!(
+    (
         "evidence",
-        "crates/fpline-service/tests/approval/evidence.rs"
+        "crates/fpline-service/tests/approval/evidence.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/approval/evidence.rs"),
     ),
-    pin!("process", "crates/fpline-service/tests/custody/process.rs"),
-    pin!("scorer", "crates/fpline-service/src/bin/fpline-scored.rs"),
-    pin!("socket", "crates/fpline-service/src/scored/mod.rs"),
-    pin!("journal", "crates/fpline-service/src/scored/journal.rs"),
-    pin!("storage", "crates/fpline-service/src/gym_storage.rs"),
-    pin!("service_main", "crates/fpline-service/src/main.rs"),
-    pin!("daemon", "crates/fpline-service/src/daemon.rs"),
-    pin!("framing", "crates/fpline-service/src/socket.rs"),
-    pin!("gateway", "crates/fpline-service/src/gym_gateway.rs"),
-    pin!(
+    (
+        "process",
+        "crates/fpline-service/tests/custody/process.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/custody/process.rs"),
+    ),
+    (
+        "scorer",
+        "crates/fpline-service/src/bin/fpline-scored.rs",
+        include_bytes!("../../../../crates/fpline-service/src/bin/fpline-scored.rs"),
+    ),
+    (
+        "socket",
+        "crates/fpline-service/src/scored/mod.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/mod.rs"),
+    ),
+    (
+        "journal",
+        "crates/fpline-service/src/scored/journal.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/journal.rs"),
+    ),
+    (
+        "storage",
+        "crates/fpline-service/src/gym_storage.rs",
+        include_bytes!("../../../../crates/fpline-service/src/gym_storage.rs"),
+    ),
+    (
+        "service_main",
+        "crates/fpline-service/src/main.rs",
+        include_bytes!("../../../../crates/fpline-service/src/main.rs"),
+    ),
+    (
+        "daemon",
+        "crates/fpline-service/src/daemon.rs",
+        include_bytes!("../../../../crates/fpline-service/src/daemon.rs"),
+    ),
+    (
+        "framing",
+        "crates/fpline-service/src/socket.rs",
+        include_bytes!("../../../../crates/fpline-service/src/socket.rs"),
+    ),
+    (
+        "gateway",
+        "crates/fpline-service/src/gym_gateway.rs",
+        include_bytes!("../../../../crates/fpline-service/src/gym_gateway.rs"),
+    ),
+    (
         "enrollment",
-        "crates/fpline-service/src/gym_gateway/enrollment.rs"
+        "crates/fpline-service/src/gym_gateway/enrollment.rs",
+        include_bytes!("../../../../crates/fpline-service/src/gym_gateway/enrollment.rs"),
     ),
-    pin!(
+    (
         "timestamp_verify",
-        "crates/fpline-forecast/src/receipt_verify.rs"
+        "crates/fpline-forecast/src/receipt_verify.rs",
+        include_bytes!("../../../../crates/fpline-forecast/src/receipt_verify.rs"),
     ),
-    pin!(
+    (
         "catalog_check",
-        "crates/fpline-cli/catalog/check.schema.json"
+        "crates/fpline-cli/catalog/check.schema.json",
+        include_bytes!("../../../../crates/fpline-cli/catalog/check.schema.json"),
     ),
-    pin!("cli", "crates/fpline-cli/src/client.rs"),
-    pin!("catalog", "crates/fpline-cli/src/catalog.rs"),
-    pin!("verbs", "crates/fpline-cli/catalog/verbs.toml"),
-    pin!("outputs", "crates/fpline-cli/catalog/outputs.json"),
-    pin!("scored_mod", "crates/fpline-gym-scored/src/custody/mod.rs"),
-    pin!(
+    (
+        "cli",
+        "crates/fpline-cli/src/client.rs",
+        include_bytes!("../../../../crates/fpline-cli/src/client.rs"),
+    ),
+    (
+        "catalog",
+        "crates/fpline-cli/src/catalog.rs",
+        include_bytes!("../../../../crates/fpline-cli/src/catalog.rs"),
+    ),
+    (
+        "verbs",
+        "crates/fpline-cli/catalog/verbs.toml",
+        include_bytes!("../../../../crates/fpline-cli/catalog/verbs.toml"),
+    ),
+    (
+        "outputs",
+        "crates/fpline-cli/catalog/outputs.json",
+        include_bytes!("../../../../crates/fpline-cli/catalog/outputs.json"),
+    ),
+    (
+        "scored_mod",
+        "crates/fpline-gym-scored/src/custody/mod.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/custody/mod.rs"),
+    ),
+    (
         "scored_authority",
-        "crates/fpline-gym-scored/src/custody/authority.rs"
+        "crates/fpline-gym-scored/src/custody/authority.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/custody/authority.rs"),
     ),
-    pin!(
+    (
         "scored_protocol",
-        "crates/fpline-gym-scored/src/custody/protocol.rs"
+        "crates/fpline-gym-scored/src/custody/protocol.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/custody/protocol.rs"),
     ),
-    pin!(
+    (
         "scored_engine",
-        "crates/fpline-gym-scored/src/custody/engine.rs"
+        "crates/fpline-gym-scored/src/custody/engine.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/custody/engine.rs"),
     ),
-    pin!(
+    (
         "scored_manifest",
-        "crates/fpline-gym-scored/src/custody/manifest.rs"
+        "crates/fpline-gym-scored/src/custody/manifest.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/custody/manifest.rs"),
     ),
-    pin!(
+    (
         "score",
-        "fixtures/gym/score_record/v0/pre_retirement_actor.json"
+        "fixtures/gym/score_record/v0/pre_retirement_actor.json",
+        include_bytes!("../../../../fixtures/gym/score_record/v0/pre_retirement_actor.json"),
     ),
-    pin!("act", "fixtures/gym/approval/sim_act.json"),
-    pin!("audit", "fixtures/gym/approval/sim_act_audit.json"),
-    pin!("docket", "fixtures/gym/approval/docket.json"),
-    pin!("roles", "registries/roles.toml"),
-    pin!("flags", "registries/flags.toml"),
-    pin!("actor_lab", "tests/e2e/bd148_scored_custody.py"),
-    pin!("lab_probe", "crates/fpline-service/tests/custody/probe.rs"),
-    pin!(
+    (
+        "act",
+        "fixtures/gym/approval/sim_act.json",
+        include_bytes!("../../../../fixtures/gym/approval/sim_act.json"),
+    ),
+    (
+        "audit",
+        "fixtures/gym/approval/sim_act_audit.json",
+        include_bytes!("../../../../fixtures/gym/approval/sim_act_audit.json"),
+    ),
+    (
+        "docket",
+        "fixtures/gym/approval/docket.json",
+        include_bytes!("../../../../fixtures/gym/approval/docket.json"),
+    ),
+    (
+        "roles",
+        "registries/roles.toml",
+        include_bytes!("../../../../registries/roles.toml"),
+    ),
+    (
+        "flags",
+        "registries/flags.toml",
+        include_bytes!("../../../../registries/flags.toml"),
+    ),
+    (
+        "actor_lab",
+        "tests/e2e/bd148_scored_custody.py",
+        include_bytes!("../../../../tests/e2e/bd148_scored_custody.py"),
+    ),
+    (
+        "lab_probe",
+        "crates/fpline-service/tests/custody/probe.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/custody/probe.rs"),
+    ),
+    (
         "effects",
-        "crates/fpline-service/src/gym_gateway/effects.rs"
+        "crates/fpline-service/src/gym_gateway/effects.rs",
+        include_bytes!("../../../../crates/fpline-service/src/gym_gateway/effects.rs"),
     ),
-    pin!("surface", "crates/fpline-verbs/src/surface.rs"),
-    pin!("engine", "crates/fpline-gym-world/src/engine.rs"),
-    pin!("release", "crates/fpline-gym-world/src/model.rs"),
-    pin!("automaton", "crates/fpline-authz/src/effect.rs"),
-    pin!("review_mod", "crates/fpline-gym-scored/src/approval/mod.rs"),
-    pin!(
+    (
+        "surface",
+        "crates/fpline-verbs/src/surface.rs",
+        include_bytes!("../../../../crates/fpline-verbs/src/surface.rs"),
+    ),
+    (
+        "engine",
+        "crates/fpline-gym-world/src/engine.rs",
+        include_bytes!("../../../../crates/fpline-gym-world/src/engine.rs"),
+    ),
+    (
+        "release",
+        "crates/fpline-gym-world/src/model.rs",
+        include_bytes!("../../../../crates/fpline-gym-world/src/model.rs"),
+    ),
+    (
+        "automaton",
+        "crates/fpline-authz/src/effect.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/effect.rs"),
+    ),
+    (
+        "review_mod",
+        "crates/fpline-gym-scored/src/approval/mod.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/approval/mod.rs"),
+    ),
+    (
         "review_fixture",
-        "crates/fpline-gym-scored/src/approval/fixture.rs"
+        "crates/fpline-gym-scored/src/approval/fixture.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/approval/fixture.rs"),
     ),
-    pin!(
+    (
         "review_audit",
-        "crates/fpline-gym-scored/src/approval/audit.rs"
+        "crates/fpline-gym-scored/src/approval/audit.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/approval/audit.rs"),
     ),
-    pin!(
+    (
         "review_review",
-        "crates/fpline-gym-scored/src/approval/review.rs"
+        "crates/fpline-gym-scored/src/approval/review.rs",
+        include_bytes!("../../../../crates/fpline-gym-scored/src/approval/review.rs"),
     ),
-    pin!(
+    (
         "host_mod",
-        "crates/fpline-service/src/scored/approval/mod.rs"
+        "crates/fpline-service/src/scored/approval/mod.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/approval/mod.rs"),
     ),
-    pin!(
+    (
         "host_candidate",
-        "crates/fpline-service/src/scored/approval/candidate.rs"
+        "crates/fpline-service/src/scored/approval/candidate.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/approval/candidate.rs"),
     ),
-    pin!(
+    (
         "host_policy",
-        "crates/fpline-service/src/scored/approval/policy.rs"
+        "crates/fpline-service/src/scored/approval/policy.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/approval/policy.rs"),
     ),
-    pin!(
+    (
         "host_projection",
-        "crates/fpline-service/src/scored/approval/projection.rs"
+        "crates/fpline-service/src/scored/approval/projection.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/approval/projection.rs"),
     ),
-    pin!(
+    (
         "host_cut",
-        "crates/fpline-service/src/scored/approval/cut.rs"
+        "crates/fpline-service/src/scored/approval/cut.rs",
+        include_bytes!("../../../../crates/fpline-service/src/scored/approval/cut.rs"),
     ),
-    pin!("authz_mod", "crates/fpline-authz/src/gym/mod.rs"),
-    pin!("authz_book", "crates/fpline-authz/src/gym/book.rs"),
-    pin!("authz_docket", "crates/fpline-authz/src/gym/docket.rs"),
-    pin!("permit_issuer", "crates/fpline-authz/src/gym/token.rs"),
-    pin!("authz_memory", "crates/fpline-authz/src/gym/memory.rs"),
-    pin!("authz_delivery", "crates/fpline-authz/src/gym/delivery.rs"),
+    (
+        "authz_mod",
+        "crates/fpline-authz/src/gym/mod.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/mod.rs"),
+    ),
+    (
+        "authz_book",
+        "crates/fpline-authz/src/gym/book.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/book.rs"),
+    ),
+    (
+        "authz_docket",
+        "crates/fpline-authz/src/gym/docket.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/docket.rs"),
+    ),
+    (
+        "permit_issuer",
+        "crates/fpline-authz/src/gym/token.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/token.rs"),
+    ),
+    (
+        "authz_memory",
+        "crates/fpline-authz/src/gym/memory.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/memory.rs"),
+    ),
+    (
+        "authz_delivery",
+        "crates/fpline-authz/src/gym/delivery.rs",
+        include_bytes!("../../../../crates/fpline-authz/src/gym/delivery.rs"),
+    ),
 ];
 
 const TRIALS: &[(&str, &str, Option<u16>)] = &[

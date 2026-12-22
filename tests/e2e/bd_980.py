@@ -103,7 +103,7 @@ def matches(doc, value, node=None):
     if isinstance(value, dict):
         if not set(node.get("required", ())) <= value.keys():
             return False
-        if len(value) > node.get("maxProperties", len(value)):
+        if not node.get("minProperties", 0) <= len(value) <= node.get("maxProperties", len(value)):
             return False
         for key, others in node.get("dependentRequired", {}).items():
             if key in value and not set(others) <= value.keys():
@@ -168,8 +168,17 @@ def frame_ok(obj):
 
 
 def rates(answer):
-    doc = json.loads((CATALOG / "outputs.json").read_bytes())["question.run"]
+    doc = json.loads((CATALOG / "question-run.schema.json").read_bytes())
     require(answer["question_id"] == "Q-RATES-02" and answer["authority_unchanged"], "question")
+    require(all(frame_ok(step["envelope"]) for step in answer["steps"]), "step flags")
+    for name, value in (("filing_claim", True), ("filing_claim", None), ("unregistered", False)):
+        forged = deepcopy(answer)
+        flags = forged["steps"][0]["envelope"]["flags"]
+        if value is None:
+            del flags[name]
+        else:
+            flags[name] = value
+        require(not matches(doc, forged), "step flag " + name)
     if answer["answered_by_expected_refusal"]:
         require(answer["next_action"] is None, "refusal continuation")
         mutate(doc, answer, ("steps", -1, "envelope", "refusal", "code"))

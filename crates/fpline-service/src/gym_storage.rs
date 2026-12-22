@@ -95,53 +95,6 @@ impl EpisodeJournal {
     }
 }
 
-#[cfg(test)]
-mod recovery_tests {
-    use super::*;
-    use fpline_lab::faults::{DiskFaultMode, FaultDurableFs};
-    use fpline_runtime::storage::publish_durable_with_fs;
-
-    #[test]
-    fn a_visible_cut_is_acknowledged_only_after_successful_resync() {
-        let mut fs = FaultDurableFs::default();
-        let dir = Path::new("episode");
-        let file = name(1);
-        let path = dir.join(&file);
-        let record = b"admission with lost directory acknowledgement";
-        fs.arm_fault(DiskFaultMode::DirFlushError);
-        let attempt = publish_durable_with_fs(
-            &mut fs,
-            dir,
-            &file,
-            record,
-            IntegrityCheck::Blake3(hash(record)),
-            DurabilityClass::Durable,
-            true,
-        );
-        assert!(attempt.is_err() && fs.fault_fired());
-        assert!(fs.exists(&path));
-        let mut crash = fs.clone();
-        crash.simulate_crash();
-        assert!(!crash.exists(&path));
-        assert_eq!(
-            confirm_existing(&mut fs, dir, &file, b"replacement"),
-            Err(Error::Storage)
-        );
-        fs.arm_fault(DiskFaultMode::DirFlushError);
-        assert_eq!(
-            confirm_existing(&mut fs, dir, &file, record),
-            Err(Error::Storage)
-        );
-        assert!(fs.fault_fired());
-        assert_eq!(
-            confirm_existing(&mut fs, dir, &file, record),
-            Ok(hash(record))
-        );
-        fs.simulate_crash();
-        assert_eq!(fs.read_bytes(&path).unwrap(), record);
-    }
-}
-
 impl Journal for EpisodeJournal {
     fn head(&self) -> Result<Head> {
         let next = self.head.sequence.checked_add(1).ok_or(Error::Checkpoint)?;
@@ -500,5 +453,52 @@ impl EpisodeWriter<'_> {
             return Err(Error::Checkpoint);
         }
         Ok(observed)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use fpline_lab::faults::{DiskFaultMode, FaultDurableFs};
+    use fpline_runtime::storage::publish_durable_with_fs;
+
+    #[test]
+    fn a_visible_cut_is_acknowledged_only_after_successful_resync() {
+        let mut fs = FaultDurableFs::default();
+        let dir = Path::new("episode");
+        let file = name(1);
+        let path = dir.join(&file);
+        let record = b"admission with lost directory acknowledgement";
+        fs.arm_fault(DiskFaultMode::DirFlushError);
+        let attempt = publish_durable_with_fs(
+            &mut fs,
+            dir,
+            &file,
+            record,
+            IntegrityCheck::Blake3(hash(record)),
+            DurabilityClass::Durable,
+            true,
+        );
+        assert!(attempt.is_err() && fs.fault_fired());
+        assert!(fs.exists(&path));
+        let mut crash = fs.clone();
+        crash.simulate_crash();
+        assert!(!crash.exists(&path));
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, b"replacement"),
+            Err(Error::Storage)
+        );
+        fs.arm_fault(DiskFaultMode::DirFlushError);
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, record),
+            Err(Error::Storage)
+        );
+        assert!(fs.fault_fired());
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, record),
+            Ok(hash(record))
+        );
+        fs.simulate_crash();
+        assert_eq!(fs.read_bytes(&path).unwrap(), record);
     }
 }

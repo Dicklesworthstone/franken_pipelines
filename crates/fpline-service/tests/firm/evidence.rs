@@ -12,64 +12,213 @@ const SCRIPT: &str = "tests/e2e/bd138_cr_pilot.sh";
 const BEAD: &str = "BD-138";
 const GATE: &str = "GATE-CAP-01";
 const STAGE: &str = "GATE-CAP-01/M4/posted-index";
-macro_rules! pin {
-    ($key:literal,$path:literal) => {
-        ($key, $path, include_bytes!(concat!("../../../../", $path)))
-    };
-}
 const FILES: &[(&str, &str, &[u8])] = &[
-    pin!("stack_lock", "franken-stack.lock"),
-    pin!("driver", "tests/e2e/bd138_cr_pilot.py"),
-    pin!("script", "tests/e2e/bd138_cr_pilot.sh"),
-    pin!("format", "tests/e2e/testlog_v1.py"),
-    pin!("parent", "tests/e2e/cargo_parent.py"),
-    pin!("registry", "registries/refusals.toml"),
-    pin!("gates", "registries/gates.toml"),
-    pin!("patterns", "registries/injection_patterns.toml"),
-    pin!("s01", "fixtures/wp15/gtn_ioc_design.raw"),
-    pin!("s02", "fixtures/wp15/nng_c000060_20261001.raw"),
-    pin!("s03", "fixtures/wp15/keystone_committed_design.csv"),
-    pin!("p313", "fixtures/wp15/firm_313_design.csv"),
-    pin!(
+    (
+        "stack_lock",
+        "franken-stack.lock",
+        include_bytes!("../../../../franken-stack.lock"),
+    ),
+    (
+        "driver",
+        "tests/e2e/bd138_cr_pilot.py",
+        include_bytes!("../../../../tests/e2e/bd138_cr_pilot.py"),
+    ),
+    (
+        "script",
+        "tests/e2e/bd138_cr_pilot.sh",
+        include_bytes!("../../../../tests/e2e/bd138_cr_pilot.sh"),
+    ),
+    (
+        "format",
+        "tests/e2e/testlog_v1.py",
+        include_bytes!("../../../../tests/e2e/testlog_v1.py"),
+    ),
+    (
+        "parent",
+        "tests/e2e/cargo_parent.py",
+        include_bytes!("../../../../tests/e2e/cargo_parent.py"),
+    ),
+    (
+        "registry",
+        "registries/refusals.toml",
+        include_bytes!("../../../../registries/refusals.toml"),
+    ),
+    (
+        "gates",
+        "registries/gates.toml",
+        include_bytes!("../../../../registries/gates.toml"),
+    ),
+    (
+        "patterns",
+        "registries/injection_patterns.toml",
+        include_bytes!("../../../../registries/injection_patterns.toml"),
+    ),
+    (
+        "s01",
+        "fixtures/wp15/gtn_ioc_design.raw",
+        include_bytes!("../../../../fixtures/wp15/gtn_ioc_design.raw"),
+    ),
+    (
+        "s02",
+        "fixtures/wp15/nng_c000060_20261001.raw",
+        include_bytes!("../../../../fixtures/wp15/nng_c000060_20261001.raw"),
+    ),
+    (
+        "s03",
+        "fixtures/wp15/keystone_committed_design.csv",
+        include_bytes!("../../../../fixtures/wp15/keystone_committed_design.csv"),
+    ),
+    (
+        "p313",
+        "fixtures/wp15/firm_313_design.csv",
+        include_bytes!("../../../../fixtures/wp15/firm_313_design.csv"),
+    ),
+    (
         "tariff",
-        "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml"
+        "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml",
+        include_bytes!(
+            "../../../../crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml"
+        ),
     ),
-    pin!("authority", "crates/fpline-service/tests/ebb_ioc/proof.rs"),
-    pin!("source", "crates/fpline-harvest/tests/ebb_ioc/common.rs"),
-    pin!("policy", "crates/fpline-harvest/tests/source_common/mod.rs"),
-    pin!("series", "crates/fpline-harvest/tests/cer_common/mod.rs"),
-    pin!("test", "crates/fpline-service/tests/e2e_bd_138.rs"),
-    pin!("captures", "crates/fpline-service/tests/firm/captures.rs"),
-    pin!("filings", "crates/fpline-service/tests/firm/filings.rs"),
-    pin!("liquids", "crates/fpline-service/tests/firm/liquids.rs"),
-    pin!("evidence", "crates/fpline-service/tests/firm/evidence.rs"),
-    pin!("book", "crates/fpline-firm/src/book.rs"),
-    pin!("terms", "crates/fpline-firm/src/terms.rs"),
-    pin!("kernel", "crates/fpline-firm/src/lib.rs"),
-    pin!("admission", "crates/fpline-firm/src/evidence.rs"),
-    pin!("joins", "crates/fpline-firm/src/joins.rs"),
-    pin!("tranche", "crates/fpline-firm/src/tranche.rs"),
-    pin!("calendar", "crates/fpline-firm/src/calendar.rs"),
-    pin!("events", "crates/fpline-ratebase/src/position_event.rs"),
-    pin!(
+    (
+        "authority",
+        "crates/fpline-service/tests/ebb_ioc/proof.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/ebb_ioc/proof.rs"),
+    ),
+    (
+        "source",
+        "crates/fpline-harvest/tests/ebb_ioc/common.rs",
+        include_bytes!("../../../../crates/fpline-harvest/tests/ebb_ioc/common.rs"),
+    ),
+    (
+        "policy",
+        "crates/fpline-harvest/tests/source_common/mod.rs",
+        include_bytes!("../../../../crates/fpline-harvest/tests/source_common/mod.rs"),
+    ),
+    (
+        "series",
+        "crates/fpline-harvest/tests/cer_common/mod.rs",
+        include_bytes!("../../../../crates/fpline-harvest/tests/cer_common/mod.rs"),
+    ),
+    (
+        "test",
+        "crates/fpline-service/tests/e2e_bd_138.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/e2e_bd_138.rs"),
+    ),
+    (
+        "captures",
+        "crates/fpline-service/tests/firm/captures.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/firm/captures.rs"),
+    ),
+    (
+        "filings",
+        "crates/fpline-service/tests/firm/filings.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/firm/filings.rs"),
+    ),
+    (
+        "liquids",
+        "crates/fpline-service/tests/firm/liquids.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/firm/liquids.rs"),
+    ),
+    (
+        "evidence",
+        "crates/fpline-service/tests/firm/evidence.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/firm/evidence.rs"),
+    ),
+    (
+        "book",
+        "crates/fpline-firm/src/book.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/book.rs"),
+    ),
+    (
+        "terms",
+        "crates/fpline-firm/src/terms.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/terms.rs"),
+    ),
+    (
+        "kernel",
+        "crates/fpline-firm/src/lib.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/lib.rs"),
+    ),
+    (
+        "admission",
+        "crates/fpline-firm/src/evidence.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/evidence.rs"),
+    ),
+    (
+        "joins",
+        "crates/fpline-firm/src/joins.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/joins.rs"),
+    ),
+    (
+        "tranche",
+        "crates/fpline-firm/src/tranche.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/tranche.rs"),
+    ),
+    (
+        "calendar",
+        "crates/fpline-firm/src/calendar.rs",
+        include_bytes!("../../../../crates/fpline-firm/src/calendar.rs"),
+    ),
+    (
+        "events",
+        "crates/fpline-ratebase/src/position_event.rs",
+        include_bytes!("../../../../crates/fpline-ratebase/src/position_event.rs"),
+    ),
+    (
         "bound_dates",
-        "crates/fpline-ratebase/src/position_event/firm.rs"
+        "crates/fpline-ratebase/src/position_event/firm.rs",
+        include_bytes!("../../../../crates/fpline-ratebase/src/position_event/firm.rs"),
     ),
-    pin!("service", "crates/fpline-service/src/firm.rs"),
-    pin!("store", "crates/fpline-service/src/firm/store.rs"),
-    pin!("startup", "crates/fpline-service/src/main.rs"),
-    pin!("read", "crates/fpline-service/src/firm/read.rs"),
-    pin!("index", "crates/fpline-service/src/firm/index.rs"),
-    pin!("oil", "crates/fpline-service/src/firm/cer.rs"),
-    pin!("cli", "crates/fpline-cli/src/client.rs"),
-    pin!("verbs", "crates/fpline-cli/catalog/verbs.toml"),
-    pin!(
+    (
+        "service",
+        "crates/fpline-service/src/firm.rs",
+        include_bytes!("../../../../crates/fpline-service/src/firm.rs"),
+    ),
+    (
+        "store",
+        "crates/fpline-service/src/firm/store.rs",
+        include_bytes!("../../../../crates/fpline-service/src/firm/store.rs"),
+    ),
+    (
+        "startup",
+        "crates/fpline-service/src/main.rs",
+        include_bytes!("../../../../crates/fpline-service/src/main.rs"),
+    ),
+    (
+        "read",
+        "crates/fpline-service/src/firm/read.rs",
+        include_bytes!("../../../../crates/fpline-service/src/firm/read.rs"),
+    ),
+    (
+        "index",
+        "crates/fpline-service/src/firm/index.rs",
+        include_bytes!("../../../../crates/fpline-service/src/firm/index.rs"),
+    ),
+    (
+        "oil",
+        "crates/fpline-service/src/firm/cer.rs",
+        include_bytes!("../../../../crates/fpline-service/src/firm/cer.rs"),
+    ),
+    (
+        "cli",
+        "crates/fpline-cli/src/client.rs",
+        include_bytes!("../../../../crates/fpline-cli/src/client.rs"),
+    ),
+    (
+        "verbs",
+        "crates/fpline-cli/catalog/verbs.toml",
+        include_bytes!("../../../../crates/fpline-cli/catalog/verbs.toml"),
+    ),
+    (
         "right_schema",
-        "crates/fpline-cli/catalog/firm-right-show.schema.json"
+        "crates/fpline-cli/catalog/firm-right-show.schema.json",
+        include_bytes!("../../../../crates/fpline-cli/catalog/firm-right-show.schema.json"),
     ),
-    pin!(
+    (
         "events_schema",
-        "crates/fpline-cli/catalog/firm-event-list.schema.json"
+        "crates/fpline-cli/catalog/firm-event-list.schema.json",
+        include_bytes!("../../../../crates/fpline-cli/catalog/firm-event-list.schema.json"),
     ),
 ];
 

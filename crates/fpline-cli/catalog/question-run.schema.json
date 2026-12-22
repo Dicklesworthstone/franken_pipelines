@@ -179,31 +179,9 @@
         "certificate": {"type":["string","null"]},
         "flags": {
           "type": "object",
-          "required": [
-            "execution_authorized",
-            "integrity_signoff",
-            "maop_of_record_claim",
-            "regulatory_compliance_claim",
-            "custody_transfer_certified",
-            "filing_claim",
-            "return_to_service",
-            "hca_designation",
-            "no_leak_claim",
-            "tariff_effectiveness_claim"
-          ],
-          "properties": {
-            "execution_authorized": {"const":false},
-            "integrity_signoff": {"const":false},
-            "maop_of_record_claim": {"const":false},
-            "regulatory_compliance_claim": {"const":false},
-            "custody_transfer_certified": {"const":false},
-            "filing_claim": {"const":false},
-            "return_to_service": {"const":false},
-            "hca_designation": {"const":false},
-            "no_leak_claim": {"const":false},
-            "tariff_effectiveness_claim": {"const":false}
-          },
-          "additionalProperties": false
+          "minProperties": 10,
+          "maxProperties": 10,
+          "additionalProperties": {"const":false}
         },
         "warnings": {
           "type": "array",

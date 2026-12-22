@@ -1685,27 +1685,48 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         if pkg_name:
             live_crates[pkg_name] = m_dir
 
-    sorted_live_pkgs = sorted(live_crates.keys())
-    bins_toml = ", ".join(f'"{p}"' for p in sorted_live_pkgs)
-    proc_lines = "\n".join(
-        f'{p} = {{ os_user = "fplined", role = "service", package = "{p}", uses_runtime = false }}'
-        for p in sorted_live_pkgs
-    )
-    live_profiles_path = os.path.join(tmp_dir, "live_workspace_profiles.toml")
-    with open(live_profiles_path, "w", encoding="utf-8") as lpf:
-        lpf.write(
-            "schema = 1\n\n"
+    # Judge each crate at the milestone the registry says it first ships in. One
+    # M0 profile over the whole workspace refuses every M1 crate for being M1.
+    # An M0 crate that reaches an M1 crate is still refused in the M0 profile.
+    first_ship: dict[str, str] = {}
+    with open(fpath("registries/budgets.toml"), "r", encoding="utf-8") as btf:
+        for block in btf.read().split("[[crate]]")[1:]:
+            m_name = re.search(r'^crate\s*=\s*"([^"]+)"', block, re.M)
+            m_ship = re.search(r'^first_ship\s*=\s*"(M[0-6])"', block, re.M)
+            if m_name and m_ship:
+                first_ship[m_name.group(1)] = m_ship.group(1)
+    live_groups: dict[str, list[str]] = {}
+    for pkg in sorted(live_crates):
+        live_groups.setdefault(first_ship.get(pkg, "M0"), []).append(pkg)
+
+    def live_profile(profile_id: str, milestone: str, pkgs: list[str]) -> str:
+        bins_toml = ", ".join(f'"{p}"' for p in pkgs)
+        proc_lines = "\n".join(
+            f'{p} = {{ os_user = "fplined", role = "service", package = "{p}", uses_runtime = false }}'
+            for p in pkgs
+        )
+        return (
             "[[profile]]\n"
-            'id = "live-m0-workspace"\n'
+            f'id = "{profile_id}"\n'
             f"binaries = [{bins_toml}]\n"
             'target_triple = "x86_64-unknown-linux-gnu"\n'
-            'milestone = "M0"\n'
+            f'milestone = "{milestone}"\n'
             "fallbacks = []\n"
             'edge_classes_allowed = ["normal", "build"]\n\n'
             "[profile.features]\n\n"
             "[profile.process]\n"
-            f"{proc_lines}\n"
+            f"{proc_lines}\n\n"
         )
+
+    live_ids = {ms: f"live-{ms.lower()}-workspace" for ms in sorted(live_groups)}
+    later_pkgs = [p for ms, pkgs in sorted(live_groups.items()) if ms != "M0" for p in pkgs]
+    live_profiles_path = os.path.join(tmp_dir, "live_workspace_profiles.toml")
+    with open(live_profiles_path, "w", encoding="utf-8") as lpf:
+        lpf.write("schema = 1\n\n")
+        for ms, pkgs in sorted(live_groups.items()):
+            lpf.write(live_profile(live_ids[ms], ms, pkgs))
+        if later_pkgs:
+            lpf.write(live_profile("live-early-crates", "M0", later_pkgs))
     live_profiles_digest = tl.blake3_file(live_profiles_path)
 
     py_counts: dict[str, int] = {}
@@ -1713,23 +1734,28 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         py_loc, _ = py_count_crate_non_test_loc(cpath)
         py_counts[cname] = py_loc
 
-    live_argv = [
-        "check-scope",
-        "--live",
-        "--budgets", "registries/budgets.toml",
-        "--profiles", live_profiles_path,
-        "--profile", "live-m0-workspace",
-        "--adr-dir", "docs/adr",
-        "--lifts", "registries/lifts.toml",
-        "--repo-root", ".",
-        "--json",
-    ]
-    proc_live, exec_live, dt_live = tl.run_binary("xtask", XTASK_BIN, bin_digest, live_argv, REPO_ROOT)
+    def scope_argv(profile_ids: list[str]) -> list[str]:
+        return [
+            "check-scope",
+            "--live",
+            "--budgets", "registries/budgets.toml",
+            "--profiles", live_profiles_path,
+            *(arg for profile_id in profile_ids for arg in ("--profile", profile_id)),
+            "--adr-dir", "docs/adr",
+            "--lifts", "registries/lifts.toml",
+            "--repo-root", ".",
+            "--json",
+        ]
+
+    proc_live, exec_live, dt_live = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest, scope_argv(sorted(live_ids.values())), REPO_ROOT
+    )
     live_out = proc_live.stdout.strip()
     live_err = proc_live.stderr.strip()
     live_parsed = json.loads(live_out) if live_out.startswith("{") else {}
-    live_pr0 = (live_parsed.get("profiles") or [{}])[0] if live_parsed else {}
-    live_rows = {c["crate"]: c for c in live_pr0.get("crates", []) if "crate" in c}
+    live_reports = (live_parsed.get("profiles") or []) if live_parsed else []
+    live_rows = {c["crate"]: c for report in live_reports for c in report.get("crates", []) if "crate" in c}
+    live_diags = [d for report in live_reports for d in report.get("diagnostics", [])]
 
     # Step 4a (§3.1): Independent Python vs Rust LOC cross-check across all live workspace crates.
     loc_mismatches: list[str] = []
@@ -1741,14 +1767,14 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             loc_mismatches.append(f"{cname}:xtask={row.get('non_test_loc')}!=py={py_loc}")
     source_scan_errors = [
         d.get("message", d["check"])
-        for d in live_pr0.get("diagnostics", [])
+        for d in live_diags
         if d.get("check") in {
             "check-scope::unresolved_data_include",
             "check-scope::source_scan_error",
         }
     ]
     crosscheck_ok = (
-        bool(live_parsed)
+        len(live_reports) == len(live_groups)
         and len(live_rows) >= len(py_counts)
         and not loc_mismatches
         and not source_scan_errors
@@ -1880,12 +1906,11 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     xtask_gov = int(xtask_row.get("governing_budget_loc", -1)) if xtask_row else -1
     xtask_thr = str(xtask_row.get("threshold", "missing")) if xtask_row else "missing"
     xtask_ratio = str(xtask_row.get("ratio_pct", "missing")) if xtask_row else "missing"
-    live_diags = live_pr0.get("diagnostics", [])
-    other_fails = [
+    other_fails = sorted({
         f"{d.get('crate')}:{d.get('check')}"
         for d in live_diags
         if d.get("severity") == "FAIL" and d.get("crate") != "xtask"
-    ]
+    })
     diag_matches = True
     if exp_diag_check is not None:
         exp_sev = "FAIL" if exp_verdict == "FAIL" else "WARN"
@@ -1954,6 +1979,51 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         gate="GATE-SCOPE-01",
         stage="GATE-SCOPE-01/live/budget",
     )
+
+    # Step 4c: the same crates put into an M0 profile must each be refused as too
+    # early, so splitting the live profile by milestone hides no such crate.
+    if later_pkgs:
+        proc_early, exec_early, dt_early = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest, scope_argv(["live-early-crates"]), REPO_ROOT
+        )
+        early_out = proc_early.stdout.strip()
+        early_parsed = json.loads(early_out) if early_out.startswith("{") else {}
+        too_early = sorted({
+            str(d.get("crate"))
+            for report in early_parsed.get("profiles") or []
+            for d in report.get("diagnostics", [])
+            if d.get("check") == "check-scope::ineligible_milestone_consumer" and d.get("severity") == "FAIL"
+        })
+        early_ok = proc_early.returncode == 1 and too_early == sorted(later_pkgs)
+        writer.emit(
+            step="live.later_crate_in_m0_profile_refused",
+            inputs={"budgets": budgets_digest, "profiles": live_profiles_digest},
+            expected={
+                "t": "map",
+                "v": {
+                    "exit": {"t": "int", "v": "1"},
+                    "refused_crates": {"t": "str", "v": ",".join(sorted(later_pkgs))},
+                },
+                "src": f"registry:{budgets_digest}",
+            },
+            observed={
+                "t": "map",
+                "v": {
+                    "exit": {"t": "int", "v": str(proc_early.returncode)},
+                    "refused_crates": {"t": "str", "v": ",".join(too_early)},
+                },
+            },
+            cmp_op="eq",
+            verdict="PASS" if early_ok else "FAIL",
+            decision="accepted" if early_ok else "refused",
+            reason=None if early_ok else f"rc={proc_early.returncode} refused={too_early} stderr={proc_early.stderr.strip()[:200]}",
+            refusal=None,
+            fault=None,
+            exec_rec=exec_early,
+            elapsed_ms=dt_early,
+            gate="GATE-SCOPE-01",
+            stage="GATE-SCOPE-01/live/first-ship",
+        )
 
 receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))

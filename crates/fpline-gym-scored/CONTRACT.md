@@ -6,7 +6,8 @@
 - **kLOC target:** 7.0
 - **First ship:** M1
 - **Authoring beads:** `BD-148` (`fpl-bd-148-6tr`) for M1 custody, `BD-149` (`fpl-bd-149-e8u`) for synthetic reviewers and `BD-477` (`fpl-bd-477-c0v8`) for M2 continuation
-- **Earliest consumers:** `BD-149` for M1 and `BD-191` (`fpl-bd-191-jz1z`) for continuation
+- **Earliest consuming bead:** `BD-171` (`fpl-bd-171-1nj7`)
+- **Continuation consumer:** `BD-191` (`fpl-bd-191-jz1z`)
 - **Status:** Partial. Two feature-selected kernels await central qualification.
 
 ## Purpose

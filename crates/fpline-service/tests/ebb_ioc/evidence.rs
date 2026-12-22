@@ -16,69 +16,178 @@ const STAGE: &str = "GATE-CAP-01/M4/posted-index";
 const SCRIPT: &str = "tests/e2e/bd326_ebb_ioc_harvest.sh";
 const PROBE: &str = "e2e_bd_326";
 const RUN: [&str; 2] = ["exec.help", "exec.probe"];
-macro_rules! pin {
-    ($name:literal, $path:literal) => {
-        ($name, $path, include_bytes!(concat!("../../../../", $path)))
-    };
-}
 const FILES: &[(&str, &str, &[u8])] = &[
-    pin!("stack_lock", "franken-stack.lock"),
-    pin!("parent", "tests/e2e/cargo_parent.py"),
-    pin!("script", "tests/e2e/bd326_ebb_ioc_harvest.sh"),
-    pin!("driver", "tests/e2e/bd326_ebb_ioc_harvest.py"),
-    pin!("format", "tests/e2e/testlog_v1.py"),
-    pin!("registry", "registries/refusals.toml"),
-    pin!("gates", "registries/gates.toml"),
-    pin!("patterns", "registries/injection_patterns.toml"),
-    pin!(
+    (
+        "stack_lock",
+        "franken-stack.lock",
+        include_bytes!("../../../../franken-stack.lock"),
+    ),
+    (
+        "parent",
+        "tests/e2e/cargo_parent.py",
+        include_bytes!("../../../../tests/e2e/cargo_parent.py"),
+    ),
+    (
+        "script",
+        "tests/e2e/bd326_ebb_ioc_harvest.sh",
+        include_bytes!("../../../../tests/e2e/bd326_ebb_ioc_harvest.sh"),
+    ),
+    (
+        "driver",
+        "tests/e2e/bd326_ebb_ioc_harvest.py",
+        include_bytes!("../../../../tests/e2e/bd326_ebb_ioc_harvest.py"),
+    ),
+    (
+        "format",
+        "tests/e2e/testlog_v1.py",
+        include_bytes!("../../../../tests/e2e/testlog_v1.py"),
+    ),
+    (
+        "registry",
+        "registries/refusals.toml",
+        include_bytes!("../../../../registries/refusals.toml"),
+    ),
+    (
+        "gates",
+        "registries/gates.toml",
+        include_bytes!("../../../../registries/gates.toml"),
+    ),
+    (
+        "patterns",
+        "registries/injection_patterns.toml",
+        include_bytes!("../../../../registries/injection_patterns.toml"),
+    ),
+    (
         "tariff",
-        "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml"
+        "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml",
+        include_bytes!(
+            "../../../../crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml"
+        ),
     ),
-    pin!("s01", "fixtures/wp15/gtn_ioc_design.raw"),
-    pin!("s02", "fixtures/wp15/nng_c000060_20261001.raw"),
-    pin!("expected01", "fixtures/wp15/gtn_ioc_design.expected.ndjson"),
-    pin!(
+    (
+        "s01",
+        "fixtures/wp15/gtn_ioc_design.raw",
+        include_bytes!("../../../../fixtures/wp15/gtn_ioc_design.raw"),
+    ),
+    (
+        "s02",
+        "fixtures/wp15/nng_c000060_20261001.raw",
+        include_bytes!("../../../../fixtures/wp15/nng_c000060_20261001.raw"),
+    ),
+    (
+        "expected01",
+        "fixtures/wp15/gtn_ioc_design.expected.ndjson",
+        include_bytes!("../../../../fixtures/wp15/gtn_ioc_design.expected.ndjson"),
+    ),
+    (
         "expected02",
-        "fixtures/wp15/nng_c000060_20261001.expected.ndjson"
+        "fixtures/wp15/nng_c000060_20261001.expected.ndjson",
+        include_bytes!("../../../../fixtures/wp15/nng_c000060_20261001.expected.ndjson"),
     ),
-    pin!("common", "crates/fpline-harvest/tests/ebb_ioc/common.rs"),
-    pin!(
+    (
+        "common",
+        "crates/fpline-harvest/tests/ebb_ioc/common.rs",
+        include_bytes!("../../../../crates/fpline-harvest/tests/ebb_ioc/common.rs"),
+    ),
+    (
         "catalog",
-        "crates/fpline-harvest/tests/source_common/mod.rs"
+        "crates/fpline-harvest/tests/source_common/mod.rs",
+        include_bytes!("../../../../crates/fpline-harvest/tests/source_common/mod.rs"),
     ),
-    pin!("test", "crates/fpline-service/tests/e2e_bd_326.rs"),
-    pin!("authority", "crates/fpline-service/tests/ebb_ioc/proof.rs"),
-    pin!("wire", "crates/fpline-service/tests/ebb_ioc/wire.rs"),
-    pin!(
+    (
+        "test",
+        "crates/fpline-service/tests/e2e_bd_326.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/e2e_bd_326.rs"),
+    ),
+    (
+        "authority",
+        "crates/fpline-service/tests/ebb_ioc/proof.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/ebb_ioc/proof.rs"),
+    ),
+    (
+        "wire",
+        "crates/fpline-service/tests/ebb_ioc/wire.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/ebb_ioc/wire.rs"),
+    ),
+    (
         "evidence",
-        "crates/fpline-service/tests/ebb_ioc/evidence.rs"
+        "crates/fpline-service/tests/ebb_ioc/evidence.rs",
+        include_bytes!("../../../../crates/fpline-service/tests/ebb_ioc/evidence.rs"),
     ),
-    pin!("text", "crates/fpline-claim/src/untrusted_text.rs"),
-    pin!(
+    (
+        "text",
+        "crates/fpline-claim/src/untrusted_text.rs",
+        include_bytes!("../../../../crates/fpline-claim/src/untrusted_text.rs"),
+    ),
+    (
         "matcher",
-        "crates/fpline-claim/src/untrusted_text/matcher.rs"
+        "crates/fpline-claim/src/untrusted_text/matcher.rs",
+        include_bytes!("../../../../crates/fpline-claim/src/untrusted_text/matcher.rs"),
     ),
-    pin!(
+    (
         "matches",
-        "crates/fpline-claim/src/untrusted_text/patterns.rs"
+        "crates/fpline-claim/src/untrusted_text/patterns.rs",
+        include_bytes!("../../../../crates/fpline-claim/src/untrusted_text/patterns.rs"),
     ),
-    pin!("harvest", "crates/fpline-harvest/src/ebb_ioc.rs"),
-    pin!("service", "crates/fpline-service/src/ebb_ioc.rs"),
-    pin!("identity", "crates/fpline-service/src/ebb_ioc/identity.rs"),
-    pin!("rows", "crates/fpline-harvest/src/ebb_ioc/rows.rs"),
-    pin!("layout", "crates/fpline-harvest/src/ebb_ioc/layout.rs"),
-    pin!("reported", "crates/fpline-harvest/src/ebb_ioc/reported.rs"),
-    pin!("route", "crates/fpline-harvest/src/ebb_ioc/route.rs"),
-    pin!("plan", "crates/fpline-harvest/src/plan.rs"),
-    pin!("response", "crates/fpline-harvest/src/response.rs"),
-    pin!("harvest_ioc", "crates/fpline-service/src/harvest_ioc.rs"),
-    pin!(
+    (
+        "harvest",
+        "crates/fpline-harvest/src/ebb_ioc.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/ebb_ioc.rs"),
+    ),
+    (
+        "service",
+        "crates/fpline-service/src/ebb_ioc.rs",
+        include_bytes!("../../../../crates/fpline-service/src/ebb_ioc.rs"),
+    ),
+    (
+        "identity",
+        "crates/fpline-service/src/ebb_ioc/identity.rs",
+        include_bytes!("../../../../crates/fpline-service/src/ebb_ioc/identity.rs"),
+    ),
+    (
+        "rows",
+        "crates/fpline-harvest/src/ebb_ioc/rows.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/ebb_ioc/rows.rs"),
+    ),
+    (
+        "layout",
+        "crates/fpline-harvest/src/ebb_ioc/layout.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/ebb_ioc/layout.rs"),
+    ),
+    (
+        "reported",
+        "crates/fpline-harvest/src/ebb_ioc/reported.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/ebb_ioc/reported.rs"),
+    ),
+    (
+        "route",
+        "crates/fpline-harvest/src/ebb_ioc/route.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/ebb_ioc/route.rs"),
+    ),
+    (
+        "plan",
+        "crates/fpline-harvest/src/plan.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/plan.rs"),
+    ),
+    (
+        "response",
+        "crates/fpline-harvest/src/response.rs",
+        include_bytes!("../../../../crates/fpline-harvest/src/response.rs"),
+    ),
+    (
+        "harvest_ioc",
+        "crates/fpline-service/src/harvest_ioc.rs",
+        include_bytes!("../../../../crates/fpline-service/src/harvest_ioc.rs"),
+    ),
+    (
         "harvest_store",
-        "crates/fpline-service/src/harvest_store.rs"
+        "crates/fpline-service/src/harvest_store.rs",
+        include_bytes!("../../../../crates/fpline-service/src/harvest_store.rs"),
     ),
-    pin!(
+    (
         "harvest_transport",
-        "crates/fpline-service/src/harvest_transport.rs"
+        "crates/fpline-service/src/harvest_transport.rs",
+        include_bytes!("../../../../crates/fpline-service/src/harvest_transport.rs"),
     ),
 ];
 
