@@ -180,6 +180,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
         ("explain.id", include_bytes!("../catalog/explain.schema.json")),
         ("tariff.ceiling.run", include_bytes!("../catalog/tariff-ceiling.schema.json")),
         ("ratebase.screen.run", include_bytes!("../catalog/ratebase-screen.schema.json")),
+        ("legal.show", include_bytes!("../catalog/legal-show.schema.json")),
         ("legal.exposure.show", include_bytes!("../catalog/legal-exposure.schema.json")),
         ("packet.check", include_bytes!("../catalog/packet-check.schema.json")),
         ("packet.prepare", include_bytes!("../catalog/packet-prepare.schema.json")),
@@ -428,13 +429,31 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
-        "legal.exposure.show",
-        "legal_exposure_show",
-        "Inspect one refund claim or rank a portfolio by upper USD principal. Compare against cash with optional unpaid interest and find the first shortfall date.",
+        "legal.show",
+        "legal_show",
+        "Inspect an admitted legal fact at a retained anchor, with optional history and effective and knowledge times.",
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("legal_fact_id", "LegalFact (lf_...), case (RC-...) or portfolio.", true)
+                ..str_arg("legal_fact_id", "Admitted legal fact ID (lf_ followed by 64 lowercase hex digits).", true)
+            },
+            bool_arg("history", "Include the authorized history of the instrument."),
+            str_arg("as_of", "Retained anchor ID. Reuse this anchor for every page.", false),
+            number_arg("as_effective", "Effective instant, in signed Unix seconds."),
+            number_arg("as_known", "Knowledge cut, in signed Unix seconds."),
+            number_arg("limit", "Maximum --history rows to return, from 1 through 128. Defaults to 32."),
+            number_arg("row_offset", "Resume from next_offset with --history, the same --as-of and the same time selectors."),
+        ],
+        None,
+    );
+    add_daemon(
+        "legal.exposure.show",
+        "legal_exposure_show",
+        "Inspect one refund claim, an admitted rate's refund conditions, or rank a portfolio by upper USD principal. Compare against cash with optional unpaid interest and find the first shortfall date.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("legal_fact_id", "LegalFact (lf_...), case (RC-...) or portfolio. An lf_ ID with 64 hex digits reads the admitted rate history.", true)
             },
             str_arg("as_of", "Retained input anchor pin.", false),
             str_arg("calendar_json", "Rate-event calendar JSON or --calendar-file PATH. Required for portfolio. Single-case reads otherwise use a bundled example.", false),
@@ -447,9 +466,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|rev_cos_persistence|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery or rev_cos_persistence use --year and --vintage latest-at-cut.",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|rev_cos_persistence|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery or rev_cos_persistence use --year and --vintage latest-at-cut.",
         vec![
-            str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence.", false),
+            str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence. Read-only basis_review checks retained tariff clauses against owner declarations. Use movement and index_year for ceiling evidence or company_id, year and vintage for revenue/COS. Use basis_coverage with year and vintage for all installed carriers. Use ror_stability with company_id, year and vintage for C1–C3 deciles and membership changes.", false),
             str_arg("company_id", "Canonical FERC CID for individual screens. Omit for rev_cos_persistence to rank recurring USD gaps over the visible two-year roster. Keystone requires C001060.", false),
             number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
             str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
@@ -1845,8 +1864,8 @@ mod tests {
         }
 
         for recipe in [
-            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "rev_cos_persistence", "page700", "cos_cohort",
-            "ror_interval", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
+            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "rev_cos_persistence", "basis_review", "basis_coverage", "page700", "cos_cohort",
+            "ror_interval", "ror_stability", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
             "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
             "rm26_report", "crosswalk_candidates", "crosswalk_em", "staff_roe_replay",
         ] {

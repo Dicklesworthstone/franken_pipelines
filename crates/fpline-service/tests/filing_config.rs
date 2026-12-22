@@ -4,6 +4,7 @@
 #[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
+#[path = "filing_config/wngsr.rs"] mod wngsr;
 mod filing_rpc_common;
 mod filing_config_common;
 

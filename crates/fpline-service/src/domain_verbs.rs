@@ -1202,6 +1202,13 @@ impl ServiceNode {
                 }
                 map.insert("recipe".into(), JsonValue::string("keystone"));
             }
+            #[cfg(feature = "m0")]
+            if !fuel && !keystone {
+                let Some(result) = crate::ror_compute::return_packet_fields(&screen) else {
+                    return PacketPlan::Terminal(cut_error());
+                };
+                map.extend(result);
+            }
             (map, count)
         };
         if let Some(ref title) = title_opt {
@@ -1280,6 +1287,11 @@ impl ServiceNode {
             ("screen_ref".into(), JsonValue::string(sref)), ("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq)),
             ("cut_anchor_id".into(), JsonValue::string(cut_id)), ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)), ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
         ]);
+        if packet_map.contains_key("result_schema") {
+            for name in ["result_schema", "state", "cause", "metric", "screen_only", "reporting"] {
+                if let Some(value) = packet_map.get(name) { data.insert(name.into(), value.clone()); }
+            }
+        }
         if let Some((ref hid, ref hdig, _)) = decision_hdr_meta {
             data.extend([("decision_header_id".into(), JsonValue::string(hid)), ("decision_header_digest".into(), JsonValue::string(hdig))]);
         }
@@ -1427,9 +1439,14 @@ impl ServiceNode {
                     ExitCode::Usage, vec![])
             }
             "census" => self.run_page520_census_screen(session, args, "ratebase.screen"),
+            "basis_coverage" => self.run_basis_coverage(session, args, "ratebase.screen"),
+            "basis_review" if args.contains_key("movement") => self.run_ceiling_source_screen(session, args, "ratebase.screen"),
+            "basis_review" => self.run_rev_cos_source_screen(session, args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
             "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
+            "ror_stability" | "ror-stability" =>
+                self.run_ror_interval_screen(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
                 if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
                     self.run_admitted_ror_interval(session, args, "ratebase.screen")
@@ -1457,7 +1474,7 @@ impl ServiceNode {
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1473,6 +1490,10 @@ impl ServiceNode {
         let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| is_cid(id)) else { return self.reply_refusal(verb, 201, "InvalidCompanyId", "Record requires --cid C followed by six digits.", ExitCode::Usage, vec![]); };
         let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1900..=9999).contains(year)) else { return self.reply_refusal(verb, 201, "InvalidReportYear", "Record requires a four-digit --year.", ExitCode::Usage, vec![]); };
         let recipe = match optional_str_arg(args, "recipe", "pct") {
+            Ok("ror_stability" | "ror-stability") => return self.reply_refusal(verb, 201, "ReadOnlyRecipe",
+                "Rank stability is a read-only diagnostic. Register the underlying return screen separately.", ExitCode::Usage, vec![]),
+            Ok("basis_review" | "basis_coverage") => return self.reply_refusal(verb, 201, "ReadOnlyRecipe",
+                "Clause comparisons are read-only. Register the underlying source screen separately.", ExitCode::Usage, vec![]),
             Ok("rev-cos") => "rev_cos",
             Ok("cos") => "page700",
             Ok("cos-cohort") => "cos_cohort",
@@ -1554,7 +1575,19 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "UnknownAnchor", "Screen requires a committed cut.", ExitCode::DomainLaw, vec![]);
         }
         let reply = self.handle_ratebase_screen(session, args);
-        if reply.exit != ExitCode::Ok {
+        // A fully source-bound incomplete return calculation is itself useful
+        // packet evidence. Retain its missing constructions so packet.prepare
+        // can produce the required refused disposition. An explicit rank
+        // request, hidden population or unverified input still writes nothing.
+        let retained_incomplete_return = recipe == "ror_interval"
+            && reply.exit == ExitCode::DomainLaw
+            && reply.envelope.refusal().is_some_and(|refusal| refusal.code() == 270)
+            && reply.envelope.data().get("source_evidence_schema").and_then(JsonValue::as_str)
+                == Some("fpline.ror-source/1")
+            && reply.envelope.data().get("eligibility").and_then(JsonValue::as_str)
+                == Some("refused_incomplete")
+            && !matches!(args.get("rank"), Some(JsonValue::Bool(true)));
+        if reply.exit != ExitCode::Ok && !retained_incomplete_return {
             return Self::screen_refusal_with_data(verb, reply, BTreeMap::new());
         }
         let is_source_screen = reply.envelope.data().contains_key("source_evidence_schema");

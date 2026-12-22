@@ -39,7 +39,7 @@ pub(crate) fn supported(value: SupportedTime) -> JsonValue { object([
 pub(crate) fn availability(value: AvailabilityTime) -> JsonValue { match value {
     AvailabilityTime::Unknown => JsonValue::Null, AvailabilityTime::Supported(at) => supported(at),
 } }
-fn price(value: &Price) -> JsonValue { object([
+pub(crate) fn price(value: &Price) -> JsonValue { object([
     ("currency", text(value.ccy().code())), ("mantissa", text(value.mantissa())), ("scale", number(value.scale())),
     ("denominator_kind", text(value.per().kind)), ("basis_id", text(value.per().basis.as_str())),
 ]) }

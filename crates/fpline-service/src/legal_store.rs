@@ -8,8 +8,10 @@
 mod codec;
 mod read;
 mod service;
+mod show;
 
-pub(crate) use read::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection};
+pub(crate) use read::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection,
+    read_rate_history};
 #[cfg(feature = "m1")]
 pub(crate) use read::LegalReader;
 

@@ -8,6 +8,7 @@
 mod identity;
 mod model;
 mod population;
+pub mod stability;
 pub use model::*;
 pub use population::*;
 

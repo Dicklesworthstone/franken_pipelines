@@ -226,7 +226,7 @@ impl ServiceNode {
             let FilingRespondent::Cid(id) = &spec.respondent else {
                 return None;
             };
-            let data = crate::rev_cos_wire::rev_cos_data(input, &source, context)?;
+            let data = crate::rev_cos_wire::rev_cos_data(input, &source, context, false)?;
             if json::encode_object(&data).ok()?.len() > MAX_REPLY_BYTES {
                 return None;
             }

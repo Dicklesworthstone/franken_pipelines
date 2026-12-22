@@ -16,8 +16,10 @@ use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_filing::{admission::*, extract::{ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
 use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
-use fpline_ledger::ContextId;
+use fpline_ledger::{ContextId, ContextRef, DeltaRecord};
+use fpline_object::CasStore;
 use fpline_regscreen::ror_interval::*;
+use fpline_runtime::storage::DurabilityClass;
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, SessionCredential,
     clock::RecordClock, filing_store::*, harvest_store::{CapturedBytes, CaptureReceipt, PrepareOutcome},
     FilingReadConfig, FilingReader, ServiceReply, ServiceRequest,
@@ -363,6 +365,11 @@ fn call(rig: &mut Rig, verb: &str, args: Args, key: Option<&str>) -> ServiceRepl
         verb: verb.into(), args, idempotency_key: key.map(str::to_owned) })
 }
 fn run(rig: &mut Rig, cid: &str, anchor: &str) -> ServiceReply { call(rig, "ratebase.screen", args(cid, anchor), None) }
+fn stability_args(cid: &str, anchor: &str) -> Args {
+    let mut request = args(cid, anchor);
+    request.insert("recipe".into(), JsonValue::string("ror_stability"));
+    request
+}
 fn ok(reply: &ServiceReply) { assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human); assert!(reply.envelope.refusal().is_none()); }
 fn refused(reply: &ServiceReply, code: u16) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
@@ -370,7 +377,7 @@ fn refused(reply: &ServiceReply, code: u16) {
 }
 fn hidden(reply: &ServiceReply) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
-    for key in ["interval", "min_return_exact", "constructions", "filing_inputs", "median_by_construction", "calculation_digest", "rank"] {
+    for key in ["interval", "min_return_exact", "constructions", "filing_inputs", "median_by_construction", "calculation_digest", "rank", "packet", "state", "cause"] {
         assert!(!reply.envelope.data().contains_key(key), "hidden source exposed {key}");
     }
 }
@@ -398,7 +405,7 @@ fn packet_args(cid: &str, screen: &str) -> Args { BTreeMap::from([
     ("kind".into(), JsonValue::string("ratebase")), ("company_id".into(), JsonValue::string(cid)),
     ("screen_ref".into(), JsonValue::string(screen)),
 ]) }
-fn packet_body(screen: &ServiceReply, key: &str) -> Args {
+fn legacy_packet_body(screen: &ServiceReply, key: &str) -> Args {
     let data = screen.envelope.data();
     BTreeMap::from([
         ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
@@ -414,6 +421,93 @@ fn packet_body(screen: &ServiceReply, key: &str) -> Args {
         ("screen_cas_blake3".into(), data["screen_cas_blake3"].clone()),
         ("write_key_digest".into(), JsonValue::string(scoped_key_digest(key).to_hex())),
     ])
+}
+
+// Whole-artifact permissions bind exact bytes. This fixture describes those
+// bytes independently; the tests below separately assert the numerical result,
+// unavailable-input causes, claim limits and the real retained read behavior.
+fn packet_body(screen: &ServiceReply, key: &str) -> Args {
+    let data = screen.envelope.data();
+    let mut body = legacy_packet_body(screen, key);
+    let object = |fields: Vec<(&str, JsonValue)>| JsonValue::Object(fields.into_iter()
+        .map(|(key, value)| (key.to_owned(), value)).collect());
+    let eligibility = data["eligibility"].as_str().unwrap();
+    let cause = match eligibility {
+        "refused_incomplete" => object(vec![
+            ("reason", JsonValue::string("filing_incomplete")),
+            ("refusal_code", JsonValue::unsigned(270)),
+            ("missing_constructions", JsonValue::Array(array(&data["constructions"]).iter()
+                .filter(|card| card.get("state").and_then(JsonValue::as_str) == Some("unavailable"))
+                .map(|card| object(vec![
+                    ("construction", card.get("id").unwrap().clone()),
+                    ("cause", card.get("unavailable").unwrap().clone()),
+                ])).collect())),
+        ]),
+        "excluded_c1_at_or_below_floor" | "undecidable_constructions_below_three" =>
+            object(vec![("reason", JsonValue::string(eligibility))]),
+        "eligible" => object(vec![
+            ("reason", JsonValue::string("rank_and_staff_comparability_unqualified")),
+            ("source_rank_refusal", data["rank_refusal"].clone()),
+        ]),
+        _ => panic!("unexpected return eligibility"),
+    };
+    let rank_refusal = if data["rank_refusal"] == JsonValue::Null {
+        object(vec![("code", JsonValue::unsigned(271)),
+            ("detail", object(vec![("reason", JsonValue::string("T-4:unqualified"))]))])
+    } else { data["rank_refusal"].clone() };
+    let deciles = match &data["rank"] {
+        JsonValue::Null => JsonValue::Null,
+        JsonValue::Object(ranks) => JsonValue::Object(ranks.iter().map(|(kind, row)| (kind.clone(), object(vec![
+            ("best_decile", row.get("best_decile").unwrap().clone()),
+            ("worst_decile", row.get("worst_decile").unwrap().clone()),
+            ("population", row.get("population").unwrap().clone()),
+        ]))).collect()),
+        _ => panic!("unexpected rank shape"),
+    };
+    body.extend([
+        ("result_schema".into(), JsonValue::string("fpline.packet.ror/1")),
+        ("recipe".into(), JsonValue::string("ror_interval")),
+        ("state".into(), JsonValue::string(if eligibility == "refused_incomplete" { "refused" } else { "undecidable" })),
+        ("cause".into(), cause), ("screen_only".into(), JsonValue::Bool(true)),
+        ("assured".into(), JsonValue::Bool(false)), ("reporting".into(), JsonValue::string("deciles_only")),
+        ("rank".into(), JsonValue::Null), ("rank_refusal".into(), rank_refusal),
+        ("deciles_by_construction".into(), deciles),
+        ("rank_qualification".into(), object(vec![
+            ("stage", JsonValue::string("GATE-RB-07/M1/t4")),
+            ("status", JsonValue::string("not-evaluated")), ("qualified", JsonValue::Bool(false)),
+            ("procedure_review", JsonValue::string("OPEN-GYM-STAT-2")),
+        ])),
+        ("staff_comparability".into(), object(vec![
+            ("metric", JsonValue::string("earned_equity_return")), ("state", JsonValue::string("undecidable")),
+            ("gate", JsonValue::string("KA-RB-GAS")), ("stage", JsonValue::string("rebuild")),
+            ("status", JsonValue::string("not-evaluated")), ("qualified", JsonValue::Bool(false)),
+        ])),
+    ]);
+    for name in ["metric", "label", "engine", "population_id", "recipe_digest", "mapping_digest",
+        "calculation_digest", "decision_unix_seconds", "vintage", "period", "eligibility",
+        "c1_floor_usd_minor", "constructions", "interval", "median_by_construction", "population_n",
+        "declared_population", "excluded_population", "unavailable_population", "evidence_refs",
+        "evidence_digests", "mapping_authority", "concept_gate", "staff_comparability_gate"] {
+        body.insert(name.into(), data[name].clone());
+    }
+    for name in ["min_return_exact", "max_return_exact", "c1_return_exact", "c2_return_exact",
+        "c3_return_exact", "c4_return_exact", "c5_return_exact", "mapping_admission",
+        "population_declaration_digest", "population_archive_digest", "population_admission_input_digest",
+        "population_declaration_cut", "population_declaration_cards", "population_sender_taint"] {
+        if let Some(value) = data.get(name) { body.insert(name.into(), value.clone()); }
+    }
+    body
+}
+
+fn no_ordinal_rank(value: &JsonValue) {
+    match value {
+        JsonValue::Object(fields) => {
+            for key in ["best_position", "worst_position"] { assert!(!fields.contains_key(key)); }
+            for value in fields.values() { no_ordinal_rank(value); }
+        },
+        JsonValue::Array(values) => { for value in values { no_ordinal_rank(value); } },
+        _ => {},
+    }
 }
 
 struct PopulationCapture { source: CapturedBytes, anchor: String, decided_at: i64 }
@@ -500,6 +594,45 @@ fn captured_form2_population_drives_exact_constructions_medians_and_ranks_withou
     assert_eq!(ranked.envelope.data()["rank"].get("C1").unwrap().get("best_position"), Some(&JsonValue::unsigned(1)));
     let repeat = run(&mut rig, "C000101", &cut);
     assert_eq!(result.envelope.encode_line().unwrap(), repeat.envelope.encode_line().unwrap());
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn t4_never_grants_rank_even_for_an_unchanged_top_set() {
+    let low = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let mut values = VALUES; values[0] = "20000000";
+    let high = Filing::new("C000102", values, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, _, _, cut) = setup(&[&low, &high]);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let source = run(&mut rig, &high.cid, &cut); ok(&source);
+    let mut request = stability_args(&high.cid, &cut);
+    let result = call(&mut rig, "ratebase.screen", request.clone(), None); ok(&result);
+    let data = result.envelope.data();
+    for key in ["year", "input_anchor_digest", "calculation_digest", "mapping_digest", "filing_inputs", "interval"] {
+        assert_eq!(data[key], source.envelope.data()[key]);
+    }
+    assert_eq!(data["recipe"], JsonValue::string("ror_stability"));
+    assert!(!data.contains_key("rank"));
+    let diag = &data["stability"];
+    assert_eq!(diag.get("status"), Some(&JsonValue::string("measured_unqualified")));
+    assert_eq!(diag.get("qualified"), Some(&JsonValue::Bool(false)));
+    assert_eq!(diag.get("reporting"), Some(&JsonValue::string("deciles_only")));
+    assert_eq!(diag.get("common_population"), Some(&JsonValue::unsigned(2)));
+    assert_eq!(diag.get("decile_interval").unwrap().get("best"), Some(&JsonValue::unsigned(1)));
+    let churn = diag.get("three_way").unwrap();
+    assert_eq!(churn.get("union_n"), Some(&JsonValue::unsigned(1)));
+    assert_eq!(churn.get("churn_exact"), Some(&JsonValue::string("0/1")));
+    assert_eq!(diag.get("pairwise").unwrap().get("C1_C3"), Some(churn));
+    let repeat = call(&mut rig, "ratebase.screen", request.clone(), None); ok(&repeat);
+    assert_eq!(repeat.envelope.encode_line().unwrap(), result.envelope.encode_line().unwrap());
+    request.insert("rank".into(), JsonValue::Bool(true));
+    let blocked = call(&mut rig, "ratebase.screen", request.clone(), None); refused(&blocked, 271);
+    assert!(!blocked.envelope.data().contains_key("rank"));
+    assert_eq!(blocked.envelope.data()["stability_digest"], data["stability_digest"]);
+    assert_eq!(blocked.envelope.data()["rank_refusal"].get("detail").unwrap().get("reason"),
+        Some(&JsonValue::string("T-4:unqualified")));
+    request.insert("qualified".into(), JsonValue::Bool(true));
+    refused(&call(&mut rig, "ratebase.screen", request, None), 201);
     assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
 }
 
@@ -592,6 +725,14 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     let selector = population_selector(&rig, &commit);
     configure_mappings(&mut rig, std::slice::from_ref(&selector));
     let durable = run(&mut rig, &second.cid, &commit.anchor); ok(&durable);
+    let stability = stability_args(&second.cid, &commit.anchor);
+    let incomplete = call(&mut rig, "ratebase.screen", stability.clone(), None); ok(&incomplete);
+    let diag = &incomplete.envelope.data()["stability"];
+    assert_eq!(diag.get("status"), Some(&JsonValue::string("NOT-RUN")));
+    assert_eq!(diag.get("reason"), Some(&JsonValue::string("incomplete_c1_c2_c3")));
+    assert!(diag.get("three_way").is_none());
+    assert!(diag.get("decile_interval").is_none());
+    assert_eq!(incomplete.envelope.data()["population_archive_digest"], durable.envelope.data()["population_archive_digest"]);
     assert_eq!(durable.envelope.data()["declared_population"], JsonValue::unsigned(3));
     assert_eq!(durable.envelope.data()["population_n"], JsonValue::unsigned(2));
     assert_eq!(durable.envelope.data()["unavailable_population"], JsonValue::unsigned(1));
@@ -600,6 +741,8 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     assert_eq!(array(&durable.envelope.data()["filing_inputs"]).len(), 14);
     let mut rig = rig.reopen(); configure_mappings(&mut rig, std::slice::from_ref(&selector));
     let reread = run(&mut rig, &second.cid, &commit.anchor); ok(&reread);
+    let replay = call(&mut rig, "ratebase.screen", stability.clone(), None); ok(&replay);
+    assert_eq!(replay.envelope.data()["stability_digest"], incomplete.envelope.data()["stability_digest"]);
     assert_eq!(reread.envelope.data()["calculation_digest"], durable.envelope.data()["calculation_digest"]);
     assert_eq!(reread.envelope.data()["declared_population"], JsonValue::unsigned(3));
     let absent = run(&mut rig, &missing.cid, &commit.anchor); refused(&absent, 270);
@@ -608,6 +751,9 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
     configure_mappings(&mut rig, &[selector]);
     hidden(&run(&mut rig, &second.cid, &commit.anchor));
+    let denied = call(&mut rig, "ratebase.screen", stability, None); hidden(&denied);
+    assert!(!denied.envelope.data().contains_key("stability"));
+    assert!(!denied.envelope.data().contains_key("stability_digest"));
     hidden(&run(&mut rig, &missing.cid, &commit.anchor));
 }
 
@@ -669,10 +815,11 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     permit_body(&mut rig, &populations, &expected_packet);
     let packet = call(&mut rig, "packet.prepare", packet_request.clone(), Some(&packet_key)); ok(&packet);
     assert_eq!(packet.envelope.data()["fact_count"], JsonValue::unsigned(7));
+    assert_eq!(packet.envelope.data()["state"], JsonValue::string("undecidable"));
     let packet_id = packet.envelope.data()["packet_id"].as_str().unwrap().to_owned();
     let packet_root = Digest::parse_hex(packet.envelope.data()["cas_blake3"].as_str().unwrap()).unwrap();
     let (_, bytes) = rig.node.cas().get_verified(packet_root).unwrap();
-    assert_eq!(json::parse(&bytes).unwrap(), JsonValue::Object(expected_packet));
+    assert_eq!(json::parse(&bytes).unwrap(), JsonValue::Object(expected_packet.clone()));
     let packet_heads = rig.node.ledger().all_heads();
     let replay = call(&mut rig, "packet.prepare", packet_request.clone(), Some(&packet_key)); ok(&replay);
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
@@ -680,6 +827,20 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     ok(&explain); assert_eq!(explain.envelope.data()["kind"], JsonValue::string("evidence_packet"));
     assert_eq!(explain.envelope.data()["screen_ref"], JsonValue::string(&screen_id));
     assert_eq!(explain.envelope.data()["cut_anchor_id"], JsonValue::string(&cut));
+    let rendered = &explain.envelope.data()["packet"];
+    assert_eq!(rendered, &JsonValue::Object(expected_packet.clone()));
+    assert_eq!(rendered.get("min_return_exact"), Some(&JsonValue::string("1/11")));
+    assert_eq!(rendered.get("max_return_exact"), Some(&JsonValue::string("1/10")));
+    assert_eq!(rendered.get("c2_return_exact"), Some(&JsonValue::string("5/53")));
+    assert_eq!(rendered.get("metric"), Some(&JsonValue::string("return_on_rate_base")));
+    assert_eq!(rendered.get("rank"), Some(&JsonValue::Null));
+    assert_eq!(rendered.get("rank_refusal").unwrap().get("detail").unwrap().get("reason"),
+        Some(&JsonValue::string("spans_median")));
+    assert_eq!(rendered.get("staff_comparability").unwrap().get("state"), Some(&JsonValue::string("undecidable")));
+    no_ordinal_rank(rendered);
+    let envelope = explain.envelope.to_value().unwrap();
+    let JsonValue::Object(flags) = envelope.get("flags").unwrap() else { panic!("typed flags"); };
+    assert_eq!(flags.len(), 10); assert!(flags.values().all(|flag| flag == &JsonValue::Bool(false)));
     let packet_anchor = explain.envelope.anchor().unwrap().to_owned();
     let lookup = |id: &str, at: &str| BTreeMap::from([
         ("id".into(), JsonValue::string(id)), ("as_of".into(), JsonValue::string(at)),
@@ -705,6 +866,19 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     assert_eq!(reread.envelope.data()["screen_id"], JsonValue::string(&screen_id));
     let reread = call(&mut rig, "packet.prepare", packet_request.clone(), Some(&packet_key)); ok(&reread);
     assert_eq!(reread.envelope.data()["outcome_json"], replay.envelope.data()["outcome_json"]);
+    let reread = call(&mut rig, "explain.id", lookup(&packet_id, &packet_anchor), None); ok(&reread);
+    assert_eq!(reread.envelope.data()["packet"], *rendered);
+
+    // Individual source/screen permissions cannot substitute for permission
+    // to render the complete packet artifact after a policy change.
+    let digest = hash(&bytes);
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.remove(&digest); }
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1); configure(&mut rig, &populations);
+    ok(&call(&mut rig, "explain.id", lookup(&screen_id, &packet_anchor), None));
+    hidden(&call(&mut rig, "explain.id", lookup(&packet_id, &packet_anchor), None));
+    hidden(&call(&mut rig, "packet.prepare", packet_request.clone(), Some(&packet_key)));
+    permit_body(&mut rig, &populations, &expected_packet);
+    ok(&call(&mut rig, "explain.id", lookup(&packet_id, &packet_anchor), None));
 
     rig.fixture.current_rights.retain(|grant| grant.source.source.as_bytes() != sha(REVIEW).as_bytes());
     rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1); configure(&mut rig, &populations);
@@ -718,6 +892,184 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
         assert_eq!(denied.envelope, absent.envelope);
     }
     assert_eq!(rig.node.ledger().all_heads(), before); assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn source_return_packet_preserves_the_interval_but_never_promotes_an_unqualified_ordinal_rank() {
+    let low = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let mut values = VALUES; values[0] = "20000000";
+    let high = Filing::new("C000102", values, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, _, population, cut) = setup(&[&low, &high]);
+    let populations = [population];
+    let computed = run(&mut rig, &high.cid, &cut); ok(&computed);
+    assert_eq!(computed.envelope.data()["rank"].get("C1").unwrap().get("best_position"),
+        Some(&JsonValue::unsigned(1)));
+    let screen_key = key("rsc", &high.cid, "ror_interval");
+    permit_body(&mut rig, &populations, &screen_body(&computed, &screen_key));
+    let screen = call(&mut rig, "ratebase.screen.register", args(&high.cid, &cut), Some(&screen_key)); ok(&screen);
+    let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
+    let packet_key = key("pkt", &high.cid, screen_id);
+    let expected = packet_body(&screen, &packet_key);
+    permit_body(&mut rig, &populations, &expected);
+    let request = packet_args(&high.cid, screen_id);
+    let packet = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)); ok(&packet);
+    assert_eq!(packet.envelope.data()["state"], JsonValue::string("undecidable"));
+    let lookup = Args::from([("id".into(), packet.envelope.data()["packet_id"].clone())]);
+    let explained = call(&mut rig, "explain.id", lookup.clone(), None); ok(&explained);
+    let body = &explained.envelope.data()["packet"];
+    assert_eq!(body.get("min_return_exact"), Some(&JsonValue::string("2/11")));
+    assert_eq!(body.get("max_return_exact"), Some(&JsonValue::string("1/5")));
+    assert_eq!(body.get("c2_return_exact"), Some(&JsonValue::string("10/53")));
+    assert_eq!(body.get("constructions"), computed.envelope.data().get("constructions"));
+    assert_eq!(body.get("facts"), computed.envelope.data().get("filing_inputs"));
+    assert_eq!(array(body.get("facts").unwrap()).len(), 14);
+    assert_eq!(body.get("declared_population"), Some(&JsonValue::unsigned(2)));
+    assert_eq!(body.get("calculation_digest"), computed.envelope.data().get("calculation_digest"));
+    assert_eq!(body.get("rank"), Some(&JsonValue::Null));
+    assert_eq!(body.get("rank_refusal").unwrap().get("code"), Some(&JsonValue::unsigned(271)));
+    assert_eq!(body.get("rank_refusal").unwrap().get("detail").unwrap().get("reason"),
+        Some(&JsonValue::string("T-4:unqualified")));
+    assert_eq!(body.get("reporting"), Some(&JsonValue::string("deciles_only")));
+    assert_eq!(body.get("deciles_by_construction").unwrap().get("C1").unwrap().get("best_decile"),
+        Some(&JsonValue::unsigned(5)));
+    assert_eq!(body.get("deciles_by_construction").unwrap().get("C3").unwrap().get("population"),
+        Some(&JsonValue::unsigned(2)));
+    assert_eq!(body.get("rank_qualification").unwrap().get("qualified"), Some(&JsonValue::Bool(false)));
+    assert_eq!(body.get("staff_comparability").unwrap().get("state"), Some(&JsonValue::string("undecidable")));
+    assert_eq!(body.get("assured"), Some(&JsonValue::Bool(false)));
+    assert_eq!(body.get("screen_only"), Some(&JsonValue::Bool(true)));
+    no_ordinal_rank(body);
+    let mut rig = rig.reopen(); configure(&mut rig, &populations);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let replay = call(&mut rig, "packet.prepare", request, Some(&packet_key)); ok(&replay);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["state"], JsonValue::string("undecidable"));
+    let reread = call(&mut rig, "explain.id", lookup, None); ok(&reread);
+    assert_eq!(reread.envelope.data()["packet"], *body);
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn incomplete_source_return_prepares_a_refused_packet_with_missing_constructions_and_replays_after_restart() {
+    let filing = Filing::new("C000101", VALUES, Some(3), -20, FilingVintage::OriginallyFiled);
+    let (mut rig, _, population, cut) = setup(&[&filing]);
+    let populations = [population];
+    let computed = run(&mut rig, &filing.cid, &cut); refused(&computed, 270);
+    let screen_key = key("rsc", &filing.cid, "ror_interval");
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let mut ranked = args(&filing.cid, &cut); ranked.insert("rank".into(), JsonValue::Bool(true));
+    refused(&call(&mut rig, "ratebase.screen.register", ranked, Some(&screen_key)), 271);
+    hidden(&call(&mut rig, "ratebase.screen.register", args(&filing.cid, &cut), Some(&screen_key)));
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    permit_body(&mut rig, &populations, &screen_body(&computed, &screen_key));
+    let screen = call(&mut rig, "ratebase.screen.register", args(&filing.cid, &cut), Some(&screen_key)); ok(&screen);
+    assert_eq!(screen.envelope.data()["eligibility"], JsonValue::string("refused_incomplete"));
+    assert_eq!(screen.envelope.data()["interval"], JsonValue::Null);
+    let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
+    let packet_key = key("pkt", &filing.cid, screen_id);
+    let expected = packet_body(&screen, &packet_key);
+    permit_body(&mut rig, &populations, &expected);
+    let request = packet_args(&filing.cid, screen_id);
+    let packet = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)); ok(&packet);
+    assert_eq!(packet.envelope.data()["state"], JsonValue::string("refused"));
+    assert_eq!(packet.envelope.data()["cause"].get("refusal_code"), Some(&JsonValue::unsigned(270)));
+    let lookup = Args::from([("id".into(), packet.envelope.data()["packet_id"].clone())]);
+    let explained = call(&mut rig, "explain.id", lookup.clone(), None); ok(&explained);
+    let body = &explained.envelope.data()["packet"];
+    assert_eq!(body.get("interval"), Some(&JsonValue::Null));
+    assert!(body.get("min_return_exact").is_none()); assert!(body.get("max_return_exact").is_none());
+    assert_eq!(body.get("population_n"), Some(&JsonValue::unsigned(0)));
+    assert_eq!(body.get("declared_population"), Some(&JsonValue::unsigned(1)));
+    assert_eq!(body.get("unavailable_population"), Some(&JsonValue::unsigned(1)));
+    let missing = array(body.get("cause").unwrap().get("missing_constructions").unwrap());
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].get("construction"), Some(&JsonValue::string("C2")));
+    assert_eq!(missing[0].get("cause").unwrap().get("reason"), Some(&JsonValue::string("reported_nil")));
+    let cards = array(body.get("constructions").unwrap());
+    assert_eq!(cards.len(), 3);
+    assert_eq!(cards[0].get("return_exact"), Some(&JsonValue::string("1/10")));
+    assert_eq!(cards[1].get("state"), Some(&JsonValue::string("unavailable")));
+    assert_eq!(cards[2].get("return_exact"), Some(&JsonValue::string("1/11")));
+    assert_eq!(body.get("facts"), computed.envelope.data().get("filing_inputs"));
+    no_ordinal_rank(body);
+    let mut rig = rig.reopen(); configure(&mut rig, &populations);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let replay = call(&mut rig, "packet.prepare", request, Some(&packet_key)); ok(&replay);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["state"], JsonValue::string("refused"));
+    let reread = call(&mut rig, "explain.id", lookup, None); ok(&reread);
+    assert_eq!(reread.envelope.data()["packet"], *body);
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+/// Retain adversarial bytes to exercise the actual archive reader. Successful
+/// packet production in these tests always uses packet.prepare above.
+fn append_packet_archive(rig: &mut Rig, screen: &ServiceReply, body: Args, label: &str) -> String {
+    let bytes = json::encode_object(&body).unwrap();
+    let root = CasStore::open(rig.dir.join("cas")).unwrap().put_bytes(&bytes).unwrap().0.root;
+    let id = format!("pkt_{}", &root.to_hex()[..16]);
+    let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
+    let batch = rig.node.ledger().batches_for(ContextId::CellScr).iter()
+        .find(|batch| batch.deltas.iter().any(|delta| delta.subject == screen_id && delta.kind == "screen.ratebase")).unwrap();
+    let screen_ref = ContextRef { context: ContextId::CellScr, seq: batch.seq, digest: batch.digest() };
+    let writer = rig.node.ledger().writer_owner(ContextId::CellScr).unwrap().to_owned();
+    let time = rig.clock.observe().unwrap();
+    rig.node.ledger_mut().append_batch(ContextId::CellScr, label, writer, "packet-regression",
+        hash(b"synthetic retained packet boundary"), DurabilityClass::Durable,
+        vec![DeltaRecord { subject: id.clone(), kind: "packet.ratebase".into(), lane: "operator".into(),
+            cas_root: Some(root), refs: vec![screen_ref], payload: bytes }], vec![], Some(time)).unwrap();
+    id
+}
+
+#[test]
+fn retained_packet_reader_rejects_changed_results_and_preserves_legacy_metadata_only_reads() {
+    let filing = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, _, population, cut) = setup(&[&filing]);
+    let populations = [population];
+    let computed = run(&mut rig, &filing.cid, &cut); ok(&computed);
+    let screen_key = key("rsc", &filing.cid, "ror_interval");
+    permit_body(&mut rig, &populations, &screen_body(&computed, &screen_key));
+    let screen = call(&mut rig, "ratebase.screen.register", args(&filing.cid, &cut), Some(&screen_key)); ok(&screen);
+    let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
+    let packet_key = key("pkt", &filing.cid, screen_id);
+    let expected = packet_body(&screen, &packet_key);
+    permit_body(&mut rig, &populations, &expected);
+    let packet = call(&mut rig, "packet.prepare", packet_args(&filing.cid, screen_id), Some(&packet_key)); ok(&packet);
+    let valid_id = packet.envelope.data()["packet_id"].as_str().unwrap().to_owned();
+    let mut altered_ids = Vec::new();
+    for (name, value) in [
+        ("interval", JsonValue::Object(Args::from([
+            ("lower_exact".into(), JsonValue::string("1/2")), ("upper_exact".into(), JsonValue::string("1/1")),
+        ]))),
+        ("rank", JsonValue::Object(Args::from([("best_position".into(), JsonValue::unsigned(1))]))),
+        ("state", JsonValue::string("consistent")),
+        ("staff_comparability", JsonValue::Object(Args::from([("qualified".into(), JsonValue::Bool(true))]))),
+        ("earned_equity_return_exact", JsonValue::string("1/2")),
+    ] {
+        let mut body = expected.clone(); body.insert(name.into(), value);
+        permit_body(&mut rig, &populations, &body);
+        altered_ids.push(append_packet_archive(&mut rig, &screen, body, &format!("altered-{name}")));
+    }
+    let legacy = legacy_packet_body(&screen, &packet_key);
+    permit_body(&mut rig, &populations, &legacy);
+    let legacy_id = append_packet_archive(&mut rig, &screen, legacy, "legacy-packet");
+    // Startup publishes the actual appended cut, so all adversarial records
+    // are inside the served anchor rather than accidentally hidden by age.
+    let mut rig = rig.reopen(); configure(&mut rig, &populations);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let lookup = |id: &str| Args::from([("id".into(), JsonValue::string(id))]);
+    let valid = call(&mut rig, "explain.id", lookup(&valid_id), None); ok(&valid);
+    assert_eq!(valid.envelope.data()["packet"], JsonValue::Object(expected));
+    for id in altered_ids {
+        let denied = call(&mut rig, "explain.id", lookup(&id), None); hidden(&denied);
+        let absent = call(&mut rig, "explain.id", lookup("pkt_0000000000000000"), None);
+        assert_eq!(denied.envelope, absent.envelope);
+    }
+    let old = call(&mut rig, "explain.id", lookup(&legacy_id), None); ok(&old);
+    assert_eq!(array(&old.envelope.data()["filing_fact_ids"]).len(), 7);
+    assert!(!old.envelope.data().contains_key("packet"));
+    assert!(!old.envelope.data().contains_key("state"));
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
 }
 
 #[test]
@@ -807,6 +1159,12 @@ fn retained_cuts_survive_amendments_and_restart_without_mixing_issuer_vintages()
     let root = Digest::parse_hex(packet.envelope.data()["cas_blake3"].as_str().unwrap()).unwrap();
     let (_, bytes) = rig.node.cas().get_verified(root).unwrap();
     let body = json::parse(&bytes).unwrap();
+    assert_eq!(body.get("min_return_exact"), Some(&JsonValue::string("1/11")));
+    assert_eq!(body.get("max_return_exact"), Some(&JsonValue::string("1/10")));
+    assert_eq!(body.get("calculation_digest"), initial.envelope.data().get("calculation_digest"));
+    assert_ne!(body.get("calculation_digest"), amended.envelope.data().get("calculation_digest"));
+    assert_eq!(body.get("constructions"), initial.envelope.data().get("constructions"));
+    no_ordinal_rank(&body);
     let facts = array(body.get("facts").unwrap());
     let old_ids: BTreeSet<_> = old.facts.iter().map(|fact| fact.fact().id().as_str()).collect();
     let actual_ids: BTreeSet<_> = facts.iter().map(|fact| fact.get("fact_id").unwrap().as_str().unwrap()).collect();
@@ -820,6 +1178,8 @@ fn retained_cuts_survive_amendments_and_restart_without_mixing_issuer_vintages()
         .find(|fact| fact.get("term").and_then(JsonValue::as_str) == Some("operating_income")).unwrap();
     assert_eq!(income.get("value"), original_income.get("value"));
     assert_ne!(income.get("value"), amended_income.get("value"));
+    let explained = call(&mut rig, "explain.id", Args::from([("id".into(), packet.envelope.data()["packet_id"].clone())]), None);
+    ok(&explained); assert_eq!(explained.envelope.data()["packet"], body);
     let heads = rig.node.ledger().all_heads();
     let replay = call(&mut rig, "packet.prepare", request, Some(&packet_key)); ok(&replay);
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));

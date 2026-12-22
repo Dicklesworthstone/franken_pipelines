@@ -418,6 +418,17 @@ impl ServiceNode {
             );
         };
 
+        // A content-addressed admitted rate is never resolved by guessing a
+        // case from the default scenario calendar. Keep explicit simulations
+        // on the calendar route and preserve legacy case identifiers.
+        #[cfg(feature = "m0")]
+        if !args.contains_key("calendar_json") && fpline_claim::LegalFactId::parse(id).is_ok() {
+            return self.admitted_rate_exposure(session, &BTreeMap::from([
+                ("as_of".into(), JsonValue::string(anchor_id)),
+                ("legal_fact_id".into(), JsonValue::string(id)),
+            ]));
+        }
+
         let Some(exp) = calendar.exposure_for(id) else {
             return self.reply_refusal(
                 VERB,

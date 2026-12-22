@@ -1,6 +1,132 @@
 use super::*;
 
 #[test]
+fn admitted_rate_exposure_uses_only_the_pinned_history_and_current_disclosure() {
+    use fpline_service::{FilingReadConfig, FilingReader, ServiceRequest};
+    use fpline_envelope::{ExitCode, JsonValue};
+    let mut rig = Rig::new(&[SOURCE_A, EVIDENCE_A, SOURCE_B, EVIDENCE_B]);
+    let inputs = rig.inputs(&[SOURCE_A, EVIDENCE_A, SOURCE_B, EVIDENCE_B]);
+    let a = rate(&[&inputs[0]], &inputs[1], 1, 4300, span(1000, 1300), LegalStatus::EffectiveSubjectToRefund);
+    let sources = [&inputs[0], &inputs[1], &inputs[2]];
+    let b = LegalFact::supersede(&a, rate_spec(&sources, &inputs[3], 2, 4300, span(1100, 1300),
+        LegalStatus::Final { judicial_review_pending: true }),
+        LegalChange::StatusTransition, BTreeSet::new(), &Label::public()).unwrap();
+    let first = rig.admit(&a, vec![&inputs[0]], &inputs[1], "subject-to-refund", 100);
+    let second = rig.admit(&b, sources.to_vec(), &inputs[3], "review-pending", 200);
+    let configure = |rig: &mut Rig| {
+        let reader = FilingReader {
+            scope: FilingDecisionScope { context: id("CELL-FIL"), ..rig.scope.clone() },
+            purpose: id("analysis"), usage: rig.fixture.usage.clone(),
+        };
+        rig.node.configure_filing_reads(FilingReadConfig::new(registry(),
+            rig.fixture.disclosure.clone(), BTreeMap::from([(id("reader"), reader)])).unwrap()).unwrap();
+    };
+    configure(&mut rig);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let ask = |rig: &mut Rig, anchor: &str, fact: LegalFactId| {
+        let reply = rig.node.dispatch(ServiceRequest {
+            credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "legal.exposure.show".into(), idempotency_key: None, args: BTreeMap::from([
+                ("legal_fact_id".into(), JsonValue::string(fact.to_string())),
+                ("as_of".into(), JsonValue::string(anchor)),
+            ]),
+        });
+        if reply.exit == ExitCode::Ok { assert_eq!(reply.envelope.anchor(), Some(anchor)); }
+        reply
+    };
+    let initial = ask(&mut rig, &first.anchor, a.id());
+    assert_eq!(initial.exit, ExitCode::Ok, "{}", initial.human);
+    let data = initial.envelope.data();
+    for field in ["claim_id", "exposure_low_cents", "exposure_high_cents"] {
+        assert_eq!(data.get(field), Some(&JsonValue::Null));
+    }
+    let JsonValue::Array(segments) = data.get("segments").unwrap() else { panic!("missing history") };
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].get("rate").unwrap().get("mantissa"), Some(&JsonValue::string("4300")));
+    assert_eq!(segments[0].get("effective_subject_to_refund"), Some(&JsonValue::Bool(true)));
+    assert_eq!(segments[0].get("legal_status_sufficient_without_exposure"), Some(&JsonValue::Bool(false)));
+    assert_eq!(segments[0].get("refund_conditions"), Some(&JsonValue::Array(vec![JsonValue::string("refund-condition")])));
+    let updated = ask(&mut rig, &second.anchor, a.id());
+    let JsonValue::Array(segments) = &updated.envelope.data()["segments"] else { panic!("missing history") };
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[1].get("legal_fact_id"), Some(&JsonValue::string(b.id().to_string())));
+    let future = ask(&mut rig, &first.anchor, b.id());
+    assert_eq!(future.envelope.refusal().unwrap().code(), 222, "{}", future.human);
+    assert!(!future.envelope.data().contains_key("segments"));
+
+    let show = |rig: &mut Rig, anchor: Option<&str>, fact: LegalFactId, extra: &[(&str, JsonValue)]| {
+        let mut args = BTreeMap::from([("legal_fact_id".into(), JsonValue::string(fact.to_string()))]);
+        if let Some(anchor) = anchor { args.insert("as_of".into(), JsonValue::string(anchor)); }
+        args.extend(extra.iter().map(|(key, value)| (key.to_string(), value.clone())));
+        rig.node.dispatch(ServiceRequest {
+            credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "legal.show".into(), idempotency_key: None, args,
+        })
+    };
+    let first_cut = Some(first.anchor.as_str());
+    let second_cut = Some(second.anchor.as_str());
+    let plain = show(&mut rig, second_cut, a.id(), &[]);
+    assert_eq!(plain.exit, ExitCode::Ok, "{}", plain.human);
+    let fact = &plain.envelope.data()["fact"];
+    assert_eq!(fact.get("legal_fact_id"), Some(&JsonValue::string(a.id().to_string())));
+    let payload = fact.get("payload").unwrap();
+    assert_eq!(payload.get("kind"), Some(&JsonValue::string("rate")));
+    assert_eq!(payload.get("rate").unwrap().get("mantissa"), Some(&JsonValue::string("4300")));
+    for field in ["versions", "segments", "version_count", "next_offset"] {
+        assert!(!plain.envelope.data().contains_key(field));
+    }
+    let page = |offset| [("history", JsonValue::Bool(true)), ("limit", JsonValue::unsigned(1)),
+        ("row_offset", JsonValue::unsigned(offset))];
+    let early = show(&mut rig, first_cut, a.id(), &page(0));
+    assert_eq!(early.envelope.data()["version_count"], JsonValue::unsigned(1));
+    let start = show(&mut rig, second_cut, a.id(), &page(0));
+    let end = show(&mut rig, second_cut, a.id(), &page(1));
+    let (start, end) = (start.envelope.data(), end.envelope.data());
+    assert_eq!(start["version_count"], JsonValue::unsigned(2));
+    assert_eq!(start["versions"], JsonValue::Array(vec![fact.clone()]));
+    assert_eq!(start["next_offset"], JsonValue::unsigned(1));
+    assert_eq!(end["next_offset"], JsonValue::Null);
+    assert_eq!(start["selection_digest"], end["selection_digest"]);
+    assert_eq!(start["segments"], end["segments"]);
+    let JsonValue::Array(parts) = &start["segments"] else { panic!("missing intervals") };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].get("legal_fact_id"), fact.get("legal_fact_id"));
+    assert_eq!(parts[1].get("legal_fact_id"), Some(&JsonValue::string(b.id().to_string())));
+    let JsonValue::Array(last) = &end["versions"] else { panic!("missing versions") };
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].get("legal_fact_id"), parts[1].get("legal_fact_id"));
+
+    let timestamp = |seconds| JsonValue::Number(at(seconds).unix_seconds().to_string());
+    let effective = ("as_effective", timestamp(1150));
+    let then = show(&mut rig, second_cut, a.id(), &[effective.clone(), ("as_known", timestamp(100))]);
+    let now = show(&mut rig, second_cut, a.id(), std::slice::from_ref(&effective));
+    assert_eq!(then.envelope.data()["selected"].get("legal_fact_id"), parts[0].get("legal_fact_id"));
+    assert_eq!(now.envelope.data()["selected"].get("legal_fact_id"), parts[1].get("legal_fact_id"));
+    let refused = |reply: fpline_service::ServiceReply, code| {
+        assert_eq!(reply.envelope.refusal().unwrap().code(), code, "{}", reply.human);
+        for field in ["fact", "selected", "segments", "versions"] {
+            assert!(!reply.envelope.data().contains_key(field));
+        }
+    };
+    refused(show(&mut rig, second_cut, a.id(), &[effective, ("as_known", timestamp(201))]), 208);
+    refused(show(&mut rig, None, a.id(), &page(1)), 201);
+    refused(show(&mut rig, second_cut, a.id(), &[("limit", JsonValue::unsigned(1))]), 201);
+    refused(show(&mut rig, first_cut, b.id(), &page(0)), 222);
+    let unknown = LegalFactId::parse(&format!("lf_{}", hash(b"unknown legal record"))).unwrap();
+    refused(show(&mut rig, second_cut, unknown, &page(0)), 222);
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    configure(&mut rig);
+    let revoked = ask(&mut rig, &first.anchor, a.id());
+    assert_eq!(revoked.envelope.refusal(), future.envelope.refusal());
+    assert_eq!(revoked.envelope.data(), future.envelope.data());
+    refused(show(&mut rig, second_cut, a.id(), &page(1)), 222);
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
 fn native_legal_commit_replays_exact_rate_and_causal_sources_after_restart() {
     let mut rig = Rig::new(&[SOURCE_A, EVIDENCE_A]);
     let inputs = rig.inputs(&[SOURCE_A, EVIDENCE_A]);

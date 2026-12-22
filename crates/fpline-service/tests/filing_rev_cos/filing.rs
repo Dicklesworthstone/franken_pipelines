@@ -7,7 +7,7 @@ const ENTRY: &str = "https://example.invalid/rev-cos-form6.xsd";
 const NS: &str = "urn:synthetic:rev-cos-form6";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Variation { Matched, RevenueLine11, CosLine8, CosCad, CosEnergy, CosHalfYear }
+pub(super) enum Variation { Matched, RevenueLine11, CosLine8, CosCad, CosEnergy, CosHalfYear, NilRevenue }
 
 struct Cell {
     name: String,
@@ -30,7 +30,8 @@ impl Filing {
             TimeInterval::new(date(year, 1, 1), date(year, 7, 1)).unwrap()
         } else { annual(year) };
         let mut cells = vec![
-            Cell { name: "revenue".into(), page: "700".into(), line: revenue_line.into(), period: annual(year), value: Some(revenue.into()) },
+            Cell { name: "revenue".into(), page: "700".into(), line: revenue_line.into(), period: annual(year),
+                value: (variant != Variation::NilRevenue).then(|| revenue.into()) },
             Cell { name: "cos".into(), page: "700".into(), line: cos_line.into(), period: cos_period, value: cos.map(str::to_owned) },
         ];
         for (index, plan) in plans.iter().enumerate() {

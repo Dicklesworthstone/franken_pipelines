@@ -4,7 +4,7 @@
 //! series. Selection is per region and week; rolling out of the displayed
 //! report never withdraws an older observation. These pure handoffs neither
 //! authenticate publication evidence nor acknowledge a durable authority write.
-use super::{EiaError, WngsrMeasure, WngsrRegion, WngsrReport, WngsrRole};
+use super::{EiaError, EiaParserVersion, WngsrMeasure, WngsrRegion, WngsrReport, WngsrRole};
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, FilingAdmission, FilingDecisionScope,
     GuardedOutput, Label, Projected, QueryCut, RecordError, RefusalCode,
@@ -14,6 +14,9 @@ use fpline_claim::{
 use fpline_core::{Digest, hash::hash};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, SupportedTime};
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
+
+mod changes;
+pub use changes::{WngsrChangeSeriesView, WngsrSelectedChange};
 
 pub const MAX_WNGSR_CAPTURES: usize = 4096;
 pub const MAX_WNGSR_HISTORY_BYTES: usize = 64 * 1024 * 1024;
@@ -25,7 +28,11 @@ pub const WNGSR_SERIES_FIELD: &str = "eia.wngsr.series";
 pub fn history_fingerprint() -> Digest {
     let mut out = b"fpline.wngsr-history-implementation/1\0".to_vec();
     out.extend_from_slice(super::parser_fingerprint().as_bytes());
+    // Selection/normalization code may evolve, while a replayed capture keeps
+    // the original source parser and snapshot identity it actually committed.
+    out.extend_from_slice(hash(include_str!("versioned.rs").as_bytes()).as_bytes());
     out.extend_from_slice(hash(include_str!("history.rs").as_bytes()).as_bytes());
+    out.extend_from_slice(hash(include_str!("history/changes.rs").as_bytes()).as_bytes());
     hash(&out)
 }
 
@@ -60,7 +67,15 @@ impl fmt::Debug for WngsrSnapshot {
 }
 impl WngsrSnapshot {
     pub fn parse(bytes: &[u8], capture: WngsrCapture) -> Result<Self, WngsrHistoryError> {
-        let report = WngsrReport::parse(bytes, capture.source_sha256)?;
+        Self::parse_with_parser(bytes, capture, EiaParserVersion::CURRENT)
+    }
+    /// Preserve the parser and snapshot identities actually recorded by an
+    /// older owner. The selected implementation still verifies and parses the
+    /// exact source bytes; the capture's provenance and authority are unchanged.
+    pub fn parse_with_parser(
+        bytes: &[u8], capture: WngsrCapture, parser: EiaParserVersion,
+    ) -> Result<Self, WngsrHistoryError> {
+        let report = WngsrReport::parse_with_parser(bytes, capture.source_sha256, parser)?;
         let admission = capture.admission.fingerprint()?;
         if capture.revision == 0
             || capture.scope.observation_policy.as_bytes().iter().all(|byte| *byte == 0) {
@@ -233,6 +248,15 @@ impl WngsrHistory {
         &self, region: WngsrRegion, policy: WngsrVintagePolicy, cut: &QueryCut,
         sender: &Label, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<WngsrSeriesView, WngsrHistoryError>>, ClaimError> {
+        self.project_history(cut, sender, context, |snapshots, sources| {
+            select(snapshots, region, policy, cut, sources, sender)
+        })
+    }
+
+    fn project_history<T>(
+        &self, cut: &QueryCut, sender: &Label, context: &ViewContext<'_>,
+        materialize: impl FnOnce(&[&WngsrSnapshot], BTreeSet<SourceSha256>) -> Result<T, WngsrHistoryError>,
+    ) -> Result<Projected<Result<T, WngsrHistoryError>>, ClaimError> {
         let snapshots: Vec<_> = self.snapshots.iter()
             .filter(|snapshot| eligible(&snapshot.capture, cut)).collect();
         if snapshots.is_empty() || snapshots.iter().any(|snapshot| !covered(snapshot)) {
@@ -242,7 +266,7 @@ impl WngsrHistory {
             .map(|snapshot| &snapshot.capture.admission.restrictions).collect();
         let sources: BTreeSet<_> = snapshots.iter().flat_map(|s| s.material_sources()).collect();
         project_payload(&self.snapshots[0].capture.scope, &restrictions, &sources, sender, context, || {
-            select(&snapshots, region, policy, cut, sources.clone(), sender)
+            materialize(&snapshots, sources.clone())
         })
     }
 }
@@ -251,19 +275,7 @@ fn select(
     snapshots: &[&WngsrSnapshot], region: WngsrRegion, policy: WngsrVintagePolicy,
     cut: &QueryCut, sources: BTreeSet<SourceSha256>, sender: &Label,
 ) -> Result<WngsrSeriesView, WngsrHistoryError> {
-    let mut revisions: BTreeMap<u64, &WngsrSnapshot> = BTreeMap::new();
-    for &snapshot in snapshots {
-        if let Some(previous) = revisions.get_mut(&snapshot.capture.revision) {
-            if previous.capture.source_sha256 != snapshot.capture.source_sha256 {
-                return Err(WngsrHistoryError::Conflicted);
-            }
-            // Receipt order chooses only a representative of identical issuer
-            // bytes. It never orders different publisher revisions.
-            if receipt_order(snapshot) < receipt_order(previous) { *previous = snapshot; }
-        } else {
-            revisions.insert(snapshot.capture.revision, snapshot);
-        }
-    }
+    let revisions = publisher_revisions(snapshots)?;
     let mut rows: BTreeMap<CivilDate, WngsrSelectedObservation> = BTreeMap::new();
     for &snapshot in revisions.values() {
         let AvailabilityTime::Supported(publication) = snapshot.capture.publication else {
@@ -287,11 +299,51 @@ fn select(
             }
         }
     }
+    let material = series_material(snapshots, region, policy, cut, sender, b"fpline.wngsr-series/1\0")?;
+    Ok(WngsrSeriesView {
+        region, policy, observations: rows.into_values().collect(), cut: cut.clone(),
+        scope: snapshots[0].capture.scope.clone(), restrictions: material.restrictions,
+        sources, witnesses: material.witnesses, material_sequence: material.sequence,
+        material_availability: material.availability, fingerprint: material.fingerprint,
+    })
+}
+
+fn publisher_revisions<'a>(
+    snapshots: &[&'a WngsrSnapshot],
+) -> Result<BTreeMap<u64, &'a WngsrSnapshot>, WngsrHistoryError> {
+    let mut revisions: BTreeMap<u64, &WngsrSnapshot> = BTreeMap::new();
+    for &snapshot in snapshots {
+        if let Some(previous) = revisions.get_mut(&snapshot.capture.revision) {
+            if previous.capture.source_sha256 != snapshot.capture.source_sha256 {
+                return Err(WngsrHistoryError::Conflicted);
+            }
+            // Receipt order chooses only a representative of identical issuer
+            // bytes. It never orders different publisher revisions.
+            if receipt_order(snapshot) < receipt_order(previous) { *previous = snapshot; }
+        } else {
+            revisions.insert(snapshot.capture.revision, snapshot);
+        }
+    }
+    Ok(revisions)
+}
+
+struct SeriesMaterial {
+    restrictions: SourceRestrictions,
+    witnesses: BTreeSet<Digest>,
+    sequence: u64,
+    availability: AvailabilityTime,
+    fingerprint: Digest,
+}
+
+fn series_material(
+    snapshots: &[&WngsrSnapshot], region: WngsrRegion, policy: WngsrVintagePolicy,
+    cut: &QueryCut, sender: &Label, domain: &[u8],
+) -> Result<SeriesMaterial, WngsrHistoryError> {
     let mut restrictions = join_restrictions(
         snapshots.iter().map(|snapshot| &snapshot.capture.admission.restrictions),
     )?;
     restrictions.label = restrictions.label.join(sender)?;
-    let mut out = b"fpline.wngsr-series/1\0".to_vec();
+    let mut out = domain.to_vec();
     out.extend_from_slice(history_fingerprint().as_bytes());
     out.push(region as u8);
     out.push(match policy { WngsrVintagePolicy::FirstRetained => 0, WngsrVintagePolicy::LatestAsKnownAt => 1 });
@@ -322,10 +374,9 @@ fn select(
         earliest.ok_or(WngsrHistoryError::InvalidCapture)?,
         latest.ok_or(WngsrHistoryError::InvalidCapture)?,
     ).map_err(|_| WngsrHistoryError::InvalidCapture)?);
-    Ok(WngsrSeriesView {
-        region, policy, observations: rows.into_values().collect(), cut: cut.clone(),
-        scope: snapshots[0].capture.scope.clone(), restrictions, sources, witnesses,
-        material_sequence, material_availability, fingerprint: hash(&out),
+    Ok(SeriesMaterial {
+        restrictions, witnesses, sequence: material_sequence,
+        availability: material_availability, fingerprint: hash(&out),
     })
 }
 

@@ -117,6 +117,34 @@ pub(super) fn deployment(setup: &Setup, inputs: Vec<CeilingInput>) -> JsonValue 
 }
 
 #[test]
+fn dated_movement_review_uses_the_ceiling_evidence_and_never_replaces_the_basis() {
+    let mut setup = setup(Case::default()); configure(&mut setup, true);
+    let mut request = args(&setup);
+    let base = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&base);
+    request.insert("recipe".into(), JsonValue::string("basis_review"));
+    let reply = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&reply);
+    assert_quarantine(&setup, &reply);
+    let data = reply.envelope.data();
+    assert_eq!(data["source_recipe"], JsonValue::string("ceiling"));
+    assert_eq!(data["classifier_qualified"], JsonValue::Bool(false));
+    for key in ["basis", "basis_rows", "ceiling", "source_calculation_digest", "input_anchor_digest"] {
+        assert_eq!(data[key], base.envelope.data()[key]);
+    }
+    let JsonValue::Array(bases) = &data["basis_rows"] else { panic!() };
+    let JsonValue::Array(rows) = &data["basis_reviews"] else { panic!() };
+    assert!(!rows.is_empty());
+    assert_eq!(rows.len(), bases.len());
+    for (row, basis) in rows.iter().zip(bases) {
+        assert_eq!(row.get("id"), basis.get("id"));
+        assert_eq!(row.get("owner_fingerprint"), basis.get("handoff").unwrap().get("fingerprint"));
+    }
+    request.insert("movement".into(), JsonValue::string("another-movement"));
+    let unavailable = call(&mut setup, "ratebase.screen", request, None);
+    hidden(&unavailable);
+    assert!(!unavailable.envelope.data().contains_key("basis_reviews"));
+}
+
+#[test]
 fn installed_movement_sources_drive_both_routes_and_keep_text_and_authority_claims_bounded() {
     let mut setup = setup(Case::default()); configure(&mut setup, true);
     let request = args(&setup);

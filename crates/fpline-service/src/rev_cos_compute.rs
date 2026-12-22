@@ -23,6 +23,64 @@ struct PreparedRevCos {
 }
 
 impl ServiceNode {
+    /// One owner-installed population per reader scope and annual period.
+    /// Resolve the full set before opening any classifier results. A missing
+    /// grant cannot silently remove a carrier from the denominator.
+    pub(crate) fn run_basis_coverage(&self, session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        let invalid = || self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+            201, "InvalidCoverageSelection",
+            "Select a year and latest-at-cut vintage. Page 700 coverage uses every declaration in the installed scope.",
+            ExitCode::Usage, vec![]);
+        if args.keys().any(|k| !matches!(k.as_str(), "recipe" | "year" | "vintage" | "as_of" | "allow_older_cut"))
+        { return invalid(); }
+        let Some(year) = args.get("year").and_then(json_u64).filter(|y| (1900..=9998).contains(y))
+            else { return invalid(); };
+        match args.get("vintage") {
+            None | Some(JsonValue::Null) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
+                221, "VintageUnspecified", "Select latest-at-cut to bind every revenue fact to one vintage policy.",
+                ExitCode::DomainLaw, vec![]),
+            Some(JsonValue::String(value)) if value == "latest-at-cut" => {},
+            _ => return invalid(),
+        }
+        let older = match args.get("allow_older_cut") {
+            None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(v)) => *v, _ => return invalid(),
+        };
+        let cut = match self.filing_read_cut(session, verb, args, older) {
+            Ok(value) => value, Err(reply) => return *reply,
+        };
+        let unavailable = || self.filing_reply_at_cut(self.rev_cos_unavailable(session, verb), &cut);
+        let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return unavailable(); };
+        let result = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
+            let inputs = self.filing_reads.as_ref()?.rev_cos_inputs().iter().filter(|input|
+                input.spec.scope == reader.scope && input.spec.calendar_year == year as i32);
+            let mut rows = Vec::new();
+            for input in inputs {
+                let Projected::Visible(resolved) = resolve_rev_cos(&self.ledger, &self.cas, input,
+                    &reader.scope, anchor, registry, context).ok()? else { return None; };
+                rows.push((input, resolved));
+            }
+            if rows.is_empty() { return None; }
+            crate::rev_cos_wire::basis_coverage_data(rows, context)
+        });
+        let data = match result {
+            Ok(Some(value)) => value, Ok(None) => return unavailable(),
+            Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
+        };
+        if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
+            return self.filing_reply_at_cut(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                201, "CoverageViewTooLarge", "The complete coverage report exceeds the bounded response size.",
+                ExitCode::DomainLaw, vec![]), &cut);
+        }
+        if data.get("missing_revenue_count") != Some(&JsonValue::unsigned(0)) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
+                "FilingIncomplete", "Some Page 700 revenue facts are unavailable. The full denominator is unknown.",
+                ExitCode::DomainLaw, vec![]).with_screen_inputs(data);
+        }
+        self.reply_ok(verb, Some(cut.anchor_id), data,
+            "Revenue-weighted tariff coverage for the installed carrier-year cohort. Internal diagnostic only.".into())
+    }
+
     pub(crate) fn run_rev_cos_source_screen(
         &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str,
     ) -> ServiceReply {
@@ -61,7 +119,9 @@ impl ServiceNode {
         let prepared = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
             let input = self.configured_rev_cos_input(reader, cid, year as i32)
                 .ok_or_else(|| Box::new(self.rev_cos_unavailable(session, verb)))?;
-            self.prepare_rev_cos(session, verb, input, anchor, registry, reader, context)
+            let review = verb == "ratebase.screen"
+                && args.get("recipe").and_then(JsonValue::as_str) == Some("basis_review");
+            self.prepare_rev_cos(session, verb, input, anchor, registry, reader, context, review)
                 .map(|prepared| self.rev_cos_reply(session, verb, prepared, require_complete))
         });
         match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
@@ -78,7 +138,7 @@ impl ServiceNode {
     #[allow(clippy::too_many_arguments)]
     fn prepare_rev_cos(
         &self, session: &VerifiedSession, verb: &str, input: &RevCosInput, anchor: &Anchor,
-        registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
+        registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>, review: bool,
     ) -> Result<PreparedRevCos, Box<ServiceReply>> {
         let unavailable = || Box::new(self.rev_cos_unavailable(session, verb));
         let resolved = match resolve_rev_cos(&self.ledger, &self.cas, input, &reader.scope, anchor, registry, context) {
@@ -92,7 +152,7 @@ impl ServiceNode {
                 Ok(coverage) => coverage.unknown.minor() != 0 || coverage.conflicted.minor() != 0,
                 Err(_) => true,
             };
-        let data = crate::rev_cos_wire::rev_cos_data(input, &resolved, context).ok_or_else(unavailable)?;
+        let data = crate::rev_cos_wire::rev_cos_data(input, &resolved, context, review).ok_or_else(unavailable)?;
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
             return Err(Box::new(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                 201, "RevenueCosViewTooLarge", "The complete revenue/COS evidence exceeds the bounded response size.",
@@ -136,7 +196,7 @@ impl ServiceNode {
             if input.spec.scope != reader.scope || input.spec.calendar_year != year || input.spec.id.as_str() != id
                 || !matches!(&input.spec.respondent, FilingRespondent::Cid(value) if value.as_str() == cid)
                 || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? { return None; }
-            let prepared = self.prepare_rev_cos(session, "ratebase.screen", input, anchor, registry, reader, context).ok()?;
+            let prepared = self.prepare_rev_cos(session, "ratebase.screen", input, anchor, registry, reader, context, false).ok()?;
             if prepared.data.get("declaration_digest") != data.get("declaration_digest")
                 || prepared.data.get("calculation_digest") != data.get("calculation_digest") { return None; }
             let digest = hash(archive);

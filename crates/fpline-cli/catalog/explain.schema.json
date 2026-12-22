@@ -40,8 +40,15 @@
         "batch_digest": {"$ref": "#/$defs/digest"},
         "cas_blake3": {"$ref": "#/$defs/digest"},
         "cut_anchor_digest": {"$ref": "#/$defs/digest"},
-        "filing_fact_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^ff_[0-9a-f]{64}$"}}
+        "filing_fact_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^ff_[0-9a-f]{64}$"}},
+        "state": {"enum": ["refused", "undecidable"]},
+        "cause": {"type": "object"},
+        "metric": {"type": "string"},
+        "screen_only": {"const": true},
+        "reporting": {"type": ["string", "object"]},
+        "packet": {"type": "object", "description": "Complete retained return packet, shown only under the packet's own disclosure grant."}
       },
+      "dependentRequired": {"packet": ["state", "cause", "metric", "screen_only", "reporting"]},
       "if": {"properties": {"kind": {"const": "evidence_packet"}}},
       "then": {"required": ["cut_anchor_id", "cut_anchor_digest", "screen_ref", "screen_cell_scr_seq", "screen_cas_blake3", "filing_fact_ids"]}
     },

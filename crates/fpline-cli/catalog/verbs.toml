@@ -119,13 +119,29 @@ mcp_cluster = "tariff"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "legal.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:legal.show:input:1"
+output_schema = "urn:fpline:legal.show:output:1"
+refusals = [201, 208, 222, 270, 306, 542, 561]
+idempotency = "none"
+examples = [
+  { description = "Inspect a legal fact at a selected effective instant using signed Unix seconds.", argv = ["fpline", "legal", "show", "lf_abababababababababababababababababababababababababababababababab", "--as-effective", "1735689600"] },
+  { description = "Read authorized history at a pinned anchor and knowledge time.", argv = ["fpline", "legal", "show", "lf_abababababababababababababababababababababababababababababababab", "--history", "--as-of", "anc_0000000000000042", "--as-known", "1735689600", "--limit", "32"] },
+]
+mcp_cluster = "legal"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "legal.exposure.show"
 class = "read"
 effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:legal.exposure.show:input:1"
 output_schema = "urn:fpline:legal.exposure.show:output:1"
-refusals = [151, 201, 305, 561]
+refusals = [151, 201, 222, 270, 305, 306, 542, 561]
 idempotency = "none"
 examples = [
   { description = "Inspect the refund-exposure Claim for a NGA §4 rate case LegalFact.", argv = ["fpline", "legal", "exposure", "show", "lf_sys_gas_1_rp23_0001"] },

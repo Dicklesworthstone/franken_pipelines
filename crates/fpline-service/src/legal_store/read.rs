@@ -193,6 +193,35 @@ pub(crate) fn read_legal_selection(
     reader.select(instrument, effective)
 }
 
+/// Resolve the requested rate only after guarding every material source.
+/// Ancestors retained solely to authenticate a successor are not independent
+/// evidence of an available rate at this cut.
+pub(crate) fn read_rate_history(
+    ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope, id: LegalFactId,
+    registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor,
+) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
+    let at = anchor.record_time.supported().earliest();
+    if at > context.viewer.at() { return Ok(Projected::NotFound); }
+    let Projected::Visible(reader) = LegalReader::open(ledger, cas, scope, registry, context, anchor, at)?
+        else { return Ok(Projected::NotFound); };
+    let Some(rate) = reader.state.facts.get(&id) else { return Ok(Projected::NotFound); };
+    if !rate.event.available_to_decider.available_by(at) || !rate.event.act_time.available_by(at) {
+        return Ok(Projected::NotFound);
+    }
+    let Some(view) = shown(rate.fact.project(context)?)? else { return Ok(Projected::NotFound); };
+    if !matches!(view.payload(), fpline_claim::LegalPayloadView::Rate { .. })
+        || !view.time().publication_time().available_by(at) {
+        return Ok(Projected::NotFound);
+    }
+    let result = reader.select(&view.instrument().identity, view.time().effective())?;
+    if let Projected::Visible(Ok(stored)) = &result
+        && !stored.selection.segments().iter().any(|segment|
+            segment.view().id() == id || segment.view().history().contains(&id)) {
+        return Ok(Projected::NotFound);
+    }
+    Ok(result)
+}
+
 /// One authorized reconstruction for a single request. The view, cut and
 /// histories stay together so another reader or anchor cannot reuse them.
 pub(crate) struct LegalReader<'a> {
@@ -249,6 +278,18 @@ impl<'a> LegalReader<'a> {
             cut,
             context,
         }))
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub(super) fn history(&self, instrument: &ScopeId) -> Option<&LegalHistory> {
+        self.histories.get(instrument)
+    }
+
+    pub(super) const fn cut(&self) -> &QueryCut {
+        &self.cut
     }
 
     pub(crate) fn select(

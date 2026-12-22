@@ -12,7 +12,11 @@ pub(super) struct Tariff {
 impl Tariff {
     pub fn instrument(&self) -> ScopeId { id(&format!("rev-cos-basis-{}", self.plan.name)) }
     pub fn new(plan: &Plan) -> Self {
-        let text = format!("Synthetic {} provision for {}: separately evidenced & scoped service.", plan.name, plan.item);
+        let text = match plan.name {
+            "committed-clause" => "Committed rate.".to_owned(),
+            "indexed-clause" => "Indexed rate.".to_owned(),
+            _ => format!("Synthetic {} provision for {}: separately evidenced & scoped service.", plan.name, plan.item),
+        };
         let decoded = format!("Preamble α. {text} End of synthetic record.");
         let escaped = decoded.replace('&', "&amp;");
         // Retain the export's Suspended viewer status. Authority comes from the
