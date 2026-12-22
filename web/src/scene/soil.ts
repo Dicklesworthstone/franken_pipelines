@@ -185,19 +185,26 @@ void main() {
   return made;
 }
 
-/** For a ground shader: a tile read twice, the second time turned, and noise choosing between so that no repeat shows. */
+/**
+ * For a ground shader. Noise sorts the ground into bands; each band reads the tile from its own corner, every other one
+ * turned, and neighbours melt into each other. So no two stretches of ground show the same stones in the same order.
+ */
 export const GRAINS = `
 uniform sampler2D uStone;
 uniform sampler2D uClod;
 uniform sampler2D uLeaf;
 struct Grain { vec2 slope; float light; float mark; };
 Grain grainOf(sampler2D tile, vec2 metres, float side, float patch_) {
-  vec4 a = texture2D(tile, metres / side);
   const mat2 T = mat2(0.7986, 0.6018, -0.6018, 0.7986);
-  vec4 b = texture2D(tile, T * metres / side + 0.37);
-  float k = smoothstep(0.44, 0.56, patch_);
+  float k = patch_ * 11.0, i = floor(k), odd = mod(i, 2.0);
+  float even = i + odd, other = i + 1.0 - odd;
+  vec2 uv = metres / side, dx = dFdx(uv), dy = dFdy(uv);
+  vec4 a = textureGrad(tile, uv + fract(sin(vec2(3.1, 7.7) * even) * 43.7), dx, dy);
+  vec4 b = textureGrad(tile, T * uv + fract(sin(vec2(3.1, 7.7) * other) * 43.7), T * dx, T * dy);
+  float turned = k - i;
+  float w = smoothstep(0.34, 0.66, mix(turned, 1.0 - turned, odd) + 0.2 * (b.b - a.b));
   vec2 sa = (a.rg - 0.5) * 4.0, sb = (b.rg - 0.5) * 4.0 * T;
-  return Grain(mix(sa, sb, k), mix(a.b, b.b, k), mix(a.a, b.a, k));
+  return Grain(mix(sa, sb, w), mix(a.b, b.b, w), mix(a.a, b.a, w));
 }`;
 export const grainUniforms = (renderer: THREE.WebGLRenderer) => {
   const { stone, clod, leaf } = grains(renderer);

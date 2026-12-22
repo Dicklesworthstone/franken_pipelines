@@ -190,7 +190,7 @@ const [far, wide, kinds, wideKinds, main, streets, rails, banks, ponds, creeks, 
   features("ponds", `${NHD}/12`, "FTYPE"),
   features("creeks", `${NHD}/6`, "FTYPE"),
   features("buildings", BUILDINGS, "OCC_CLS,HEIGHT,SQMETERS"),
-  ...Object.entries(SITES).map(([name, { at }]) => heights(`near-${name}`, [middle.x + at[0] - 512, middle.y - at[1] - 512, middle.x + at[0] + 512, middle.y - at[1] + 512], 513)),
+  ...Object.entries(SITES).map(([name, { at }]) => heights(`near-${name}-${at.join("_")}`, [middle.x + at[0] - 512, middle.y - at[1] - 512, middle.x + at[0] + 512, middle.y - at[1] + 512], 513)),
 ]);
 
 const tenth = (n: number) => Math.round(n * 10);

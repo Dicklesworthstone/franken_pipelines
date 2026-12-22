@@ -24,7 +24,7 @@ export const SITES = {
   gate: { at: px(611, 669) },
   terminal: { at: px(887, 659) },
   power: { at: px(749, 665) },
-  town: { at: px(400, 735) },
+  town: { at: px(355, 730) },
 } as const satisfies Record<string, { at: [number, number] }>;
 export type Site = keyof typeof SITES;
 /** The company's lines across the country. Woods are cleared `clear` metres either side of each. */
@@ -38,6 +38,51 @@ export const ROUTES = {
   /** The power plant's transmission line. */
   wires: { clear: 24, line: [px(749, 652), px(756, 560), px(744, 480), px(700, 380), px(652, 210), px(640, 0)] },
 } as const satisfies Record<string, { clear: number; line: [number, number][] }>;
+
+/** The square of the town that the laser survey was read over: its middle and half its side. */
+export const TOWN = { at: [-1100, 2100], half: 1000 } as const;
+export const ROOFS = ["flat", "gable", "cross", "hip", "lean"] as const;
+/** The town as it is stored: whole centimetres, thousandths of a radian, and tenths of a metre for trees. */
+export interface TownFile {
+  blocks: number[];
+  chimneys: number[];
+  cars: number[];
+  trees: number[];
+}
+/** A rectangle of a building under one roof. Its own axes: u along `turn` (from +x toward +z), v a quarter turn on. */
+export interface Block {
+  x: number;
+  z: number;
+  /** Half its length and half its width. The ridge runs along the length; a lean-to falls toward +v. */
+  long: number;
+  wide: number;
+  turn: number;
+  roof: (typeof ROOFS)[number];
+  /** Height of the ground beside it, of the eaves above that, and how far the roof climbs from them. */
+  base: number;
+  eave: number;
+  rise: number;
+  /** Blocks of one building share a number. */
+  house: number;
+  /** 0 homes, 1 shops, 2 industry, 3 farms, 4 schools and government, 5 assembly, 6 not known. */
+  use: number;
+}
+export interface Town {
+  blocks: Block[];
+  chimneys: { x: number; z: number; top: number }[];
+  /** Cars and trucks as they stood on the day of the flight. */
+  cars: { x: number; z: number; turn: number; long: number; tall: number }[];
+  trees: { x: number; z: number; tall: number; crown: number }[];
+}
+export function unpackTown(f: TownFile): Town {
+  const rows = (list: number[], n: number) => Array.from({ length: list.length / n }, (_, i) => list.slice(i * n, i * n + n));
+  return {
+    blocks: rows(f.blocks, 11).map(([x, z, long, wide, turn, roof, base, eave, rise, house, use]) => ({ x: x! / 100, z: z! / 100, long: long! / 100, wide: wide! / 100, turn: turn! / 1000, roof: ROOFS[roof!]!, base: base! / 100, eave: eave! / 100, rise: rise! / 100, house: house!, use: use! })),
+    chimneys: rows(f.chimneys, 3).map(([x, z, top]) => ({ x: x! / 100, z: z! / 100, top: top! / 100 })),
+    cars: rows(f.cars, 5).map(([x, z, turn, long, tall]) => ({ x: x! / 100, z: z! / 100, turn: turn! / 1000, long: long! / 100, tall: tall! / 100 })),
+    trees: rows(f.trees, 4).map(([x, z, tall, crown]) => ({ x: x! / 10, z: z! / 10, tall: tall! / 10, crown: crown! / 10 })),
+  };
+}
 
 export interface LandHead {
   roads: { width: number; line: number[] }[];
@@ -171,6 +216,11 @@ export class Land {
     let h = this.near.get(site);
     if (!h) this.near.set(site, (h = new Heights(await this.fetchBytes(`near-${site}.bin`), 513, 0.02, SITES[site].at, 1024)));
     return h;
+  }
+  private measured: Promise<Town> | undefined;
+  /** Every roof, chimney, tree and parked car of the town. */
+  town(): Promise<Town> {
+    return (this.measured ??= this.fetchBytes("town.json").then((b) => unpackTown(JSON.parse(new TextDecoder().decode(b)) as TownFile)));
   }
   /** Height of the ground, from the finest survey loaded there. */
   height(x: number, z: number): number {

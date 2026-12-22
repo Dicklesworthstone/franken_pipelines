@@ -50,12 +50,15 @@ export const HOUSE = { half: [20, 13], eave: 19, ridge: 21, bays: 5, hole: [0, 2
 /** The boiler behind it: where its inlet duct starts from the turbine's frame, and the casing's size. */
 export const HRSG = { from: 13.2, inlet: 9.5, long: 27, wide: 11.6, tall: 20, foot: 1.4 } as const;
 export const STACK = { x: HRSG.from + HRSG.inlet + HRSG.long + 6.2, r: 3.05, tall: 58 } as const;
-/** One cell of the cooling tower, and its fan. */
-export const CELL = { side: 14.6, inlet: 4.8, deck: 11, throat: 4.98, stack: 4.4 } as const;
+/** The cooling tower's cells, one cell's size, and its fan. */
+export const CELL = { count: 5, side: 14.6, inlet: 4.8, deck: 11, throat: 4.98, stack: 4.4 } as const;
 export const FAN = { r: 4.88, rpm: 117, at: CELL.deck + 1.55 } as const;
 export const GSU = { long: 8.2, wide: 3.2, tall: 3.9, high: [-2.4, 0, 2.4], stub: 1.4 } as const;
-/** The three pipes from the generator to the transformer: where they leave it, how far back they run, where they end. */
-export const LEADS = { x: -17.2, y: 2.6, z: -22, apart: 1.15, to: -31 } as const;
+/** The three pipes from the generator straight back to the transformer: where they leave it, their height, where they end. */
+export const LEADS = { x: -17.2, y: 2.6, apart: 1.15, to: -36 } as const;
+/** The generator's two ends, and the middle of the box that feeds air to the compressor. */
+export const GENERATOR = { from: -22.6, to: -13.2 } as const;
+export const INLET = -8.53;
 /** The 230 kV tower. Wires hang from three arms a side, each on a string of insulators. */
 export const TOWER = {
   base: 8.4, waist: 19.2, cage: 2.0, tall: 38,

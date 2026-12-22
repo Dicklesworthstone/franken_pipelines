@@ -3,13 +3,15 @@ import * as THREE from "three";
 import type { Heights, Land, Site } from "../land/land";
 import { SITES } from "../land/land";
 import type { Cut, Keep, Pen } from "./country";
-import type { Machines } from "./machines";
+import type { Machine, Machines } from "./machines";
 import type { Model } from "./model";
 import type { Miner, MinerRole, MinerWork } from "./workers";
 
 export interface Kit {
   land: Land;
   machines: Machines;
+  /** The wind over the whole country, which the trees share. */
+  wind: Machine;
   model(name: string): Promise<Model>;
   /** The seconds a machine has run before anyone sees it, so that no scene opens on a cold start. */
   settle: boolean;

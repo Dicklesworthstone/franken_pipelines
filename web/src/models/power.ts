@@ -12,7 +12,7 @@
  * Those without a source are estimates of the usual size.
  */
 import { door, grating, head, ladder, member, opened, pipe, rail, sheet, shift, spin, stair, type Parts, type Shape } from "./kit";
-import { AXLE, CELL, COMPRESSOR, corner, FAN, GSU, HOUSE, HRSG, LEADS, lattice, STACK, TOWER, WHEELS } from "./power-plan";
+import { AXLE, CELL, COMPRESSOR, corner, FAN, GENERATOR, GSU, INLET, HOUSE, HRSG, LEADS, lattice, STACK, TOWER, WHEELS } from "./power-plan";
 import { add, around, bend, block, cross, CrossSection, cut, fuse, hull, Model, nut, paint, prism, ring, rod, round, scale, section, sub, sweep, TAU, turn, unit, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
 
 /* ---------- The gas turbine ---------- */
@@ -26,7 +26,15 @@ function foil(chord: number, camber: number, thick: number, n = 7): Outline {
   };
   return [...Array.from({ length: n + 1 }, (_, i) => side(-1, i)), ...Array.from({ length: n - 1 }, (_, i) => side(1, n - 1 - i))];
 }
-/** A row of blades round the x axis: from radius r0 to r1, set at `lean` degrees from the axis at the root and `lean + twist` at the tip. */
+/**
+ * A row of blades round the x axis. Gas runs towards +x and the rotor turns from +y to +z, so with a positive lean a
+ * blade's nose leads the way round, and with a positive camber its hollow side faces the way round.
+ *
+ * A compressor blade leads with its nose and drives air on with its hollow side; the vane behind it takes the swirl out.
+ * A turbine nozzle bends the gas into the turn, and the blade behind it bends it back, which is what pushes the blade.
+ * The row runs from radius r0 to r1, set at `lean` degrees from the axis at the root and `lean + twist` at the
+ * tip.
+ */
 function row(count: number, x: number, r0: number, r1: number, o: { chord: number; camber: number; thick: number; lean: number; twist: number; taper?: number; steps?: number }): Solid[] {
   const one = CrossSection.evenOdd([foil(o.chord, o.camber, o.thick)])
     .rotate(o.lean)
@@ -42,20 +50,20 @@ export function gasTurbine(): Model {
   /* The rotor: discs held by through bolts, every one with its row of blades. */
   const first = stages[0]!;
   const last = stages[stages.length - 1]!;
-  const drum: Outline = [[0, -7.9], [0.26, -7.9], [0.26, -6.9], [0.36, -6.8], [0.36, first.x - 0.5]];
+  const drum: Outline = [[0, -7.9], [0.42, -7.9], [0.42, -7.74], [0.26, -7.7], [0.26, -6.9], [0.36, -6.8], [0.36, first.x - 0.5]];
   for (const s of stages) drum.push([s.hub, s.x - s.chord * 0.52], [s.hub, s.x + s.chord * 0.52], [s.hub - 0.03, s.x + s.chord * 0.54], [s.hub - 0.03, s.x + s.pitch - s.chord * 0.54]);
   drum.push([0.7, last.x + 0.35], [0.62, last.x + 0.6], [0.62, -0.55], [0.86, -0.3]);
   for (const w of WHEELS) drum.push([w.hub, w.x - w.chord * 0.55], [w.hub, w.x + w.chord * 0.55], [w.hub - 0.12, w.x + w.chord * 0.6], [w.hub - 0.12, w.x + w.chord * 1.3]);
   drum.push([0.5, 1.95], [0.3, 2.1], [0.3, 3.3], [0, 3.3]);
   const blades = stages.flatMap((s) => row(s.blades, s.x, s.hub - 0.01, s.tip, { chord: s.chord, camber: 0.05, thick: 0.075, lean: 34, twist: 24, taper: 0.9 }));
-  const buckets = WHEELS.flatMap((w) => row(w.blades, w.x, w.hub - 0.01, w.tip, { chord: w.chord, camber: 0.2, thick: 0.16, lean: -12, twist: -34, taper: 0.62, steps: 4 }));
-  const hub = Array.from({ length: 12 }, (_, i) => rod("x", 0.035, -7.98, -7.86, { at: [0, 0.2 * Math.cos((TAU * i) / 12), 0.2 * Math.sin((TAU * i) / 12)], n: 6 }));
+  const buckets = WHEELS.flatMap((w) => row(w.blades, w.x, w.hub - 0.01, w.tip, { chord: w.chord, camber: -0.2, thick: 0.16, lean: 14, twist: 36, taper: 0.62, steps: 4 }));
+  const hub = ring(0.04, 12, 0.34, "x", [-7.74, 0, 0], 1, { washer: false });
   m.moving("rotor", paint("steel", turn("x", drum), ...hub), paint("polished", ...blades), paint("hot", ...buckets));
 
   /* What stands still round it: vanes in the casing, the cans, and the shells, all opened on the near side. */
-  const vanes = stages.flatMap((s) => row(s.vanes, s.x + s.pitch * 0.5, s.hub - 0.005, s.tip + 0.02, { chord: s.chord * 0.82, camber: 0.06, thick: 0.08, lean: -22, twist: 0, taper: 1.08, steps: 1 }));
+  const vanes = stages.flatMap((s) => row(s.vanes, s.x + s.pitch * 0.5, s.hub - 0.005, s.tip + 0.02, { chord: s.chord * 0.82, camber: -0.06, thick: 0.08, lean: -22, twist: 0, taper: 1.08, steps: 1 }));
   const guide = row(44, first.x - 0.36, first.hub - 0.02, first.tip + 0.05, { chord: 0.16, camber: 0.02, thick: 0.1, lean: -12, twist: -6, taper: 1.1, steps: 1 });
-  const nozzles = WHEELS.flatMap((w) => row(w.vanes, w.x - w.chord * 1.12, w.hub - 0.08, w.tip + 0.04, { chord: w.chord * 0.95, camber: 0.16, thick: 0.2, lean: 36, twist: 6, taper: 1.05, steps: 2 }));
+  const nozzles = WHEELS.flatMap((w) => row(w.vanes, w.x - w.chord * 1.12, w.hub - 0.08, w.tip + 0.04, { chord: w.chord * 0.95, camber: 0.16, thick: 0.2, lean: -36, twist: -6, taper: 1.05, steps: 2 }));
   const tipAt = (x: number) => {
     const k = stages.findIndex((s) => s.x > x);
     if (k < 0) return last.tip;
@@ -81,7 +89,13 @@ export function gasTurbine(): Model {
   const liner = cut(rod("x", 0.185, -1.12, 0.12, { edge: 0 }), rod("x", 0.177, -1.2, 0.2, { edge: 0 }));
   const cover = fuse(rod("x", 0.34, -1.42, -1.34, { edge: 0.008 }), rod("x", 0.34, -1.32, -1.25, { edge: 0.008 }), rod("x", 0.16, -1.5, -1.42, { edge: 0.01 }));
   const tips = fuse(rod("x", 0.045, -1.34, -0.92), ...around(rod("x", 0.04, -1.34, -0.92, { at: [0, 0.105, 0] }), 5, "x"));
-  const whips = around(rod("x", 0.022, -1.62, -1.42, { at: [0, 0.1, 0] }), 5, "x");
+  // Each can's fuel comes from both rings by its own pipe, bent so that it can give as the engine warms.
+  const reach = (x: number, r: number, side: number) => {
+    const [c, n] = [Math.cos((13 * Math.PI) / 180), Math.sin((13 * Math.PI) / 180)];
+    const end = (l: number): Vec3 => [-0.95 + l * c + 0.06 * n, 1.72 - l * n + 0.06 * c, side * 0.07];
+    return sweep(bend([[x, r, side * 0.16], [x - 0.2, r, side * 0.16], [x - 0.24, (r + 1.95) / 2, side * 0.2], end(-1.95), end(-1.45)], 0.07), 0.024, { n: 10 });
+  };
+  const pipes = fuse(reach(-2.72, 2.5, 1), reach(-2.9, 2.36, -1));
   const neck = Array.from({ length: 7 }, (_, k): Vec3[] => {
     // From the round end of a can to its share of the nozzle ring, a curved slot.
     const t = k / 6;
@@ -127,7 +141,7 @@ export function gasTurbine(): Model {
     "cans", paint("frame", ...cans.map((i) => canAt(cover, i)), ...cans.filter((i) => !near(i)).map((i) => canAt(shell, i))), paint("hot", ...cans.map((i) => canAt(liner, i)), ...cans.map(transition)),
     paint("steel", ...cans.map((i) => canAt(tips, i))), paint("zinc", ...cans.flatMap((i) => around(nut(0.028, { washer: false }).rotate([0, 0, 90]).translate([-1.42, 0.3, 0]), 14, "x").map((s) => canAt(s, i)))),
     // Fuel rings run round behind the cans, a whip from each to every nozzle.
-    paint("yellow", ...[[-2.72, 2.5], [-2.9, 2.36]].map(([x, r]) => cut(turn("x", disc2(0.045, [r!, x!]))))), paint("steel", ...cans.flatMap((i) => whips.map((s) => canAt(s, i)))),
+    paint("yellow", ...[[-2.72, 2.5], [-2.9, 2.36]].map(([x, r]) => cut(turn("x", disc2(0.045, [r!, x!]))))), paint("steel", ...cans.map((i) => pipes.rotate([(360 * (i + 0.5)) / 14, 0, 0]))),
   );
 
   /* It stands on stiff legs at the hot end and a plate that can bend at the cold end, where it grows. */
@@ -146,7 +160,7 @@ const disc2 = (r: number, [a, b]: Vec2): Outline => Array.from({ length: 14 }, (
 /** The generator, cooled with hydrogen: a welded frame bolted shut at both ends, driven from the compressor's cold end. */
 export function generator(): Model {
   const m = new Model("generator", 0.15);
-  const [a, b, r] = [-20.4, -11.0, 1.85];
+  const [a, b, r] = [GENERATOR.from, GENERATOR.to, 1.85];
   const frame = [
     rod("x", r, a, b, { edge: 0.01 }), ...[a, a + 1.1, a + 3.2, a + 5.3, a + 7.4, b - 0.9, b].map((x) => rod("x", r + 0.09, x - 0.03, x + 0.03, { edge: 0.004 })),
     ...[a, b].map((x) => rod("x", r + 0.16, x - 0.07, x + 0.07, { edge: 0.006 })),
@@ -157,14 +171,15 @@ export function generator(): Model {
   const shields = [turn("x", [[0.4, a - 0.55], [0.8, a - 0.5], [r - 0.1, a - 0.08], [r + 0.02, a - 0.06], [r + 0.02, a], [0.4, a]]), turn("x", [[0.4, b + 0.55], [0.8, b + 0.5], [r - 0.1, b + 0.08], [r + 0.02, b + 0.06], [r + 0.02, b], [0.4, b]])];
   const bearings = [a - 0.62, b + 0.62].map((x) => fuse(rod("x", 0.52, x - 0.14, x + 0.14, { edge: 0.01 }), block([0.28, 0.4, 1.1], [x, -0.34, 0], { edge: 0.01 })));
   const studs = [a - 0.07, b + 0.07].flatMap((x, k) => ring(0.03, 44, r + 0.1, "x", [x, 0, 0], k ? 1 : -1, { washer: false }));
-  // Leads leave through the bottom, each in its own pipe, and run out through the back wall and round to the transformer.
+  // Leads leave through the bottom, each in its own pipe, and run straight out through the back wall to the transformer.
+  const low = LEADS.y - AXLE;
   const leads = [-1, 0, 1].flatMap((k) => {
-    const [x, z, y] = [LEADS.x + k * LEADS.apart, LEADS.z - k * LEADS.apart, LEADS.y - AXLE];
-    const joints = [-4, -8, -12, -16, -20].filter((q) => q > z + 1).map((q) => rod("z", 0.41, q - 0.04, q + 0.04, { at: [x, y, 0] }));
-    return [sweep(bend([[x, -r + 0.35, 0], [x, y, 0], [x, y, z], [LEADS.to, y, z]], 0.7), 0.34, { n: 32 }), ...joints, ...[-20, -23, -26].map((q) => rod("x", 0.41, q - 0.04, q + 0.04, { at: [0, y, z] }))];
+    const x = LEADS.x + k * LEADS.apart;
+    return [sweep(bend([[x, -r + 0.35, 0], [x, low, 0], [x, low, LEADS.to]], 0.7), 0.34, { n: 32 }), ...[-4, -8, -12.6, -16, -20, -24, -28, -32, LEADS.to + 0.05].map((q) => rod("z", 0.41, q - 0.04, q + 0.04, { at: [x, low, 0] }))];
   });
-  const hangers = [-17, LEADS.z + 3].map((z) => block([3.4, 0.16, 0.16], [LEADS.x, LEADS.y - AXLE - 0.44, z])).concat([-22, -27].map((x) => block([0.16, 0.16, 3.4], [x, LEADS.y - AXLE - 0.44, LEADS.z])));
-  const props = [[LEADS.x - 1.6, -17], [LEADS.x + 1.6, -17], [LEADS.x - 1.6, LEADS.z + 3], [LEADS.x + 1.6, LEADS.z + 3], [-22, LEADS.z - 1.6], [-22, LEADS.z + 1.6], [-27, LEADS.z - 1.6], [-27, LEADS.z + 1.6]].map(([x, z]) => block([0.16, LEADS.y - 0.4, 0.16], [x!, (LEADS.y - 0.4) / 2 - AXLE, z!]));
+  const stands = [-6, -10, -15, -20, -25, -30, -34];
+  const hangers = stands.map((z) => block([3.4, 0.16, 0.16], [LEADS.x, low - 0.42, z]));
+  const props = stands.flatMap((z) => [-1.6, 1.6].map((x) => block([0.16, LEADS.y - 0.5, 0.16], [LEADS.x + x, (LEADS.y - 0.5) / 2 - AXLE, z])));
   const collector = fuse(block([2.2, 2.2, 1.9], [a - 1.95, -0.4, 0], { edge: 0.02, round: 0.12 }), block([2.5, 0.12, 2.3], [a - 1.95, 0.76, 0], { edge: 0.01 }));
   m.still(
     "generator", paint("enamel", ...frame, ...shields, ...bearings, collector), paint("zinc", ...studs), paint("galvanized", ...leads, ...hangers, ...props), paint("glass", block([0.5, 0.4, 0.02], [a - 1.95, 0.1, 0.956], { edge: 0 })),
@@ -172,9 +187,9 @@ export function generator(): Model {
     paint("steel", ...["a", "b"].map((_, i) => sweep(bend([[a + 2 + i * 0.5, r + 0.1, -0.9], [a + 2 + i * 0.5, r + 0.6, -0.9], [a + 2 + i * 0.5, r + 0.6, -3.2], [a + 2 + i * 0.5, -AXLE + 0.5, -3.2]], 0.2), 0.045, { n: 12 }))),
   );
   // The guard over the coupling between the two is a cage, so the shaft can be seen going round in it.
-  const guard = fuse(...[-10.0, -9.2, -8.4].map((x) => sweep(Array.from({ length: 22 }, (_, i): Vec3 => [x, 0.72 * Math.sin((Math.PI * i) / 21), 0.72 * Math.cos((Math.PI * i) / 21)]), 0.02, { n: 8 })), ...Array.from({ length: 13 }, (_, i) => rod("x", 0.01, -10.0, -8.4, { n: 6, edge: 0, at: [0, 0.72 * Math.sin((Math.PI * i) / 12), 0.72 * Math.cos((Math.PI * i) / 12)] })));
+  const guard = fuse(...[-12.2, -11.2, -10.3].map((x) => sweep(Array.from({ length: 22 }, (_, i): Vec3 => [x, 0.72 * Math.sin((Math.PI * i) / 21), 0.72 * Math.cos((Math.PI * i) / 21)]), 0.02, { n: 8 })), ...Array.from({ length: 13 }, (_, i) => rod("x", 0.01, -12.2, -10.3, { n: 6, edge: 0, at: [0, 0.72 * Math.sin((Math.PI * i) / 12), 0.72 * Math.cos((Math.PI * i) / 12)] })));
   m.still("guard", paint("yellow", guard));
-  m.moving("shaft", paint("steel", rod("x", 0.24, -10.6, -7.95), rod("x", 0.46, -9.35, -9.2, { edge: 0.006 }), rod("x", 0.46, -9.18, -9.03, { edge: 0.006 })), paint("zinc", ...ring(0.045, 16, 0.37, "x", [-9.03, 0, 0], 1, { washer: false }), ...ring(0.045, 16, 0.37, "x", [-9.35, 0, 0], -1, { washer: false })), paint("yellow", block([0.2, 0.012, 0.09], [-8.55, 0.24, 0])));
+  m.moving("shaft", paint("steel", rod("x", 0.24, -12.8, -7.95), rod("x", 0.42, -8.06, -7.905, { edge: 0.006 }), rod("x", 0.46, -11.5, -11.35, { edge: 0.006 }), rod("x", 0.46, -11.33, -11.18, { edge: 0.006 })), paint("zinc", ...ring(0.045, 16, 0.37, "x", [-11.18, 0, 0], 1, { washer: false }), ...ring(0.045, 16, 0.37, "x", [-11.5, 0, 0], -1, { washer: false }), ...ring(0.04, 12, 0.34, "x", [-8.06, 0, 0], -1, { washer: false })), paint("yellow", block([0.2, 0.012, 0.09], [-10.7, 0.24, 0])));
   return m;
 }
 
@@ -253,15 +268,17 @@ export function intake(): Model {
   const hoods = Array.from({ length: 5 }, (_, i) => prism("x", [[z0 - d / 2 + 1.45, y0 + 0.5 + i * 2.2], [z0 - d / 2 - 0.35, y0 + 0.2 + i * 2.2], [z0 - d / 2 - 0.35, y0 + 0.24 + i * 2.2], [z0 - d / 2 + 1.42, y0 + 2.0 + i * 2.2], [z0 - d / 2 + 1.45, y0 + 2.0 + i * 2.2]].map(([z, y]): Vec2 => [z!, y!]), -w / 2, w / 2, { edge: 0 }));
   const shelf = hoods.length ? Array.from({ length: 5 }, (_, i) => block([w, 0.05, 2.0], [0, y0 + 0.32 + i * 2.2, z0 - d / 2 + 0.55], { edge: 0 }).rotate([0, 0, 0])) : [];
   // The duct narrows, runs forward through the wall with silencers in it, and turns down into the plenum.
-  const taper = hull([[-w / 2 + 0.3, y0 + 0.8, z0 + d / 2], [w / 2 - 0.3, y0 + 0.8, z0 + d / 2], [-w / 2 + 0.3, y0 + h - 0.8, z0 + d / 2], [w / 2 - 0.3, y0 + h - 0.8, z0 + d / 2], [-2.6, y0 + 1.6, z0 + d / 2 + 4.6], [2.6, y0 + 1.6, z0 + d / 2 + 4.6], [-2.6, y0 + 6.4, z0 + d / 2 + 4.6], [2.6, y0 + 6.4, z0 + d / 2 + 4.6]]);
-  const duct = prism("x", round([[z0 + d / 2 + 4.6, y0 + 1.6], [-1.9, y0 + 1.6], [-1.9, AXLE - 2.3], [1.9, AXLE - 2.3], [1.9, y0 + 4.6], [0.1, y0 + 6.4], [z0 + d / 2 + 4.6, y0 + 6.4]], [0, 0.6, 0, 0, 0, 0, 0]), -1.55, 1.55, { edge: 0.01 });
-  const wide = block([5.2, 4.8, 6.5], [0, y0 + 4.0, z0 + d / 2 + 7.6], { edge: 0.01 });
-  const bandsAt = [z0 + d / 2 + 5.2, z0 + d / 2 + 7.0, z0 + d / 2 + 8.8, z0 + d / 2 + 10.4];
-  const bands = [...bandsAt.map((z) => cut(block([5.44, 5.04, 0.12], [0, y0 + 4.0, z]), block([5.1, 4.7, 1], [0, y0 + 4.0, z], { edge: 0 }))), ...[AXLE + 2.6, AXLE + 4.2].map((y) => cut(block([3.3, 0.12, 4.0], [0, y, 0]), block([3, 1, 3.7], [0, y, 0], { edge: 0 })))];
+  // It passes under the crane's runway.
+  const [low, high] = [10.4, 13.9];
+  const taper = hull([[-w / 2 + 0.3, y0 + 0.8, z0 + d / 2], [w / 2 - 0.3, y0 + 0.8, z0 + d / 2], [-w / 2 + 0.3, y0 + h - 0.8, z0 + d / 2], [w / 2 - 0.3, y0 + h - 0.8, z0 + d / 2], [-2.6, low, z0 + d / 2 + 4.6], [2.6, low, z0 + d / 2 + 4.6], [-2.6, high, z0 + d / 2 + 4.6], [2.6, high, z0 + d / 2 + 4.6]]);
+  const duct = prism("x", round([[z0 + d / 2 + 4.6, low], [-1.9, low], [-1.9, AXLE - 2.3], [1.9, AXLE - 2.3], [1.9, high - 1.7], [0.2, high], [z0 + d / 2 + 4.6, high]], [0, 0.6, 0, 0, 0, 0, 0]), -1.55, 1.55, { edge: 0.01 });
+  const wide = block([5.2, high - low, 3.7], [0, (high + low) / 2, -15.2], { edge: 0.01 });
+  const bands = [...[-16.6, -15.2, -13.7].map((z) => cut(block([5.44, high - low + 0.24, 0.12], [0, (high + low) / 2, z]), block([5.1, high - low - 0.1, 1], [0, (high + low) / 2, z], { edge: 0 }))), ...[-12.6, -9.8, -7.0, -4.2].map((z) => cut(block([3.34, high - low + 0.24, 0.1], [0, (high + low) / 2, z]), block([3.0, high - low - 0.1, 1], [0, (high + low) / 2, z], { edge: 0 }))), ...[AXLE + 2.6, AXLE + 4.2].map((y) => cut(block([3.3, 0.12, 4.0], [0, y, 0]), block([3, 1, 3.7], [0, y, 0], { edge: 0 })))];
   // The plenum is cut back on the near side to show the bellmouth and shaft within.
-  const hollow = prism("x", [[-1.86, AXLE - 2.26], [1.86, AXLE - 2.26], [1.86, y0 + 1.5], [-1.86, y0 + 1.5]], -1.51, 1.51, { edge: 0 });
+  const hollow = prism("x", [[-1.86, AXLE - 2.26], [1.86, AXLE - 2.26], [1.86, low - 0.1], [-1.86, low - 0.1]], -1.51, 1.51, { edge: 0 });
   const near = block([4, 4.7, 2.4], [0.2, AXLE + 0.1, 1.3 + 0.5], { edge: 0 });
-  const through = rod("x", 1.5, -3, 3, { at: [0, AXLE, 0], edge: 0 });
+  // The bellmouth's neck fills the hole on one side; on the other there is room for the shaft.
+  const through = fuse(rod("x", 1.13, 0, 3, { at: [0, AXLE, 0], edge: 0 }), rod("x", 0.5, -3, 0, { at: [0, AXLE, 0], edge: 0 }));
   const box = cut(paint("frame", duct), paint("frame", hollow, through), paint("cut", near));
   m.still("intake", box, paint("frame", body, taper, wide, ...ribs, ...bands), paint("galvanized", ...hoods, ...shelf), paint("skid", ...legs, ...braces, ...[-1, 1].map((b) => member("W18", [-w / 2, y0 - 0.25, z0 + b * (d / 2 - 0.4)], [w / 2, y0 - 0.25, z0 + b * (d / 2 - 0.4)]))),
     paint("grate", grating([w / 2 + 0.05, z0 - d / 2 + 1.4], [w / 2 + 1.1, z0 + d / 2], y0)), paint("yellow", rail([[w / 2 + 0.05, y0, z0 - d / 2 + 1.4], [w / 2 + 1.08, y0, z0 - d / 2 + 1.4], [w / 2 + 1.08, y0, z0 + d / 2], [w / 2 + 0.05, y0, z0 + d / 2]]), ladder(y0, true).rotate([0, -90, 0]).translate([w / 2 + 0.6, 0, z0 + d / 2 + 0.3])), paint("concrete", ...[-1, 0, 1].flatMap((a) => [-1, 1].map((b) => block([1.2, 0.5, 1.2], [a * (w / 2 - 0.4), -0.1, z0 + b * (d / 2 - 0.4)], { edge: 0.02 })))));
@@ -277,8 +294,18 @@ export function boiler(): Model {
   const [a, b, W, top] = [from + inlet, from + inlet + long, wide / 2, foot + tall];
   const casing = block([long, tall, wide], [(a + b) / 2, foot + tall / 2, 0], { edge: 0.01 });
   // Exhaust spreads from a round duct to the whole face of the boiler.
-  const mouthRing = Array.from({ length: 24 }, (_, i): Vec3 => [from, AXLE + 2.45 * Math.cos((TAU * i) / 24), 2.45 * Math.sin((TAU * i) / 24)]);
-  const spread = hull([...mouthRing, [a, foot, -W], [a, foot, W], [a, top, -W], [a, top, W]]);
+  const ringAt = (t: number, grow = 0): Vec3[] =>
+    Array.from({ length: 48 }, (_, i) => {
+      // A point goes from its place on the circle to the same bearing on the square.
+      const q = (TAU * (i + 0.5)) / 48;
+      const [c, s] = [Math.cos(q), Math.sin(q)];
+      const k = 1 / Math.max(Math.abs(c), Math.abs(s));
+      const [y, z] = [AXLE + (foot + tall / 2 - AXLE) * t, 0];
+      return [from + inlet * t, y + (2.45 * (1 - t) + (tall / 2) * k * t + grow) * c, z + (2.45 * (1 - t) + W * k * t + grow) * s];
+    });
+  const steps = Array.from({ length: 9 }, (_, i) => i / 8);
+  const spread = fuse(steps.slice(1).map((t, i) => hull([...ringAt(steps[i]!), ...ringAt(t)])));
+  const hoops = steps.slice(1, -1).map((t) => hull([...ringAt(t - 0.012, 0.16), ...ringAt(t + 0.012, 0.16)]));
   const round0 = fuse(rod("x", 2.45, 7.5, from + 0.1, { at: [0, AXLE, 0], edge: 0 }), ...[7.5, 10.2, 11.6, from].map((x) => rod("x", 2.62, x - 0.06, x + 0.06, { at: [0, AXLE, 0] })), rod("x", 2.72, 8.5, 8.95, { at: [0, AXLE, 0], edge: 0.1 }));
   // Behind it the casing narrows to the stack.
   const stackAt = STACK.x;
@@ -289,7 +316,6 @@ export function boiler(): Model {
     for (const x of posts) buck.push(member("W14", [x, 0, s * (W + 0.17)], [x, top, s * (W + 0.17)], [0, 0, 1]));
     for (let y = foot + 1; y < top; y += 3.1) buck.push(member("W12", [a, y, s * (W + 0.17)], [b, y, s * (W + 0.17)]));
   }
-  for (let y = foot + 2.6; y < top; y += 3.1) for (const s of [-1, 1]) buck.push(member("W10", [a - 0.3, y, s * W * 0.97], [from + 0.2, AXLE + (y - foot - tall / 2) * 0.2, s * 2.4]));
   for (const x of posts) buck.push(member("W14", [x, top + 0.18, -W], [x, top + 0.18, W]));
   // A stretch of the near side is taken off to show the tubes the exhaust runs through: finned, and hung from the roof.
   const window0 = block([long * 0.52, tall * 0.62, 4.4], [a + long * 0.37, foot + tall * 0.5, W - 1.2], { edge: 0 });
@@ -305,7 +331,7 @@ export function boiler(): Model {
     // The rest of each bank, deeper in, is a wall of tubes that cannot be told apart from here.
     banks.push(block([0.62, tall - 1.8, wide - 3.7], [x + 0.3, foot + tall / 2, -1.4], { edge: 0 }));
   });
-  m.still("shell", shell, paint("frame", spread, tail), paint("lagging", round0), paint("skid", cut(fuse(buck), clearOf)), paint("steel", ...banks), paint("piping", ...headers), paint("concrete", block([long + inlet + 10, 0.8, wide + 3], [(a + b) / 2 - 1, -0.3, 0], { edge: 0.03 })));
+  m.still("shell", shell, paint("frame", spread, tail), paint("skid", ...hoops), paint("lagging", round0), paint("skid", cut(fuse(buck), clearOf)), paint("steel", ...banks), paint("piping", ...headers), paint("concrete", block([long + inlet + 10, 0.8, wide + 3], [(a + b) / 2 - 1, -0.3, 0], { edge: 0.03 })));
 
   // Three steam drums across the top, high, middle and low pressure, with the pipes that bring water down and take steam up.
   const drums = [[a + long * 0.22, 1.02, "HP"], [a + long * 0.52, 0.78, "IP"], [a + long * 0.8, 1.25, "LP"]] as const;
@@ -362,7 +388,7 @@ export function boiler(): Model {
   const climb = ladder(STACK.tall * 0.6 - 0.4, true).rotate([0, 0, 0]).translate([R + 0.22, 0.4, 0]);
   const breech = block([1.4, 13.4, 5.4], [-R + 0.05, foot + 7.3, 0], { edge: 0.01 });
   const place = (p: Solid) => p.translate([stackAt + R, 0, 0]);
-  m.still("stack", ...[paint("weathered", ...rings, ...strakes), paint("frame", breech), ...gallery(STACK.tall * 0.6), ...gallery(STACK.tall - 3.2), paint("yellow", climb), paint("red", ...around(rod("y", 0.12, STACK.tall + 0.1, STACK.tall + 0.42, { at: [R - 0.1, 0, 0] }), 3, "y"), ...around(rod("y", 0.12, STACK.tall * 0.6 + 0.6, STACK.tall * 0.6 + 0.9, { at: [R + 1.25, 0, 0] }), 3, "y", 40)), paint("concrete", rod("y", R + 1.1, -0.5, 0.05, { edge: 0.03 }))].map(place));
+  m.still("stack", ...[paint("enamelGrey", ...rings, ...strakes), paint("frame", breech), ...gallery(STACK.tall * 0.6), ...gallery(STACK.tall - 3.2), paint("yellow", climb), paint("red", ...around(rod("y", 0.12, STACK.tall + 0.1, STACK.tall + 0.42, { at: [R - 0.1, 0, 0] }), 3, "y"), ...around(rod("y", 0.12, STACK.tall * 0.6 + 0.6, STACK.tall * 0.6 + 0.9, { at: [R + 1.25, 0, 0] }), 3, "y", 40)), paint("concrete", rod("y", R + 1.1, -0.5, 0.05, { edge: 0.03 }))].map(place));
   m.marks.stack = [stackAt + R, STACK.tall, 0];
   return m;
 }
@@ -398,11 +424,11 @@ export function coolingCell(): Model {
     "cell", paint("epoxy", ...legs, ...deep, ...ties, ...braces, ...staves), paint("fibreglass", ...clad, floor, cylinder, ...hoops, ...louvres), paint("black", ...fill), paint("skid", ...drive, rod("z", 0.09, 0.4, throat + 1.0, { at: [0, deck + 0.75, 0] })), paint("enamel", motor), paint("piping", riser), paint("yellow", ...rails),
     paint("concrete", cut(block([side + 0.02, 1.0, side + 1.4], [0, 0.0, 0], { edge: 0 }), block([side + 1, 1.0, side + 0.8], [0, 0.3, 0], { edge: 0 }))), paint("water", block([side + 0.02, 0.02, side + 0.8], [0, 0.22, 0], { edge: 0 })),
   );
-  m.still("end", paint("fibreglass", sheet(side, deck + 0.55).rotate([0, 90, 0])), paint("yellow", rail([[-0.1, deck + 0.03, -S + 0.1], [-0.1, deck + 0.03, S - 0.1]])));
+  m.moving("end", paint("fibreglass", sheet(side, deck + 0.55).rotate([0, 90, 0])), paint("yellow", rail([[-0.1, deck + 0.03, -S + 0.1], [-0.1, deck + 0.03, S - 0.1]])));
   // The fan: eight hollow blades, set steeper at the hub than at the tip, so that they push the air evenly.
   const blade = CrossSection.evenOdd([foil(1.0, 0.045, 0.13, 9).map(([a, b]): Vec2 => [a, -b])]).rotate(26).extrude(FAN.r - 0.75, 10, -17, [0.62, 0.62]).rotate([0, 90, 0]).translate([0.72, 0, 0]);
   m.moving("fan", paint("fibreglass", ...around(blade, 8, "y")), paint("galvanized", ...around(rod("x", 0.09, 0.2, 0.95), 8, "y"), rod("y", 0.42, -0.1, 0.1, { edge: 0.01 }), rod("y", 0.7, 0.1, 0.13, { edge: 0.01 })), paint("zinc", ...ring(0.03, 16, 0.55, "y", [0, 0.13, 0], 1)));
-  m.still("steps", ...stair(deck, 0.9));
+  m.moving("steps", ...stair(deck, 0.9));
   return m;
 }
 
@@ -439,8 +465,9 @@ export function transformer(): Model {
   m.still(
     "transformer", paint("enamelGrey", ...tank, ...turrets, ...oil, ...cubicle, ...fins, ...pipes), paint("galvanized", ...fans, ...grilles, ...leads), paint("porcelain", ...high.map((p) => bushing(2.35, 0.14).translate(p)), ...[-1.3, 1.3].map((x) => bushing(0.5, 0.07).translate([x, 0.55 + tall, -0.6]))),
     paint("aluminium", ...caps), paint("zinc", ...Array.from({ length: 20 }, (_, i) => nut(0.028).translate([-L + 0.2 + (i * (long - 0.4)) / 19, 0.55 + tall + 0.06, W + 0.06]))), paint("skid", ...[-2.6, 0, 2.6].map((x) => block([0.4, 0.5, wide + 0.4], [x, 0.3, 0]))),
-    paint("concrete", ...walls, block([long + 1.4, 0.5, wide + 1], [0, -0.12, 0], { edge: 0.02 }), ...[-1, 1].map((s) => block([2 * L + 4.4, 0.45, 0.25], [0, 0.1, s * (W + 3.5)], { edge: 0.02 }))),
+    paint("concrete", block([long + 1.4, 0.5, wide + 1], [0, -0.12, 0], { edge: 0.02 }), ...[-1, 1].map((s) => block([2 * L + 4.4, 0.45, 0.25], [0, 0.1, s * (W + 3.5)], { edge: 0.02 }))),
   );
+  m.still("walls", paint("concrete", ...walls));
   m.marks.high = high[1]!;
   return m;
 }

@@ -22,16 +22,18 @@ use std::f64::consts::{PI, TAU};
 use crate::{Board, Machine, Refused};
 
 /// Air through the compressor at full load (kg/s), its pressure ratio, and the gas's temperature at the first wheel (K),
-/// averaged over the cooling air that joins it.
+/// averaged over the cooling air that joins it, all on the day turbines are rated for: 15 C at sea level.
 pub const FULL: [f64; 3] = [520.0, 18.0, 1_585.0];
 /// Efficiency of a small step in the compressor and in the turbine, and the generator's.
 const STEP_UP: f64 = 0.92;
 const STEP_DOWN: f64 = 0.865;
 const GENERATOR: f64 = 0.988;
-/// The day: a cool one in October, 8 C and 75% humidity, 98 kPa at 160 m above the sea.
-const AIR_T: f64 = 281.15;
-const HUMID: f64 = 0.75;
+const RATED: [f64; 2] = [288.15, 101_325.0];
+/// The day: a cool, damp one in October, 6 C and 82% humidity, 98 kPa at 160 m above the sea.
+const AIR_T: f64 = 279.15;
+const HUMID: f64 = 0.82;
 const PRESSURE: f64 = 98_000.0;
+const TODAY: [f64; 2] = [AIR_T, PRESSURE];
 /// The boiler cools the exhaust to this, K, and the steam cycle turns this much of what heat could do into power.
 const STACK_T: f64 = 360.0;
 const STEAM: f64 = 0.80;
@@ -45,7 +47,7 @@ pub const SLOWED: f64 = 150.0;
 /// Radius of the stack's mouth and its height, m.
 pub const STACK: [f64; 2] = [3.03, 58.0];
 /// The tower: cells, metres between them, radius of a fan's outlet, its height, the fan's rpm and the air it moves, m3/s.
-pub const TOWER: [f64; 6] = [8.0, 14.6, 5.28, 15.4, 117.0, 700.0];
+pub const TOWER: [f64; 6] = [5.0, 14.6, 5.28, 15.4, 117.0, 700.0];
 /// Points along the plume, and the age of the last, s.
 pub const POINTS: usize = 28;
 pub const OLDEST: f64 = 80.0;
@@ -157,17 +159,22 @@ struct Cycle {
     steam: f64,
     mix: Mix,
 }
-fn cycle(bank: &Bank, air: &Mix, flow: f64, fire: f64) -> Cycle {
-    let [most, ratio, hottest] = FULL;
+/// The most air the compressor takes on a day: always the same volume.
+fn most([t, p]: [f64; 2]) -> f64 {
+    FULL[0] * p / RATED[1] * RATED[0] / t
+}
+fn cycle(bank: &Bank, air: &Mix, [cold, outside]: [f64; 2], flow: f64, fire: f64) -> Cycle {
+    let [rated, ratio, hottest] = FULL;
     // The first nozzles are choked, so the pressure they need follows the flow and the root of its temperature.
-    let ratio = ratio * flow / most * (fire / hottest).sqrt();
-    let squeezed = bank.work(AIR_T, ratio, air);
+    let pressure = ratio * RATED[1] * flow / rated * (fire / hottest).sqrt();
+    let ratio = pressure / outside;
+    let squeezed = bank.work(cold, ratio, air);
     let (f, mix) = bank.burn(squeezed, fire, air);
     let gas = flow * (1.0 + f);
     // Four percent of the pressure goes in the cans, three in the boiler and inlet.
     let exhaust = bank.work(fire, 1.0 / (ratio * 0.96 * 0.97), &mix);
     let made = gas * (bank.at(fire, &mix).0 - bank.at(exhaust, &mix).0);
-    let taken = flow * (bank.at(squeezed, air).0 - bank.at(AIR_T, air).0);
+    let taken = flow * (bank.at(squeezed, air).0 - bank.at(cold, air).0);
     let heat = gas * (bank.at(exhaust, &mix).0 - bank.at(STACK_T, &mix).0);
     // What that heat could do at best, given up between the two temperatures to surroundings at the day's.
     let mean = (exhaust - STACK_T) / (exhaust / STACK_T).ln();
@@ -177,9 +184,9 @@ fn cycle(bank: &Bank, air: &Mix, flow: f64, fire: f64) -> Cycle {
         gas,
         exhaust,
         squeezed,
-        pressure: ratio * PRESSURE,
+        pressure,
         heat,
-        steam: STEAM * heat * (1.0 - AIR_T / mean),
+        steam: STEAM * heat * (1.0 - cold / mean),
         mix,
     }
 }
@@ -226,7 +233,7 @@ fn density(t: f64, vapour: f64, drops: f64) -> f64 {
     PRESSURE / (287.05 * t * (1.0 + 0.608 * vapour)) * (1.0 + drops)
 }
 
-/// A plume at one age: how far downwind and up, its radius, m, and grams of droplets in a cubic metre at its middle.
+/// A plume at one age: how far downwind and up, its radius, m, and grams of droplets in a cubic metre where it is cloudiest.
 #[derive(Clone, Copy, Default)]
 pub struct Puff {
     pub along: f64,
@@ -250,7 +257,7 @@ struct Mouth {
 /// drawn in through its side: 0.11 of its speed along itself and 0.6 of the wind across it (Hoult, Fay and Forney 1969).
 /// The air is well mixed, as it is on a fair afternoon, so it cools by 1 K in every 102 m. The numbers carried are
 /// averages over the plume's width. Its middle holds twice the average's share of what left the mouth, up to all of it,
-/// and that is where the droplets are counted.
+/// and from there to the edge lies every thinner mixture. The droplets reported are those of the cloudiest of them.
 fn plume(m: Mouth, wind: f64) -> [Puff; POINTS] {
     let wet = HUMID * holds(AIR_T);
     let blow = |y: f64| wind * ((y.max(1.0) / 0.25).ln() / (10.0_f64 / 0.25).ln()).max(0.2);
@@ -273,16 +280,20 @@ fn plume(m: Mouth, wind: f64) -> [Puff; POINTS] {
         let rho = density(t, vapour, drops);
         let radius = (mass / (rho * PI * speed)).sqrt();
         if age >= when(next) - 1.0e-9 {
-            let share = (2.0 * first / mass).min(1.0);
-            let (t, vapour, drops) = settle(
-                outside + share * (inside - outside) - G * y,
-                wet + share * (m.water - wet),
-            );
+            let middle = (2.0 * first / mass).min(1.0);
+            let cloud = (1..=16_u32).fold(0.0_f64, |most, i| {
+                let share = middle * f64::from(i) / 16.0;
+                let (t, vapour, drops) = settle(
+                    outside + share * (inside - outside) - G * y,
+                    wet + share * (m.water - wet),
+                );
+                most.max(1_000.0 * density(t, vapour, drops) * drops)
+            });
             out[next] = Puff {
                 along: x,
                 up: y,
                 radius,
-                cloud: 1_000.0 * density(t, vapour, drops) * drops,
+                cloud,
             };
             next += 1;
             continue;
@@ -354,14 +365,15 @@ impl Plant {
         let bank = Bank::new()?;
         let y = dry_air_mass_fractions();
         let air: Mix = std::array::from_fn(|i| y[SLOTS[i]]);
-        let now = cycle(&bank, &air, FULL[0], FULL[2]);
+        let flow = most(TODAY);
+        let now = cycle(&bank, &air, TODAY, flow, FULL[2]);
         let mut p = Self {
             bank,
             air,
             load: 1.0,
             wind: 4.0,
-            goal: (FULL[0], FULL[2]),
-            flow: FULL[0],
+            goal: (flow, FULL[2]),
+            flow,
             fire: FULL[2],
             now,
             full: now.power,
@@ -385,7 +397,7 @@ impl Plant {
     /// The air flow and firing temperature that make `share` of full power: vanes close first, to seven tenths of the
     /// air, and then the fire is turned down.
     fn aim(&self, share: f64) -> (f64, f64) {
-        let [most, _, hottest] = FULL;
+        let (most, hottest) = (most(TODAY), FULL[2]);
         let want = share * self.full;
         let find = |low: f64, high: f64, made: &dyn Fn(f64) -> f64| {
             let (mut a, mut b) = (low, high);
@@ -400,14 +412,14 @@ impl Plant {
             0.5 * (a + b)
         };
         let least = 0.7 * most;
-        if cycle(&self.bank, &self.air, least, hottest).power <= want {
+        if cycle(&self.bank, &self.air, TODAY, least, hottest).power <= want {
             let flow = find(least, most, &|f| {
-                cycle(&self.bank, &self.air, f, hottest).power
+                cycle(&self.bank, &self.air, TODAY, f, hottest).power
             });
             return (flow, hottest);
         }
         let fire = find(1_050.0, hottest, &|t| {
-            cycle(&self.bank, &self.air, least, t).power
+            cycle(&self.bank, &self.air, TODAY, least, t).power
         });
         (least, fire)
     }
@@ -524,7 +536,7 @@ impl Machine for Plant {
         };
         self.flow = toward(self.flow, flow, 12.0);
         self.fire = toward(self.fire, fire, 25.0);
-        self.now = cycle(&self.bank, &self.air, self.flow, self.fire);
+        self.now = cycle(&self.bank, &self.air, TODAY, self.flow, self.fire);
         // Tubes and drums take a minute and a half to follow the exhaust.
         let slow = 1.0 - (-dt / 90.0).exp();
         self.heat += (self.now.heat - self.heat) * slow;
@@ -578,13 +590,22 @@ mod tests {
     #[test]
     fn full_load_matches_the_makers_sheet() {
         let p = Plant::new().unwrap();
-        let (gas, fuel) = (read(&p, "gas"), read(&p, "fuel"));
-        let share = gas * 1.0e6 / (fuel * p.bank.lower);
+        let rated = cycle(&p.bank, &p.air, RATED, FULL[0], FULL[2]);
+        let gas = rated.power / 1.0e6;
+        let share = rated.power / (rated.fuel * p.bank.lower);
         assert!((gas - 239.0).abs() < 12.0, "{gas} MW against 239");
         assert!((share - 0.385).abs() < 0.012, "{share} against 0.385");
         // Both turbines together: such plants are sold at 57 to 61 percent.
-        let whole = (gas + read(&p, "steam")) * 1.0e6 / (fuel * p.bank.lower);
+        let whole = (rated.power + rated.steam) / (rated.fuel * p.bank.lower);
         assert!((0.57..0.62).contains(&whole), "{whole}");
+    }
+
+    #[test]
+    fn a_cold_day_makes_more_power() {
+        let p = Plant::new().unwrap();
+        // The same volume of air is heavier and takes less work to squeeze.
+        let at = |t: f64| cycle(&p.bank, &p.air, [t, RATED[1]], most([t, RATED[1]]), FULL[2]).power;
+        assert!(at(273.15) > 1.05 * at(288.15) && at(303.15) < 0.95 * at(288.15));
     }
 
     #[test]
