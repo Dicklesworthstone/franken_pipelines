@@ -4,6 +4,7 @@
  * src/places.ts photographs it for the chapter openings and share cards.
  */
 import * as THREE from "three";
+import { kept, once } from "../land/kept";
 import { fetchLand, SITES, type Land } from "../land/land";
 import { unzipped } from "../land/unzip";
 import { Country } from "../scene/country";
@@ -72,7 +73,6 @@ export class World {
   readonly renderer: THREE.WebGLRenderer;
   private readonly made = new Map<Scene, Promise<Ready>>();
   private readonly models = new Map<string, Promise<Model>>();
-  private outdoors: Promise<{ stage: Stage; country: Country }> | undefined;
   private now: Ready | undefined;
   private shot: { at: Shot; right: number; up: number } | undefined;
   private box: [w: number, h: number, ratio: number] = [16, 9, 1];
@@ -99,23 +99,17 @@ export class World {
   }
 
   private kit(): Kit {
-    const model = (name: string) => {
-      let m = this.models.get(name);
-      if (!m) this.models.set(name, (m = fetchModel(name)));
-      return m;
-    };
+    const model = (name: string) => kept(this.models, name, () => fetchModel(name));
     return { land: this.land, machines: this.machines, wind: this.wind, settle: true, model };
   }
   /** The daylight and the country, which every place out of doors shares. */
-  private outside() {
-    return (this.outdoors ??= (async () => {
-      const stage = new Stage({ place: "day", clouds: await clouds(), detail: this.o.fine ? 8192 : this.box[1] * this.box[2] < 640 ? 2048 : 4096, haze: 0.00007 }, this.renderer);
-      stage.camera.far = 60_000;
-      const country = new Country(this.renderer, this.land, { wind: this.wind });
-      stage.scene.add(country.group);
-      return { stage, country };
-    })());
-  }
+  private readonly outside = once(async () => {
+    const stage = new Stage({ place: "day", clouds: await clouds(), detail: this.o.fine ? 8192 : this.box[1] * this.box[2] < 640 ? 2048 : 4096, haze: 0.00007 }, this.renderer);
+    stage.camera.far = 60_000;
+    const country = new Country(this.renderer, this.land, { wind: this.wind });
+    stage.scene.add(country.group);
+    return { stage, country };
+  });
   private async outdoor(scene: Outdoor): Promise<Ready> {
     const [place, { stage, country }] = await Promise.all([MAKE[scene](this.kit()), this.outside()]);
     const ground = await country.prepare(place.site, { ...place, grade: place.grade && ((h) => place.grade!(h)) }, scene);
@@ -164,13 +158,7 @@ export class World {
   /** Builds a place's scene, if that is still to do. */
   private built(place: Place): Promise<Ready> {
     const scene = SCENE[place];
-    let made = this.made.get(scene);
-    if (!made) {
-      this.made.set(scene, (made = scene === "control" ? this.indoor() : scene === "drawn" ? this.lines() : this.outdoor(scene)));
-      // What failed to load may load the next time.
-      made.catch(() => this.made.delete(scene));
-    }
-    return made;
+    return kept(this.made, scene, () => (scene === "control" ? this.indoor() : scene === "drawn" ? this.lines() : this.outdoor(scene)));
   }
   async ready(place: Place): Promise<void> {
     await this.built(place);

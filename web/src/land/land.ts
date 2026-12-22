@@ -2,6 +2,7 @@
  * The country the scenes stand in, as the page reads it: heights, cover, roads, rivers and buildings of the real square
  * round Jersey Shore, Pennsylvania, baked by src/land/bake.ts. Nothing here draws.
  */
+import { once } from "./kept";
 import { unzipped } from "./unzip";
 export const SQUARE = {
   /** UTM zone 18 north, metres. */
@@ -237,15 +238,12 @@ export class Land {
     if (!h) this.near.set(site, (h = new Heights(await this.fetchBytes(`near-${site}.bin`), 513, 0.02, SITES[site].at, 1024)));
     return h;
   }
-  private measured: Promise<Town> | undefined;
   /** Every roof, chimney, tree, parked car and bridge of the town. Its streets take their measured widths. */
-  town(): Promise<Town> {
-    return (this.measured ??= this.fetchBytes("town.json").then((b) => {
-      const town = unpackTown(JSON.parse(new TextDecoder().decode(b)) as TownFile);
-      town.streets.forEach((w, i) => w && (this.roads[i]!.width = w));
-      return town;
-    }));
-  }
+  readonly town = once(async (): Promise<Town> => {
+    const town = unpackTown(JSON.parse(new TextDecoder().decode(await this.fetchBytes("town.json"))) as TownFile);
+    town.streets.forEach((w, i) => w && (this.roads[i]!.width = w));
+    return town;
+  });
   /** Height of the ground, from the finest survey loaded there. */
   height(x: number, z: number): number {
     for (const h of this.near.values()) if (h.holds(x, z)) return h.height(x, z);

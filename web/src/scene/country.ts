@@ -4,6 +4,7 @@
  * the wider survey with trees that turn to the camera.
  */
 import * as THREE from "three";
+import { kept } from "../land/kept";
 import { COVER, FIELD, FIELDS, PAVING, SITES, SQUARE, WIDE, type Heights, type Land, type Line, type Site } from "../land/land";
 import { Forest, switches, type Planted, type Shots } from "./forest";
 import { handOver, handOverPicture } from "./handover";
@@ -509,9 +510,7 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
    * fine map in metres from the place: red pavement, green earth, blue mown grass; over half opaque makes earth gravel.
    */
   prepare(site: Site, o: Ready = {}, name: string = site): Promise<Prepared> {
-    let made = this.prepared.get(name);
-    if (!made) this.prepared.set(name, (made = this.make(site, o)));
-    return made;
+    return kept(this.prepared, name, () => this.make(site, o));
   }
   private async make(site: Site, o: Ready): Promise<Prepared> {
     const fine = await this.land.approach(site);
