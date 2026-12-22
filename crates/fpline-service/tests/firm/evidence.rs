@@ -78,6 +78,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
 const FAULTS: &[(&str, &str, u16)] = &[
     ("key", "keyless", 342),
     ("archive", "route", 340),
+    ("filer", "filer_scope", 242),
     ("expiry", "expiry", 151),
     ("substitution", "receipt", 614),
     ("field", "series", 344),

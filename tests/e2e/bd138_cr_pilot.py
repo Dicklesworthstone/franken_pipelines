@@ -40,16 +40,17 @@ SHA = {
 CANARIES = frozenset((*CID.values(), "west.invalid", "north.invalid", "Basin, One", "Example One",
                       "Synthetic tariff", "Fixture Operator", "Keystone", "C900001", "C900002"))
 FAULTS = {
-    "key": (342, "keyless"), "archive": (340, "route"), "expiry": (151, "expiry"),
+    "key": (342, "keyless"), "archive": (340, "route"), "filer": (242, "filer_scope"),
+    "expiry": (151, "expiry"),
     "substitution": (614, "receipt"), "field": (344, "series"), "unknown": (340, "terms"),
     "missing": (201, "coverage"), "future": (208, "anchor"), "narrow": (344, "value_only"),
     "revoked": (344, "disclosure"),
     "revoked_future": (344, "cut_disclosure"), "revoked_right": (344, "right_disclosure"),
 }
 INGEST = {
-    "s01": [("capture", 3), ("key", 342), ("archive", 340), ("index", 4), ("expiry", 151),
+    "s01": [("capture", 3), ("key", 342), ("archive", 340), ("filer", 242), ("index", 4), ("expiry", 151),
             ("join", 4), ("substitution", 614), ("load", 3), ("replay", 3), ("restart", 1)],
-    "s02": [("capture", 3), ("key", 342), ("archive", 340), ("index", 11),
+    "s02": [("capture", 3), ("key", 342), ("archive", 340), ("filer", 242), ("index", 11),
             ("join", 4), ("substitution", 614), ("load", 3), ("replay", 3), ("restart", 1)],
     "s03": [("capture", 2), ("join", 4), ("field", 344), ("replay", 2)],
 }
@@ -255,7 +256,7 @@ class Evidence:
         if report["verdict"] != "PASS":
             os.link(tl.crash_pack_path(stage, self.writer.run_id), tl.crash_pack_path(path, self.writer.run_id))
         else:
-            require(len(self.execs) == 31 and len(self.steps) == 54 and len(self.faults) == 22, "V-05")
+            require(len(self.execs) == 31 and len(self.steps) == 56 and len(self.faults) == 24, "V-05")
             require(self.faults == {"fault." + k for k in self.library["classes"]}, "V-10")
         os.link(stage, path)
         print(tl.canonical_json(dict(report, log_path=str(path), eligible=False)))

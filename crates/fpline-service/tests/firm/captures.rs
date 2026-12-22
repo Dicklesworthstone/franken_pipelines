@@ -320,14 +320,22 @@ impl Sources {
         node: &mut ServiceNode,
         receipts: &BTreeMap<&str, CaptureReceipt>,
         anchor: &str,
+        first: Option<&mut Trace>,
     ) -> Opened {
         let (cut, query) = node.firm_source_cut(anchor).unwrap();
         node.with_governed_capture(id("reader"), self.config.clone(), at(0), |s| {
             let f = &self.proof.owner;
-            let index = s
-                .read_customer_index(Read {
+            let pinned = receipts[SOURCE].raw.as_ref().unwrap();
+            let source = f.sources[0].rights();
+            assert_eq!(source.source.as_bytes(), pinned.source_sha256.as_bytes());
+            assert_eq!(
+                self.proof.raw.rights,
+                RightsManifest::new([source]).unwrap()
+            );
+            let mut read_index = |witness: &Proof| {
+                s.read_customer_index(Read {
                     posting: &self.p.posting(f),
-                    handle: receipts[SOURCE].raw.as_ref().unwrap(),
+                    handle: pinned,
                     original: &f.request().replay_open().unwrap(),
                     material: None,
                     cut,
@@ -339,14 +347,33 @@ impl Sources {
                         context: &f.context(),
                     },
                     time: clock(),
-                    evidence: self.proof.evidence(self.p),
+                    evidence: witness.evidence(self.p),
                     filing_act: &self.proof.act,
                     vintage: FilingVintage::OriginallyFiled,
                     patterns: &self.proof.patterns,
                     sender: &Label::public(),
                     view: &self.proof.view(),
                 })
-                .unwrap();
+            };
+            if let Some(trace) = first {
+                // Bind a genuine second admission to the other company's
+                // XML. Its digest and permission are valid, but its filer
+                // cannot authorize this customer index.
+                let began = Timer::now();
+                let mut wrong = Proof::new(self.p, self.fixtures[SOURCE].clone(), self.p.bytes());
+                let token = if self.p == West { "C900002" } else { "C900001" };
+                wrong.xml = proof::EXPORT.replace("C001060", token);
+                wrong.rebind_tariff();
+                let error = read_index(&wrong)
+                    .err()
+                    .expect("other filer must be rejected");
+                assert_eq!(error.code(), 242);
+                trace.observe("filer", usize::from(error.code()), began);
+            }
+            let index = read_index(&self.proof).unwrap();
+            // The standard posting plan and this multi-host invocation
+            // must select the same access card on every replay.
+            assert_eq!(index.run().source_card(), self.p.plan(f).unwrap().card());
             let read = |key: &str| {
                 let g = &self.fixtures[key];
                 let Projected::Visible(raw) = s.read_raw_at(

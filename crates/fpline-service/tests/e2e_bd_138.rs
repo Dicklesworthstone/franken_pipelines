@@ -260,7 +260,12 @@ impl Host {
                 index,
                 tariff,
                 page,
-            } = source.replay(&mut worker, &receipts, &anchor);
+            } = source.replay(
+                &mut worker,
+                &receipts,
+                &anchor,
+                (pass == 0).then_some(&mut trace),
+            );
             drop(worker);
             let map = PostingMap {
                 cid: id(&cid),
@@ -314,7 +319,7 @@ impl Host {
                 assert_eq!(error, Error::Replay);
                 trace.observe("substitution", usize::from(error.code()), began);
                 let mut worker = open(ProcessRole::Harvester);
-                let rebuilt = source.replay(&mut worker, &receipts, &anchor);
+                let rebuilt = source.replay(&mut worker, &receipts, &anchor, None);
                 let edition = IndexEdition::from_snapshot(rebuilt.index, &map, &view).unwrap();
                 let began = Timer::now();
                 let kept = edition.rows().len();
