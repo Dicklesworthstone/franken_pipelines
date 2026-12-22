@@ -1,7 +1,7 @@
 /**
  * Builds the site into out/. Files are written in place and never removed: every address is fixed,
  * and its `?v=` carries the content hash. A file that a later version drops stays on disk until
- * someone deletes it, so leftovers are listed in out/.assetsignore and never uploaded.
+ * someone deletes it, so leftovers are listed in out/.assetsignore and not uploaded, apart from recent scripts.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -107,7 +107,9 @@ emit(
 );
 emit("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 emit("_headers", ["/assets/*-*.js", "/fonts/*"].map((p) => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join(""));
-// Only what this build wrote is deployed: older chunks left in out/ are listed for wrangler to skip.
-const stale = walk(out).filter((f) => !written.has(f) && f !== ".assetsignore");
+// Figures load as the reader scrolls, so a page opened before a deploy still asks for the scripts it was
+// built with. Those stay up for two days. Everything else this build didn't write is listed for wrangler to skip.
+const recent = (f: string) => /^assets\/[\w-]+-\w+\.js$/.test(f) && Date.now() - statSync(join(out, f)).mtimeMs < 2 * 86_400_000;
+const stale = walk(out).filter((f) => !written.has(f) && f !== ".assetsignore" && !recent(f));
 writeFileSync(join(out, ".assetsignore"), [".assetsignore", ...stale].join("\n") + "\n");
 console.log(`Built ${out}: ${written.size} files${stale.length ? `, ${stale.length} older ones left alone and not deployed` : ""}.`);

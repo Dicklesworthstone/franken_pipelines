@@ -52,6 +52,6 @@ bun run build && bun run share && bun run build
 
 A figure's opening headline is written in `src/content.ts` so that it reads without JavaScript, and is replaced by the computed one when the figure starts. If you change a figure's starting values, change its headline too.
 
-`bun run build` overwrites `out/` and never deletes from it. Files left from earlier builds are listed in `out/.assetsignore`, which keeps them out of a deploy.
+`bun run build` overwrites `out/` and never deletes from it. Scripts from the last two days are deployed again, because a page opened before a deploy loads its figures as the reader scrolls. Any other file left from an earlier build is listed in `out/.assetsignore`, which keeps it out of a deploy.
 
 `src/check.ts` holds the site to the project's own wording rules. It fails on a list of claims the project does not make and on the names of real pipelines, both in the pages and in the text the figures write as they run.
