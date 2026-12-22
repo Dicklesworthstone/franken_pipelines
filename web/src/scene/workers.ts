@@ -17,7 +17,7 @@ import {
   AUX_PLAIN,
   BI,
   DEG,
-  HAIR_COLOURS,
+  hairFor,
   Routine,
   SIDES,
   SKIN_TONES,
@@ -264,6 +264,8 @@ interface Look {
   gloves: { back: Paint; palm: Paint; cuff: Paint };
   belt: boolean;
   bun: boolean;
+  face: number;
+  brow: string;
 }
 
 interface HatLook {
@@ -282,7 +284,7 @@ function looks(role: MinerRole, seed: number, o: MinerOptions, fem: number): { l
   const v = Math.floor(r() * 3);
   const pick = <T>(a: readonly T[]) => a[Math.floor(r() * a.length) % a.length]!;
   const tone = pick(SKIN_TONES);
-  const hair = pick(HAIR_COLOURS);
+  const hair = hairFor(tone, r);
   // Leather riggers (pale hide, a blue cuff), hi-vis cut-resistant knit (dark dipped palm), or grey knit.
   const riggers = { back: paint("#d9c293"), palm: paint("#c7ad7b"), cuff: paint("#2f5d9a") };
   const cutGlove = { back: paint("#b4dc08", FLUO), palm: paint("#2b2b2e"), cuff: paint("#b4dc08", FLUO) };
@@ -309,6 +311,8 @@ function looks(role: MinerRole, seed: number, o: MinerOptions, fem: number): { l
     gloves: riggers,
     belt: false,
     bun: r() < fem * 0.55,
+    face: seed,
+    brow: hair,
   };
   const white = paint("#efefeb");
   const yellow = paint("#f6c400");
@@ -411,6 +415,8 @@ function looks(role: MinerRole, seed: number, o: MinerOptions, fem: number): { l
     hex(look.gloves.back),
     look.belt ? 1 : 0,
     look.bun ? 1 : 0,
+    look.face,
+    look.brow,
   ].join(":");
   const hatKey = [hex(hat.shell), hat.lamp ? 1 : 0, hat.respirator ? 1 : 0, hat.glasses, hat.stickers ? 1 : 0, hat.brim].join(":");
   return { look, hat: { ...hat, key: hatKey }, tone, hair, board: o.board ?? board };
@@ -776,7 +782,7 @@ function buildBody(B: Body, T: Torso, L: Look, detail: Detail): BodyGeo {
   );
   for (const side of SIDES) buildHand(gear, B, side, { paint: L.gloves.back, glove: { thick: 0.0026, palm: L.gloves.palm, cuff: L.gloves.cuff, cuffLen: 0.055 } }, detail);
   buildNeck(skin, B, new THREE.Color(1, 1, 1), detail);
-  buildHead(skin, hair, B, { skin: new THREE.Color(1, 1, 1), skinDark: new THREE.Color(0.78, 0.74, 0.72), hair: new THREE.Color(1, 1, 1), bun: L.bun, crown: false }, detail);
+  buildHead(skin, hair, gear, B, { skin: new THREE.Color(1, 1, 1), skinDark: new THREE.Color(0.78, 0.74, 0.72), hair: new THREE.Color(1, 1, 1), bun: L.bun, crown: false, face: L.face, brow: L.brow }, detail);
   const grime = L.coverall || L.split ? 0.34 : 0.22;
   dust(cloth, B, grime);
   dust(gear, B, grime * 1.3);

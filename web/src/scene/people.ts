@@ -30,6 +30,7 @@
  * Nothing here touches the DOM at import time; textures are drawn on first use, and not at all without a document.
  */
 import * as THREE from "three";
+import { ball, brows, faceOf, flush, lidded, lines, relief } from "./face";
 
 /** Mesh detail: 0 far, 1 mid (default), 2 close-up. */
 export type Detail = 0 | 1 | 2;
@@ -575,14 +576,17 @@ const HAIR = { long: 0.011, layers: 16 } as const;
 function strands(m: THREE.MeshPhysicalMaterial) {
   m.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float shell;\nvarying float vShell;\nvarying vec2 vRoot;")
+      .replace("#include <common>", "#include <common>\nattribute float shell;\nvarying float vShell;\nvarying float vLong;\nvarying vec2 vRoot;")
+      // The colour holds how long the hair is there, from nought at the hairline.
+      .replace("#include <color_vertex>", "#include <color_vertex>\nvLong = color.r;\nvColor = vec3(1.0);")
       .replace("#include <begin_vertex>", `#include <begin_vertex>
 vShell = shell;
 vRoot = uv;
-transformed += objectNormal * shell * ${HAIR.long.toFixed(4)};`);
+transformed += objectNormal * shell * color.r * ${HAIR.long.toFixed(4)};`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
 varying float vShell;
+varying float vLong;
 varying vec2 vRoot;
 float chance(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
       .replace("#include <color_fragment>", `#include <color_fragment>
@@ -594,6 +598,8 @@ float chance(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453
   float tall = 0.35 + 0.65 * chance(floor(cell));
   float side = abs(fract(cell.x) - 0.5) * 2.0;
   if (vShell > 0.01 && (tall < vShell || side > 1.05 - vShell * 0.75)) discard;
+  // Near the hairline the hairs stand apart, and skin shows between them.
+  if (vLong < 0.5 && (chance(floor(cell) + 11.0) > vLong * 2.0 || side > 0.35 + vLong)) discard;
   diffuseColor.rgb *= (0.42 + 0.58 * vShell) * (0.8 + 0.4 * chance(floor(cell) + 3.0));
 }`);
   };
@@ -1247,20 +1253,56 @@ export interface TopSpec {
 /** A point on a top's outer surface at height y, angle th (0 the front, +pi/2 the person's left), `lift` off it. */
 export function topAt(B: Body, T: Torso, y: number, th: number, ease: number, lift = 0, out = V()): THREE.Vector3 {
   const k = ease * (1 - smooth(B.shY - 0.03 * B.s, B.neckBaseY, y)) + lift;
-  return T.at(y, th, out).addScaledVector(T.normal(y, th, _tn), k);
+  T.at(y, th, out).addScaledVector(T.normal(y, th, _tn), k);
+  // Where the arm is set in, the two surfaces swell to meet each other, so the shoulder is one curve.
+  if (y > B.armpitY - 0.05 * B.s) {
+    const swell = met(armAway(B, out), JOIN * B.s);
+    if (swell > 0) out.addScaledVector(_tn.setY(smooth(B.armpitY, B.shY, y) * 1.4).normalize(), swell);
+  }
+  return out;
 }
 const _tn = V();
+const _ta = V();
+/** How near two surfaces must be to run together, and by how much each then swells. */
+const JOIN = 0.062;
+const met = (away: number, join: number) => (join / 4) * Math.max(0, 1 - Math.abs(away) / join) ** 2;
+/** How far a sleeve's cap stands over the shoulder joint, and the sleeve's half width there. */
+const CAP = { high: 0.034, wide: 0.0588 } as const;
+/** Distance outside the nearer sleeve near its cap, negative inside. */
+function armAway(B: Body, p: THREE.Vector3): number {
+  const side: Side = p.x > 0 ? "L" : "R";
+  const [gh, el] = [B.J[`upper_arm_${side}`]!, B.J[`forearm_${side}`]!];
+  const along = _ta.subVectors(el, gh).normalize();
+  const [dx, dy, dz] = [p.x - gh.x, p.y - gh.y, p.z - gh.z];
+  const t = dx * along.x + dy * along.y + dz * along.z;
+  const off = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - t * t));
+  return (t < 0 ? Math.hypot(off, (t * CAP.wide) / CAP.high) : off) - CAP.wide * B.s;
+}
+/** Distance outside the body of a top, negative inside. */
+function bodyAway(T: Torso, p: THREE.Vector3, ease: number): number {
+  const S = T.sect(p.y);
+  const z = p.z - S.c;
+  const f = (Math.abs(p.x / (S.a + ease)) ** S.n + Math.abs(z / ((z >= 0 ? S.f : S.b) + ease)) ** S.n) ** (1 / S.n);
+  const slope = (T.sect(p.y + 0.004).a - T.sect(p.y - 0.004).a) / 0.008;
+  return ((f - 1) * Math.hypot(p.x, z)) / Math.max(f, 0.2) / Math.hypot(1, slope);
+}
+/** Loose cloth gathers in folds: how far it stands off, from -1 to 1, at `along` a limb and `round` it. */
+function fold(along: number, round: number, pitch: number, seed: number): number {
+  const turn = (along / pitch) * 2 * Math.PI;
+  const v = 0.62 * Math.sin(turn + 1.7 * Math.sin(round + seed) + seed) + 0.38 * Math.sin(1.65 * turn - 2.1 * Math.sin(round * 2 - seed) + 2 * seed);
+  return v * Math.abs(v);
+}
 
 /** A shirt, jacket or coverall top: the body over the torso model, a shirt collar, sleeves, placket and pockets. */
 export function buildTop(soup: Soup, B: Body, T: Torso, spec: TopSpec, detail: Detail): void {
   const s = B.s;
   const ease = spec.ease ?? 0.004 * s;
-  const nAround = detail === 2 ? 40 : detail === 1 ? 26 : 14;
+  const nAround = detail ? 96 : 14;
   const y0 = spec.hem ?? B.hemY;
   const y1 = B.neckBaseY;
   const ySh = B.armpitY;
-  const nBody = detail === 2 ? 18 : detail === 1 ? 11 : 6;
-  const nTop = detail === 2 ? 8 : detail === 1 ? 6 : 3;
+  const nBody = detail ? 44 : 6;
+  const nTop = detail ? 22 : 3;
   let ys: number[] = [];
   for (let i = 0; i <= nBody; i++) ys.push(lerp(y0, ySh, i / nBody));
   for (let i = 1; i <= nTop; i++) ys.push(lerp(ySh, y1, Math.sin((i / nTop) * Math.PI * 0.5)));
@@ -1268,7 +1310,14 @@ export function buildTop(soup: Soup, B: Body, T: Torso, spec: TopSpec, detail: D
   const rings: THREE.Vector3[][] = ys.map((y) => {
     const ring: THREE.Vector3[] = [];
     // The seam at the back.
-    for (let j = 0; j < nAround; j++) ring.push(topAt(B, T, y, (j / nAround) * Math.PI * 2 + Math.PI, ease));
+    // It blouses over the belt, and hangs from the shoulders in long soft folds.
+    const low = Math.exp(-(((y - B.waistY - 0.03 * s) / (0.075 * s)) ** 2));
+    const hang = smooth(B.chestY + 0.02 * s, B.waistY + 0.05 * s, y) * (1 - low);
+    for (let j = 0; j < nAround; j++) {
+      const th = (j / nAround) * Math.PI * 2 + Math.PI;
+      const drape = low * 0.003 * fold(y, th * 2, 0.05 * s, 0.7) + hang * 0.0026 * Math.sin(th * 7 + 1.3 * Math.sin(th * 3) + y * 9) ** 3;
+      ring.push(topAt(B, T, y, th, ease, detail ? drape * s : 0));
+    }
     return ring;
   });
   loft(soup, rings, { w: (_i, _j, p) => trunkW(B, p), color: (i, _j, p) => spec.body(ys[i]!, p) });
@@ -1306,12 +1355,12 @@ export function buildTop(soup: Soup, B: Body, T: Torso, spec: TopSpec, detail: D
   if (spec.placket && detail > 0) {
     const yA = B.neckBaseY - 0.03 * s;
     const yB = Math.max(spec.placketTo ?? y0 + 0.01, y0 + 0.01);
-    const n = detail === 2 ? 16 : 8;
+    const n = 64;
     const pts: THREE.Vector3[] = [];
     const ns: THREE.Vector3[] = [];
     for (let k = 0; k <= n; k++) {
       const y = lerp(yA, yB, k / n);
-      pts.push(topAt(B, T, y, 0, ease, 0.0012));
+      pts.push(topAt(B, T, y, 0, ease, 0.0026));
       ns.push(T.normal(y, 0));
     }
     tape(soup, pts, ns, 0.026 * s, 0.0024, (p) => trunkW(B, p), spec.placket, detail);
@@ -1339,16 +1388,16 @@ export function buildTop(soup: Soup, B: Body, T: Torso, spec: TopSpec, detail: D
         }
         loft(soup, rows, { closed: false, w: (_i, _j, p) => trunkW(B, p), color: spec.pockets!, out: (_i, _j, p) => V(p.x, 0, p.z) });
       };
-      patch(yBot, yTop, 0.0018, detail === 2 ? 5 : 3, detail === 2 ? 4 : 2);
-      patch(yTop - 0.04 * s, yTop + 0.006 * s, 0.0042, detail === 2 ? 5 : 3, 1);
+      patch(yBot, yTop, 0.0024, 14, 12);
+      patch(yTop - 0.04 * s, yTop + 0.006 * s, 0.0048, 14, 4);
     }
   }
 
-  for (const side of SIDES) buildSleeve(soup, B, side, spec, detail);
+  for (const side of SIDES) buildSleeve(soup, B, T, side, spec, detail);
 }
 
 /** A sleeve from its cap in the shoulder to a turned-back cuff at the wrist, or a roll above the elbow. */
-function buildSleeve(soup: Soup, B: Body, side: Side, spec: TopSpec, detail: Detail): void {
+function buildSleeve(soup: Soup, B: Body, T: Torso, side: Side, spec: TopSpec, detail: Detail): void {
   const s = B.s;
   const sd = sgn(side);
   const gh = B.J[`upper_arm_${side}`]!;
@@ -1367,11 +1416,12 @@ function buildSleeve(soup: Soup, B: Body, side: Side, spec: TopSpec, detail: Det
     return lerp(0.05, rolled ? 0.046 : 0.042, clamp((t - lu) / lf, 0, 1)) * s * full;
   };
   // The cap's crown stands only a little over the shoulder line (a workwear sleeve is set in low, not puffed).
-  const capTop = -0.034 * s;
-  const capN = detail === 2 ? 7 : detail === 1 ? 4 : 2;
+  const capTop = -CAP.high * s;
+  const capN = detail ? 16 : 2;
   const cap: number[] = [];
   for (let i = 0; i < capN; i++) cap.push(capTop * Math.cos(((i / capN) * Math.PI) / 2));
-  const nU = detail === 2 ? 9 : detail === 1 ? 6 : 3;
+  if (detail) cap.unshift(capTop);
+  const nU = detail ? 96 : 3;
   const tRollStart = tEnd - (rolled ? 0.05 : 0.07) * s;
   let mid: number[] = [];
   for (let i = 0; i <= nU; i++) mid.push(lerp(0, tRollStart, i / nU));
@@ -1388,7 +1438,8 @@ function buildSleeve(soup: Soup, B: Body, side: Side, spec: TopSpec, detail: Det
     ts.push(tRollStart + dt * s);
     extra.push(dr * s);
   }
-  const nA = detail === 2 ? 14 : detail === 1 ? 10 : 6;
+  const nA = detail ? 36 : 6;
+  const ease = spec.ease ?? 0.004 * s;
   const rings: THREE.Vector3[][] = [];
   const nTail = tail.length;
   const centre = (t: number) => (t <= lu ? gh.clone().addScaledVector(up, t) : el.clone().addScaledVector(fo, t - lu));
@@ -1405,7 +1456,7 @@ function buildSleeve(soup: Soup, B: Body, side: Side, spec: TopSpec, detail: Det
       // The cap: the deltoid's dome, its crown drawn in towards the neck so that the top's shoulder line runs on
       // over it into the sleeve as one curve (its inner half lies inside the shoulder, unseen).
       const k = Math.sqrt(Math.max(0, 1 - (t / capTop) ** 2));
-      r = rAt(0) * (0.25 + 0.75 * k);
+      r = detail && i === 0 ? 0 : rAt(0) * (0.25 + 0.75 * k);
       rz = 1.1;
       c.add(V(-sd * 0.022 * s * (1 - k), 0, 0));
     }
@@ -1413,7 +1464,24 @@ function buildSleeve(soup: Soup, B: Body, side: Side, spec: TopSpec, detail: Det
     const ring: THREE.Vector3[] = [];
     for (let j = 0; j < nA; j++) {
       const a = (j / nA) * Math.PI * 2;
-      ring.push(c.clone().addScaledVector(u, Math.cos(a) * r).addScaledVector(v, Math.sin(a) * r * rz));
+      const way = u.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a) * rz);
+      const p = c.clone().addScaledVector(way, r);
+      if (detail) {
+        // The shoulder slopes: the cap falls away from the neck.
+        const cap = smooth(0.03 * s, capTop, t);
+        p.y -= 0.34 * sd * (p.x - gh.x) * cap;
+        // Its crown stays under the shoulder's own cloth.
+        const crown = t < 0 ? smooth(0.15, 0.75, Math.sqrt(Math.max(0, 1 - (t / capTop) ** 2))) : 1;
+        const swell = t < 0.16 * s ? crown * met(bodyAway(T, p, ease), JOIN * s) : 0;
+        if (swell > 0) p.addScaledVector(way.clone().multiplyScalar(r > 0 ? 1 : 0).setY(way.y + 1.2 * cap).normalize(), swell);
+        // Folds: short ones in the crook of the elbow, a pull below the armpit, and the length gathered over the cuff.
+        const crook = Math.exp(-(((t - lu) / (0.06 * s)) ** 2)) * (0.55 + 0.45 * Math.sin(a) * sd);
+        const cuff = iTail < 0 ? smooth(tRollStart - 0.13 * s, tRollStart - 0.015 * s, t) : 0;
+        const pull = Math.exp(-(((t - 0.1 * s) / (0.06 * s)) ** 2));
+        const gathered = 0.0036 * crook * fold(t, a, 0.032 * s, 0.4 + sd) + 0.003 * cuff * fold(t, a, 0.036 * s, 1.9 + sd) + 0.0024 * pull * fold(t + 0.03 * Math.cos(a), a, 0.055 * s, 3.1 + sd);
+        p.addScaledVector(way, gathered * s);
+      }
+      ring.push(p);
     }
     rings.push(ring);
   }
@@ -1457,12 +1525,12 @@ export interface TrouserSpec {
 export function buildTrousers(soup: Soup, B: Body, T: Torso, spec: TrouserSpec, detail: Detail): void {
   const s = B.s;
   const k = spec.ease ?? 1;
-  const nA = detail === 2 ? 18 : detail === 1 ? 14 : 8;
+  const nA = detail ? 48 : 8;
   // The seat: from the waist (under the top) down to the crotch, closing between the legs.
   const yTop = B.waistY - 0.03 * s;
   const yC = B.hipY - 0.078 * s;
   const seatYs: number[] = [];
-  const nS = detail === 2 ? 8 : 4;
+  const nS = detail ? 16 : 4;
   for (let i = 0; i <= nS; i++) seatYs.push(lerp(yTop, yC + 0.02 * s, i / nS));
   const close: [number, number, number][] = [[yC + 0.008 * s, 0.86, 0.8], [yC, 0.62, 0.55], [yC - 0.004 * s, 0.3, 0.25]];
   const seat: THREE.Vector3[][] = [];
@@ -1509,7 +1577,7 @@ export function buildTrousers(soup: Soup, B: Body, T: Torso, spec: TrouserSpec, 
     // Fuller below the knee than above it, where the cloth hangs free.
     const fullAt = (t: number) => lerp(1 + 0.6 * (k - 1), k, smooth(lt - 0.1, lt + 0.1, t));
     let ts: number[] = [];
-    const nT = detail === 2 ? 16 : detail === 1 ? 11 : 6;
+    const nT = detail ? 120 : 6;
     for (let i = 0; i <= nT; i++) ts.push(lerp(-0.08 * s, tHem, i / nT));
     // Extra rings round the knee so the bend stays round.
     if (detail > 0) for (const dt of [-0.03, -0.012, 0.012, 0.03]) ts.push(lt + dt * s);
@@ -1537,6 +1605,18 @@ export function buildTrousers(soup: Soup, B: Body, T: Torso, spec: TrouserSpec, 
         // The hem breaks over the instep: higher at the front.
         const front = Math.max(0, V().subVectors(p, c).normalize().dot(fwd));
         p.addScaledVector(dir, -near * front * front * 0.03 * s);
+        if (detail) {
+          const way = p.clone().sub(c).normalize();
+          const ahead = way.dot(fwd);
+          const out = way.dot(u);
+          const at = (mid: number, wide: number) => Math.exp(-(((t - mid * s) / (wide * s)) ** 2));
+          const hipFold = at(0.05, 0.05) * smooth(-0.3, 0.5, ahead) * fold(t - 0.05 * out, a, 0.045 * s, 0.9 + sd);
+          const kneeFold = at(lt / s, 0.075) * (0.65 - 0.35 * ahead) * fold(t, a, 0.036 * s, 2.3 + sd);
+          const stack = smooth(tHem - 0.17 * s, tHem - 0.03 * s, t) * smooth(tHem, tHem - 0.012 * s, t) * fold(t, a, 0.042 * s, 0.2 + sd);
+          // A worn crease down the front and back, and the seam down the outside.
+          const line = 0.0018 * Math.exp(-(((1 - Math.abs(ahead)) / 0.012) ** 2)) + 0.0011 * Math.exp(-(((1 - out) / 0.0016) ** 2));
+          p.addScaledVector(way, (0.0036 * hipFold + 0.004 * kneeFold + 0.0042 * stack + line * smooth(0.1 * s, 0.2 * s, t)) * s);
+        }
         rr.push(p);
       }
       rings.push(rr);
@@ -2010,7 +2090,7 @@ export interface HeadShape {
   capK: number;
 }
 
-/** The skull as a radius function round its centre (faceless: no eyes, nose or mouth). */
+/** The skull as a radius function round its centre; what hats and glasses are fitted to. face.ts puts the features on it. */
 export function headShape(B: Body): HeadShape {
   const s = B.s;
   const fem = B.fem;
@@ -2062,8 +2142,8 @@ export function buildNeck(soup: Soup, B: Body, c: Tint, detail: Detail): void {
   const r = (0.052 + 0.007 * (1 - B.fem)) * s;
   const bot = V(0, B.neckBaseY - 0.035 * s, -0.026 * s);
   const top = V(0, J.head!.y + 0.04 * s, J.head!.z + 0.022 * s);
-  const n = detail === 2 ? 6 : 5;
-  const nA = detail === 2 ? 14 : detail === 1 ? 12 : 7;
+  const n = detail ? 16 : 5;
+  const nA = detail ? 40 : 7;
   const rings: THREE.Vector3[][] = [];
   for (let i = 0; i <= n; i++) {
     const u = i / n;
@@ -2073,7 +2153,11 @@ export function buildNeck(soup: Soup, B: Body, c: Tint, detail: Detail): void {
     for (let j = 0; j < nA; j++) {
       const a = (j / nA) * Math.PI * 2;
       const cz = Math.cos(a);
-      ring.push(cc.clone().add(V(Math.sin(a) * r * 1.06 * k, 0, cz * r * (cz > 0 ? 0.9 : 1.02) * k)));
+      // The strap muscles run from behind the ears down to the notch of the breastbone; the larynx stands between them.
+      const strap = Math.abs(Math.abs(wrapPi(a)) - lerp(0.3, 2.05, u));
+      const more = 0.0034 * s * Math.exp(-((strap / 0.24) ** 2)) + 0.0042 * s * (1 - 0.8 * B.fem) * Math.exp(-((wrapPi(a) / 0.17) ** 2) - (((u - 0.5) / 0.11) ** 2));
+      const out = 1 + more / r;
+      ring.push(cc.clone().add(V(Math.sin(a) * r * 1.06 * k * out, 0, cz * r * (cz > 0 ? 0.9 : 1.02) * k * out)));
     }
     rings.push(ring);
   }
@@ -2096,28 +2180,69 @@ export interface HeadSpec {
   bun?: boolean;
   /** Hair over the crown too (false under a hat: only the hair below its band is drawn). */
   crown?: boolean;
+  /** Whose face it is, and the colour of the eyebrows. */
+  face: number;
+  brow: THREE.ColorRepresentation;
 }
 
-/** The sculpted, faceless head with its ears, and hair from the nape and temples up. */
-export function buildHead(skin: Soup, hair: Soup, B: Body, spec: HeadSpec, detail: Detail): void {
+/** The head: a sculpted face (face.ts), ears, and hair from the nape and temples up. The eyes and eyebrows go with the `gear`. */
+export function buildHead(skin: Soup, hair: Soup, gear: Soup, B: Body, spec: HeadSpec, detail: Detail): void {
   const s = B.s;
   const Hs = headShape(B);
   const head = rigid("head");
-  const nLat = detail === 2 ? 22 : detail === 1 ? 14 : 8;
-  const nLon = detail === 2 ? 30 : detail === 1 ? 18 : 8;
   const d = V();
   const surf = (lat: number, lon: number, off = 0) => {
     dirOf(lat, lon, d);
     return Hs.c.clone().addScaledVector(d, Hs.r(d) + off);
   };
-  const rings: THREE.Vector3[][] = [];
-  for (let i = 0; i <= nLat; i++) {
-    const lat = -Math.PI / 2 + (Math.PI * i) / nLat;
-    const ring: THREE.Vector3[] = [];
-    for (let j = 0; j < nLon; j++) ring.push(surf(lat, (j / nLon) * Math.PI * 2));
-    rings.push(ring);
+  let low = Hs.c.y;
+  for (let lat = -1.5; lat < -0.5; lat += 0.02) low = Math.min(low, surf(lat, 0).y);
+  const r = rng(spec.face * 6151 + 17);
+  const face = faceOf(r, s, B.fem, low - B.eyeY);
+  /** The skull at a point of the face, and the skin over it before the lids are drawn. */
+  const skull = (x: number, y: number) => {
+    const up = y + B.eyeY - Hs.c.y;
+    let z = 0.09 * s;
+    for (let k = 0; k < 12; k++) z = Math.sqrt(Math.max(1e-6, Hs.r(d.set(x, up, z).normalize()) ** 2 - x * x - up * up));
+    return Hs.c.z + z;
+  };
+  const ahead = (x: number, y: number) => Hs.c.z + relief(face, x, y, skull(x, y) - Hs.c.z, s);
+  const eyeZ = ahead(face.pupil, 0) - 0.0076 * s;
+  const { lats, lons } = lines(Math.atan2(B.eyeY - Hs.c.y, 0.092 * s), detail > 0);
+  const front = (p: THREE.Vector3) => smooth(0, 0.02 * s, p.z - Hs.c.z);
+  const rings = lats.map((lat) =>
+    lons.map((lon) => {
+      const p = surf(lat, lon);
+      const k = front(p);
+      if (k > 0) {
+        const y = p.y - B.eyeY;
+        p.z = lerp(p.z, Hs.c.z + relief(face, p.x, y, p.z - Hs.c.z, s), k);
+        if (k === 1) p.z = lidded(face, p.x, y, p.z, eyeZ, s);
+      }
+      return p;
+    }),
+  );
+  const tint = isPaint(spec.skin) ? spec.skin.c : spec.skin;
+  loft(skin, rings, { w: () => head, color: (_i, _j, p) => flush(face, p.x, p.y - B.eyeY, s, p.z - Hs.c.z > 0.03 * s, new THREE.Color()).multiply(tint), out: (_i, _j, p) => p.clone().sub(Hs.c) });
+  if (detail) {
+    const eye = ball(face, s);
+    for (const sd of [1, -1])
+      loft(gear, eye.rings.map((ring) => ring.map((q) => q.clone().add(V(sd * face.pupil, B.eyeY, eyeZ)))), {
+        w: () => head,
+        color: (i) => paint(eye.colours[i]!, [0, 0, 0, 0.12]),
+        out: (_i, _j, p) => p.clone().sub(V(sd * face.pupil, B.eyeY, eyeZ)),
+      });
+    const ink = paint(new THREE.Color(spec.brow).multiplyScalar(0.8));
+    for (const sd of [1, -1])
+      for (const [x0, y0, x1, y1] of brows(face, r, s)) {
+        const on = (x: number, y: number, off: number) => V(sd * x, y + B.eyeY, ahead(x, y) + off * s);
+        const [p, q] = [on(x0, y0, 0.0002), on(x1, y1, 0.0011)];
+        const side = V(-(q.y - p.y), q.x - p.x, 0).setLength(0.00036 * s);
+        const n = V(sd * x0 * 4, 0.02, 0.1).normalize();
+        const k = [p.clone().add(side), p.clone().sub(side), q].map((v) => gear.vert(v, n, 0, 0, ink, head));
+        gear.tri(k[0]!, k[1]!, k[2]!);
+      }
   }
-  loft(skin, rings, { w: () => head, color: spec.skin, out: (_i, _j, p) => p.clone().sub(Hs.c) });
 
   // Ears: a rolled helix round a hollowed shell, set out from the side of the head and tilted back.
   for (const sd of [1, -1]) {
@@ -2175,8 +2300,8 @@ export function buildHead(skin: Soup, hair: Soup, B: Body, spec: HeadSpec, detai
     for (let i = 1; i < k.length; i++) if (psi <= k[i]![0]) return Math.asin(lerp(k[i - 1]![1], k[i]![1], smooth(k[i - 1]![0], k[i]![0], psi)));
     return Math.asin(-0.64);
   };
-  const nHu = detail === 2 ? 36 : detail === 1 ? 24 : 12;
-  const nHv = detail === 2 ? 6 : detail === 1 ? 4 : 2;
+  const nHu = detail === 2 ? 72 : detail === 1 ? 48 : 12;
+  const nHv = detail === 2 ? 12 : detail === 1 ? 8 : 2;
   const lon0 = 0.8;
   const hRows: THREE.Vector3[][] = [];
   for (let i = 0; i <= nHv; i++) {
@@ -2186,27 +2311,37 @@ export function buildHead(skin: Soup, hair: Soup, B: Body, spec: HeadSpec, detai
       const a = hairLow(lon);
       const b = capLat(lon) + 0.12;
       const lat = lerp(a, Math.max(a, b), i / nHv);
-      const th = (0.0016 + 0.0042 * smooth(0, 0.35, i / nHv)) * s * (spec.bun ? 0.8 : 1);
+      const th = (0.0012 + (spec.crown === false ? 0.0046 : 0.0012) * smooth(0, 0.35, i / nHv)) * s * (spec.bun ? 0.8 : 1);
       row.push(surf(lat, lon, th));
     }
     hRows.push(row);
   }
-  loft(hair, hRows, { closed: false, w: () => head, color: spec.hair, out: (_i, _j, p) => p.clone().sub(Hs.c), uv: (_i, _j, _p, u, v) => [u, -v] });
+  const long = (k: number) => new THREE.Color(k, k, k);
+  loft(hair, hRows, { closed: false, w: () => head, color: spec.crown === false ? spec.hair : (i, j) => long(smooth(0, 0.42, i / nHv) * smooth(0, 0.07, Math.min(j, nHu - j) / nHu)), out: (_i, _j, p) => p.clone().sub(Hs.c), uv: (_i, _j, _p, u, v) => [u, -v] });
   // The crown: hair from the band line over the top.
   if (spec.crown !== false) {
-    const nV = detail === 2 ? 8 : detail === 1 ? 5 : 3;
-    const nU = detail === 2 ? 32 : detail === 1 ? 20 : 10;
+    const nV = detail === 2 ? 18 : detail === 1 ? 10 : 3;
+    const nU = detail === 2 ? 72 : detail === 1 ? 40 : 10;
+    // The hairline: a low peak in the middle, set back over the temples, nowhere quite even.
+    const back = 0.1 + 0.14 * r() * (1 - 0.7 * B.fem);
+    const at = (j: number) => Math.PI + (j / nU) * Math.PI * 2;
+    const edge = (lon: number) => {
+      const off = Math.abs(wrapPi(lon));
+      const temple = back * Math.exp(-(((off - 0.66) / 0.24) ** 2));
+      return capLat(lon) - 0.03 + smooth(1.05, 0.85, off) * (0.03 + temple + 0.012 * Math.sin(lon * 23) + 0.008 * Math.sin(lon * 41 + 1));
+    };
     const rows: THREE.Vector3[][] = [];
     for (let i = 0; i <= nV; i++) {
       const row: THREE.Vector3[] = [];
-      for (let j = 0; j < nU; j++) {
-        const lon = (j / nU) * Math.PI * 2;
-        const lat = lerp(capLat(lon) - 0.03, Math.PI / 2, (i / nV) ** 1.1);
-        row.push(surf(lat, lon, (0.0045 + 0.0025 * Math.min(1, (3 * i) / nV)) * s));
-      }
+      for (let j = 0; j < nU; j++) row.push(surf(lerp(edge(at(j)), Math.PI / 2, (i / nV) ** 1.25), at(j), 0.0016 * s));
       rows.push(row);
     }
-    loft(hair, rows, { w: () => head, color: spec.hair, out: (_i, _j, p) => p.clone().sub(Hs.c), uv: (_i, _j, _p, u, v) => [u, -v] });
+    loft(hair, rows, {
+      w: () => head,
+      color: (i, j) => long(lerp(1, smooth(0, 0.3, (i / nV) ** 1.25), smooth(1.15, 0.95, Math.abs(wrapPi(at(j)))))),
+      out: (_i, _j, p) => p.clone().sub(Hs.c),
+      uv: (_i, _j, _p, u, v) => [u, -v],
+    });
   }
   // A bun at the nape for longer hair.
   if (spec.bun && detail > 0) {
@@ -2516,8 +2651,15 @@ export interface StaffOptions {
   carry?: CarrySpec;
 }
 
-export const SKIN_TONES = ["#f2cdb0", "#e8b896", "#d29a72", "#b97d56", "#9a6141", "#7a4a30", "#5c3622", "#f0c6a0"] as const;
+export const SKIN_TONES = ["#f0cfb8", "#e6bda1", "#cfa283", "#b28869", "#90674f", "#70503f", "#543c2f", "#edc8ac"] as const;
 export const HAIR_COLOURS = ["#1a1411", "#2b1c13", "#3f2a1c", "#5d4029", "#8a6440", "#b89766", "#7b7874", "#2e2520"] as const;
+
+/** A hair colour for a skin tone: `r` gives random numbers from 0 to 1. Fair hair goes with fair skin; anyone's may turn grey. */
+export function hairFor(tone: string, r: () => number): string {
+  const [dark, , , , , , grey, black] = HAIR_COLOURS;
+  const from = new THREE.Color(tone).g > 0.42 ? HAIR_COLOURS : ([dark, dark, HAIR_COLOURS[1], black, grey] as const);
+  return from[Math.floor(r() * from.length) % from.length]!;
+}
 
 /** A plain set of workwear from a seed: a work shirt, trousers, lace-up boots, bare hands, short hair. */
 export function plainDress(seed = 1): Dresser {
@@ -2537,12 +2679,14 @@ export function plainDress(seed = 1): Dresser {
     for (const side of SIDES) buildHand(skin, B, side, { paint: paint(0xffffff), nails: paint("#f4dcd4") }, detail);
     buildNeck(skin, B, new THREE.Color(1, 1, 1), detail);
     const hair = new Soup();
-    buildHead(skin, hair, B, { skin: new THREE.Color(1, 1, 1), skinDark: new THREE.Color(0.8, 0.8, 0.8), hair: new THREE.Color(1, 1, 1), bun: r() < B.fem * 0.6 }, detail);
+    const bun = r() < B.fem * 0.6;
+    const colour = hairFor(tone, r);
+    buildHead(skin, hair, gear, B, { skin: new THREE.Color(1, 1, 1), skinDark: new THREE.Color(0.8, 0.8, 0.8), hair: new THREE.Color(1, 1, 1), bun, face: seed, brow: colour }, detail);
     return [
       { key: "cloth", geometry: cloth.geometry(), material: M.cloth },
       { key: "gear", geometry: gear.geometry(), material: M.gear },
       { key: "skin", geometry: skin.geometry(), material: M.skin(tone) },
-      { key: "hair", geometry: layered(hair.geometry()), material: M.hair(pick(HAIR_COLOURS)) },
+      { key: "hair", geometry: layered(hair.geometry()), material: M.hair(colour) },
     ];
   };
 }
