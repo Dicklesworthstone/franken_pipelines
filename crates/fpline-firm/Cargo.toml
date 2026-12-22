@@ -1,0 +1,20 @@
+[package]
+name = "fpline-firm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Evidence-bound commercial rights, vintages and dated decisions"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-tariff = { path = "../fpline-tariff" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true

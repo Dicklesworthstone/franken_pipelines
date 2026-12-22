@@ -187,6 +187,35 @@ pub struct SourceRestrictions {
 }
 
 impl SourceRestrictions {
+    /// Material for a derived record must retain the original restrictions,
+    /// including every joined source and the issuer's compartment. Release
+    /// them only with the corresponding authorized filing projection.
+    pub fn from_filing(
+        fact: &crate::FilingFact, context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<(crate::FilingFactView, Self), RecordError>>, ClaimError> {
+        Ok(match fact.project(context)? {
+            Projected::Visible(v) => Projected::Visible(v.map(|view| (view, Self {
+                label: fact.label().clone(), rights: fact.rights().clone(),
+            }))),
+            Projected::NotFound => Projected::NotFound,
+            Projected::Redacted { digest, lane } => Projected::Redacted { digest, lane },
+        })
+    }
+
+    /// As for a filing, a hidden act supplies no material for a derivative.
+    pub fn from_legal(
+        fact: &crate::LegalFact, context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<(crate::LegalView, Self), RecordError>>, ClaimError> {
+        Ok(match fact.project(context)? {
+            Projected::Visible(v) => Projected::Visible(v.map(|view| (view, Self {
+                label: fact.record_spec().confidentiality.clone(),
+                rights: fact.record_spec().rights.clone(),
+            }))),
+            Projected::NotFound => Projected::NotFound,
+            Projected::Redacted { digest, lane } => Projected::Redacted { digest, lane },
+        })
+    }
+
     /// Preserve both compartments and every source/terms pair. Failure to
     /// represent either union cannot yield a partially restricted result.
     pub fn join(&self, other: &Self) -> Result<Self, ClaimError> {
