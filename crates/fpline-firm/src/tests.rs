@@ -5,14 +5,14 @@ use fpline_claim::FilingValue;
 use fpline_money::{Ccy, Money};
 
 fn get<'a>(v: &'a V, keys: &[&str]) -> &'a V {
-    keys.iter()
-        .fold(v, |p, k| p.get(k).unwrap_or_else(|| panic!("missing {k}")))
+    keys.iter().fold(v, |p, k| p.get(k).expect(k))
 }
 fn rows(v: &V) -> &[V] {
-    let V::Array(items) = v else {
-        panic!("expected array")
-    };
-    items
+    match v {
+        V::Array(items) => Some(items.as_slice()),
+        _ => None,
+    }
+    .expect("expected an array of evidence or detail rows")
 }
 fn one(line: IndexLine, joins: Joins, r: &Reader) -> Result<RightView> {
     let known = line.detail.known.clone();
@@ -24,10 +24,11 @@ fn one(line: IndexLine, joins: Joins, r: &Reader) -> Result<RightView> {
         .ok_or(Error::Unavailable)
 }
 fn refuses<T>(v: Result<T>, code: u16) {
-    let Err(e) = v else {
-        panic!("expected refusal {code}")
-    };
-    assert_eq!(e.code(), code);
+    assert_eq!(
+        v.err().map(Error::code),
+        Some(code),
+        "expected refusal {code}"
+    );
 }
 
 #[test]

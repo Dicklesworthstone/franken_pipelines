@@ -22,6 +22,43 @@ fn d(y: u16, m: u8, day: u8) -> CalendarDate {
 }
 
 #[test]
+fn firm_dates_require_the_bound_legal_projection() {
+    let mut calendar = PositionEventCalendar::new();
+    let mut proposal = PositionEvent {
+        event_id: String::new(),
+        event_key: "general/expiry".into(),
+        version: 1,
+        supersedes: None,
+        right_id: format!("cr_{}", hash(b"reported right")),
+        system_key: "SYS-GAS-1".into(),
+        kind: PositionEventKind::ContractExpiry {
+            source_selection_rule: "ebb.ioc/284.13.c/last-service-date".into(),
+        },
+        event_date: Some(d(2028, 9, 30)),
+        legal_fact_id: format!("lf_{}", hash(b"filing")),
+        legal_fact_digest: hash(b"filing"),
+        legal_status: LegalStatusKind::Filed,
+        available_at_unix_secs: 1_796_000_000,
+        digest: zero_digest(),
+    };
+    let at = proposal.available_at_unix_secs;
+    let rights = BTreeSet::from([proposal.right_id.clone()]);
+    assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 222);
+    proposal.legal_status = LegalStatusKind::Final;
+    proposal.event_key = format!("firm/{}/expiry", proposal.right_id);
+    assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 201);
+    proposal.event_key = "general/notice".into();
+    proposal.kind = PositionEventKind::RofrWindow {
+        clause: "CLAUSE-notice".into(),
+        closes_exclusive: d(2028, 9, 1),
+    };
+    proposal.event_date = Some(d(2028, 6, 1));
+    assert_eq!(calendar.append_event(proposal).unwrap_err().refusal_code(), 201);
+    assert!(calendar.latest_events_as_of(at).is_empty());
+    assert_eq!(calendar.check_inv_trf_04(&rights, at).unwrap_err().refusal_code(), 151);
+}
+
+#[test]
 fn fix_pev_m0_calendar_routes_none_found_and_deterministic_as_of_digest() {
     let mut cal = PositionEventCalendar::new();
 

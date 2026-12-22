@@ -1,0 +1,4 @@
+Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Product,Service,Throughput (1000 m3/d),Committed Capacity (1000 m3/d),Uncommitted Capacity (1000 m3/d),FIXTURE_MARKER
+2026-10-01,10,2026,Fixture Operator,Keystone,Fixture Border,49,-100,South,Export,Heavy,Committed,"1.2300e1",80.00,15.00,SYNTHETIC_TEST
+2026-10-01,10,2026,Fixture Operator,Keystone,Fixture Border,49,-100,South,Export,Heavy,Uncommitted,3.250,80.00,15.00,SYNTHETIC_TEST
+2026-10-01,10,2026,Fixture Operator,Keystone,Fixture Border,49,-100,South,Export,Light,Committed,4.500,80.00,15.00,SYNTHETIC_TEST

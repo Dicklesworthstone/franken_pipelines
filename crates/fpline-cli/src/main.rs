@@ -188,6 +188,7 @@ fn invoke(
             let human = format!("{human}\n  fpline prover ppa check|prepare --point-or-meter ID --production-month PMyyyy-mm --source-vintage CLAIM --expect-predecessor CLAIM [--key KEY]\n  Prepare requires a ppa key. Adoption is a separate meas.vintage.commit with ppa_ref.");
             let human = format!("{human}\n\nSimulated billing (m1)\n  fpline tariff true-up check|prepare --trk ID --period PMyyyy-mm [--key KEY]\n  fpline tariff bill check|prepare --system SYS --shipper ID --agreement sa_ID --month PMyyyy-mm [--adjustment-of bil_ID --source-vintage CLAIM] [--key KEY]\n  Prepare requires a key. Receipts do not issue an invoice or post money.");
             let human = format!("{human}\n\nSimulation docket (m1)\n  fpline effect list --awaiting-release [--family bill|trueup] [--since anc_ID]\n  fpline effect status eff_ID|KEY\n  fpline effect withdraw eff_ID --expect-digest DIGEST --key KEY\n  See fpline effect withdraw --help for complete examples. Use the preparation's world, scope and effect ID.\n  After withdrawal, prepare the next generation with --supersede OLD_KEY and --key NEW_KEY.");
+            let human = format!("{human}\n\nPosted firm rights (m0 + m1, private)\n  fpline firm right show cr_ID [--as-of ANCHOR]\n  fpline firm event list --cid C000000 --horizon 36m [--vintage-policy latest-at-cut|originally-filed|YYYY-MM-DD]\n  For another page, reuse --as-of ANCHOR with --limit 1..256 and --row-offset N.");
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
         }
@@ -351,6 +352,8 @@ mod tests {
         let cat = catalog::build(&snapshot).unwrap();
         let root = invoke(&[], &["--help"], &cat, &snapshot).unwrap();
         assert!(root.human.contains("fpline effect withdraw --help"));
+        assert!(root.human.contains("fpline firm right show cr_ID"));
+        assert!(root.human.contains("fpline firm event list --cid"));
         assert!(!root.human.contains("fpline1:WORLD:"));
         let help = invoke(&[], &["effect", "withdraw", "--help"], &cat, &snapshot).unwrap();
         let example = include_str!("../../fpline-authz/CONTRACT.md")
