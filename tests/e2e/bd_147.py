@@ -11,7 +11,7 @@ import tempfile
 import time
 
 import bd_147_golden as oracle
-from bd_031 import read_cas
+from bd_031 import read_cas as read_object
 import cargo_parent
 import testlog_v1 as tl
 
@@ -62,6 +62,25 @@ def require(value, what):
         raise ValueError(what)
 
 
+def decode(data, label):
+    try:
+        return json.loads(data)
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ValueError(f"V-02 malformed {label}") from exc
+
+
+def read_cas(store, root):
+    require(tl.BLAKE3_RE.fullmatch(root), "V-18 invalid CAS reference")
+    manifest = store / "roots" / (root[7:] + ".root")
+    raw = manifest.read_bytes()
+    require(16 <= len(raw) <= 16 + 78 + 40 * 16
+            and struct.unpack("<I", raw[-4:])[0] == oracle.crc32c(raw[12:-4]),
+            "V-18 CAS manifest CRC32C")
+    value = read_object(store, root)
+    require(raw == manifest.read_bytes(), "V-18 CAS manifest changed")
+    return value
+
+
 def reference():
     answer = oracle.answer()
     header = "decision\tat\tlog\tactions\tobservations\tc0\tc1\ttf_scheduler\tmf_ops_lead"
@@ -82,7 +101,7 @@ def sources():
         paths = [*FILES.values(), "tests/e2e/cargo_parent.py", "tests/e2e/bd_029.py"]
         for args in [["ls-files", "--error-unmatch", "--"], ["diff", "--quiet", revision, "--"]]:
             if subprocess.run(["git", *args, *paths], cwd=ROOT, capture_output=True,
-                              check=False).returncode:
+                              timeout=60, check=False).returncode:
                 revision = "snapshot"
                 break
     if revision == "snapshot":
@@ -92,7 +111,7 @@ def sources():
 
 
 def fault(seed, i):
-    name = tuple(CONTROLS)[(seed+i) % 4]
+    name = tuple(CONTROLS)[(seed + seed//4 + i) % 4]
     return dict(library=LIBRARY["library_digest"], control=CONTROLS[name],
                 trial=seed, **{"class": name})
 
@@ -120,11 +139,11 @@ def check_cut(row, seed, n, pins, answers):
             and inputs["initial"] == tl.blake3_bytes(f"local-trip-{seed}".encode())
             and inputs["first_schedule"] != inputs["second_schedule"], f"V-18 {name} case")
     fields = row["observed"]["v"]
-    require(row["observed"]["t"] == "map" and len(fields) == 15, f"V-02 {name} fields")
+    require(row["observed"]["t"] == "map" and len(fields) == 16, f"V-02 {name} fields")
     for key, val in dict(time=oracle.TIMES[n], decision=n, effects=2*n, open=5 if n < 3 else 0,
                          settled=0 if n < 3 else 5).items():
         require(fields[key] == dict(t="int", v=str(val)), f"V-18 {name} {key}")
-    for key, val in dict(ended=n == 4, invalid=False, integrated=False).items():
+    for key, val in dict(ended=n == 4, invalid=False, same_cut=True, integrated=False).items():
         require(fields[key] == dict(t="bool", v=val), f"V-18 {name} {key}")
     c0, c1 = oracle.columns(seed, n)
     for key, data in (("c0", c0), ("c1", c1)):
@@ -135,10 +154,9 @@ def check_cut(row, seed, n, pins, answers):
             continue
         require(fields[key]["t"] == "digest" and tl.BLAKE3_RE.fullmatch(fields[key]["v"]),
                 f"V-18 {name} {key}")
-        if seed == 0:
-            answer = answers[n]
-            expected = answer["replies"][key] if key in oracle.SEATS else answer[key]
-            require(fields[key]["v"] == "blake3:" + expected, f"V-18 {name} golden {key}")
+        answer = answers[n]
+        expected = answer["replies"][key] if key in oracle.SEATS else answer[key]
+        require(fields[key]["v"] == "blake3:" + expected, f"V-18 {name} golden {key}")
     return inputs
 
 
@@ -152,7 +170,7 @@ def check(path, store, summary, run_id, pins, answers):
     flat, trace = tl.validate_log_bytes(
         data, expected_bead=BEAD, expected_bin_digests={}, log_path=path, registries=registries,
         fault_library=LIBRARY, require_fault_steps=required, cas_crash_pack=True)
-    rows = [json.loads(line) for line in tl.ndjson_lines(data)]
+    rows = [decode(line, "testlog row") for line in tl.ndjson_lines(data)]
     require(len(rows) == 4011 and rows[0]["run_id"] == run_id and rows[0]["inputs"] == pins
             and rows[-1]["verdict"] == "PASS", "V-18 incomplete local campaign")
     start = rows[0]["observed"]["v"]
@@ -161,7 +179,8 @@ def check(path, store, summary, run_id, pins, answers):
             and start["harness"]["v"] == tl.blake3_file(str(ROOT / "crates/fpline-coupon/schema/testlog-1.json")),
             "V-18 runner or schema")
     for seed in range(1000):
-        cases = [check_cut(rows[seed*4+n], seed, n, pins, answers) for n in range(1, 5)]
+        expected = answers if seed == 0 else oracle.answer(seed)
+        cases = [check_cut(rows[seed*4+n], seed, n, pins, expected) for n in range(1, 5)]
         require(all(case == cases[0] for case in cases), f"V-18 changed case at {seed}")
     for code, row in zip(REFUSALS, rows[4001:-1], strict=True):
         common(row, f"refusal.{code}", code, "refused")
@@ -170,8 +189,9 @@ def check(path, store, summary, run_id, pins, answers):
                 and row["inputs"] == dict(fixtures=pins["fixtures"]), f"V-09 refusal {code}")
     require(read_cas(store, summary["log_digest"]) == data and summary["raw_log_digest"] == flat
             and summary["trace_digest"] == trace, "V-18 stored witness differs")
-    report = json.loads(read_cas(store, summary["validator_report"]))
-    require(report["valid"] is True and report["log_digest"] == flat
+    report = decode(read_cas(store, summary["validator_report"]), "validator report")
+    require(report["valid"] is True and report["log_digest"] == flat and report["failures"] == []
+            and report["counts"] == dict(n="4009", **{"pass": "4009"}, fail="0", not_run="0")
             and report["cas_root"] == summary["log_digest"] and report["trace_digest"] == trace,
             "V-18 validator receipt")
     return dict(summary, gate=GATE, eligible=False, records=len(rows), store=str(store), run_id=run_id)
@@ -229,7 +249,7 @@ def main():
                FPLINE_BD147_RUN_ID=run_id, FPLINE_BD147_TS=now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                FPLINE_BD147_LOG_PATH=str(stage), FPLINE_BD147_STORE=str(store))
     start = time.monotonic_ns()
-    result = subprocess.run(argv, cwd=ROOT, capture_output=True, check=False, env=env)
+    result = subprocess.run(argv, cwd=ROOT, capture_output=True, timeout=3600, check=False, env=env)
     elapsed = (time.monotonic_ns() - start) / 1_000_000
     if result.returncode:
         print(f"BD-147 probe exited {result.returncode}, retained evidence at {stage.parent}", file=sys.stderr)
@@ -245,7 +265,7 @@ def main():
     marker = b"FPLINE_BD147_SUMMARY:"
     lines = [line.split(marker, 1)[1] for line in result.stdout.splitlines() if marker in line]
     require(len(lines) == 1, "V-18 missing or duplicate local receipt")
-    checked = check(stage, store, json.loads(lines[0]), run_id, pins, answers)
+    checked = check(stage, store, decode(lines[0], "local receipt"), run_id, pins, answers)
     os.link(stage, out)
     print(tl.canonical_json(checked))
     return 0
@@ -254,7 +274,8 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AssertionError, struct.error) as exc:
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AssertionError, struct.error,
+            subprocess.TimeoutExpired) as exc:
         rule = re.search(r"\bV-\d\d\b", str(exc))
         print(f"log_invalid:{rule[0] if rule else 'V-02'} {exc}", file=sys.stderr)
         sys.exit(8)

@@ -199,7 +199,7 @@ fn inputs(library: &impl FaultLibrary) -> Pins {
     ])
 }
 
-fn value(snapshot: &campaign::Snapshot) -> V {
+fn value(snapshot: &campaign::Snapshot, same_cut: bool) -> V {
     let state = &snapshot.state;
     let mut map = BTreeMap::from([
         ("time".into(), V::from_i128(i128::from(state.at))),
@@ -220,6 +220,7 @@ fn value(snapshot: &campaign::Snapshot) -> V {
         ),
         ("ended".into(), V::Bool(state.ended)),
         ("invalid".into(), V::Bool(state.invalid)),
+        ("same_cut".into(), V::Bool(same_cut)),
         ("integrated".into(), V::Bool(false)),
     ]);
     for (&principal, bytes) in [station::TF, station::MF].iter().zip(&snapshot.replies) {
@@ -294,8 +295,8 @@ fn exercise(
                 label,
                 seed,
                 case.clone(),
-                value(&reference.steps[i]),
-                value(&resumed.steps[i]),
+                value(&reference.steps[i], true),
+                value(&resumed.steps[i], reference.same_cut(&resumed, i)),
                 format_elapsed_ms(resumed.elapsed[i]),
             );
             let caught = row.verdict == "PASS";
@@ -314,9 +315,10 @@ fn exercise(
             log.push_step(row).unwrap();
         }
     }
-    for &(code, title) in controls::REFUSALS {
+    for &(case, title) in controls::REFUSALS {
+        let code = case as u16;
         let start = Instant::now();
-        let actual = controls::exercise(work, code).code().unwrap();
+        let actual = controls::exercise(work, case).code().unwrap();
         let mut row = step(
             ts,
             format!("refusal.{code}"),
@@ -376,15 +378,26 @@ fn bd147_local_probe() {
     let (data, receipt) = log
         .finish(&ts, Some(&elapsed), None, SCRIPT, &mut cas, &ctx)
         .unwrap();
+    // Include CAS when validating a failed row so the failure pack itself
+    // is checked. Persist the per-seed verdicts before failing this probe.
+    let report = validate_log_bytes(
+        &data,
+        &mut ValidationContext {
+            fault_library: Some(&library),
+            expected_inputs: ctx.expected_inputs.clone(),
+            require_fault_steps: ctx.require_fault_steps.clone(),
+            cas: Some(&cas),
+            ..ValidationContext::default()
+        },
+    );
+    assert!(report.valid, "{:?}", report.failures);
+    assert_eq!(receipt.log_digest, report.cas_root);
+    assert_eq!(receipt.raw_log_digest, digest(hash(&data)));
     drop(cas);
     let restored = CasStore::inspect_existing(&store, |s| receipt.restore_verified(s, &ctx))
         .unwrap()
         .unwrap();
     assert_eq!(restored, data);
-    let report = validate_log_bytes(&data, &mut ctx);
-    assert!(report.valid, "{:?}", report.failures);
-    assert_eq!(receipt.log_digest, report.cas_root);
-    assert_eq!(receipt.raw_log_digest, digest(hash(&data)));
     let mut out = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -392,6 +405,31 @@ fn bd147_local_probe() {
         .unwrap();
     out.write_all(&data).unwrap();
     out.sync_all().unwrap();
+    // FMT-TESTLOG-1 has no released predecessor. Enforce the actual
+    // shipped reader window, including refusal of v0 and future schemas.
+    let versions = fpline_formats::frame::VersionPolicy::initial();
+    assert_eq!((versions.oldest_live(), versions.current()), (1, 1));
+    let line = data.split_inclusive(|b| *b == b'\n').next().unwrap();
+    let start_row = fpline_formats::testlog::Record::decode_line(line).unwrap();
+    assert_eq!(start_row.encode_line().unwrap(), line);
+    for version in [0, 2] {
+        let changed = std::str::from_utf8(line).unwrap().replacen(
+            "fpline.testlog/1",
+            &format!("fpline.testlog/{version}"),
+            1,
+        );
+        assert!(fpline_formats::testlog::Record::decode_line(changed.as_bytes()).is_err());
+    }
+    if report.counts.2 > 0 {
+        eprintln!(
+            "BD-147 failed local replay. CAS log {} and crash pack {}",
+            receipt.log_digest,
+            receipt
+                .crash_pack
+                .as_deref()
+                .expect("missing episode failure pack")
+        );
+    }
     assert_eq!(report.counts, (4009, 4009, 0, 0));
     assert!(receipt.crash_pack.is_none());
     println!(

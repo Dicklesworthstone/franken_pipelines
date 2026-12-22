@@ -2,11 +2,14 @@
 //! single episode in scorer custody. It is never an actor-facing bundle.
 use fpline_core::{Digest, hash::hash};
 use fpline_gym_world::{
-    BoundPublication, Checkpoint, Error, Head, Journal, MAX_JOURNAL_BYTES, Result,
+    BoundPublication, Caller, Checkpoint, Domain, Error, Head, Journal, MAX_JOURNAL_BYTES,
+    Registration, Result, Session,
 };
 use fpline_ledger::{ContextId, DeltaRecord, LedgerStore};
-use fpline_object::CasStore;
-use fpline_runtime::storage::{DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable};
+use fpline_object::{AnchorRetention, CasStore};
+use fpline_runtime::storage::{
+    DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, publish_durable,
+};
 use fpline_time::TimeEvidence;
 use std::path::{Path, PathBuf};
 
@@ -22,11 +25,29 @@ fn name(sequence: u64) -> String {
     format!("{sequence:020}.cut")
 }
 
+/// A link can be visible after a failed directory sync. Verify and sync
+/// the very same inode and directory before acknowledging it on recovery.
+fn confirm_existing(
+    fs: &mut impl DurableFs,
+    dir: &Path,
+    file: &str,
+    bytes: &[u8],
+) -> Result<Digest> {
+    let mode = fs.flush_mode();
+    let root = hash(bytes);
+    fs.verify_and_flush_existing(&dir.join(file), bytes, IntegrityCheck::Blake3(root), mode)
+        .and_then(|()| fs.flush_dir(dir, mode))
+        .map_err(|_| Error::Storage)?;
+    Ok(root)
+}
+
 impl EpisodeJournal {
     /// The parent must be a durably created private directory. A gap or a
     /// damaged entry is an error, never permission to open a new episode.
     pub fn open(directory: impl AsRef<Path>) -> Result<Self> {
         let directory = directory.as_ref().to_path_buf();
+        let mut fs = OsDurableFs::new();
+        fs.check_dir(&directory).map_err(|_| Error::Storage)?;
         let mut count = 0u64;
         let mut sequence = 0u64;
         for entry in std::fs::read_dir(&directory).map_err(|_| Error::Storage)? {
@@ -54,7 +75,12 @@ impl EpisodeJournal {
         if sequence > 0 {
             writer.head = Head {
                 sequence,
-                root: hash(&writer.read(sequence)?),
+                root: confirm_existing(
+                    &mut fs,
+                    &writer.directory,
+                    &name(sequence),
+                    &writer.read(sequence)?,
+                )?,
             };
         }
         Ok(writer)
@@ -65,6 +91,53 @@ impl EpisodeJournal {
             .join(name(n))
             .try_exists()
             .map_err(|_| Error::Storage)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use fpline_lab::faults::{DiskFaultMode, FaultDurableFs};
+    use fpline_runtime::storage::publish_durable_with_fs;
+
+    #[test]
+    fn a_visible_cut_is_acknowledged_only_after_successful_resync() {
+        let mut fs = FaultDurableFs::default();
+        let dir = Path::new("episode");
+        let file = name(1);
+        let path = dir.join(&file);
+        let record = b"admission with lost directory acknowledgement";
+        fs.arm_fault(DiskFaultMode::DirFlushError);
+        let attempt = publish_durable_with_fs(
+            &mut fs,
+            dir,
+            &file,
+            record,
+            IntegrityCheck::Blake3(hash(record)),
+            DurabilityClass::Durable,
+            true,
+        );
+        assert!(attempt.is_err() && fs.fault_fired());
+        assert!(fs.exists(&path));
+        let mut crash = fs.clone();
+        crash.simulate_crash();
+        assert!(!crash.exists(&path));
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, b"replacement"),
+            Err(Error::Storage)
+        );
+        fs.arm_fault(DiskFaultMode::DirFlushError);
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, record),
+            Err(Error::Storage)
+        );
+        assert!(fs.fault_fired());
+        assert_eq!(
+            confirm_existing(&mut fs, dir, &file, record),
+            Ok(hash(record))
+        );
+        fs.simulate_crash();
+        assert_eq!(fs.read_bytes(&path).unwrap(), record);
     }
 }
 
@@ -138,6 +211,14 @@ impl CheckpointLocation {
         if !store.has_root(self.root) {
             return Err(Error::Unknown);
         }
+        // The private checkpoint contains only fixed digests and bounded
+        // identifiers. A substituted multi-GB root must not be materialized.
+        let meta = store
+            .verify_object(self.root)
+            .map_err(|_| Error::Checkpoint)?;
+        if meta.total_bytes > 2048 {
+            return Err(Error::Checkpoint);
+        }
         let (manifest, bytes) = store
             .get_verified(self.root)
             .map_err(|_| Error::Checkpoint)?;
@@ -149,6 +230,134 @@ impl CheckpointLocation {
             return Err(Error::Unknown);
         }
         Ok(saved)
+    }
+}
+
+/// Private host paths are selected by the authenticated world and episode.
+/// The caller never supplies a directory, CAS address or journal sequence.
+pub struct EpisodeFiles<'a> {
+    pub journal: &'a Path,
+    pub checkpoints: &'a Path,
+    pub cas: &'a mut CasStore,
+}
+
+impl EpisodeFiles<'_> {
+    fn locator(&self, handle: &str) -> Result<Option<CheckpointLocation>> {
+        if !handle.strip_prefix("ckpt_").is_some_and(|v| {
+            v.len() == 32
+                && v.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(Error::Unknown);
+        }
+        let mut fs = OsDurableFs::new();
+        fs.check_dir(self.checkpoints).map_err(|_| Error::Storage)?;
+        let Some(bytes) = fs
+            .read_bytes_bounded_opt(&self.checkpoints.join(handle), 96)
+            .map_err(|_| Error::Checkpoint)?
+        else {
+            return Ok(None);
+        };
+        if bytes.len() != 96
+            || hash(&[handle.as_bytes(), &bytes[..64]].concat()).as_bytes() != &bytes[64..]
+        {
+            return Err(Error::Checkpoint);
+        }
+        confirm_existing(&mut fs, self.checkpoints, handle, &bytes)?;
+        Ok(Some(CheckpointLocation {
+            root: Digest::from_bytes(bytes[..32].try_into().map_err(|_| Error::Checkpoint)?),
+            digest: Digest::from_bytes(bytes[32..64].try_into().map_err(|_| Error::Checkpoint)?),
+        }))
+    }
+
+    /// Server side of gym start [--resume HANDLE]. The host looks up the
+    /// original prefix, then replays through the latest durable admission.
+    pub fn start<D: Domain>(
+        &self,
+        caller: Caller<'_>,
+        reg: Registration,
+        domain: D,
+        resume: Option<&str>,
+    ) -> Result<Session<D, EpisodeJournal>> {
+        caller.authorize(&reg)?;
+        match resume {
+            None => Session::start(caller, reg, domain, EpisodeJournal::open(self.journal)?),
+            Some(handle) => {
+                let location = self.locator(handle)?.ok_or(Error::Unknown)?;
+                let cp = location
+                    .load(self.cas, handle)
+                    .map_err(|_| Error::Checkpoint)?;
+                Session::resume(
+                    caller,
+                    reg,
+                    domain,
+                    EpisodeJournal::open(self.journal)?,
+                    &cp,
+                    location.digest,
+                )
+            }
+        }
+    }
+
+    /// The first registration wins for this principal and slot. A retry
+    /// after an intervening sibling admission returns the exact same handle.
+    pub fn checkpoint_register<D: Domain>(
+        &mut self,
+        caller: Caller<'_>,
+        session: &Session<D, EpisodeJournal>,
+    ) -> Result<String> {
+        let cp = session.checkpoint_register(caller)?;
+        let handle = cp.handle();
+        if self.locator(handle)?.is_none() {
+            let stored = CheckpointLocation::publish(self.cas, &cp)?;
+            let mut bytes = Vec::with_capacity(96);
+            bytes.extend(stored.root.as_bytes());
+            bytes.extend(stored.digest.as_bytes());
+            let pin = hash(&[handle.as_bytes(), &bytes].concat());
+            bytes.extend(pin.as_bytes());
+            publish_durable(
+                self.checkpoints,
+                handle,
+                &bytes,
+                IntegrityCheck::Blake3(hash(&bytes)),
+                DurabilityClass::Durable,
+                true,
+            )
+            .map_err(|_| Error::Storage)?;
+        }
+        let location = self.locator(handle)?.ok_or(Error::Checkpoint)?;
+        let saved = location
+            .load(self.cas, handle)
+            .map_err(|_| Error::Checkpoint)?;
+        session.verify_registered_prefix(caller, &saved)?;
+        Ok(handle.to_owned())
+    }
+
+    /// Add these roots to the CAS retention cut before collecting. A
+    /// malformed index withholds the entire cut rather than losing a root.
+    pub fn checkpoint_anchors(&self) -> Result<Vec<AnchorRetention>> {
+        let mut anchors = Vec::new();
+        OsDurableFs::new()
+            .check_dir(self.checkpoints)
+            .map_err(|_| Error::Storage)?;
+        for entry in std::fs::read_dir(self.checkpoints).map_err(|_| Error::Storage)? {
+            let file = entry.map_err(|_| Error::Storage)?.file_name();
+            let handle = file.to_str().ok_or(Error::Checkpoint)?;
+            if handle.starts_with('.') && handle.ends_with(".tmp") {
+                continue;
+            }
+            let loc = self
+                .locator(handle)
+                .map_err(|_| Error::Checkpoint)?
+                .ok_or(Error::Checkpoint)?;
+            loc.load(self.cas, handle).map_err(|_| Error::Checkpoint)?;
+            anchors.push(AnchorRetention {
+                anchor_id: handle.to_owned(),
+                roots: [loc.root].into_iter().collect(),
+            });
+        }
+        anchors.sort();
+        Ok(anchors)
     }
 }
 
@@ -200,11 +409,17 @@ impl EpisodeWriter<'_> {
         time: TimeEvidence,
     ) -> Result<EpisodePublication> {
         let record = bound.record();
+        // Reconstruct the expected object from the committed session. A
+        // matching pair of supplied addresses cannot attest to its contents.
+        let expected = fpline_object::build_merkle_layout(bound.manifest());
+        if self.stack_lock != bound.stack_lock() || expected.root != record.episode_bundle_root {
+            return Err(Error::Checkpoint);
+        }
         let bundle = self
             .cas
             .verify_object(record.episode_bundle_root)
             .map_err(|_| Error::Checkpoint)?;
-        if bundle.root != record.episode_bundle_root || bundle.total_bytes == 0 {
+        if bundle.root != expected.root || bundle.total_bytes != bound.manifest().len() as u64 {
             return Err(Error::Checkpoint);
         }
         let delta = DeltaRecord {

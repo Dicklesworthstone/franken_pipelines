@@ -1,0 +1,19 @@
+[package]
+name = "fpline-gym-world"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Deterministic Hydrotest episode clock, staged decisions and durable replay (BD-147)"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-gym-contract = { path = "../fpline-gym-contract" }
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+
+[lints]
+workspace = true
