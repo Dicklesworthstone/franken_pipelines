@@ -248,6 +248,34 @@ allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 crate = "fpline-mcp"
 allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 
+[[licenses.exceptions]]
+crate = "fpline-batch"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-books"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-firm"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-gym-contract"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-gym-scored"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-gym-world"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-prover"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
 [licenses.private]
 ignore = false
 
@@ -599,6 +627,55 @@ license-files = [
 
 [[licenses.clarify]]
 crate = "fpline-mcp"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-batch"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-books"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-firm"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-gym-contract"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-gym-scored"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-gym-world"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-prover"
 expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
 license-files = [
     { path = "../../LICENSE", hash = 0x3e2e0c66 },
