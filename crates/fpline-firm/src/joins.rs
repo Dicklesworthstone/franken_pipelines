@@ -182,7 +182,7 @@ impl Agreement {
         }
         Ok(())
     }
-    fn value(&self) -> V {
+    pub(crate) fn value(&self) -> V {
         object([
             ("rate", opt(self.rate.as_ref(), Rate::value)),
             ("year_round", opt(self.service_all_year, V::Bool)),
@@ -375,12 +375,7 @@ impl Joins {
             ]);
             if let (Some(c), Some(r), Some(annual)) = (&a.rofr_clause, &a.rate, a.service_all_year)
             {
-                let anniversary = add_months(row.start, 12)?;
-                let qualifies = if annual {
-                    end >= anniversary && matches!(r, Rate::Maximum { .. })
-                } else {
-                    end > anniversary
-                };
+                let qualifies = algebra::long_term(row.start, end, annual, r)?;
                 if qualifies {
                     let window = a.window.as_ref().ok_or(Error::Orphan)?;
                     if window.opens < row.start

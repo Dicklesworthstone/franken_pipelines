@@ -19,6 +19,7 @@ use fpline_time::{CivilDate, Instant, LegalTime, Month, TimeInterval};
 use fpline_units::{Rational, TimeBasis, rational::parse_exact_decimal_rational};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod algebra;
 mod book;
 mod calendar;
 mod evidence;
@@ -40,9 +41,13 @@ pub use tranche::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Support,
+    Oversubscribed,
     Supersession,
     Orphan,
+    Basis,
+    DayBoundary,
     Unavailable,
+    OutsideEnvelope,
     Future,
     Vintage,
     Authority,
@@ -55,16 +60,34 @@ pub enum Error {
     Grant,
     Cease,
     Quarantine,
+    KeyConflict,
     Replay,
+    /// A release rate above the maximum where the cap applies.
+    AboveCap,
+    NotHighestBid,
+    /// A biddable release awarded, or an exempt one left, without its posting.
+    Unposted,
+    /// The 28 days after a release that used the 31-day exemption.
+    Hiatus,
+    RofrRefused,
+    RofrIneligible,
+    SegmentationRefused,
+    Withholding,
     Grammar,
+    BeforeCertificate,
+    BelowEpsq,
 }
 impl Error {
     pub const fn code(self) -> u16 {
         match self {
             Self::Support => 103,
+            Self::Oversubscribed => 106,
             Self::Supersession => 108,
             Self::Orphan => 151,
+            Self::Basis => 180,
+            Self::DayBoundary => 186,
             Self::Unavailable => 201,
+            Self::OutsideEnvelope => 203,
             Self::Future => 208,
             Self::Vintage => 221,
             Self::Authority => 222,
@@ -77,8 +100,19 @@ impl Error {
             Self::Grant => 344,
             Self::Cease => 347,
             Self::Quarantine => 483,
+            Self::KeyConflict => 560,
             Self::Replay => 614,
+            Self::AboveCap => 720,
+            Self::NotHighestBid => 721,
+            Self::Unposted => 722,
+            Self::Hiatus => 723,
+            Self::RofrRefused => 724,
+            Self::RofrIneligible => 725,
+            Self::SegmentationRefused => 726,
+            Self::Withholding => 727,
             Self::Grammar => 729,
+            Self::BeforeCertificate => 730,
+            Self::BelowEpsq => 742,
         }
     }
 }

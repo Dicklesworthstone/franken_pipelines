@@ -15,6 +15,10 @@ Keep versioned public-index contract rights, their original evidence and dates. 
 the BD-088 calendar and an exact directed-segment oversubscription check. Keep CER reported monthly
 committed volumes in a separate liquids tranche.
 
+`algebra` (BD-139) holds the capacity-right operations: `issue`, `segment`, `flex`, `release`,
+`rerelease`, `recall`, `permanent`, `expire`, `rofr` and a contract's own continuation. It also holds
+the 284.8 release automaton and the operations between time bases.
+
 ## Inputs
 
 The source owner supplies a governed snapshot, issuer act, filing facts, reporting scope, admitted
@@ -22,12 +26,18 @@ source restrictions, authenticated viewer and query cut. The service maps the po
 contract day and units. It verifies the approved route, exact bytes, material custody and mapping.
 An optional agreement must commit to the exact contract and schedule before any terms can bind.
 
+The algebra takes a system (directed segments with design capacity, declared deliverability
+envelopes, tariff parameters), filed maximum rates, resolved gas days and nomination cycles, and the
+legal facts each operation needs. A missing fact is a refusal, never a default.
+
 ## Outputs
 
 A book of immutable `LegalKind::CapacityRight` records with BLAKE3-addressed `cr_` bodies in
 canonical sorted JSON. Each authorized projection includes a last service date and every supported
 ROFR window. The service materializes and verifies `pev_` events. A screen returns the contributing
 and unresolved rights, the cited design limit and a three-valued finding.
+
+Each algebra operation returns a new state, with the right, notice or priority class it produced.
 
 ## Invariants
 
@@ -39,12 +49,28 @@ and unresolved rights, the cited design limit and a three-valued finding.
   field (`firm.right` for private rights and dates, `cer.oil.series` for liquids), including on replay.
   Both typed-value and free-text disclosure must be authorized.
 - A monthly service-labelled CER throughput observation cannot create a dated contract or a delivery envelope.
+- `INV-CAP-01`, `INV-CAP-02`: on every segment, direction and instant, a right's entitlement less its
+  children's is never negative, and each derived right has one parent. A refused operation returns no state.
+- `INV-CAP-04`, `INV-CAP-09`: a new root fits the unsold design capacity of each directed segment.
+  Every authorized movement lies in its cited envelope and within that envelope's shared limits. A
+  right recorded from a filing is neither screened nor given an envelope.
+- A recall changes entitlement from its flow instant only.
+- The cap and the bidding exemption are settled before any rate is compared. Contracting never delays
+  a first nomination.
+- `INV-CAP-06`: a continuation clause and the regulatory right of first refusal are separate
+  operations. A public flag or a long term without the agreement is `unknown`.
+- A daily quantity becomes hourly only through a cited profile, on the day's actual hours.
 
 ## Refusals
 
-`103` support, `108` supersession, `151` orphan, `201` unavailable, `208` lookahead, `221` vintage,
-`222` authority, `241` stale, `242` drift, `305` world, `340` unresolved terms or archive route,
-`341` robots, `342` access control, `344` grant, `347` cease, `483` quarantine, `614` replay, `729` grammar.
+`103` support, `106` oversubscribed, `108` supersession, `151` orphan, `180` typed basis or unruled
+hourly profile, `186` gas-day boundary, `201` unavailable, `203` outside the envelope, `208` lookahead,
+`221` vintage, `222` authority, `241` stale, `242` drift, `305` world, `340` unresolved terms or archive
+route, `341` robots, `342` access control, `344` grant, `347` cease, `483` quarantine, `560` key
+conflict, `614` replay, `720` release above the cap, `721` not the highest bid, `722` release without
+its posting, `723` rollover inside 28 days, `724` first refusal refused, `725` first refusal
+ineligible, `726` segmentation refused, `727` capacity withheld, `729` grammar, `730` service before
+certificate, `742` recall below the elapsed prorated quantity.
 
 ## Determinism class
 
@@ -61,14 +87,21 @@ evidence never creates a zero.
 
 Private operator views of the keyless quarterly 284.13(c) index in a ShadowPublic world.
 The CER slice is monthly, with exact series dimensions and service types, for SYS-LIQ-1.
+The algebra covers Part 284 firm transportation on one pipeline system and one gas-day calendar.
 
 ## Oracles
 
 BD-326 schema mirrors, typed filing and legal records, ledger cut checks, exact rational comparisons,
 randomized input permutations, and the BD-138 socket and CAS integration test.
 
+`tests/ka_cap_bd_139.rs` holds KA-CAP-01, one hand-worked case per numbered provision, and KA-CAP-03,
+the 23-, 24- and 25-hour days. Random release trees check conservation and the elapsed past.
+
 ## Known gaps
 
 Live coverage depends on the source owner's terms, receipts, publication evidence and grants.
 The design mirrors cannot qualify a live host. The pilot makes no renewal calibration, hydraulic
 deliverability, market valuation or public disclosure determination.
+
+The algebra has no command yet, and nothing loads a filed right into it. Its tests write no evidence
+log and register no gate receipt. Credit events and remarketing (16.3.7) are not implemented.

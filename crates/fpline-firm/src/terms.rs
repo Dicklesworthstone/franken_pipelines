@@ -7,6 +7,14 @@ pub enum JurisdictionalBasis {
     Part284,
     CrossBorderLiquids,
 }
+impl JurisdictionalBasis {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Part284 => "Part284",
+            Self::CrossBorderLiquids => "CrossBorderLiquids",
+        }
+    }
+}
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Ord, PartialOrd)]
 pub enum Service {
     FirmTransport,
