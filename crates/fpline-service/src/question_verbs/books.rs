@@ -123,8 +123,29 @@ fn revenue_answer(
 
 fn reserve_answer(first: &J, second: &J, fields: &mut Fields, summary: &mut String) -> Option<()> {
     let reserve = first.get("refund_reserve");
-    if reserve != second.get("refund_reserve") {
+    let exposure = first.get("refund_exposure");
+    if reserve != second.get("refund_reserve") || exposure != second.get("refund_exposure") {
         return None;
+    }
+    if let Some(transport) = second.get("transport") {
+        crate::books::refund::check_exposure(exposure, transport, reserve)?;
+        if let Some(other) = first.get("transport")
+            && other.get("input_digest")? != transport.get("input_digest")?
+        {
+            return None;
+        }
+    } else if exposure.is_some() || reserve.is_some() || first.get("transport").is_some() {
+        return None;
+    }
+    if let Some(row) = exposure {
+        if row.get("world")? != first.get("world")?
+            || row.get("production_month")?.as_str()?
+                != format!("PM{}", first.get("period")?.as_str()?)
+        {
+            return None;
+        }
+        summary.push_str(&crate::books::refund::describe_exposure(row)?);
+        fields.insert("refund_exposure".into(), row.clone());
     }
     if let Some(row) = reserve {
         summary.push_str(&crate::books::refund::describe(row)?);
@@ -564,6 +585,133 @@ mod tests {
     use fpline_core::{WorldId, hash::hash};
     use fpline_envelope::ExitCode;
     use fpline_registry::canonical::CanonicalQuestions;
+
+    #[test]
+    fn refund_steps_must_cite_the_original_filing_and_only_exposure() {
+        use crate::books::refund::open_exposures;
+        let world = WorldId::parse("shp.books").unwrap();
+        let bill = format!("bil_{}", hash(b"retained bill").to_hex());
+        let root = hash(b"original").to_hex();
+        let input = hash(b"current billing inputs");
+        let original = Fields::from([
+            ("world".into(), J::string(world.to_string())),
+            ("production_month".into(), J::string("PM2027-03")),
+            ("system".into(), J::string("SYS-A")),
+            ("agreement".into(), J::string("sa_A")),
+            ("shipper".into(), J::string("ship_one")),
+            ("reference".into(), J::string(&bill)),
+            ("cas_root".into(), J::string(&root)),
+            (
+                "refund_exposures".into(),
+                J::Array(vec![J::string("TRF-FT-1")]),
+            ),
+        ]);
+        let prepare = |data: &Fields| {
+            open_exposures(
+                &world,
+                "SYS-A",
+                "2027-03",
+                input,
+                &[(data, "2027-03-31".into())],
+            )
+        };
+        let exposure = prepare(&original).unwrap().unwrap();
+        let mut unexposed = original.clone();
+        unexposed.insert("refund_exposures".into(), J::Array(Vec::new()));
+        assert_eq!(prepare(&unexposed).unwrap(), None);
+        let mut duplicate = original.clone();
+        duplicate.insert(
+            "refund_exposures".into(),
+            J::Array(vec![J::string("TRF-FT-1"); 2]),
+        );
+        assert!(prepare(&duplicate).is_err());
+        duplicate.insert(
+            "refund_exposures".into(),
+            J::Array(vec![J::string("B"), J::string("A")]),
+        );
+        let both = prepare(&duplicate).unwrap().unwrap();
+        let rows = array(&both, "claims").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("filing"), Some(&J::string("A")));
+        assert_eq!(rows[1].get("filing"), Some(&J::string("B")));
+        let mut adjusted = original.clone();
+        adjusted.insert("adjustment_of".into(), J::string(&bill));
+        assert!(prepare(&adjusted).is_err());
+
+        let transport = fpline_envelope::json::parse(format!(r#"{{
+            "world":"shp.books","production_month":"PM2027-03","system":"SYS-A","input_digest":"{}",
+            "agreements":[{{"agreement":"sa_A","refund_exposures":["TRF-FT-1"],
+            "bills":[{{"reference":"{bill}","cas_root":"{root}"}}]}}],
+            "refund_candidate":{{"items":{{"sa_A":{{"shipper":"ship_one","bill_root":"{root}","filing":"TRF-FT-1"}}}}}}
+        }}"#, input.to_hex()).as_bytes()).unwrap();
+        let answer = |first: Option<&J>, second: Option<&J>| {
+            let mut trial = Fields::from([
+                ("world".into(), J::string(world.to_string())),
+                ("period".into(), J::string("2027-03")),
+            ]);
+            let mut detail = trial.clone();
+            detail.insert("transport".into(), transport.clone());
+            if let Some(row) = first {
+                trial.insert("refund_exposure".into(), row.clone());
+            }
+            if let Some(row) = second {
+                detail.insert("refund_exposure".into(), row.clone());
+            }
+            let mut fields = Fields::new();
+            let mut summary = String::new();
+            reserve_answer(
+                &J::Object(trial),
+                &J::Object(detail),
+                &mut fields,
+                &mut summary,
+            )?;
+            fields.get("refund_exposure").cloned()
+        };
+        assert_eq!(
+            answer(Some(&exposure), Some(&exposure)),
+            Some(exposure.clone())
+        );
+        assert_eq!(answer(None, Some(&exposure)), None);
+        assert_eq!(answer(Some(&exposure), None), None);
+        assert_eq!(answer(Some(&both), Some(&both)), None);
+        for key in [
+            "bill_root",
+            "bill",
+            "shipper",
+            "filing",
+            "uncertainty",
+            "due",
+            "total_cents",
+        ] {
+            let J::Object(mut bad) = exposure.clone() else {
+                panic!()
+            };
+            let Some(J::Array(items)) = bad.get_mut("claims") else {
+                panic!()
+            };
+            let J::Object(row) = &mut items[0] else {
+                panic!()
+            };
+            row.insert(key.into(), J::string("other"));
+            let wrong = J::Object(bad);
+            // Agreement between the two step envelopes alone is insufficient.
+            assert_eq!(answer(Some(&wrong), Some(&wrong)), None, "{key}");
+        }
+        for key in [
+            "input_digest",
+            "system",
+            "production_amount",
+            "payment_due",
+            "interest_cents",
+        ] {
+            let J::Object(mut bad) = exposure.clone() else {
+                panic!()
+            };
+            bad.insert(key.into(), J::string("0"));
+            let wrong = J::Object(bad);
+            assert_eq!(answer(Some(&wrong), Some(&wrong)), None, "{key}");
+        }
+    }
 
     #[test]
     fn equal_transport_totals_do_not_prove_agreement_allocations_or_active_sources() {

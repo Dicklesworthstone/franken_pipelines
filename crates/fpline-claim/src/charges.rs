@@ -889,6 +889,37 @@ impl RefundExposureAssessment {
     pub fn unresolved(&self) -> &BTreeSet<RefundUnresolved> { &self.unresolved }
 }
 
+impl RefundProductionPrerequisites {
+    /// Check the order, calendar and independent case against an explicit
+    /// exposure interval. Books can retain an unresolved filing even when
+    /// there are no daily operands for a synthetic refund calculation.
+    /// An empty set is not an authorization to calculate or issue a payment.
+    pub fn missing_evidence(&self, world: &WorldId, domain: TimeInterval, cut: &QueryCut)
+        -> BTreeSet<RefundUnresolved> {
+        let mut unresolved = BTreeSet::new();
+        for (reason, role, evidence) in [
+            (RefundUnresolved::DatedGoverningOrder, RefundQualificationRole::GoverningOrder, self.dated_governing_order.as_ref()),
+            (RefundUnresolved::QualifiedCalendar, RefundQualificationRole::Calendar, self.qualified_calendar.as_ref()),
+            (RefundUnresolved::IndependentOracle, RefundQualificationRole::IndependentOracle, self.independent_oracle.as_ref()),
+        ] {
+            let valid = evidence.is_some_and(|e| !zero(e.source.digest()) && !zero(e.qualification_receipt)
+                && e.role == role && e.world == *world
+                && e.order == self.order && e.convention == self.convention && e.calendar == self.calendar
+                && e.domain.contains_interval(domain) && e.cut == *cut
+                && e.available.available_by(cut.at())
+                && e.admitted_sequence != 0 && e.admitted_sequence <= cut.sequence());
+            if !valid { unresolved.insert(reason); }
+        }
+        if let Some(oracle) = &self.independent_oracle
+            && [self.dated_governing_order.as_ref(), self.qualified_calendar.as_ref()]
+                .into_iter().flatten().any(|e| e.source.digest() == oracle.source.digest()
+                    || e.qualification_receipt == oracle.qualification_receipt || e.reviewed_by == oracle.reviewed_by) {
+            unresolved.insert(RefundUnresolved::IndependentOracle);
+        }
+        unresolved
+    }
+}
+
 /// Reports unresolved prerequisites without turning synthetic arithmetic into
 /// an operative amount/date. Later evidence cannot change an earlier-cut answer.
 pub fn assess_refund_exposure(exposure: SyntheticRefundExposure, prerequisites: RefundProductionPrerequisites)
@@ -896,26 +927,8 @@ pub fn assess_refund_exposure(exposure: SyntheticRefundExposure, prerequisites: 
     let request = exposure.request();
     let domain = TimeInterval::new(Instant::from_utc(request.collection_start, 0, 0, 0)?,
         Instant::from_utc(request.scenario_payment_day.checked_add_days(1)?, 0, 0, 0)?)?;
-    let mut unresolved = BTreeSet::from([RefundUnresolved::SyntheticConvention]);
-    for (reason, role, evidence) in [
-        (RefundUnresolved::DatedGoverningOrder, RefundQualificationRole::GoverningOrder, prerequisites.dated_governing_order.as_ref()),
-        (RefundUnresolved::QualifiedCalendar, RefundQualificationRole::Calendar, prerequisites.qualified_calendar.as_ref()),
-        (RefundUnresolved::IndependentOracle, RefundQualificationRole::IndependentOracle, prerequisites.independent_oracle.as_ref()),
-    ] {
-        let valid = evidence.is_some_and(|e| !zero(e.source.digest()) && !zero(e.qualification_receipt)
-            && e.role == role && e.world == request.world
-            && e.order == prerequisites.order && e.convention == prerequisites.convention && e.calendar == prerequisites.calendar
-            && e.domain.contains_interval(domain) && e.cut == request.cut
-            && e.available.available_by(request.cut.at())
-            && e.admitted_sequence != 0 && e.admitted_sequence <= request.cut.sequence());
-        if !valid { unresolved.insert(reason); }
-    }
-    if let Some(oracle) = &prerequisites.independent_oracle
-        && [prerequisites.dated_governing_order.as_ref(), prerequisites.qualified_calendar.as_ref()]
-            .into_iter().flatten().any(|e| e.source.digest() == oracle.source.digest()
-                || e.qualification_receipt == oracle.qualification_receipt || e.reviewed_by == oracle.reviewed_by) {
-        unresolved.insert(RefundUnresolved::IndependentOracle);
-    }
+    let mut unresolved = prerequisites.missing_evidence(&request.world, domain, &request.cut);
+    unresolved.insert(RefundUnresolved::SyntheticConvention);
     Ok(RefundExposureAssessment { exposure, prerequisites, unresolved })
 }
 

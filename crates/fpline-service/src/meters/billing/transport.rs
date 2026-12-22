@@ -570,6 +570,11 @@ impl ServiceNode {
             ("eligible".into(), J::Bool(eligible)),
         ]);
         let digest = hash(&encode(&data)?);
+        // Exposure survives a missing quote, a PPA and a reserve withdrawal.
+        // Derive it separately from the immutable approval digest.
+        let refund_exposure =
+            crate::books::refund::open_exposures(&p.world, system, period, digest, &originals)
+                .map_err(|_| Refusal(542))?;
         // Explain discrepancies without changing the digest older approvals
         // signed over the ticket and true-up roots. Never add residual to fuel.
         data.insert(
@@ -591,6 +596,7 @@ impl ServiceNode {
             prover,
             fuel,
             refunds,
+            refund_exposure,
             charges: eligible.then_some(charges),
         })
     }

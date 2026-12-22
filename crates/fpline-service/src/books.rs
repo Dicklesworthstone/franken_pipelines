@@ -66,6 +66,7 @@ pub(crate) struct TransportInputs {
     pub(crate) prover: Option<Digest>,
     pub(crate) fuel: Checked<BTreeMap<String, FuelPosition>>,
     pub(crate) refunds: Checked<RefundQuote>,
+    pub(crate) refund_exposure: Option<J>,
     pub(crate) charges: Option<Vec<fpline_books::transport::Charge>>,
 }
 pub(crate) struct FuelPosition {
@@ -409,6 +410,7 @@ impl ServiceNode {
         let mut tracker = None;
         let mut billing = None;
         let mut refund = None;
+        let mut refund_exposure = None;
         let mut stale = false;
         let mut transport_progress = None;
         if let Some(link) = &p.transport {
@@ -445,6 +447,7 @@ impl ServiceNode {
             }
             prover = inputs.prover;
             if !stale {
+                refund_exposure = inputs.refund_exposure;
                 tracker = link.tracker_evidence();
                 if link.refund().is_some() {
                     refund = Some(current.source_digest);
@@ -544,11 +547,13 @@ impl ServiceNode {
         {
             data.insert("transport_revenue".into(), statement.clone());
         }
-        if !stale
-            && let Some(reserve) = &p.reserve
-            && (whole_period || matches!(explained, Some("229" | "496")))
-        {
-            data.insert("refund_reserve".into(), reserve.detail.clone());
+        if !stale && (whole_period || matches!(explained, Some("229" | "496"))) {
+            if let Some(exposure) = refund_exposure {
+                data.insert("refund_exposure".into(), exposure);
+            }
+            if let Some(reserve) = &p.reserve {
+                data.insert("refund_reserve".into(), reserve.detail.clone());
+            }
         }
         if !stale && let Some(comparison) = &p.comparison {
             if verb == "books.slot.check" && comparison.witness.is_none() {
@@ -1030,6 +1035,12 @@ impl ServiceNode {
         }
         if let Some(statement) = data.get("transport_revenue") {
             let Some(text) = transport::describe(statement) else {
+                return missing();
+            };
+            summary.push_str(&text);
+        }
+        if let Some(exposure) = data.get("refund_exposure") {
+            let Some(text) = refund::describe_exposure(exposure) else {
                 return missing();
             };
             summary.push_str(&text);

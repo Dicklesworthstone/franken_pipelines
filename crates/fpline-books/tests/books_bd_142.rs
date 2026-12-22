@@ -547,3 +547,62 @@ fn close_requires_current_vintages_and_explicit_deferrals() {
         )
     ));
 }
+
+fn retained_bill() -> refund::SubjectToRefund {
+    refund::SubjectToRefund {
+        world: fpline_core::WorldId::parse("shp.books").unwrap(),
+        system: "SYS-A".into(),
+        period: month(3),
+        agreement: "sa_A".into(),
+        shipper: "ship_one".into(),
+        filing: "TRF-FT-1".into(),
+        bill: id(&format!("bil_{}", hash(b"bill record").to_hex())),
+        bill_root: hash(b"original retained preparation"),
+    }
+}
+
+#[test]
+fn refund_filing_without_order_is_an_exposure_even_without_an_amount() {
+    use refund::Uncertainty::*;
+    let bill = retained_bill();
+    let claim = bill.clone().unresolved().unwrap();
+    assert_eq!(claim.subject(), &bill);
+    assert_eq!(claim.review_cut(), None);
+    assert_eq!(claim.metadata().vintage(), bill.bill_root.to_hex());
+    assert_eq!(
+        claim.metadata().uncertainty(),
+        "governing_order,day_count,payment_trigger,calendar,synthetic_convention"
+    );
+    assert_eq!(
+        claim.uncertainty(),
+        &std::collections::BTreeSet::from([
+            GoverningOrder,
+            DayCount,
+            PaymentTrigger,
+            Calendar,
+            SyntheticConvention,
+        ])
+    );
+    let mut different = bill.clone();
+    different.shipper = "ship_two".into();
+    assert_ne!(claim, different.unresolved().unwrap());
+    assert_eq!(claim, bill.unresolved().unwrap());
+}
+
+#[test]
+fn original_refund_evidence_cannot_be_a_missing_root_or_adjustment_reference() {
+    let mut bill = retained_bill();
+    bill.bill_root = fpline_core::Digest::from_bytes([0; 32]);
+    assert!(bill.unresolved().is_err());
+    for wrong in ["bil_missing", "ppa_approval", "bil_0"] {
+        let mut bill = retained_bill();
+        bill.bill = id(wrong);
+        assert!(bill.unresolved().is_err());
+    }
+    let mut bill = retained_bill();
+    bill.filing.clear();
+    assert!(bill.unresolved().is_err());
+    let mut bill = retained_bill();
+    bill.filing = ".FT-1".into();
+    assert_eq!(bill.unresolved().unwrap().subject().filing, ".FT-1");
+}

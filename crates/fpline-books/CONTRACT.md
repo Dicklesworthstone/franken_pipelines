@@ -1849,6 +1849,30 @@ collections. Inspect `data.transport.refund_state` alongside the agreements.
   leaves the task missing. A silent omission or withdrawal of an eligible
   provision is refused.
 
+### Inspect an unresolved filing
+
+On a current billing cut, inspect `data.refund_exposure` independently of
+the reserve. Each claim identifies the agreement, shipper, filing and the
+original bill reference and root. Match `input_digest` to the selected
+transport cut. A correction can change that digest while the original
+filing remains open. An unpriced illustration, an unapproved candidate
+and a withdrawn provision all retain the filing. Before the first
+subject-to-refund preparation there is no claim to display. A stale close
+suppresses the projection until a current cut is available.
+
+`production_amount` and `payment_due` stay `withheld`. The uncertainty
+list distinguishes the governing order, day count, payment trigger,
+applicable calendar and the synthetic calculation convention. A review
+must match the original bill, cover the month through the proposed
+payment horizon and be available at the requested knowledge cut. The
+day-count receipt cannot also qualify the trigger. Even a complete review
+supplies no authority to pay the illustrative amount.
+
+Use the same views listed below for the reserve. In `Q-FA-01` on 229
+or 496 and `Q-FA-03`, both steps must agree on the filing, its original
+preparation and the billing cut. The exposure carries no posting and
+adds nothing to account balances.
+
 ### Trace a shipper's reserve
 
 Read `data.refund_reserve` on the trial balance, close status, slot views

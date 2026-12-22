@@ -188,6 +188,29 @@ def party_lines(data, side):
             == {"ship_one": "2000658", "ship_two": "1000329"})
 
 
+EXPOSURE_TEXT = ("Refund exposure · production amount and payment due date withheld",
+                 "TRF-FT-1 · sa_A / ship_one · governing order, day count, payment trigger, calendar, synthetic convention")
+
+
+def exposure_ok(data, transport, *bills):
+    """Check exact original preparation identity, without using a reserve or a quote."""
+    expected = []
+    for bill in bills:
+        if (bill["world"] != data["world"] or bill["production_month"] != "PM2027-03"
+                or bill["system"] != "SYS-A" or bill["refund_exposures"] != ["TRF-FT-1"]
+                or "adjustment_of" in bill):
+            return False
+        expected.append(dict(agreement=bill["agreement"], shipper=bill["shipper"], filing="TRF-FT-1",
+                             bill=bill["reference"], bill_root=bill["cas_root"],
+                             uncertainty=["governing_order", "day_count", "payment_trigger",
+                                          "calendar", "synthetic_convention"]))
+    # Exact equality excludes illustrative amounts, dates and extra payloads.
+    return data.get("refund_exposure") == dict(
+        world=data["world"], system="SYS-A", production_month="PM2027-03",
+        input_digest=transport["input_digest"], production_amount="withheld", payment_due="withheld",
+        claims=sorted(expected, key=lambda row: (row["agreement"], row["filing"])))
+
+
 def reserve_ok(data, items, generation=0):
     """Independent March close oracle, excluding April's additional interest."""
     parties = {}
@@ -217,6 +240,7 @@ def reserve_question(data, account, trial, detail):
     return (data["question_id"] == "Q-FA-01" and data["steps_executed"] == len(data["steps"]) == 2
             and data["steps"][0]["envelope"]["data"] == trial and data["steps"][1]["envelope"]["data"] == detail
             and data["refund_reserve"] == detail["refund_reserve"] == reserve
+            and data["refund_exposure"] == detail["refund_exposure"] == trial["refund_exposure"]
             and data["account_balance"]["account"] == account and data["account_balance"]["net_debit_cents"] == str(net)
             and data["register_lines"] == len(detail["lines"])
             and data["reversal_lines"] == sum(line["reversed"] for line in detail["lines"]))
@@ -972,12 +996,14 @@ def linked_question(env, qid, anchor, first, second):
     if not all(data[k] == first[k] == second[k] for k in ("excess_adit", "excess_adit_schedule")):
         return False
     if qid == "Q-FA-01":
-        return ("refund_reserve" not in data and "operating_payables" not in data
+        return ("refund_reserve" not in data and "refund_exposure" not in data
+                and "refund_exposure" not in second and "operating_payables" not in data
                 and "operating_payables" not in second and data["account_balance"] == dict(account="254", debit_cents="2000000000",
                     credit_cents="5600000000", net_debit_cents="-3600000000")
                 and data["register_lines"] == 2 and data["reversal_lines"] == 0)
     return (all(data[k] == first[k] for k in ("close_run", "stage", "status", "missing_inputs", "correction_windows"))
             and data["refund_reserve"] == first["refund_reserve"] == second["refund_reserve"]
+            and data["refund_exposure"] == first["refund_exposure"] == second["refund_exposure"]
             and payables(data) and data["operating_payables"] == first["operating_payables"] == second["operating_payables"]
             and data["active_keys"] == second["active_keys"] and "first_difference" not in data)
 
@@ -1100,7 +1126,7 @@ def main():
                                                   "operating_accruals", "operating_payables", "excess_adit", "excess_adit_schedule",
                                                   "basis_bridge", "capital_reconciliation",
                                                   "financials", "calculation", "dcf_status", "correction_windows",
-                                                  "ppa_ref", "refund_reserve", "refund_components",
+                                                  "ppa_ref", "refund_reserve", "refund_components", "refund_exposure",
                                                   "transport_revenue", "by_agreement_cents", "adjustment_close")))
         else:
             ok = (rc == 0 and env["event"] == "result" and env["verb"] == verb and predicate(data)
@@ -1213,39 +1239,7 @@ def main():
                     credit_citation="18 CFR Part 201 Account 489.2",
                     collections=[dict(agreement="sa_A", receipt=receipt, amount_cents=str(total))])
 
-    try:
-        result, execution, elapsed = tl.run_binary("fplined", bins["fplined"], inputs["bin:fplined"], ["--help"], str(ROOT))
-        emit("candidate", inputs["tax"] == PIN and inputs["station_fixture"] == station.GAS_PIN
-             and result.returncode == 0 and "--books-replay" in result.stderr and "--simulation-world" in result.stderr,
-             execution=execution, elapsed=elapsed)
-        case = json.loads(FIX.read_bytes())
-        flags = {row["name"] for row in tomllib.loads(FLAGS.read_text())["flag"]}
-        world, month = case["world"], case["month"]
-        windows = json.loads(meters.FIXTURE.read_bytes())
-        spec = plan(case, windows)
-        march_window = next(row for row in windows["months"] if row[0] == month)
-        timing = ("submission open as of 2027-04-11 14:00:00 UTC", "submit before 2027-10-01 14:00:00 UTC",
-                  "rebut before 2028-01-01 15:00:00 UTC")
-        # One complete contract population. Exclude the intentionally unpriceable
-        # controls from the distinct BD-126 plan before hashing this plan.
-        spec["billing"]["agreements"] = [a for a in spec["billing"]["agreements"] if a["agreement"] == "sa_A"]
-        spec["billing"]["trackers"] = [t for t in spec["billing"]["trackers"] if t["trk"] == "trk_billing"]
-        root = pin = None
-        track = ["tariff", "true-up", "prepare", "--trk", "trk_billing", "--period", month]
-        bill = ["tariff", "bill", "prepare", "--shipper", "ship_one", "--system", "SYS-A",
-                "--month", month, "--agreement"]
-        tkey = f"fpline1:{world}:trueup:SYS-A:trk_billing:{month}:g0"
-        akey = f"fpline1:{world}:bill:SYS-A:sa_A:{month}:g0"
-        hand = json.loads(FIXTURE.read_bytes())
-        suffix = ["--book", "bk_gas", "--period", "2027-03"]
-        status = ["books", "close", "status"] + suffix
-        total, equity = "ReturnOnRateBase", "EarnedEquityReturn"
-
-        def metric_command(metric, period="2027-03"):
-            return ["books", "metric", "run"] + suffix[:-1] + [period, "--metric", metric, "--definition", METRICS[metric]]
-
-        trial_balance = ["books", "trial-balance", "show"] + suffix
-        slots = ["books", "slot", "check"] + suffix
+    def check_trackers_and_refund_parties():
         # The tariff-only control has 178560 Dth of assumed eligible cost
         # versus 465000 metered. Its zero true-up cannot clear the Books task.
         install(spec)
@@ -1257,9 +1251,10 @@ def main():
                   and d["transport"]["fuel_true_ups"]["trk_billing"]["eligible_cost_dth"] == "178560"
                   and "metered fuel" in d["transport"]["tracker_gap"] and d["tasks"][1]["state"] == "missing")
         cut = dict(anchor=client.current_anchor(op), input_digest=gap["transport"]["input_digest"])
-        cli("future.bill", bill + ["sa_A"], key=akey, predicate=lambda d:
+        future = cli("future.bill", bill + ["sa_A"], key=akey, predicate=lambda d:
             d["refund_illustration"] == case["refund_expected"] and "refund_provision" not in d)
-        cli("future.exposure", status, predicate=lambda d: state(d, "prepared", eligible=True)
+        cli("future.exposure", status, human=EXPOSURE_TEXT, predicate=lambda d: state(d, "prepared", eligible=True)
+            and exposure_ok(d, d["transport"], future) and "refund_reserve" not in d
             and d["transport"]["refund_state"] == "ineligible"
             and d["transport"]["refund_gap"] == "missing service-month refund amount"
             and "refund_candidate" not in d["transport"]
@@ -1492,6 +1487,7 @@ def main():
                   predicate=lambda d: d["money_summary"]["minor"] == "627440000"
                   and d["refund_provision"]["total_cents"] == "1000329")
         both = cli("parties.preview", status, predicate=lambda d:
+                   exposure_ok(d, d["transport"], one, two) and
                    d["transport"]["refund_state"] == "unapproved" and "refund_reserve" not in d and "transport_revenue" not in d and
                    d["transport"]["refund_candidate"]["items"] == {
                        name: dict(b["refund_provision"], shipper=party, bill_root=b["cas_root"], filing="TRF-FT-1")
@@ -1528,18 +1524,21 @@ def main():
                     and cut["rev-usage"]["agreements"] == {"sa_A": "7440000", "sa_split": "7440000"})
 
         cli("parties.export", export_cut(party_history[-1]), predicate=parties_match)
-        reserve_text = ("Refund reserve accrued through 2027-03-31", "3000000 principal + 987 interest = 3000987 USD cents",
+        reserve_text = (*EXPOSURE_TEXT, "TRF-FT-1 · sa_split / ship_two",
+                        "Refund reserve accrued through 2027-03-31", "3000000 principal + 987 interest = 3000987 USD cents",
                         "ship_one (sa_A) · 2000000 principal + 658 interest = 2000658 USD cents",
                         "ship_two (sa_split) · 1000000 principal + 329 interest = 1000329 USD cents")
         party_trial = cli("parties.balance", trial_balance, human=(*reserve_text,
                           "Transport collections · 1240000000 firm + 14880000 usage = 1254880000 USD cents",
                           "sa_split · original 627440000 · adjustments 0 · collected 627440000 USD cents"),
                           predicate=lambda d: balance(d, 1254880000, refunds=(3000987,))
+                          and exposure_ok(d, both["transport"], one, two)
                           and reserve_ok(d, cited["items"]) and revenue_ok(d, party_bills))
         registers = {}
         for account, side in [("229", "credit"), ("496", "debit")]:
             registers[account] = cli("parties." + side, ["books", "trial-balance", "explain", "--account", account] + suffix,
                 predicate=lambda d: party_lines(d, side) and reserve_ok(d, cited["items"]) and "transport_revenue" not in d
+                and exposure_ok(d, d["transport"], one, two)
                 and all(line["refund_components"] == d["refund_reserve"]["by_shipper"][line["party"]]
                         and line["source_key"] == d["refund_reserve"]["key"] for line in d["lines"]))
         ask_liability = ["question", "run", "Q-FA-01", *suffix, "--account", "229"]
@@ -1549,11 +1548,15 @@ def main():
             predicate=lambda d: reserve_ok(d, cited["items"])
             and d["question_id"] == "Q-FA-03" and d["steps_executed"] == len(d["steps"]) == 2
             and d["transport_revenue"] == party_trial["transport_revenue"]
+            and exposure_ok(d, both["transport"], one, two)
+            and all(step["envelope"]["data"]["refund_exposure"] == d["refund_exposure"] for step in d["steps"])
             and all(step["envelope"]["data"]["transport_revenue"] == d["transport_revenue"] for step in d["steps"])
             and all(step["envelope"]["data"]["refund_reserve"] == d["refund_reserve"] for step in d["steps"]))
         launch("both-restart", party_history)
         cli("parties.restart", trial_balance, predicate=lambda d: d == party_trial)
+        return daily, ask_liability
 
+    def check_settlement_replay(daily, ask_liability):
         preview = install(spec)
         cli("role", status, user=owner, expect=(7, 306))
         cli("before.close", status, human=("No retained meter close",), absent=timing,
@@ -1588,10 +1591,11 @@ def main():
         quote = dict(items={"sa_A": item}, debit_citation="18 CFR Part 201 Account 496",
                      credit_citation="18 CFR Part 201 Account 229")
         cli("refund.preview", status, predicate=lambda d: d["transport"]["refund_state"] == "unapproved"
+            and exposure_ok(d, d["transport"], a)
             and d["transport"]["refund_candidate"] == quote and d["tasks"][9]["state"] == "missing"
             and a["refund_illustration"]["total_cents"] == "2001480")
         cli("no.inferred.cash", trial_balance, absent=("Transport collections ·",),
-            predicate=lambda d: balance(d) and "transport_revenue" not in d)
+            predicate=lambda d: balance(d) and "transport_revenue" not in d and exposure_ok(d, prepared["transport"], a))
         payment = settlement(prepared, 634880000, "cash_1")
         launch("wrong.digest", [paper(dict(payment, input_digest="1" * 64))], "transport evidence digest mismatch")
         wrong = dict(payment, collections=[dict(payment["collections"][0], amount_cents="634879999")])
@@ -1652,6 +1656,7 @@ def main():
             and d["receipts"][5]["document_digest"] == row["digest"] and d["receipts"][5]["document"] == row["document"])
         posted = cli("refund.slots", slots, predicate=lambda d: d["receipts"][6]["slot"] == "close-refund"
             and reserve_ok(d, quote["items"])
+            and exposure_ok(d, d["transport"], a)
             and d["receipts"][6]["refund_provision"] == quote and d["receipts"][6]["amount_cents"] == "2000658"
             and d["receipts"][6]["debit"] == "496" and d["receipts"][6]["credit"] == "229"
             and d["receipts"][6]["key"] in d["active_keys"] and d["receipts"][6]["key"].endswith(":g0"))
@@ -2123,7 +2128,7 @@ def main():
                         "Workpaper correction", "next missing input"),
                 predicate=lambda d: state(d, "missing_adjustment")
                 and window_ok(d, spec, refreshed, march_window, vintage=1, balanced=False)
-                and not {"metric_readiness", "task_evidence", "corrections", "refund_reserve", "transport_revenue",
+                and not {"metric_readiness", "task_evidence", "corrections", "refund_reserve", "refund_exposure", "transport_revenue",
                          "adjustment_close"}.intersection(d)
                 and "fold_digest" not in d and d["transport"]["settlement_state"] == "stale"
                 and d["transport"]["tracker_state"] == "stale" and "tracker_valuation" not in d["transport"]
@@ -2187,6 +2192,7 @@ def main():
                            and d["corrections"] == change_status["corrections"])
         cli("adjustment.question", ask_close, human=(*label, "adjustment close incomplete"),
             predicate=lambda d: d["question_id"] == "Q-FA-03" and d["steps_executed"] == len(d["steps"]) == 2
+            and exposure_ok(d, change_status["transport"], a)
             and d["stage"] == "adjustment" and d["adjustment_close"] == proof_change
             and d["close_run"] == change_status["close_run"]
             and d["steps"][0]["envelope"]["data"] == change_status and d["steps"][1]["envelope"]["data"] == change_slots)
@@ -2196,6 +2202,9 @@ def main():
             and d["receipts"][15]["withdraws"] == d["receipts"][10]["key"])
         withdrawn = cli("refund.withdrawal", liability, predicate=lambda d: len(d["lines"]) == 4
             and reserve_ok(d, {}, 2)
+            and exposure_ok(d, d["transport"], a)
+            and d["refund_exposure"]["claims"] == posted["refund_exposure"]["claims"]
+            and d["refund_exposure"]["input_digest"] != posted["refund_exposure"]["input_digest"]
             and all(line["refund_components"] == posted["refund_reserve"]["by_shipper"]["ship_one"] for line in d["lines"])
             and [line["source_key"] for line in d["lines"]] == [d["receipts"][i]["key"] for i in (6, 6, 11, 11)]
             and sum(r["reversed"] for r in d["lines"]) == 2
@@ -2217,7 +2226,7 @@ def main():
                         [row["body_digest"] for row in withdrawn["receipts"]])
 
         retired_refund = cli("refund.retired", export_cut(revised), predicate=refund_history)
-        cli("refund.withdrawn.question", ask_liability, human=("Refund reserve withdrawn", "0 principal + 0 interest = 0 USD cents"),
+        cli("refund.withdrawn.question", ask_liability, human=(*EXPOSURE_TEXT, "Refund reserve withdrawn", "0 principal + 0 interest = 0 USD cents"),
             absent=("ship_one (sa_A)", "Refund reserve accrued"),
             predicate=lambda d: reserve_question(d, "229", result, withdrawn))
         revenue_command = ["books", "trial-balance", "explain", "--account", "489.2"] + suffix
@@ -2253,6 +2262,9 @@ def main():
             state(d, "missing_adjustment") and "transport_revenue" not in d and
             d["transport"]["settlement_state"] == "stale" and "fold_digest" not in d and "collections" not in d["transport"] and
             [b["delta_cents"] for b in d["transport"]["agreements"][0]["bills"]] == ["634880000", "-51898"])
+        return revenue_command
+
+    def check_usage_and_windows(revenue_command):
         # A one-cent usage line crosses the half-cent invoice threshold.
         # The original March 14,880,000 Dth and revised 14,830,000 Dth
         # straddle 14,855,000. Keep the full reservation and collect it.
@@ -2407,6 +2419,43 @@ def main():
             human=(*split, "PT-100 · gas day 2027-03-01 · open corrections 0 · commercial disputes 1"),
             predicate=lambda d: window_ok(d, late, booked, march_window, disputes=1)
             and all(d[k] == cutoff[k] for k in ("transport", "tasks", "close_run", "fold_digest")))
+
+    try:
+        result, execution, elapsed = tl.run_binary("fplined", bins["fplined"], inputs["bin:fplined"], ["--help"], str(ROOT))
+        emit("candidate", inputs["tax"] == PIN and inputs["station_fixture"] == station.GAS_PIN
+             and result.returncode == 0 and "--books-replay" in result.stderr and "--simulation-world" in result.stderr,
+             execution=execution, elapsed=elapsed)
+        case = json.loads(FIX.read_bytes())
+        flags = {row["name"] for row in tomllib.loads(FLAGS.read_text())["flag"]}
+        world, month = case["world"], case["month"]
+        windows = json.loads(meters.FIXTURE.read_bytes())
+        spec = plan(case, windows)
+        march_window = next(row for row in windows["months"] if row[0] == month)
+        timing = ("submission open as of 2027-04-11 14:00:00 UTC", "submit before 2027-10-01 14:00:00 UTC",
+                  "rebut before 2028-01-01 15:00:00 UTC")
+        # One complete contract population. Exclude the intentionally unpriceable
+        # controls from the distinct BD-126 plan before hashing this plan.
+        spec["billing"]["agreements"] = [a for a in spec["billing"]["agreements"] if a["agreement"] == "sa_A"]
+        spec["billing"]["trackers"] = [t for t in spec["billing"]["trackers"] if t["trk"] == "trk_billing"]
+        root = pin = None
+        track = ["tariff", "true-up", "prepare", "--trk", "trk_billing", "--period", month]
+        bill = ["tariff", "bill", "prepare", "--shipper", "ship_one", "--system", "SYS-A",
+                "--month", month, "--agreement"]
+        tkey = f"fpline1:{world}:trueup:SYS-A:trk_billing:{month}:g0"
+        akey = f"fpline1:{world}:bill:SYS-A:sa_A:{month}:g0"
+        hand = json.loads(FIXTURE.read_bytes())
+        suffix = ["--book", "bk_gas", "--period", "2027-03"]
+        status = ["books", "close", "status"] + suffix
+        total, equity = "ReturnOnRateBase", "EarnedEquityReturn"
+
+        def metric_command(metric, period="2027-03"):
+            return ["books", "metric", "run"] + suffix[:-1] + [period, "--metric", metric, "--definition", METRICS[metric]]
+
+        trial_balance = ["books", "trial-balance", "show"] + suffix
+        slots = ["books", "slot", "check"] + suffix
+        daily, ask_liability = check_trackers_and_refund_parties()
+        revenue_command = check_settlement_replay(daily, ask_liability)
+        check_usage_and_windows(revenue_command)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, AttributeError,
             subprocess.SubprocessError) as error:
         if not log.step_fail:

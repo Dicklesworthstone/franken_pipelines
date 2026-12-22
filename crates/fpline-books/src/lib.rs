@@ -11,6 +11,7 @@ pub mod accruals;
 pub mod basis;
 pub mod close;
 pub mod metrics;
+pub mod refund;
 pub mod tax;
 pub mod transport;
 pub const BOOKS: &str = include_str!("../../../registries/books.toml");

@@ -1,6 +1,7 @@
 //! One synthetic provision per gas month. The tariff writer owns every cent.
 use super::replay::{array, cents, digest, fields, id, text};
 use super::*;
+use fpline_books::refund::{ExposureClaim, SubjectToRefund};
 use fpline_books::transport::{Charge, RefundExposure, RefundProvision, reconcile_refunds};
 use fpline_fa_bridge::{OutboxKey, Side};
 use std::fmt::Write;
@@ -220,6 +221,216 @@ pub(crate) fn describe(value: &J) -> Option<String> {
     Some(summary)
 }
 
+fn claim_row(claim: &ExposureClaim) -> J {
+    let subject = claim.subject();
+    obj([
+        ("agreement", J::string(&subject.agreement)),
+        ("shipper", J::string(&subject.shipper)),
+        ("filing", J::string(&subject.filing)),
+        ("bill", J::string(subject.bill.as_str())),
+        ("bill_root", J::string(claim.metadata().vintage())),
+        (
+            "uncertainty",
+            J::Array(
+                claim
+                    .uncertainty()
+                    .iter()
+                    .map(|u| J::string(u.code()))
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+/// Use the original, owner-checked preparations even for an incomplete
+/// settlement. Neither the illustrative date nor its cents are inputs here.
+pub(crate) fn open_exposures(
+    world: &WorldId,
+    system: &str,
+    period: &str,
+    input: Digest,
+    originals: &[(&Map, String)],
+) -> Checked<Option<J>> {
+    let day =
+        fpline_fa_bridge::parse_civil_date_strict(&format!("{period}-01")).map_err(|_| MISMATCH)?;
+    let month = fpline_time::Month::new(day.year(), day.month()).map_err(|_| MISMATCH)?;
+    let mut claims = BTreeMap::new();
+    for (bill, through) in originals {
+        let get = |key: &str| bill.get(key).ok_or(MISMATCH);
+        if *through != month.end_inclusive().to_string()
+            || text(get("production_month")?)? != format!("PM{month}")
+            || text(get("world")?)? != world.to_string()
+            || text(get("system")?)? != system
+            || bill.contains_key("adjustment_of")
+        {
+            return Err(MISMATCH);
+        }
+        for filing in array(get("refund_exposures")?)? {
+            let agreement = text(get("agreement")?)?;
+            let filing = text(filing)?;
+            let claim = SubjectToRefund {
+                world: world.clone(),
+                system: system.to_owned(),
+                period: month,
+                agreement: agreement.to_owned(),
+                shipper: text(get("shipper")?)?.to_owned(),
+                filing: filing.to_owned(),
+                bill: id(get("reference")?)?,
+                bill_root: digest(get("cas_root")?)?,
+            }
+            .unresolved()
+            .map_err(|_| MISMATCH)?;
+            if claims
+                .insert((agreement, filing), claim_row(&claim))
+                .is_some()
+            {
+                return Err(MISMATCH);
+            }
+        }
+    }
+    Ok((!claims.is_empty()).then(|| {
+        obj([
+            ("world", J::string(world.to_string())),
+            ("system", J::string(system)),
+            ("production_month", J::string(format!("PM{month}"))),
+            ("input_digest", J::string(input.to_hex())),
+            ("production_amount", J::string("withheld")),
+            ("payment_due", J::string("withheld")),
+            ("claims", J::Array(claims.into_values().collect())),
+        ])
+    }))
+}
+
+pub(crate) fn describe_exposure(value: &J) -> Option<String> {
+    let rows = array(value.get("claims")?).ok()?;
+    if rows.is_empty()
+        || value.get("production_amount")?.as_str()? != "withheld"
+        || value.get("payment_due")?.as_str()? != "withheld"
+    {
+        return None;
+    }
+    let mut summary =
+        String::from("\nRefund exposure · production amount and payment due date withheld");
+    for row in rows {
+        let reasons = array(row.get("uncertainty")?)
+            .ok()?
+            .iter()
+            .map(J::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        write!(
+            &mut summary,
+            "\n  {} · {} / {} · {}",
+            row.get("filing")?.as_str()?,
+            row.get("agreement")?.as_str()?,
+            row.get("shipper")?.as_str()?,
+            reasons.join(", ").replace('_', " ")
+        )
+        .ok()?;
+    }
+    Some(summary)
+}
+
+/// Cross-check the paired question steps against the selected billing cut.
+/// A zero or withdrawn reserve never discharges the original bill.
+pub(crate) fn check_exposure(value: Option<&J>, transport: &J, reserve: Option<&J>) -> Option<()> {
+    let mut expected = BTreeMap::new();
+    for agreement in array(transport.get("agreements")?).ok()? {
+        let Some(filings) = agreement.get("refund_exposures") else {
+            continue;
+        };
+        let name = agreement.get("agreement")?.as_str()?;
+        let original = array(agreement.get("bills")?).ok()?.first()?;
+        for filing in array(filings).ok()? {
+            if expected
+                .insert((name, filing.as_str()?), original)
+                .is_some()
+            {
+                return None;
+            }
+        }
+    }
+    if expected.is_empty() {
+        return (value.is_none() && reserve.is_none()).then_some(());
+    }
+    let value = value?;
+    fields(
+        value,
+        &[
+            "world",
+            "system",
+            "production_month",
+            "input_digest",
+            "production_amount",
+            "payment_due",
+            "claims",
+        ],
+    )
+    .ok()?;
+    for key in ["world", "system", "production_month", "input_digest"] {
+        if value.get(key)? != transport.get(key)? {
+            return None;
+        }
+    }
+    digest(value.get("input_digest")?).ok()?;
+    let world = WorldId::parse(value.get("world")?.as_str()?).ok()?;
+    let system = value.get("system")?.as_str()?;
+    let period = value
+        .get("production_month")?
+        .as_str()?
+        .strip_prefix("PM")?;
+    let day = fpline_fa_bridge::parse_civil_date_strict(&format!("{period}-01")).ok()?;
+    let month = fpline_time::Month::new(day.year(), day.month()).ok()?;
+    let rows = array(value.get("claims")?).ok()?;
+    if rows.len() != expected.len()
+        || value.get("production_amount")?.as_str()? != "withheld"
+        || value.get("payment_due")?.as_str()? != "withheld"
+    {
+        return None;
+    }
+    for (row, ((agreement, filing), original)) in rows.iter().zip(expected) {
+        let shipper = row.get("shipper")?.as_str()?;
+        let claim = SubjectToRefund {
+            world: world.clone(),
+            system: system.to_owned(),
+            period: month,
+            agreement: agreement.to_owned(),
+            shipper: shipper.to_owned(),
+            filing: filing.to_owned(),
+            bill: id(original.get("reference")?).ok()?,
+            bill_root: digest(original.get("cas_root")?).ok()?,
+        }
+        .unresolved()
+        .ok()?;
+        if row != &claim_row(&claim) {
+            return None;
+        }
+        if let Some(quote) = transport.get("refund_candidate") {
+            let item = quote.get("items")?.get(agreement)?;
+            for key in ["filing", "shipper", "bill_root"] {
+                if item.get(key)? != row.get(key)? {
+                    return None;
+                }
+            }
+            if let Some(reserve) = reserve
+                && reserve.get("state")?.as_str()? == "accrued"
+                && reserve
+                    .get("by_shipper")?
+                    .get(shipper)?
+                    .get("agreements")?
+                    .get(agreement)?
+                    != item
+            {
+                return None;
+            }
+        } else if let Some(reserve) = reserve
+            && reserve.get("state")?.as_str()? != "withdrawn"
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
 pub(crate) struct RefundQuote {
     pub(super) document: J,
     pub(super) provision: RefundProvision,
@@ -347,6 +558,158 @@ mod tests {
     use fpline_formats::outbox::UsdTransfer;
     use fpline_money::UsdMoney;
     use fpline_time::Month;
+
+    #[test]
+    fn bdf_106_each_independent_case_is_required_at_the_same_cut() {
+        use fpline_books::refund::{
+            OrderReview, TriggerCase,
+            Uncertainty::{self, *},
+        };
+        use fpline_claim::{
+            LegalFactRef, QueryCut, RefundProductionPrerequisites, RefundQualificationEvidence,
+            RefundQualificationRole::{
+                Calendar as CalendarRole, GoverningOrder as OrderRole, IndependentOracle,
+            },
+        };
+        use fpline_core::RuntimeId;
+        use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
+        use fpline_units::Source;
+        use std::collections::BTreeSet;
+
+        let name = |s: &str| ScopeId::parse(s).unwrap();
+        let date = |m, d| CivilDate::new(2027, m, d).unwrap();
+        let at = |m, d| Instant::from_utc(date(m, d), 0, 0, 0).unwrap();
+        let bill = SubjectToRefund {
+            world: WorldId::parse("shp.books").unwrap(),
+            system: "SYS-A".into(),
+            period: Month::new(2027, 3).unwrap(),
+            agreement: "sa_A".into(),
+            shipper: "ship_one".into(),
+            filing: "TRF-FT-1".into(),
+            bill: name(&format!("bil_{}", hash(b"original bill").to_hex())),
+            bill_root: hash(b"retained bill"),
+        };
+        let anchor = RuntimeId::parse("anc_refund").unwrap();
+        let cut = QueryCut::new(anchor.clone(), 9, at(4, 2)).unwrap();
+        let later = QueryCut::new(anchor, 10, at(4, 3)).unwrap();
+        let order = LegalFactRef::new(RuntimeId::parse("lf_refund").unwrap()).unwrap();
+        let evidence = |role, label: &str| RefundQualificationEvidence {
+            source: Source::new("BD-142 synthetic case", hash(label.as_bytes())).unwrap(),
+            role,
+            reviewed_by: name(label),
+            qualification_receipt: hash(format!("review {label}").as_bytes()),
+            world: bill.world.clone(),
+            order: order.clone(),
+            convention: name("order-count"),
+            calendar: name("case-calendar"),
+            domain: TimeInterval::new(at(3, 1), at(4, 2)).unwrap(),
+            cut: cut.clone(),
+            available: AvailabilityTime::at(at(4, 1)),
+            admitted_sequence: 9,
+        };
+        let full = OrderReview {
+            applies_to: bill.clone(),
+            prerequisites: RefundProductionPrerequisites {
+                order: order.clone(),
+                convention: name("order-count"),
+                calendar: name("case-calendar"),
+                dated_governing_order: Some(evidence(OrderRole, "order")),
+                independent_oracle: Some(evidence(IndependentOracle, "day-count")),
+                qualified_calendar: Some(evidence(CalendarRole, "calendar")),
+            },
+            payment_trigger: name("notice"),
+            trigger_case: Some(TriggerCase {
+                trigger: name("notice"),
+                evidence: evidence(IndependentOracle, "payment"),
+            }),
+        };
+        let assess = |r: &OrderReview, expected: &[Uncertainty]| {
+            let claim = bill.review(&cut, date(4, 1), r).unwrap();
+            assert_eq!(claim.subject(), &bill);
+            assert_eq!(claim.review_cut(), Some(&(cut.clone(), date(4, 1))));
+            let mut gaps = BTreeSet::from([SyntheticConvention]);
+            gaps.extend(expected.iter().copied());
+            assert_eq!(claim.uncertainty(), &gaps);
+            claim
+        };
+        let all = [GoverningOrder, DayCount, PaymentTrigger, Calendar];
+        let mut missing = full.clone();
+        missing.prerequisites.dated_governing_order = None;
+        let earlier = assess(&missing, &all);
+        for mutation in 0..11 {
+            let mut other = full.clone();
+            let proof = other.prerequisites.dated_governing_order.as_mut().unwrap();
+            match mutation {
+                0 => other.applies_to.shipper = "ship_two".into(),
+                1 => other.applies_to.filing = "TRF-FT-2".into(),
+                2 => other.applies_to.bill_root = hash(b"replacement"),
+                3 => other.applies_to.period = Month::new(2027, 4).unwrap(),
+                4 => proof.world = WorldId::parse("shp.other").unwrap(),
+                5 => proof.domain = TimeInterval::new(at(3, 1), at(4, 1)).unwrap(),
+                6 => proof.available = AvailabilityTime::at(at(4, 3)),
+                7 => proof.admitted_sequence = 10,
+                8 => proof.cut = later.clone(),
+                9 => proof.role = IndependentOracle,
+                _ => {
+                    proof.order = LegalFactRef::new(RuntimeId::parse("lf_other").unwrap()).unwrap()
+                }
+            }
+            assess(&other, &all);
+        }
+        let mut day = full.clone();
+        day.prerequisites.independent_oracle = None;
+        assess(&day, &[DayCount]);
+        day.prerequisites.independent_oracle = Some(evidence(IndependentOracle, "order"));
+        assess(&day, &[DayCount]);
+
+        let mut payment = full.clone();
+        payment.trigger_case = None;
+        assess(&payment, &[PaymentTrigger]);
+        payment.trigger_case = Some(TriggerCase {
+            trigger: name("notice"),
+            evidence: evidence(IndependentOracle, "day-count"),
+        });
+        assess(&payment, &[PaymentTrigger]);
+        payment = full.clone();
+        payment.payment_trigger = name("different-event");
+        assess(&payment, &[PaymentTrigger]);
+        payment = full.clone();
+        payment
+            .trigger_case
+            .as_mut()
+            .unwrap()
+            .evidence
+            .admitted_sequence = 0;
+        assess(&payment, &[PaymentTrigger]);
+
+        let mut calendar = full.clone();
+        calendar.prerequisites.qualified_calendar = None;
+        assess(&calendar, &[Calendar]);
+        calendar.prerequisites.qualified_calendar = Some(evidence(CalendarRole, "order"));
+        assess(&calendar, &[Calendar]);
+        calendar
+            .prerequisites
+            .qualified_calendar
+            .as_mut()
+            .unwrap()
+            .calendar = name("other");
+        assess(&calendar, &[Calendar]);
+
+        // Even complete evidence cannot elevate the illustrative method.
+        let complete = assess(&full, &[]);
+        assert_eq!(complete.metadata().uncertainty(), "synthetic_convention");
+        assert_eq!(earlier, assess(&missing, &all));
+        assert_eq!(
+            bill.review(&later, date(4, 1), &full)
+                .unwrap()
+                .uncertainty(),
+            earlier.uncertainty()
+        );
+        assert_eq!(
+            bill.review(&cut, date(3, 30), &full).unwrap().uncertainty(),
+            earlier.uncertainty()
+        );
+    }
 
     #[test]
     fn balanced_party_substitution_fails_even_in_a_superseded_vintage() {
