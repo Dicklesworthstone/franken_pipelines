@@ -1,6 +1,7 @@
 //! The satellite never builds the producer or FA during a test.
 #![forbid(unsafe_code)]
 
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
@@ -33,6 +34,19 @@ fn unqualified_runs_stay_out_of_admission() {
 
 fn fa_subprocess_matrix(carrier: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The private snapshot must be this build of the integration target,
+    // even if another compiler happens to be installed on the worker.
+    let mut file = std::fs::File::open(carrier).expect("open integration carrier");
+    let mut hasher = fpline_core::hash::Hasher::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).expect("hash integration carrier");
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let compiler_digest = format!("blake3:{}", hasher.finalize());
     let output = Command::new("bash")
         .arg("tests/e2e/fa_conformance_harness.sh")
         .current_dir(&root)
@@ -46,7 +60,7 @@ fn fa_subprocess_matrix(carrier: &Path) {
         String::from_utf8_lossy(&output.stderr)
     );
     let report = testlog::parse_source_json(&output.stdout).expect("harness summary");
-    check_testlog(&root, &report);
+    check_testlog(&root, &report, compiler_digest);
     let state = report.get("verdict").and_then(|v| v.as_str()).unwrap();
     assert!(matches!(state, "PASS" | "NOT-RUN"));
     assert_eq!(report.get("steps_fail").and_then(|v| v.as_str()), Some("0"));
@@ -60,7 +74,7 @@ fn fa_subprocess_matrix(carrier: &Path) {
     }
 }
 
-fn check_testlog(root: &Path, report: &Value) {
+fn check_testlog(root: &Path, report: &Value, compiler_digest: String) {
     let path = report.get("log_path").and_then(Value::as_str).unwrap();
     let bytes = std::fs::read(root.join(path)).expect("read the cited log");
     let digest = format!("blake3:{}", hash(&bytes));
@@ -74,11 +88,29 @@ fn check_testlog(root: &Path, report: &Value) {
     assert_eq!(end.get("step"), Some(&Value::string("run.end")));
     assert_eq!(end.get("verdict"), report.get("verdict"));
     let inputs = start.get("inputs").unwrap();
-    assert!(inputs.get("bin:compiler").is_some());
-    for phase in ["outbox.preflight", "recovery.preflight"] {
-        let mut rows = records.iter().filter(|r| r.get("step").and_then(Value::as_str) == Some(phase));
-        assert_eq!(rows.next().and_then(|r| r.get("verdict")).and_then(Value::as_str), Some("PASS"), "{phase}");
-        assert!(rows.next().is_none(), "duplicate compiler measurement {phase}");
+    let compiler = Value::string(compiler_digest);
+    assert_eq!(inputs.get("bin:compiler"), Some(&compiler));
+    for phase in [
+        "outbox.preflight",
+        "recovery.preflight",
+        "page700.preflight",
+    ] {
+        let rows: Vec<_> = records
+            .iter()
+            .filter(|r| r.get("step").and_then(Value::as_str) == Some(phase))
+            .collect();
+        assert_eq!(rows.len(), 1, "expected exactly one {phase} measurement");
+        let row = rows[0];
+        assert_eq!(
+            row.get("verdict").and_then(Value::as_str),
+            Some("PASS"),
+            "{phase}"
+        );
+        assert_eq!(
+            row.get("inputs").and_then(|v| v.get("bin:compiler")),
+            Some(&compiler),
+            "{phase}"
+        );
     }
     let source = std::fs::read(root.join("satellites/fpline-fa-conformance/recovery.py")).unwrap();
     let library = Value::string(format!("blake3:{}", hash(&source)));

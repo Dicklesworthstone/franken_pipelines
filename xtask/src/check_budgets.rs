@@ -1837,7 +1837,7 @@ mod tests {
         let ws_members = load_workspace_member_names(&root, &reg).expect("load locked Cargo workspace members");
         assert_eq!(
             active_set, ws_members,
-            "budgets.toml status=\"active\" set must equal Cargo.toml [workspace].members exactly"
+            "active rows must equal all main and isolated workspace members exactly"
         );
         verify_active_set_invariant(&reg, &root)
             .expect("active-set invariant (sum==75, active==workspace members, ten-section CONTRACT.md) must hold");
@@ -1856,16 +1856,14 @@ mod tests {
         for (rel, pkg, contract_opt) in members {
             let mdir = base.join(rel);
             fs::create_dir_all(mdir.join("src")).expect("mkdir member target directory");
+            let workspace = if rel.starts_with("satellites/") { "\n[workspace]\nresolver = \"3\"\n" } else { "" };
             fs::write(
                 mdir.join("Cargo.toml"),
-                format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n"),
+                format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n{workspace}"),
             ).expect("write member Cargo.toml");
             fs::write(mdir.join("src/lib.rs"), "//! BD-002 workspace fixture.\n").expect("write library target");
             let entry = format!("\n[[package]]\nname = \"{pkg}\"\nversion = \"0.0.1\"\n");
             if rel.starts_with("satellites/") {
-                let manifest = mdir.join("Cargo.toml");
-                let text = fs::read_to_string(&manifest).unwrap();
-                fs::write(manifest, format!("{text}\n[workspace]\nresolver = \"3\"\n")).unwrap();
                 fs::write(mdir.join("Cargo.lock"), format!("version = 4\n{entry}")).unwrap();
             } else {
                 lock.push_str(&entry);
@@ -1875,6 +1873,89 @@ mod tests {
             }
         }
         fs::write(base.join("Cargo.lock"), &lock).expect("write workspace fixture lock");
+    }
+
+    #[test]
+    fn satellite_requires_its_own_lock_membership_and_contract() {
+        let root = repo_root();
+        let mut reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
+        let sat = "fpline-fa-conformance";
+        let dir = "satellites/fpline-fa-conformance";
+        let body = fs::read_to_string(root.join(dir).join("CONTRACT.md")).unwrap();
+        let xtask = fs::read_to_string(root.join("xtask/CONTRACT.md")).unwrap();
+        for row in &mut reg.crates {
+            if row.crate_name != "xtask" && row.crate_name != sat {
+                row.status = CrateStatus::Planned;
+                row.contract = None;
+            }
+        }
+        let tmp =
+            std::env::temp_dir().join(format!("fpline-bd196-inventory-{}", std::process::id()));
+        let good = tmp.join("isolated");
+        let base = ("xtask", "xtask", Some(xtask.as_str()));
+        make_active_ws(&good, &[base, (dir, sat, Some(&body))]);
+        verify_active_set_invariant(&reg, &good).expect("two disjoint workspaces");
+        assert!(
+            load_locked_workspace_metadata(&good)
+                .unwrap()
+                .package(sat)
+                .is_none()
+        );
+        assert!(
+            workspace_members(&good, &reg)
+                .unwrap()
+                .package(sat)
+                .is_some()
+        );
+
+        let mut wrong = reg.clone();
+        let row = wrong
+            .crates
+            .iter_mut()
+            .find(|r| r.crate_name == sat)
+            .unwrap();
+        row.contract = Some("xtask/CONTRACT.md".into());
+        let errors = verify_active_set_invariant(&wrong, &good).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.context == sat && e.message.contains("workspace member CONTRACT.md"))
+        );
+
+        let mut planned = reg.clone();
+        let row = planned
+            .crates
+            .iter_mut()
+            .find(|r| r.crate_name == sat)
+            .unwrap();
+        row.status = CrateStatus::Planned;
+        row.contract = None;
+        let errors = verify_active_set_invariant(&planned, &good).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.context == sat && e.message.contains("not `status"))
+        );
+
+        let main = tmp.join("misplaced");
+        make_active_ws(
+            &main,
+            &[base, ("crates/fpline-fa-conformance", sat, Some(&body))],
+        );
+        let errors = verify_active_set_invariant(&reg, &main).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("belongs to the main workspace"))
+        );
+
+        fs::copy(good.join("Cargo.lock"), good.join(dir).join("Cargo.lock")).unwrap();
+        let errors = verify_active_set_invariant(&reg, &good).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("Cargo.lock") && e.message.contains(sat))
+        );
     }
 
     #[test]

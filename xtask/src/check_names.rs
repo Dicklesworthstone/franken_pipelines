@@ -743,18 +743,22 @@ pub fn check_workspace_names(
         // Canonical / synonym / not-a-crate / planned-in-active check
         match crosswalk.canonicalize_crate_name(&m.pkg_name) {
             CanonicalNameResult::Canonical(cname) => {
-                if is_member {
-                    if !found_active_pkgs.insert(cname.clone())
-                        || budgets.by_name(&cname).is_some_and(|r| {
-                            (r.layer == crate::check_budgets::Layer::Satellite) != m.rel_path.starts_with("satellites/")
-                        })
-                    {
-                        diags.push(NameDiagnostic {
-                            code: "cargo_workspace_membership",
-                            subject: cname.clone(),
-                            message: format!("duplicate or misplaced Cargo member at {}", m.rel_path),
-                        });
+                // Discovery also sees manifests outside Cargo's member list.
+                // A copy in satellites/other must not borrow the canonical
+                // satellite's registration or hide a main-workspace package.
+                let misplaced = budgets.by_name(&cname).is_some_and(|row| {
+                    if row.layer == crate::check_budgets::Layer::Satellite {
+                        m.rel_path != format!("satellites/{cname}/Cargo.toml")
+                    } else {
+                        m.rel_path.starts_with("satellites/")
                     }
+                });
+                if misplaced || (is_member && !found_active_pkgs.insert(cname.clone())) {
+                    diags.push(NameDiagnostic {
+                        code: "cargo_workspace_membership",
+                        subject: cname.clone(),
+                        message: format!("duplicate or misplaced Cargo member at {}", m.rel_path),
+                    });
                 }
                 match budgets.by_name(&cname) {
                     Some(row) if row.status == CrateStatus::Planned => {
@@ -1342,6 +1346,10 @@ mod tests {
         assert_eq!(report.total_budget_rows, 75);
         assert!(report.active_rows >= 1, "at least xtask must be active");
         assert_eq!(report.active_rows + report.planned_rows, 75);
+        assert_eq!(report.active_manifests.len(), report.active_rows);
+        assert!(report.active_manifests.iter().any(|m| {
+            m == "satellites/fpline-fa-conformance/Cargo.toml (fpline-fa-conformance)"
+        }));
     }
 
     fn write_minimal_ws(dir: &Path, root_cargo: &str, xtask_cargo: &str) {
@@ -1384,6 +1392,92 @@ mod tests {
         let path = dir.join("fixture-budgets.toml");
         fs::write(&path, out).expect("write hermetic budgets fixture");
         path
+    }
+
+    #[test]
+    fn isolated_example_is_legal_but_a_shadow_manifest_or_binary_is_not() {
+        let root = repo_root();
+        let (cw, digest) = load_golden_crosswalk();
+        let name = "fpline-fa-conformance";
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let ws =
+            std::env::temp_dir().join(format!("fpline-bd196-names-{}-{stamp}", std::process::id()));
+        write_minimal_ws(
+            &ws,
+            "[workspace]\nmembers = [\"xtask\"]\nresolver = \"3\"\n",
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        );
+        let fixture = write_active_budgets_fixture(&root, &ws, &["xtask", name]);
+        let budgets = load_budgets_from_path(&fixture, None).unwrap();
+        let dir = ws.join("satellites").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("examples")).unwrap();
+        fs::write(
+            dir.join("src/main.rs"),
+            "pub const NAME: &str = env!(\"CARGO_PKG_NAME\");\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("examples/compiler.rs"),
+            "fn main() { println!(\"{}\", fpline_fa_conformance::NAME); }\n",
+        )
+        .unwrap();
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\nautobins = false\n\
+             [workspace]\nresolver = \"3\"\n[lib]\npath = \"src/main.rs\"\n\
+             [[example]]\nname = \"{name}\"\npath = \"examples/compiler.rs\"\n"
+        );
+        fs::write(dir.join("Cargo.toml"), &manifest).unwrap();
+        fs::write(
+            dir.join("Cargo.lock"),
+            format!("version = 4\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        )
+        .unwrap();
+        let check = || {
+            check_workspace_names(
+                &ws,
+                &budgets,
+                "blake3:0".into(),
+                &cw,
+                format!("blake3:{digest}"),
+                None,
+            )
+        };
+        let clean = check();
+        assert!(clean.passed(), "{:?}", clean.diagnostics);
+        assert_eq!(clean.active_manifests.len(), 2);
+
+        let shadow = ws.join("satellites/other");
+        fs::create_dir_all(&shadow).unwrap();
+        fs::write(shadow.join("Cargo.toml"), &manifest).unwrap();
+        let duplicate = check();
+        assert_eq!(
+            duplicate.diagnostics.len(),
+            1,
+            "{:?}",
+            duplicate.diagnostics
+        );
+        let error = &duplicate.diagnostics[0];
+        assert_eq!(error.code, "cargo_workspace_membership");
+        assert_eq!(error.subject, name);
+        assert!(error.message.contains("satellites/other/Cargo.toml"));
+
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("{manifest}\n[[bin]]\nname = \"{name}\"\npath = \"src/bin.rs\"\n"),
+        )
+        .unwrap();
+        fs::copy(dir.join("examples/compiler.rs"), dir.join("src/bin.rs")).unwrap();
+        let binary = check();
+        assert!(
+            binary
+                .diagnostics
+                .iter()
+                .any(|e| e.code == "d32_undeclared_binary" && e.subject == name)
+        );
     }
 
     #[test]

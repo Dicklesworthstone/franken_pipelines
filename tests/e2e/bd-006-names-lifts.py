@@ -63,6 +63,10 @@ with open(fpath("registries/budgets.toml"), "rb") as f:
     budget_rows = tomllib.load(f).get("crate", [])
 exp_total_rows = len(budget_rows)
 exp_active_rows = sum(1 for r in budget_rows if r.get("status") == "active")
+exp_members = sorted(
+    f'{os.path.dirname(r["contract"])}/Cargo.toml ({r["crate"]})'
+    for r in budget_rows if r.get("status") == "active"
+)
 exp_planned_rows = sum(1 for r in budget_rows if r.get("status") == "planned")
 exp_candidate_digest = compute_candidate_digest(REPO_ROOT)
 
@@ -117,6 +121,7 @@ parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
 obs_cand = str(parsed.get("candidate_digest", ""))
 obs_b_dig = str(parsed.get("budgets_digest", ""))
 obs_cw_dig = str(parsed.get("crosswalk_digest", ""))
+obs_members = sorted(parsed.get("active_manifests", []))
 ok = (
     proc.returncode == 0
     and parsed.get("verdict") == "PASS"
@@ -124,6 +129,7 @@ ok = (
     and exp_total_rows == 75
     and parsed.get("active_rows") == exp_active_rows
     and exp_active_rows >= 1
+    and obs_members == exp_members
     and parsed.get("planned_rows") == exp_planned_rows
     and parsed.get("synonyms") == 21
     and obs_b_dig == budgets_digest
@@ -142,6 +148,7 @@ writer.emit(
         "t": "map",
         "v": {
             "active_rows": {"t": "int", "v": str(exp_active_rows)},
+            "active_manifests": {"t": "digest", "v": tl.blake3_bytes(tl.canonical_json(exp_members).encode())},
             "budgets_digest": {"t": "digest", "v": budgets_digest},
             "candidate_digest": {"t": "digest", "v": exp_candidate_digest},
             "crosswalk_digest": {"t": "digest", "v": crosswalk_digest},
@@ -156,6 +163,7 @@ writer.emit(
         "t": "map",
         "v": {
             "active_rows": {"t": "int", "v": str(parsed.get("active_rows", -1))},
+            "active_manifests": {"t": "digest", "v": tl.blake3_bytes(tl.canonical_json(obs_members).encode())},
             "budgets_digest": typed_digest_or_str(obs_b_dig),
             "candidate_digest": typed_digest_or_str(obs_cand),
             "crosswalk_digest": typed_digest_or_str(obs_cw_dig),
@@ -168,7 +176,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+    reason=None if ok else tl.command_failure(proc),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -212,7 +220,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+    reason=None if ok else tl.command_failure(proc),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -266,7 +274,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+    reason=None if ok else tl.command_failure(proc),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -810,7 +818,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd006-e2e-") as tmpdir:
         cmp_op="eq",
         verdict="PASS" if ok else "FAIL",
         decision="accepted" if ok else "refused",
-        reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+        reason=None if ok else tl.command_failure(proc),
         refusal=None,
         fault=None,
         exec_rec=exec_rec,

@@ -27,14 +27,33 @@ git_label, commit_dig = tl.commit_digest(
     REPO_ROOT, [stack_lock_digest, budgets_digest, fixtures_digest]
 )
 
-# Independently read workspace member package names from Cargo.toml and live active rows from registries/budgets.toml.
+# The root workspace and each standalone satellite have disjoint members.
+# Derive expected names and contract paths from disk, independently of the
+# active rows under test. Every satellite must own its manifest and lock.
 with open(fpath("Cargo.toml"), "rb") as fh:
     ws_member_dirs = tomllib.load(fh).get("workspace", {}).get("members", [])
 workspace_contracts: dict[str, str] = {}
+satellite_inputs: dict[str, str] = {}
 for mdir in ws_member_dirs:
     with open(fpath(os.path.join(mdir, "Cargo.toml")), "rb") as fh:
         name = tomllib.load(fh)["package"]["name"]
+        if name in workspace_contracts or mdir.startswith("satellites/"):
+            raise ValueError(f"duplicate or misplaced workspace package: {name}")
         workspace_contracts[name] = os.path.join(mdir, "CONTRACT.md")
+if os.path.isdir(fpath("satellites")):
+    for sub in sorted(os.listdir(fpath("satellites"))):
+        mdir = os.path.join("satellites", sub)
+        manifest = fpath(os.path.join(mdir, "Cargo.toml"))
+        if not os.path.isfile(manifest):
+            continue
+        with open(manifest, "rb") as fh:
+            package = tomllib.load(fh)
+        name = package["package"]["name"]
+        if name != sub or name in workspace_contracts or "workspace" not in package:
+            raise ValueError(f"duplicate or misplaced satellite: {name}")
+        workspace_contracts[name] = os.path.join(mdir, "CONTRACT.md")
+        satellite_inputs[f"manifest:{name}"] = tl.blake3_file(manifest)
+        satellite_inputs[f"lock:{name}"] = tl.blake3_file(fpath(os.path.join(mdir, "Cargo.lock")))
 exp_ws_members = sorted(workspace_contracts)
 
 with open(fpath("registries/budgets.toml"), "rb") as fh:
@@ -175,6 +194,7 @@ writer.emit(
         "golden_map": py_map_digest,
         "golden_totals": totals_digest,
         "workspace_cargo": ws_cargo_digest,
+        **satellite_inputs,
         **active_contract_inputs,
     },
     expected={
@@ -205,7 +225,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+    reason=None if ok else tl.command_failure(proc),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -252,7 +272,7 @@ for step_name, rel_path, use_filled, expected_source in contract_checks:
         verdict="PASS" if ok else "FAIL",
         decision="accepted" if ok else "refused",
         reason=None if ok else ("active contract path is not the workspace member contract" if not expected_source
-                                else (proc.stderr.strip() or proc.stdout.strip())[:500]),
+                                else tl.command_failure(proc)),
         refusal=None,
         fault=None,
         exec_rec=exec_rec,
@@ -277,7 +297,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+    reason=None if ok else tl.command_failure(proc),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -474,7 +494,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
 
     # 5f-5h. Three CLI negative mutations for the active-set invariant (msg 40294 item 1):
     #   5f: active + planned != 75
-    #   5g: active set != Cargo.toml [workspace].members
+    #   5g: active set differs from the union of workspace members
     #   5h: active crate lacks a filled ten-section CONTRACT.md (L-5)
     with open(fpath("registries/budgets.toml"), "r", encoding="utf-8") as fh:
         raw_budgets_text = fh.read()
@@ -489,18 +509,26 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
         scratch_adr = os.path.join(ws_dir, amend_rel)
         os.makedirs(os.path.dirname(scratch_adr), exist_ok=True)
         shutil.copyfile(fpath(amend_rel), scratch_adr)
-        mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members)
+        mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members if not rel.startswith("satellites/"))
         with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as fh:
             fh.write(f'[workspace]\nresolver = "3"\nmembers = [{mem_toml}]\n')
         lock = ["version = 4\n"]
         for rel, pkg, contract_body in members:
             mdir = os.path.join(ws_dir, rel)
+            satellite = rel.startswith("satellites/")
             os.makedirs(os.path.join(mdir, "src"), exist_ok=True)
             with open(os.path.join(mdir, "Cargo.toml"), "w", encoding="utf-8") as fh:
                 fh.write(f'[package]\nname = "{pkg}"\nversion = "0.0.1"\nedition = "2024"\npublish = false\n')
+                if satellite:
+                    fh.write('\n[workspace]\nresolver = "3"\n')
             with open(os.path.join(mdir, "src", "lib.rs"), "w", encoding="utf-8") as fh:
                 fh.write("//! BD-002 workspace fixture.\n")
-            lock.append(f'\n[[package]]\nname = "{pkg}"\nversion = "0.0.1"\n')
+            entry = f'\n[[package]]\nname = "{pkg}"\nversion = "0.0.1"\n'
+            if satellite:
+                with open(os.path.join(mdir, "Cargo.lock"), "w", encoding="utf-8") as fh:
+                    fh.write("version = 4\n" + entry)
+            else:
+                lock.append(entry)
             if contract_body is not None:
                 with open(os.path.join(mdir, "CONTRACT.md"), "w", encoding="utf-8") as fh:
                     fh.write(contract_body)
@@ -509,7 +537,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
         return ws_dir
 
     # Pick a guaranteed planned crate from live_budget_rows so tests stay valid as M0..M6 activate crates.
-    target_planned = live_planned_rows[0]["crate"]
+    target_planned = next(r["crate"] for r in live_planned_rows if r["layer"] != "satellite")
     live_member_specs: list[tuple[str, str, str | None]] = []
     for row in live_active_rows:
         cpath = row.get("contract", f"crates/{row['crate']}/CONTRACT.md")

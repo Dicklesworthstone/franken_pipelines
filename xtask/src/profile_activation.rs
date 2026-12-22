@@ -28,7 +28,9 @@ impl LockedWorkspaceMetadata {
     /// checks. Never use this union as a profile's resolution graph.
     pub(crate) fn include_satellite(&mut self, name: &str, package: Json) -> Result<(), String> {
         if self.packages.contains_key(name) {
-            return Err(format!("satellite `{name}` also belongs to the main workspace"));
+            return Err(format!(
+                "satellite `{name}` also belongs to the main workspace"
+            ));
         }
         self.packages.insert(name.into(), package);
         Ok(())
@@ -109,16 +111,58 @@ pub(crate) fn locked_satellite(root: &Path, name: &str) -> Result<Json, String> 
         }
     }
     let mut metadata = locked_metadata(&dir, Some(&dir))?;
-    let package = metadata.packages.remove(name)
+    let package = metadata
+        .packages
+        .remove(name)
         .ok_or_else(|| format!("satellite workspace lacks package `{name}`"))?;
-    let manifest = package.get("manifest_path").and_then(Json::as_str).map(Path::new);
+    let manifest = package
+        .get("manifest_path")
+        .and_then(Json::as_str)
+        .map(Path::new);
     if !metadata.packages.is_empty() || manifest != Some(dir.join("Cargo.toml").as_path()) {
-        return Err(format!("expected only `{name}` in its own satellite workspace"));
+        return Err(format!(
+            "expected only `{name}` in its own satellite workspace"
+        ));
+    }
+
+    // --no-deps can list a package even with a copy of the root lock.
+    // Check the local package identity here. Dependency resolution still
+    // belongs to the satellite's own locked build.
+    use crate::toml_lite::{self, Value};
+    let version = package
+        .get("version")
+        .and_then(Json::as_str)
+        .ok_or("satellite package missing version")?;
+    let lock = fs::read_to_string(dir.join("Cargo.lock")).map_err(|e| e.to_string())?;
+    let parsed = toml_lite::parse(&lock).map_err(|e| format!("{name}/Cargo.lock: {e}"))?;
+    let mut local = parsed
+        .root
+        .get("package")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_table)
+        .filter(|row| {
+            row.get("name").and_then(Value::as_str) == Some(name) && !row.contains_key("source")
+        });
+    if local
+        .next()
+        .and_then(|row| row.get("version"))
+        .and_then(Value::as_str)
+        != Some(version)
+        || local.next().is_some()
+    {
+        return Err(format!(
+            "expected a unique local `{name}` {version} in satellite Cargo.lock"
+        ));
     }
     Ok(package)
 }
 
-fn locked_metadata(root: &Path, expected_root: Option<&Path>) -> Result<LockedWorkspaceMetadata, String> {
+fn locked_metadata(
+    root: &Path,
+    expected_root: Option<&Path>,
+) -> Result<LockedWorkspaceMetadata, String> {
     let args = [
         "metadata",
         "--format-version",
@@ -154,7 +198,10 @@ fn locked_metadata(root: &Path, expected_root: Option<&Path>) -> Result<LockedWo
         .filter(|path| path.is_absolute())
         .ok_or("Cargo metadata missing an absolute workspace_root")?;
     if expected_root.is_some_and(|expected| workspace_root != expected) {
-        return Err(format!("Cargo resolved a different workspace for {}", root.display()));
+        return Err(format!(
+            "Cargo resolved a different workspace for {}",
+            root.display()
+        ));
     }
     if !workspace_root.join("Cargo.lock").is_file() {
         return Err(format!(

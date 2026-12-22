@@ -465,6 +465,12 @@ def commit_digest(repo_root: str, fallback_digests: list[str]) -> tuple[str, str
     return "snapshot", blake3_bytes(material)
 
 
+def command_failure(proc: subprocess.CompletedProcess[str]) -> str:
+    """Keep a failed check's exit status even for a silent command or long UTF-8 output."""
+    details = proc.stderr.strip() or proc.stdout.strip() or "no diagnostic output"
+    return f"exit {proc.returncode}: {details}".encode("utf-8")[:512].decode("utf-8", "ignore")
+
+
 def run_binary(
     bin_name: str,
     bin_path: str,
@@ -1632,7 +1638,21 @@ def run_self_test() -> dict[str, int]:
         "wire_value_cases_passed": wire_value_self_test(),
         "shared_map_cases_passed": shared_map_self_test(),
         "golden_cases_passed": golden_self_test(),
+        "command_failure_cases_passed": command_failure_self_test(),
     }
+
+
+def command_failure_self_test() -> int:
+    # A failed assertion can also follow a successful process with wrong output.
+    silent = subprocess.CompletedProcess(["xtask"], 1, "  ", "\n")
+    assert command_failure(silent) == "exit 1: no diagnostic output"
+    wrong = subprocess.CompletedProcess(["xtask"], 0, "wrong verdict", "")
+    assert command_failure(wrong) == "exit 0: wrong verdict"
+    noisy = subprocess.CompletedProcess(["xtask"], 2, "ignored", "é" * 512)
+    assert command_failure(noisy) == "exit 2: " + "é" * 252
+    split = subprocess.CompletedProcess(["xtask"], 12, "", "é" * 512)
+    assert command_failure(split) == "exit 12: " + "é" * 251
+    return 4
 
 
 def golden_self_test() -> int:
