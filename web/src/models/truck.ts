@@ -254,9 +254,9 @@ export function trailer(): Model {
   const rings: Vec3[][] = [];
   const bulge = (k: number) => 0.2 * Math.sqrt(1 - k * k);
   for (const k of [0.2, 0.5, 0.75, 0.9, 0.97]) rings.push(ringAt(rear, k, -bulge(k)));
-  // Rings stand closer where something hangs on the shell, so that its shade falls where it should.
-  const marked = [rear + 0.35, 4.0, 6.2, nose - 0.35];
-  const spans = [...Array.from({ length: 27 }, (_, i) => rear + ((nose - rear) * i) / 26), ...marked.flatMap((x) => [-0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3].map((d) => x + d))].filter((x) => x >= rear && x <= nose).sort((a, b) => a - b).filter((x, i, all) => !i || x - all[i - 1]! > 0.02);
+  // What hangs on the shell stands between two rings, never over one: a corner in its shade would smear that along the tank.
+  const marked = [[rear + 0.35, 0.1], [4.0, 0.1], [6.2, 0.26], [nose - 0.35, 0.1]] as const;
+  const spans = [...Array.from({ length: 27 }, (_, i) => rear + ((nose - rear) * i) / 26).filter((x) => marked.every(([at, half]) => Math.abs(x - at) > half)), ...marked.flatMap(([at, half]) => [at - half, at + half])].sort((a, b) => a - b);
   for (const x of spans) rings.push(ringAt(x, 1));
   for (const k of [0.97, 0.9, 0.75, 0.5, 0.2]) rings.push(ringAt(nose, k, bulge(k)));
   const shell = skin(rings);
@@ -302,13 +302,20 @@ export function trailer(): Model {
   m.moving(
     "trailer",
     paint("polished", shell), paint("polished", ...seams), paint("aluminium", ...rails, ...coaming, ...lids, ...tubes, guard(1), guard(-1), ...climb, ...steps, ...cabinet.map((c) => cut(c, block([1.5, 0.4, 0.4], [ADAPTERS.x[1]! - 0.15, 0.86, 1.06], { edge: 0 })))),
-    paint("chrome", ...couplers), paint("aluminium", ...drains), paint("black", ...frame, box, ...[-1, 1].map((s) => block([0.012, 0.55, 0.6], [-1.34, 0.62, s * 0.92]))), paint("tailLens", ...lights, ...markers([marked[0]!])), paint("amber", ...markers([marked[1]!, marked[3]!])),
+    paint("chrome", ...couplers), paint("aluminium", ...drains), paint("black", ...frame, box, ...[-1, 1].map((s) => block([0.012, 0.55, 0.6], [-1.34, 0.62, s * 0.92]))), paint("tailLens", ...lights, ...markers([marked[0][0]])), paint("amber", ...markers([marked[1][0], marked[3][0]])),
     paint("aluminium", ...vapor), paint("chrome", rod("z", 0.05, 1.03, 1.1, { at: [fall, 0.88, 0] })), paint("black", rod("z", 0.058, 1.09, 1.125, { at: [fall, 0.88, 0], edge: 0.004 }), sweep(bend([[pin - 2.3, 0.95, 0.6], [pin - 2.3, 0.95, 0.86], [pin - 2.3, 0.72, 0.86], [pin - 2.3, 0.72, 0.98]], 0.02), 0.012, { n: 8 })),
     paint("zinc", ...hatches.flatMap((x) => ring(0.0127, 16, 0.251, "y", [x, 2.9, 0], 1, { washer: false }))),
     paint("red", ...lay(tape.red, 0.28), ...bar.red.map((z) => block([0.003, 0.05, 0.28], [rear - 0.151, 0.52, z], { edge: 0 }))),
     paint("white", ...lay(tape.white, 0.18), ...bar.white.map((z) => block([0.003, 0.05, 0.18], [rear - 0.151, 0.52, z], { edge: 0 })), block([0.004, 0.152, 0.305], [rear - 0.122, 0.74, 0], { edge: 0.001 })),
     ...shift(placard(), [6.2, 2.04, halfWide + 0.02]), ...shift(spin(placard(), 180), [6.2, 2.04, -halfWide - 0.02]), ...shift(spin(placard(), -90), [rear - 0.206, 2.04, -0.36]), ...shift(spin(placard(), 90), [nose + 0.206, 2.04, -0.3]),
   );
+  // The shell's shade is fine round the placards and the lamps, which stand a little off it.
+  m.fine = (piece, x, y, z) => {
+    if (piece !== "trailer") return undefined;
+    if (Math.abs(z) > 1.1 && Math.hypot(x - 6.2, y - 2.04) < 0.42) return 0.03;
+    if (x < rear - 0.1 && Math.hypot(y - 2.04, z + 0.36) < 0.42) return 0.03;
+    return Math.abs(z) > 0.7 && Math.abs(y - 1.44) < 0.12 && marked.some(([at]) => at !== 6.2 && Math.abs(x - at) < 0.2) ? 0.03 : undefined;
+  };
   m.marks.hatch = [pin - 5.25, 3.0, 0];
   wheels(m);
   return m;

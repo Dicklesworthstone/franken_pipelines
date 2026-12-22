@@ -362,15 +362,14 @@ function smooth(m: Mesh): Smooth {
 }
 
 /** Splits long edges where the shade changes along them, so that a corner's shadow doesn't smear across a whole wall. */
-function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number, longest = Infinity): Mesh {
+function refine(m: Mesh, rays: Rays, floor: number | undefined, usual: number, most = Infinity, fine?: (x: number, y: number, z: number) => number | undefined): Mesh {
   // Vertices keep their numbers from pass to pass, so an edge found even once needs no second look.
   const settled = new Set<number>();
   // Seen from metres away, a slight change of shade is lost; and grating and ribbed sheet are too fine to show any.
-  const slight = grain > 0.1 ? 0.13 : 0.07;
   const bare = new Set((["grate", "siding", "roofing"] as const).map((name) => paints.indexOf(name)));
   const known = new Map<string, number>();
   const key = (a: number, b: number) => (a < b ? a * 0x4000000 + b : b * 0x4000000 + a);
-  for (let pass = 0; pass < 6; pass++) {
+  for (let pass = 0; pass < (fine ? 9 : 6); pass++) {
     const { normal } = faces(m);
     const wants = new Map<number, number>();
     const at = (x: number, y: number, z: number, t: number) => {
@@ -387,6 +386,11 @@ function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number, l
         if (settled.has(e) || wants.has(e)) continue;
         const [pa, pb] = [m.pos.slice(a * 3, a * 3 + 3) as [number, number, number], m.pos.slice(b * 3, b * 3 + 3) as [number, number, number]];
         const long = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+        // Where a model asks for finer shade, no edge stays longer than three grains, so that the shade has corners to lie on.
+        const mid = [0, 1, 2].map((i) => (pa[i]! + pb[i]!) / 2) as [number, number, number];
+        const close = fine?.(...mid) ?? (long > usual ? (fine?.(...pa) ?? fine?.(...pb)) : undefined);
+        const [grain, longest] = close === undefined ? [usual, most] : [Math.min(usual, close), Math.min(most, close * 3)];
+        const slight = grain > 0.1 ? 0.13 : 0.07;
         if (long < grain) {
           settled.add(e);
           continue;
@@ -396,7 +400,6 @@ function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number, l
           continue;
         }
         // The ends of an edge sit in corners, so look a little way in from them.
-        const mid = [0, 1, 2].map((i) => (pa[i]! + pb[i]!) / 2) as [number, number, number];
         const third = [0, 1, 2].map((i) => (m.pos[m.tri[t * 3]! * 3 + i]! + m.pos[m.tri[t * 3 + 1]! * 3 + i]! + m.pos[m.tri[t * 3 + 2]! * 3 + i]!) / 3) as [number, number, number];
         const here = at(...pa, t);
         const there = at(...pb, t);
@@ -544,7 +547,7 @@ export function finish(model: Model, o: { floor?: number; grain?: number; lit?: 
   const cut = model.pieces.map((piece, i) => {
     const rays = piece.moves ? new Rays([raw[i]!]) : standing;
     const floor = piece.moves ? undefined : o.floor;
-    const m = skins[i]?.mesh ?? refine(raw[i]!, rays, floor, o.grain ?? 0.09, o.lit);
+    const m = skins[i]?.mesh ?? refine(raw[i]!, rays, floor, o.grain ?? 0.09, o.lit, model.fine && ((x, y, z) => model.fine!(piece.name, x, y, z)));
     return { rays, floor, m, s: skins[i]?.smooth ?? smooth(m) };
   });
   const light = o.lit === undefined ? undefined : room(cut);

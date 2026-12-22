@@ -7,8 +7,9 @@
  * wide under a canopy 17 ft clear; Emco E2304 hose loaders (60 in arm, 86 in hose); 12 in class 300 rising-stem gate
  * valve. Pontoon proportions, legs and the valve's insides are estimates of the usual kind.
  */
-import { bead, bollard, column, flanged, grating, ladder, mast, member, OD, pipe, rail, shift, spin, support, valve, type Parts } from "./kit";
-import { at, ball, bars, bend, block, bore, cut, face, flange, FLANGES, fuse, Model, nut, paint, pane, prism, ring, rod, round, section, sweep, TAU, turn, type Outline, type Solid, type Vec3 } from "./shop";
+import { bead, bollard, column, flanged, grating, head, ladder, mast, member, OD, pipe, rail, shift, spin, support, valve, type Parts } from "./kit";
+import { at, ball, bars, bend, block, bore, cast, cut, face, flange, FLANGES, fuse, Manifold, meet, Model, nut, paint, pane, prism, ring, rod, round, section, sweep, TAU, turn, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
+import { gauge } from "./seat";
 
 export const TANK = { r: 20.42, shell: 12.19, ladder: 13.0, rail: 0.45, platform: 13.09, pontoon: 2.5, rim: 0.2 } as const;
 const circle = (r: number, y: number, n = 144, from = 0, to = TAU): Vec3[] => Array.from({ length: n + (to - from < TAU - 1e-6 ? 1 : 0) }, (_, i) => {
@@ -91,9 +92,11 @@ export function tank(): Model {
     const a = 0.07 + ((TAU - 0.14) * i) / 83;
     return rod("y", 0.019, H - 1.1, H - 0.12, { edge: 0, n: 6, at: [(r + 0.78) * Math.cos(a), 0, (r + 0.78) * Math.sin(a)] });
   });
-  const foam = Array.from({ length: 6 }, (_, i) => round0([paint("red", block([0.3, 0.6, 0.26], [r + 0.2, H + 0.32, 0]), block([0.36, 0.2, 0.3], [r - 0.05, H + 0.52, 0]), rod("y", 0.057, 1.2, H + 0.1, { edge: 0, at: [r + 0.13, 0, 0] })), paint("galvanized", ...[2.4, 5.2, 8.0].map((y) => block([0.12, 0.05, 0.16], [r + 0.08, y, 0])))], 0.5 + (TAU * i) / 6)).flat();
-  const mainRing = paint("red", sweep(circle(r + 0.13, 1.2, 96, 0.5, 0.5 + (TAU * 5) / 6), 0.057, { n: 10 }), pipe([[r + 0.13, 1.2, 0], [r + 0.13, 0.35, 0], [r + 3.6, 0.35, 0]], 4).rotate([0, (-0.5 * 180) / Math.PI, 0]));
-  const { manway, nozzle } = openings(r);
+  const foam = Array.from({ length: 6 }, (_, i) => round0([paint("red", block([0.3, 0.6, 0.26], [r + 0.2, H + 0.32, 0]), block([0.36, 0.2, 0.3], [r - 0.05, H + 0.52, 0]), rod("y", 0.057, 1.55, H + 0.1, { edge: 0, at: [r + 0.13, 0, 0] })), paint("galvanized", ...[2.4, 5.2, 8.0].map((y) => block([0.12, 0.05, 0.16], [r + 0.08, y, 0])))], 0.5 + (TAU * i) / 6)).flat();
+  const mainRing = paint("red", sweep(circle(r + 0.13, 1.55, 96, 0.5, 0.5 + (TAU * 5) / 6), 0.057, { n: 10 }), pipe([[r + 0.13, 1.55, 0], [r + 0.13, 0.35, 0], [r + 3.6, 0.35, 0], [r + 3.6, -0.7, 0]], 4).rotate([0, (-0.5 * 180) / Math.PI, 0]));
+  const { manway, nozzle, fine } = openings(r);
+  const lines = fine([[0.9, 0.9, 1.1], [3.7, 0.9, 1.1], [1.45, 0.55, 0.9], [1.72, 0.55, 0.9]], 1.55);
+  m.fine = (piece, x, y, z) => (piece === "shell" || piece === "trim" ? lines(x, y, z) : undefined);
   const mixer = round0([paint("white", rod("x", 0.3, r - 0.1, r + 0.2, { at: [0, 0.8, 0] }), rod("x", 0.38, r + 0.18, r + 0.24, { at: [0, 0.8, 0] })), paint("enamel", rod("x", 0.13, r + 0.2, r + 0.7, { at: [0, 0.8, 0] }), rod("x", 0.21, r + 0.68, r + 1.25, { at: [0, 0.8, 0], edge: 0.02 }), block([0.5, 0.3, 0.3], [r + 0.7, 0.8, 0], { edge: 0.02 }))], 2.4);
   m.still("shell", ...shell, paint("tank", ...stiff));
   m.still("stair", ...stair, ...stand, paint("galvanized", ...walk, ...uprights));
@@ -108,15 +111,27 @@ export function tank(): Model {
 
 /** Manways, and the fill and draw lines with their valves, at an angle round a shell. */
 function openings(r: number) {
-  const manway = (a: number) => round0([paint("white", rod("x", 0.32, r - 0.1, r + 0.28, { at: [0, 0.9, 0] }), rod("x", 0.42, r + 0.25, r + 0.275, { at: [0, 0.9, 0] }), rod("x", 0.42, r + 0.28, r + 0.3, { at: [0, 0.9, 0] }), rod("x", 0.5, r - 0.02, r + 0.03, { at: [0, 0.9, 0] })), paint("zinc", ...ring(0.02, 28, 0.375, "x", [r + 0.3, 0.9, 0], 1, { washer: false }))], a);
+  // A plate welded round every opening gives back the strength that the hole took out of the shell.
+  const plate = (wide: number, y: number) =>
+    cut(meet2(rod("y", r + 0.012, 0, 2.4, { edge: 0, n: 288 }), rod("x", wide, r - 0.6, r + 0.6, { edge: 0, at: [0, y, 0], n: 48 })), rod("y", r - 0.03, -0.1, 2.5, { edge: 0, n: 288 }));
+  const manway = (a: number) => round0([paint("white", rod("x", 0.32, r - 0.1, r + 0.28, { at: [0, 0.9, 0] }), rod("x", 0.42, r + 0.25, r + 0.275, { at: [0, 0.9, 0] }), rod("x", 0.42, r + 0.28, r + 0.3, { at: [0, 0.9, 0] }), plate(0.68, 0.9)), paint("zinc", ...ring(0.02, 28, 0.375, "x", [r + 0.3, 0.9, 0], 1, { washer: false }))], a);
   const nozzle = (a: number, inches: 12 | 16, far: number) => {
     const v = valve(inches, { operator: "gear", body: "piping" });
     const half = inches === 12 ? 0.419 : 0.4955;
     const y = 0.55;
     const x = r + 0.35 + FLANGES[inches]!.long + half;
-    return round0([paint("white", rod("x", OD[inches]! / 2, r - 0.1, r + 0.4, { edge: 0, at: [0, y, 0] }), rod("x", OD[inches]! * 0.95, r - 0.02, r + 0.028, { at: [0, y, 0] })), ...flanged(inches, [x - half, y, 0], [1, 0, 0], "piping"), ...shift(v, [x, y, 0]), ...flanged(inches, [x + half, y, 0], [1, 0, 0], "piping"), paint("piping", rod("x", OD[inches]! / 2, x + half + 0.15, r + far, { edge: 0, at: [0, y, 0] })), ...support(inches, [r + far * 0.78, y, 0], 0)], a);
+    return round0([paint("white", rod("x", OD[inches]! / 2, r - 0.1, r + 0.4, { edge: 0, at: [0, y, 0] }), plate(OD[inches]! * 1.05, y)), ...flanged(inches, [x - half, y, 0], [1, 0, 0], "piping"), ...shift(v, [x, y, 0]), ...flanged(inches, [x + half, y, 0], [1, 0, 0], "piping"), paint("piping", pipe([[x + half + 0.15, y, 0], [r + far, y, 0], [r + far, -0.7, 0]], inches)), ...support(inches, [r + far * 0.78, y, 0], 0)], a);
   };
-  return { manway, nozzle };
+  /** The shade's grain near the shell's foot: fine round each opening, middling along a pipe that rings the shell. */
+  const fine = (openings: readonly (readonly [angle: number, y: number, reach: number])[], ringed?: number) => (x: number, y: number, z: number) => {
+    if (y > 2.6) return undefined;
+    const far = Math.hypot(x, z);
+    if (far < r - 0.2 || far > r + 0.5) return undefined;
+    const a = Math.atan2(z, x);
+    for (const [angle, height, reach] of openings) if (Math.hypot(r * Math.atan2(Math.sin(a - angle), Math.cos(a - angle)), y - height) < reach) return 0.07;
+    return ringed !== undefined && Math.abs(y - ringed) < 0.4 && far < r + 0.04 ? 0.1 : undefined;
+  };
+  return { manway, nozzle, fine };
 }
 
 export const CONE = { r: 12.19, shell: 12.19, slope: 1 / 6 } as const;
@@ -145,7 +160,9 @@ export function coneTank(): Model {
     const a = 0.1 + ((TAU - 0.15) * i) / 59;
     return rod("y", 0.0213, high(r - 0.12), H + 1.12, { edge: 0, n: 8, at: [(r - 0.12) * Math.cos(a), 0, (r - 0.12) * Math.sin(a)] });
   });
-  const { manway, nozzle } = openings(r);
+  const { manway, nozzle, fine } = openings(r);
+  const lines = fine([[0.9, 0.9, 1.1], [3.7, 0.9, 1.1], [1.4, 0.55, 0.9], [1.78, 0.55, 0.9]]);
+  m.fine = (piece, x, y, z) => (piece === "shell" || piece === "trim" ? lines(x, y, z) : undefined);
   const deck = H + 0.04;
   m.still("shell", ...shell, paint("tank", roof, curb, ...laps), paint("tank", vent(0, 0, 0.5), vent(4.4, 1.6, 0.25), vent(-6.5, -3, 0.25)));
   m.still(
@@ -212,6 +229,8 @@ function rolling(): Parts {
 /* ---------- Loading rack ---------- */
 
 export const RACK = { z: 3.05, half: 0.6, clear: 5.2, long: 13.4, lane: 6.1, arms: [1.45, 0.7, -0.05, -0.8], riser: [2.5, 2.78, 2.5, 2.78], reach: 1.52, hose: 2.18, park: { x: [-0.11, -0.41, -0.71, -1.01], y: 0.88, z: 2.5 } } as const;
+const meet2 = (a: Solid, b: Solid) => Manifold.intersection(a, b);
+
 /** Where the canopy's columns stand: the middle one between a meter and a preset, not in the way of either. */
 const COLUMNS = [-5.5, 1.88, 5.5] as const;
 
@@ -371,22 +390,107 @@ export function gateValve(): Model {
   m.marks.gate = [0, 0.1, 0.2];
   return m;
 }
+/**
+ * The casing of an end-suction pump about its shaft, which runs along x: liquid comes in along the shaft from -x, and a
+ * volute that widens all the way round gathers it from the impeller and turns it up through the top nozzle.
+ */
+function volute(): Solid {
+  const join = (a: number, b: number, r: number) => {
+    const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (a - b)) / r));
+    return a * h + b * (1 - h) + r * h * (1 - h);
+  };
+  return cast(
+    ([x, y, z]) => {
+      const far = Math.hypot(y, z);
+      // Round from the tongue, just past the nozzle, back up to it.
+      const round = ((Math.atan2(z, y) + TAU + 0.25) % TAU) / TAU;
+      const tube = 0.045 + 0.062 * round;
+      const scroll = tube + 0.014 - Math.hypot(far - 0.225 - tube, x);
+      const disc = meet(0.03, 0.27 - far, 0.1 - Math.abs(x));
+      const up = meet(0.02, 0.105 + 0.05 * Math.max(0, Math.min(1, (y - 0.24) / 0.2)) - Math.hypot(x, z), y - 0.1, 0.5 - y);
+      const eye = meet(0.02, 0.162 + 0.05 * Math.max(0, 1 - Math.abs(x + 0.12) / 0.14) - far, x + 0.5, 0.02 - x);
+      return join(join(join(scroll, disc, 0.04), up, 0.07), eye, 0.06);
+    },
+    { min: [-0.55, -0.42, -0.42], max: [0.16, 0.55, 0.42] },
+    0.019,
+  );
+}
+
+/** A totally enclosed motor on its feet, its shaft along x at the origin's height and pointing to -x: 150 hp, 445T frame. */
+function motor(): Parts {
+  // Cooling fins run the length of the frame, and the fan at the back blows along them.
+  const fins: Outline = Array.from({ length: 46 }, (_, i) => (TAU * i) / 46).flatMap((a, i) => {
+    const out = i % 23 === 11 || i % 23 === 12 ? 0.244 : 0.281;
+    return ([[0.236, -0.05], [out, -0.022], [out, 0.022], [0.236, 0.05]] as const).map(([r, d]): Vec2 => [-r * Math.sin(a + d), r * Math.cos(a + d)]);
+  });
+  const slots = Array.from({ length: 20 }, (_, i) => block([0.05, 0.012, 0.1], [0.925, 0, 0.14], { edge: 0 }).rotate([(360 * i) / 20, 0, 0]));
+  return [
+    paint("cab",
+      prism("x", fins, 0.1, 0.66, { edge: 0 }), turn("x", round([[0, -0.03], [0.07, -0.03], [0.09, 0.0], [0.2, 0.03], [0.262, 0.06], [0.262, 0.105], [0, 0.105]], 0.006)), turn("x", round([[0, 0.655], [0.262, 0.655], [0.262, 0.7], [0.2, 0.72], [0, 0.72]], 0.006)),
+      cut(turn("x", round([[0, 0.66], [0.292, 0.66], [0.292, 0.88], [0.25, 0.925], [0, 0.93]], [0, 0.002, 0.03, 0.02, 0])), rod("x", 0.286, 0.6, 0.87, { edge: 0 }), ...slots),
+      ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => block([0.1, 0.2, 0.1], [x, -0.17, s * 0.19], { edge: 0.008 }))), ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => block([0.13, 0.03, 0.17], [x, -0.265, s * 0.215], { edge: 0.004 }))),
+      block([0.27, 0.26, 0.17], [0.34, 0.06, 0.345], { edge: 0.008, round: 0.02, up: "z" }), block([0.29, 0.28, 0.022], [0.34, 0.06, 0.438], { edge: 0.004, round: 0.02, up: "z" }), rod("z", 0.05, 0.2, 0.3, { at: [0.34, 0.06, 0] }),
+    ),
+    paint("black", rod("x", 0.27, 0.735, 0.76, { edge: 0 })), paint("steel", rod("x", 0.0428, -0.2, 0, { edge: 0.002 }), ring3([0.38, 0.305, 0])),
+    paint("zinc", ...ring(0.0127, 8, 0.225, "x", [0.036, 0, 0], -1, { washer: false }), ...[0.17, 0.59].flatMap((x) => [-1, 1].map((s) => nut(0.019, { stud: 0.012 }).translate([x, -0.25, s * 0.262]))), ...[-1, 1].flatMap((i) => [-1, 1].map((k) => face(nut(0.008, { washer: false }), [0.34 + i * 0.122, 0.06 + k * 0.117, 0.449], [0, 0, 1])))),
+    paint("polished", block([0.13, 0.08, 0.002], [0, 0, 0], { edge: 0 }).rotate([-32, 0, 0]).translate([0.52, 0.153, 0.243])),
+    paint("galvanized", sweep(bend([[0.34, -0.07, 0.36], [0.34, -0.25, 0.36], [0.34, -0.25, 0.68], [0.34, -0.95, 0.68]], 0.1), 0.03, { n: 12 })),
+  ];
+}
+/** A lifting eye standing on `at`. */
+function ring3([x, y, z]: Vec3): Solid {
+  return fuse(sweep(Array.from({ length: 24 }, (_, i): Vec3 => [x + 0.033 * Math.cos((TAU * i) / 24), y + 0.03 + 0.033 * Math.sin((TAU * i) / 24), z]), 0.0095, { closed: true, n: 8 }), rod("y", 0.024, y - 0.05, y - 0.002, { at: [x, 0, z] }));
+}
+
 /** Around the tank: a stretch of the lines between it and the rack, a pump on its base, and a light. */
 export function pumps(): Model {
   const m = new Model("pumps", 0.4);
+  const y = 0.95;
+  // One pumpset: casing held at its middle so that heat cannot lift the shaft, bearings in oil, a spacer under its guard.
+  const casing = volute();
+  const seat12 = 0.2286;
+  const set: Parts = [
+    paint("enamel", casing, rod("x", 0.305, 0.1, 0.155, { edge: 0.004 }), ...[-1, 1].map((s) => block([0.17, 0.07, 0.16], [0, -0.01, s * 0.36], { edge: 0.01 }))),
+    paint("enamel",
+      cut(turn("x", round([[0, 0.15], [0.2, 0.15], [0.2, 0.172], [0.135, 0.19], [0.135, 0.31], [0.115, 0.33], [0.13, 0.36], [0.13, 0.6], [0.112, 0.615], [0.06, 0.62], [0, 0.62]], 0.004)), ...[-1, 1].map((s) => prism("z", pane(0.1, 0.15, 0.03, [0.25, 0.0]), s * 0.05, s * 0.3, { edge: 0 }))),
+      cast(([x, h, z]) => meet(0.03, x - 0.37, 0.59 - x, 0.1 - Math.abs(z), h + 0.21, -h), { min: [0.34, -0.24, -0.13], max: [0.62, 0.03, 0.13] }, 0.016),
+      ...Array.from({ length: 5 }, (_, i) => block([0.012, 0.16, 0.3], [0.39 + i * 0.045, -0.04, 0], { edge: 0.002 })), prism("z", round([[0.5, -0.5], [0.58, -0.5], [0.56, -0.15], [0.48, -0.15]], 0.01), -0.05, 0.05, { edge: 0.004 }), block([0.16, 0.025, 0.2], [0.54, -0.5, 0], { edge: 0.003 }),
+    ),
+    paint("zinc", ...ring(0.019, 16, 0.282, "x", [0.155, 0, 0], 1, { washer: false, stud: 0.01 }), ...ring(0.0127, 8, 0.178, "x", [0.172, 0, 0], 1, { washer: false }), ...ring(0.0095, 6, 0.09, "x", [0.617, 0, 0], 1, { washer: false }), ...[-1, 1].flatMap((s) => [-0.05, 0.05].map((x) => nut(0.022, { stud: 0.014 }).translate([x, 0.025, s * 0.4]))), ...[-1, 1].map((s) => nut(0.016, { stud: 0.01 }).translate([0.54, -0.487, s * 0.075]))),
+    // The seal's gland on the shaft, seen through the bracket's window, flushed from the discharge through a restriction.
+    paint("steel", rod("x", 0.03, 0.15, 0.74, { edge: 0 }), rod("x", 0.082, 0.19, 0.225, { edge: 0.002 }), sweep(bend([[0.0, 0.41, 0.09], [0.0, 0.41, 0.2], [0.12, 0.41, 0.2], [0.12, 0.2, 0.2], [0.207, 0.2, 0.2], [0.207, 0.05, 0.2], [0.207, 0.03, 0.07]], 0.03), 0.0064, { n: 8 }), rod("y", 0.016, 0.285, 0.325, { at: [0.12, 0, 0.2], n: 6 }), rod("z", 0.014, 0.12, 0.15, { at: [0, 0.41, 0], n: 6 })),
+    paint("zinc", ...ring(0.0095, 4, 0.066, "x", [0.225, 0, 0], 1, { washer: false })),
+    // Oil: a bottle that keeps the level, a sight glass, a breather and a drain.
+    paint("pane", rod("y", 0.032, -0.1, 0.0, { at: [0.44, 0, 0.19], edge: 0.008 })), paint("oil", rod("y", 0.028, -0.098, -0.03, { at: [0.44, 0, 0.19] }), rod("z", 0.019, 0.1, 0.104, { at: [0.54, -0.1, 0] })), paint("bronze", rod("y", 0.035, -0.125, -0.098, { at: [0.44, 0, 0.19] }), rod("z", 0.009, 0.09, 0.17, { at: [0.44, -0.112, 0] })), paint("chrome", cut(rod("z", 0.027, 0.095, 0.106, { at: [0.54, -0.1, 0] }), rod("z", 0.019, 0.1, 0.12, { at: [0.54, -0.1, 0], edge: 0 }))), paint("black", rod("y", 0.02, 0.12, 0.165, { at: [0.41, 0, 0], edge: 0.004 }), rod("x", 0.011, 0.585, 0.605, { at: [0, -0.18, 0], n: 6 })),
+    // Coupling guard: a sheet rolled over the spacer, split along the middle and bolted down.
+    paint("yellow", cut(rod("x", 0.15, 0.635, 1.075, { edge: 0.002 }), rod("x", 0.147, 0.6, 1.1, { edge: 0 }), block([0.6, 0.3, 0.6], [0.85, -0.29, 0], { edge: 0 })), ...[-1, 1].flatMap((s) => [block([0.44, 0.004, 0.05], [0.855, -0.002, s * 0.17], { edge: 0 }), ...[0.68, 1.03].map((x) => block([0.04, 0.5, 0.005], [x, -0.25, s * 0.15], { edge: 0 }))])),
+    paint("zinc", ...[-1, 1].flatMap((s) => [0.68, 0.855, 1.03].map((x) => nut(0.008).translate([x, 0, s * 0.18])))),
+    paint("steel", ...[0.7, 0.98].map((x) => rod("x", 0.075, x - 0.045, x + 0.045, { edge: 0.004 })), rod("x", 0.05, 0.74, 0.94)),
+    ...shift(motor(), [1.07, 0, 0]),
+    // The suction and discharge flanges, a spring check valve clamped between the two on top, and a gauge at each.
+    ...flanged(12, [-0.6, 0, 0], [1, 0, 0], "piping"),
+    paint("piping", face(flange(12), [0, 0.6, 0], [0, 1, 0]), face(flange(12), [0, 0.79, 0], [0, -1, 0])), paint("skid", rod("y", seat12, 0.603, 0.787, { edge: 0.006 })), paint("zinc", ...Array.from({ length: 20 }, (_, i) => rod("y", 0.0159, 0.5, 0.89, { edge: 0, n: 8 }).translate([0.2445 * Math.cos((TAU * (i + 0.5)) / 20), 0, 0.2445 * Math.sin((TAU * (i + 0.5)) / 20)])), ...ring(0.0318, 20, 0.2445, "y", [0, 0.8631, 0], 1, { washer: false, stud: 0.01 }), ...ring(0.0318, 20, 0.2445, "y", [0, 0.5269, 0], -1, { washer: false, stud: 0.01 })),
+  ];
+  const dial = (at: Vec3, shows: number): Parts => [paint("steel", rod("y", 0.011, at[1] - 0.2, at[1] - 0.045, { at: [at[0], 0, at[2]] }), rod("y", 0.018, at[1] - 0.15, at[1] - 0.11, { at: [at[0], 0, at[2]], n: 6 }), rod("x", 0.006, at[0] - 0.05, at[0], { at: [0, at[1] - 0.13, at[2]] })), paint("black", rod("z", 0.056, at[2] - 0.022, at[2] + 0.012, { at: [at[0], at[1], 0], edge: 0.004 })), ...gauge([at[0], at[1], at[2] + 0.012], [0, 0, 1], shows, 0.05)];
   const one = (z: number): Parts => {
-    const y = 0.95;
-    const impeller = fuse(turn("z", round([[0, -0.2], [0.2, -0.2], [0.34, -0.11], [0.36, 0], [0.34, 0.11], [0.2, 0.2], [0, 0.2]], [0, 0.05, 0.05, 0.05, 0.05, 0.05, 0])), rod("y", 0.17, 0, 0.55), rod("x", 0.17, -0.6, 0));
+    const c = -0.35;
+    const rim = [...[-1, 1].map((s) => block([2.86, 0.05, 0.02], [0.58, 0.455, z + s * 0.49], { edge: 0 })), ...[-1, 1].map((s) => block([0.02, 0.05, 1.0], [0.58 + s * 1.42, 0.455, z], { edge: 0 }))];
     return [
-      paint("concrete", block([2.9, 0.5, 1.1], [0.55, 0.05, z], { edge: 0.02 })), paint("skid", block([2.7, 0.14, 0.85], [0.55, 0.37, z])),
-      paint("enamel", impeller.rotate([0, 0, 0]).translate([-0.35, y, z]), rod("x", 0.12, -0.3, 0.35, { at: [0, y, z] }), block([0.3, 0.5, 0.4], [-0.3, 0.65, z]), block([0.24, 0.42, 0.35], [0.25, 0.6, z])),
-      paint("yellow", rod("x", 0.16, 0.4, 0.72, { at: [0, y, z] })), paint("cab", rod("x", 0.27, 0.8, 1.6, { at: [0, y, z], edge: 0.015 }), rod("x", 0.25, 1.6, 1.78, { at: [0, y, z], edge: 0.03 }), block([0.3, 0.24, 0.2], [1.15, y + 0.1, z + 0.34]), block([0.7, 0.4, 0.5], [1.2, 0.62, z])),
-      ...flanged(12, [-0.95 - 0.001, y, z], [1, 0, 0], "piping"), ...flanged(12, [-0.35, y + 0.55, z], [0, 1, 0], "piping"),
-      paint("piping", pipe([[-3.6, y, z], [-1.1, y, z]], 12), pipe([[-0.35, y + 0.7, z], [-0.35, 2.3, z], [-0.35, 2.3, z - 2.0]], 12)), ...support(12, [-2.3, y, z], 0),
-      ...shift(spin(valve(12, { operator: "gear", body: "piping" }), 0), [-3.6 - 0.57, y, z]), ...flanged(12, [-3.6 - 0.151, y, z], [1, 0, 0], "piping"),
+      paint("concrete", block([3.1, 0.5, 1.24], [0.58, 0.05, z], { edge: 0.02 })), paint("concrete", block([2.96, 0.03, 1.1], [0.58, 0.31, z], { edge: 0.012 })),
+      paint("skid", block([2.86, 0.03, 1.0], [0.58, 0.425, z], { edge: 0.002 }), ...rim, ...[-1, 1].map((s) => member("C6", [-0.83, 0.37, z + s * 0.44], [1.99, 0.37, z + s * 0.44])), ...[-0.8, 0.1, 1.0, 1.95].map((x) => member("C6", [x, 0.37, z - 0.44], [x, 0.37, z + 0.44])),
+        ...[-1, 1].map((s) => block([0.2, 0.465, 0.09], [c, 0.6725, z + s * 0.395], { edge: 0.004 })), block([0.66, 0.23, 0.56], [c + 1.45, 0.555, z], { edge: 0.006 })),
+      paint("zinc", ...[-0.7, 0.25, 1.2, 1.88].flatMap((x) => [-1, 1].map((s) => nut(0.022, { stud: 0.03 }).translate([x, 0.44, z + s * 0.45])))),
+      paint("piping", sweep(bend([[1.93, 0.46, z + 0.3], [1.93, 0.36, z + 0.3], [2.1, 0.36, z + 0.3], [2.1, 0.0, z + 0.3]], 0.04), 0.024, { n: 10 })),
+      ...shift(set, [c, y, z]),
+      paint("piping", pipe([[-3.6, y, z], [-1.1, y, z]], 12), rod("y", OD[12]! / 2, 1.88, 2.3, { edge: 0, at: [c, 0, z] })), ...support(12, [-2.3, y, z], 0),
+      ...dial([-1.6, y + 0.38, z], 0.22), ...dial([c + 0.0, 2.55, z + 0.02], 0.63),
+      ...shift(spin(valve(12, { operator: "gear", body: "piping" }), 0), [-3.6 - 0.57, y, z]), ...flanged(12, [-3.6 - 0.151, y, z], [1, 0, 0], "piping"), ...flanged(12, [-3.6 - 0.989, y, z], [1, 0, 0], "piping"), paint("piping", rod("x", OD[12]! / 2, -5.6, -4.74, { edge: 0, at: [0, y, z] })),
     ];
   };
-  m.still("pumps", ...[0, 2.4, 4.8].flatMap(one), paint("piping", rod("z", OD[16]! / 2, -3.2, 6, { edge: 0, at: [-5.6, 0.95, 0] }), rod("z", OD[16]! / 2, -4.4, 4.8, { edge: 0, at: [-0.35, 2.3, -2.0 + 0] }), bead(16, [-5.6, 0.95, 1.2], [0, 0, 1])), ...[-1.2, 3.6].flatMap((z) => support(16, [0, 0.95, 0], 0, "z").map((p) => p.translate([-5.6, 0, z]))));
+  m.still("pumps", ...[0, 2.4, 4.8].flatMap(one), paint(
+    // Each header is capped at one end and goes underground at the other: one comes from the tanks, one goes to the rack.
+    "piping", pipe([[-5.6, 0.95, 5.6], [-5.6, 0.95, -3.0], [-5.6, -0.4, -3.0]], 16), head(OD[16]! / 2, "z", [-5.6, 0.95, 5.6], 1), pipe([[-0.35, 2.3, 5.5], [-0.35, 2.3, -5.8], [-0.35, -0.4, -5.8]], 16), head(OD[16]! / 2, "z", [-0.35, 2.3, 5.5], 1), bead(16, [-5.6, 0.95, 1.2], [0, 0, 1]), bead(16, [-0.35, 2.3, 1.2], [0, 0, 1]),
+  ), ...[-1.2, 3.6].flatMap((z) => support(16, [0, 0.95, 0], 0, "z").map((p) => p.translate([-5.6, 0, z]))));
   m.moving("light", ...mast(9, 2));
   m.moving("steps", paint("galvanized", ladder(1.6, false)));
   return m;

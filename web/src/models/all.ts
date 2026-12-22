@@ -59,7 +59,7 @@ const ORDERS: Record<string, Order> = {
   "side-gate": { make: from(station, "sideGate"), floor: 0, loose: 0.0012 },
   "gate-yard": { make: from(() => import("./gate"), "gateYard"), floor: 0, loose: 0.001 },
   tractor: { make: from(truck, "tractor"), floor: 0, loose: 0.001, grain: 0.05 },
-  trailer: { make: from(truck, "trailer"), floor: 0, loose: 0.001, grain: 0.06 },
+  trailer: { make: from(truck, "trailer"), floor: 0, loose: 0.001 },
   tank: { make: from(terminal, "tank"), floor: 0, loose: 0.0015 },
   "cone-tank": { make: from(terminal, "coneTank"), floor: 0, loose: 0.0015 },
   rack: { make: from(terminal, "rack"), floor: 0, loose: 0.0012 },

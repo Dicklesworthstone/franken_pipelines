@@ -468,6 +468,8 @@ export class Model {
   readonly pieces: Piece[] = [];
   /** Points other code needs, such as where a label goes. */
   readonly marks: Record<string, Vec3> = {};
+  /** Where a piece's shade is finer than elsewhere, such as round a fitting on a wide plate: its grain there, metres. */
+  fine?: (piece: string, x: number, y: number, z: number) => number | undefined;
   constructor(
     readonly name: string,
     /** How dirty the model is: 0 for a museum piece, 1 for a machine in a field. */
