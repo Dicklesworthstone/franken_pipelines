@@ -20,6 +20,12 @@ use std::sync::Arc;
 pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 pub const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
+/// Identity of this decoder's source, for a parser that pins its own
+/// implementation and delegates its XML reading here.
+pub fn decoder_fingerprint() -> fpline_core::Digest {
+    fpline_core::hash::hash(include_str!("xml.rs").as_bytes())
+}
+
 /// A name's identity is its namespace URI and local part, never its prefix.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ExpandedName {

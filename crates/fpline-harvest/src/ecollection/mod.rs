@@ -34,12 +34,14 @@ pub const MAX_FEED_FIELD_BYTES: usize = 8192;
 pub const FERC_NAMESPACE: &str = "https://ferc.gov";
 pub const ATOM_NAMESPACE: &str = "http://www.w3.org/2005/Atom";
 
-/// Pin the actual implementation used by this source-bound parse. This is not
-/// a qualification receipt or proof of independent review.
+/// Pin the actual implementation used by this source-bound parse, including the
+/// shared XML decoder it delegates to. This is not a qualification receipt or
+/// proof of independent review.
 pub fn parser_fingerprint() -> Digest {
-    let mut out = b"fpline.ecollection-parser/1\0".to_vec();
+    let mut out = b"fpline.ecollection-parser/2\0".to_vec();
     out.extend_from_slice(hash(include_str!("mod.rs").as_bytes()).as_bytes());
     out.extend_from_slice(hash(include_str!("parse.rs").as_bytes()).as_bytes());
+    out.extend_from_slice(fpline_formats::xml::decoder_fingerprint().as_bytes());
     hash(&out)
 }
 
@@ -193,6 +195,9 @@ pub enum FeedGapReason {
     InvalidDescriptor,
     UnsafeDownloadUrl,
     Limit,
+    /// The publisher's time for this item is later than the moment its bytes
+    /// were retrieved, so that time cannot be evidence of publication.
+    DatedAfterCapture,
 }
 impl FeedGapReason {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -207,6 +212,7 @@ impl FeedGapReason {
             Self::InvalidDescriptor => out.push(7),
             Self::UnsafeDownloadUrl => out.push(8),
             Self::Limit => out.push(9),
+            Self::DatedAfterCapture => out.push(10),
         }
     }
 }

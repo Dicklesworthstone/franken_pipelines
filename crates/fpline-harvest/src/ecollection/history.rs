@@ -442,6 +442,9 @@ pub enum MonthReconciliationIssue {
     MissingFeed,
     MissingOfficial,
     IncompleteOfficial,
+    /// The roster was taken from bytes that are also one of the feed captures
+    /// it should check, so its agreement with them is not a second source.
+    OfficialSharesFeedSource { source: SourceSha256 },
     OfficialDisagreement,
     MalformedMonthFeed { snapshot: Digest },
     MissingFromFeed { identity: FeedIdentity },
@@ -732,6 +735,11 @@ fn reconcile_month(
     if !official.is_empty() && !official.iter().any(|s| s.complete) {
         issues.push(MonthReconciliationIssue::IncompleteOfficial);
     }
+    let feed_bytes: BTreeSet<_> = snapshots.iter().map(|s| s.capture().source_sha256).collect();
+    let shared: BTreeSet<_> = official.iter().map(|s| s.capture.source_sha256)
+        .filter(|source| feed_bytes.contains(source)).collect();
+    issues.extend(shared.into_iter()
+        .map(|source| MonthReconciliationIssue::OfficialSharesFeedSource { source }));
     let complete_sets: Vec<_> = official.iter().filter(|s| s.complete).map(|s| &s.rows).collect();
     if complete_sets.windows(2).any(|pair| pair[0] != pair[1])
         || complete_sets.first().is_some_and(|full| official.iter().any(|source| !source.rows.is_subset(full))) {

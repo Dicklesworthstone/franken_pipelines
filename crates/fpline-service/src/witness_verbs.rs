@@ -1486,6 +1486,7 @@ fn ecollection_parse_gap(
         Reason::InvalidDescriptor => "invalid_descriptor".into(),
         Reason::UnsafeDownloadUrl => "unsafe_download_url".into(),
         Reason::Limit => "limit".into(),
+        Reason::DatedAfterCapture => "dated_after_capture".into(),
     };
     JsonValue::Object(BTreeMap::from([
         ("reason".into(), JsonValue::string(reason)),

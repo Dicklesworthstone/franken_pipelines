@@ -315,3 +315,57 @@ fn an_old_publication_does_not_backdate_later_recovered_bytes_into_an_operationa
     assert_eq!(recovered.first_seen(), at(20));
     assert_ne!(recovered.evidence()[0].item().publication.instant, recovered.first_seen());
 }
+
+#[test]
+fn an_item_dated_after_its_own_retrieval_stays_a_gap_at_every_later_cut() {
+    // Items 101 and 102 are published at noon UTC on November 1 and 2, 2026.
+    let second = -6_379_200;
+    let bytes = feed(&[item("102", 2, "Accepted"), item("101", 1, "Accepted")]);
+    let read = |n: i64| {
+        FeedSnapshot::parse(&bytes, capture(&bytes, 1, n, FeedScope::Current)).unwrap()
+    };
+
+    let early = read(second - 1);
+    assert_eq!(early.items().len(), 1);
+    assert_eq!(early.items()[0].filing_id, "101");
+    assert_eq!(early.gaps().len(), 1);
+    assert_eq!(early.gaps()[0].reason, FeedGapReason::DatedAfterCapture);
+    assert_eq!(early.gaps()[0].locator.record, 1);
+
+    // The cut is weeks after the stated publication. Waiting does not turn a
+    // time the capture could not have observed into an observation.
+    let reader = Disclosure::new(std::slice::from_ref(&early));
+    let view = inventory(&FeedHistory::new(vec![early]).unwrap(), &reader, 1, 0);
+    let ids: Vec<_> = view.submissions().iter().map(|row| row.filing_id().to_owned()).collect();
+    assert_eq!(ids, ["101"]);
+    assert_eq!(view.parse_gaps().len(), 1);
+    assert!(!view.gaps().is_empty(), "the unread row must also deny coverage");
+
+    // Retrieval in the same second is not a contradiction.
+    let prompt = read(second);
+    assert_eq!(prompt.items().len(), 2);
+    assert!(prompt.gaps().is_empty());
+
+    // The Atom timestamp is held to the same rule as pubDate.
+    let changed = String::from_utf8(bytes.clone()).unwrap()
+        .replace("2026-11-01T12:00:00Z", "2026-11-03T12:00:00Z");
+    let changed = FeedSnapshot::parse(
+        changed.as_bytes(), capture(changed.as_bytes(), 1, second, FeedScope::Current),
+    ).unwrap();
+    assert_eq!(changed.gaps().len(), 1);
+    assert_eq!(changed.gaps()[0].reason, FeedGapReason::DatedAfterCapture);
+    assert_eq!(changed.gaps()[0].locator.record, 2);
+}
+
+#[test]
+fn parser_identity_covers_the_shared_xml_decoder() {
+    let mut expected = b"fpline.ecollection-parser/2\0".to_vec();
+    for source in [
+        include_str!("../src/ecollection/mod.rs"),
+        include_str!("../src/ecollection/parse.rs"),
+        include_str!("../../fpline-formats/src/xml.rs"),
+    ] {
+        expected.extend_from_slice(hash(source.as_bytes()).as_bytes());
+    }
+    assert_eq!(parser_fingerprint(), hash(&expected));
+}

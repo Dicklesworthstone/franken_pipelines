@@ -178,3 +178,32 @@ fn repeated_semantic_evidence_retains_an_exact_raw_locator_source_binding() {
         "the same span cannot be assigned indiscriminately to every semantic confirmation",
     );
 }
+
+#[test]
+fn a_roster_taken_from_the_feed_it_checks_cannot_close_the_month() {
+    let items = [item("102", 2, "Accepted"), item("101", 1, "Accepted")];
+    let bytes = feed(&items);
+    let snapshots = vec![
+        snapshot(&[item("101", 1, "Accepted")], 1, 0, FeedScope::Current),
+        FeedSnapshot::parse(&bytes, capture(&bytes, 2, 1, month_scope())).unwrap(),
+    ];
+    let rows = vec![
+        official_row("101", FeedSourceClass::Original),
+        official_row("102", FeedSourceClass::Original),
+    ];
+
+    // Identical rows from separate portal bytes do close it.
+    let separate = cohort(&snapshots, &[official(rows.clone(), 3, 2, true)]);
+    assert!(separate.months()[&november()].complete());
+
+    for source in [bytes, feed(&[item("101", 1, "Accepted")])] {
+        let copied = OfficialInventory::from_admitted_rows(
+            november(), capture(&source, 3, 2, month_scope()), rows.clone(), true,
+        ).unwrap();
+        let result = cohort(&snapshots, &[copied]);
+        assert!(!result.complete());
+        assert_eq!(result.months()[&november()].issues(), [
+            MonthReconciliationIssue::OfficialSharesFeedSource { source: sha(&source) },
+        ]);
+    }
+}

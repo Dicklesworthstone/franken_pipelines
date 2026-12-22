@@ -63,7 +63,14 @@ impl FeedSnapshot {
         for (index, node) in item_nodes.into_iter().enumerate() {
             let record = index as u64 + 1;
             let location = locator(&doc, node, record).map_err(|_| FeedError::InvalidXml)?;
-            match item(&doc, node, record) {
+            let retrieved_at = capture.retrieved_at;
+            let parsed = item(&doc, node, record).and_then(|item| {
+                if item.publication.instant > retrieved_at || item.updated.instant > retrieved_at {
+                    return Err(FeedGapReason::DatedAfterCapture);
+                }
+                Ok(item)
+            });
+            match parsed {
                 Ok(item) => {
                     source_order.push(FeedOrderEntry::Item {
                         filing_id: item.filing_id.clone(), status: item.status.clone(), record,
