@@ -1,0 +1,564 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:question.run:output:1",
+  "type": "object",
+  "description": "Read data.answered_by_expected_refusal before using steps. A listed refusal ends the answer with next_action null. For Q-RATES-02, two successful reads end at a blocked packet.prepare. Inspect next_action.guard and code, never submit this action. An outer refusal is a failed request.",
+  "required": [
+    "question_id",
+    "reader",
+    "question",
+    "questions_registry_digest",
+    "pinned_anchor",
+    "authority_unchanged",
+    "answered_by_expected_refusal",
+    "steps_executed",
+    "steps",
+    "next_action",
+    "expected_refusals"
+  ],
+  "properties": {
+    "question_id": {"type":"string"},
+    "reader": {"type":"string"},
+    "question": {"type":"string"},
+    "questions_registry_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "pinned_anchor": {"type":["string","null"]},
+    "authority_unchanged": {"type":"boolean"},
+    "answered_by_expected_refusal": {"type":"boolean"},
+    "steps_executed": {"type":"integer","minimum":0},
+    "steps": {"type":"array","items":{"$ref":"#/$defs/step"}},
+    "next_action": {
+      "type": ["object","null"],
+      "required": [
+        "verb",
+        "class",
+        "disposition",
+        "why",
+        "step_index",
+        "pinned_anchor",
+        "requires_explicit_caller_invocation"
+      ],
+      "properties": {
+        "verb": {"type":"string"},
+        "class": {"type":"string"},
+        "disposition": {"type":"string"},
+        "why": {"type":"string"},
+        "step_index": {"type":"integer","minimum":0},
+        "pinned_anchor": {"type":["string","null"]},
+        "requires_explicit_caller_invocation": {"const":true},
+        "callable": {"type":"boolean"},
+        "guard": {"type":"string"},
+        "code": {"type":"string"},
+        "title": {"type":"string"}
+      }
+    },
+    "expected_refusals": {"type":"array","items":{"type":"integer","minimum":0}}
+  },
+  "if": {"required":["question_id"],"properties":{"question_id":{"const":"Q-RATES-02"}}},
+  "then": {
+    "if": {
+      "required": ["answered_by_expected_refusal"],
+      "properties": {"answered_by_expected_refusal":{"const":false}}
+    },
+    "then": {
+      "properties": {
+        "steps_executed": {"const":2},
+        "next_action": {"$ref":"#/$defs/blockedPacket"},
+        "steps": {
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "properties": {
+                "verb": {"const":"tariff.ceiling"},
+                "ok": {"const":true},
+                "envelope": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/$defs/ceiling",
+                      "properties": {"rule_check":{"properties":{"state":{"const":"satisfied"}}}}
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "properties": {
+                "verb": {"const":"ratebase.screen"},
+                "ok": {"const":true},
+                "envelope": {"properties":{"data":{"$ref":"#/$defs/pct"}}}
+              }
+            }
+          ]
+        }
+      }
+    },
+    "else": {
+      "properties": {
+        "next_action": {"type":"null"},
+        "steps": {
+          "minItems": 1,
+          "maxItems": 2,
+          "contains": {
+            "properties": {
+              "ok": {"const":false},
+              "expected_refusal_answer": {"const":true},
+              "envelope": {
+                "properties": {
+                  "refusal": {"properties":{"code":{"enum":["FPLINE-REF-221","FPLINE-REF-706","FPLINE-REF-707"]}}}
+                }
+              }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "steps_executed": {"const":1},
+            "steps": {
+              "minItems": 1,
+              "maxItems": 1,
+              "prefixItems": [{"properties":{"verb":{"const":"tariff.ceiling"},"ok":{"const":false}}}]
+            }
+          }
+        },
+        {
+          "properties": {
+            "steps_executed": {"const":2},
+            "steps": {
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                {"properties":{"verb":{"const":"tariff.ceiling"},"ok":{"const":true}}},
+                {"properties":{"verb":{"const":"ratebase.screen"},"ok":{"const":false}}}
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "required": ["verb","class","step_index","ok","expected_refusal_answer","exit_code","envelope"],
+      "properties": {
+        "verb": {"type":"string"},
+        "class": {"type":"string"},
+        "step_index": {"type":"integer","minimum":0},
+        "ok": {"type":"boolean"},
+        "expected_refusal_answer": {"type":"boolean"},
+        "exit_code": {"enum":[0,2,3,4,5,6,7,8,9]},
+        "envelope": {"$ref":"#/$defs/frame"}
+      },
+      "if": {"required":["ok"],"properties":{"ok":{"const":true}}},
+      "then": {
+        "properties": {
+          "exit_code": {"const":0},
+          "envelope": {"properties":{"refusal":{"type":"null"},"event":{"const":"result"}}},
+          "expected_refusal_answer": {"const":false}
+        }
+      },
+      "else": {
+        "properties": {
+          "envelope": {"properties":{"refusal":{"$ref":"#/$defs/refusal"},"event":{"const":"refusal"}}},
+          "exit_code": {"enum":[2,3,4,5,6,7,8,9]}
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["verb","event","mode","v","data","anchor","certificate","flags","warnings","refusal","next_actions"],
+      "properties": {
+        "verb": {"type":"string"},
+        "event": {"enum":["result","refusal"]},
+        "mode": {"enum":["gym","shadow","live-advisory"]},
+        "v": {"const":1},
+        "data": {"type":"object"},
+        "anchor": {"type":["string","null"]},
+        "certificate": {"type":["string","null"]},
+        "flags": {
+          "type": "object",
+          "required": [
+            "execution_authorized",
+            "integrity_signoff",
+            "maop_of_record_claim",
+            "regulatory_compliance_claim",
+            "custody_transfer_certified",
+            "filing_claim",
+            "return_to_service",
+            "hca_designation",
+            "no_leak_claim",
+            "tariff_effectiveness_claim"
+          ],
+          "properties": {
+            "execution_authorized": {"const":false},
+            "integrity_signoff": {"const":false},
+            "maop_of_record_claim": {"const":false},
+            "regulatory_compliance_claim": {"const":false},
+            "custody_transfer_certified": {"const":false},
+            "filing_claim": {"const":false},
+            "return_to_service": {"const":false},
+            "hca_designation": {"const":false},
+            "no_leak_claim": {"const":false},
+            "tariff_effectiveness_claim": {"const":false}
+          },
+          "additionalProperties": false
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code","text"],
+            "properties": {"code":{"type":"string"},"text":{"type":"string"}}
+          }
+        },
+        "refusal": {"anyOf":[{"$ref":"#/$defs/refusal"},{"type":"null"}]},
+        "next_actions": {"type":"array","items":{"$ref":"#/$defs/action"}}
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["disposition","why","verb_id","schema_version","class","anchor","mcp_cluster","mcp_tool","args"],
+      "properties": {
+        "disposition": {"type":"string"},
+        "why": {"type":"string"},
+        "verb_id": {"type":["string","null"]},
+        "schema_version": {"type":["integer","null"]},
+        "class": {"type":["string","null"]},
+        "anchor": {"type":["string","null"]},
+        "mcp_cluster": {"type":["string","null"]},
+        "mcp_tool": {"type":["string","null"]},
+        "args": {"type":"object"}
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "required": ["title","why","code","evidence","fix","retry_after","also_failing"],
+      "properties": {
+        "title": {"type":"string"},
+        "why": {"type":"string"},
+        "code": {"type":"string","pattern":"^FPLINE-REF-[0-9]{3}$"},
+        "evidence": {"type":"array","items":{"type":"string"}},
+        "fix": {"type":"array","items":{"$ref":"#/$defs/action"}},
+        "retry_after": {"type":["integer","null"]},
+        "also_failing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title","code","why"],
+            "properties": {"title":{"type":"string"},"code":{"type":"string"},"why":{"type":"string"}}
+          }
+        }
+      }
+    },
+    "blockedPacket": {
+      "type": "object",
+      "required": [
+        "title",
+        "why",
+        "verb",
+        "class",
+        "step_index",
+        "disposition",
+        "callable",
+        "guard",
+        "code",
+        "pinned_anchor",
+        "requires_explicit_caller_invocation"
+      ],
+      "properties": {
+        "title": {"type":"string"},
+        "why": {"type":"string"},
+        "verb": {"const":"packet.prepare"},
+        "class": {"const":"prepare"},
+        "step_index": {"const":2},
+        "disposition": {"const":"await_outcome"},
+        "callable": {"const":false},
+        "guard": {"enum":["G-AUTH","G-UU","G-FILE","G-BASIS"]},
+        "code": {"type":"string","pattern":"^FPLINE-REF-[0-9]{3}$"},
+        "pinned_anchor": {"type":["string","null"]},
+        "requires_explicit_caller_invocation": {"const":true}
+      },
+      "not": {"anyOf":[{"required":["args"]},{"required":["idempotency_key"]}]},
+      "oneOf": [
+        {
+          "properties": {"guard":{"const":"G-AUTH"},"code":{"const":"FPLINE-REF-306"},"title":{"enum":["RoleNotHeld"]}}
+        },
+        {
+          "properties": {"guard":{"const":"G-UU"},"code":{"const":"FPLINE-REF-201"},"title":{"enum":["ScreenRequired"]}}
+        },
+        {
+          "properties": {
+            "guard": {"const":"G-FILE"},
+            "code": {"const":"FPLINE-REF-201"},
+            "title": {"enum":["UnknownScreenRef","ScreenScopeMismatch"]}
+          }
+        },
+        {
+          "properties": {
+            "guard": {"const":"G-BASIS"},
+            "code": {"const":"FPLINE-REF-272"},
+            "title": {"enum":["RateBasisJoinMissing"]}
+          }
+        },
+        {
+          "properties": {
+            "guard": {"const":"G-FILE"},
+            "code": {"const":"FPLINE-REF-542"},
+            "title": {"enum":["UnexpectedScreenRecipe"]}
+          }
+        }
+      ]
+    },
+    "ceiling": {
+      "type": "object",
+      "required": ["recipe","source_evidence_schema","movement","ceiling","comparison","rule_check"],
+      "properties": {
+        "recipe": {"const":"ceiling"},
+        "source_evidence_schema": {"const":"fpline.ceiling-source/1"},
+        "movement": {
+          "type": "object",
+          "required": ["carrier","origin","destination","service","customer","effective"],
+          "properties": {
+            "carrier": {"type":"string"},
+            "origin": {"type":"string"},
+            "destination": {"type":"string"},
+            "service": {
+              "type": "object",
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["service","tariff_item"]}}
+            },
+            "customer": {
+              "type": ["object","null"],
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["all","specific"]}}
+            },
+            "effective": {"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}
+          }
+        },
+        "ceiling": {
+          "type": ["object","null"],
+          "required": ["fingerprint","lower","upper","rounding_tie","single"],
+          "properties": {
+            "fingerprint": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "lower": {"$ref":"#/$defs/amount"},
+            "upper": {"$ref":"#/$defs/amount"},
+            "rounding_tie": {"type":"boolean"},
+            "single": {"anyOf":[{"$ref":"#/$defs/amount"},{"type":"null"}]}
+          }
+        },
+        "comparison": {"enum":["within_ceiling","above_ceiling","rounding_tie","not_indexed"]},
+        "rule_check": {
+          "oneOf": [
+            {"type":"object","required":["state"],"properties":{"state":{"const":"satisfied"}}},
+            {
+              "type": "object",
+              "required": ["reason","state","refusal_code"],
+              "properties": {
+                "reason": {"type":"string"},
+                "state": {"const":"not_satisfied"},
+                "refusal_code": {"type":["integer","null"]}
+              }
+            }
+          ]
+        }
+      },
+      "if": {"properties":{"comparison":{"const":"not_indexed"}}},
+      "then": {"properties":{"ceiling":{"type":"null"}}},
+      "else": {
+        "properties": {"ceiling":{"type":"object"}},
+        "if": {"properties":{"comparison":{"const":"rounding_tie"}}},
+        "then": {"properties":{"ceiling":{"properties":{"rounding_tie":{"const":true},"single":{"type":"null"}}}}},
+        "else": {
+          "properties": {"ceiling":{"properties":{"rounding_tie":{"const":false},"single":{"type":"object"}}}}
+        }
+      }
+    },
+    "amount": {
+      "type": "object",
+      "required": ["basis_id","units","scale","unit","price"],
+      "properties": {
+        "basis_id": {"type":"string"},
+        "units": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+        "scale": {"const":4},
+        "unit": {"const":"USD/bbl"},
+        "price": {
+          "type": "object",
+          "required": ["basis_id","denominator_kind","currency","mantissa","scale"],
+          "properties": {
+            "basis_id": {"type":"string"},
+            "denominator_kind": {"type":"string"},
+            "currency": {"const":"USD"},
+            "mantissa": {"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"},
+            "scale": {"type":"integer","minimum":0}
+          }
+        }
+      }
+    },
+    "pct": {
+      "type": "object",
+      "required": [
+        "company_id",
+        "movement_id",
+        "input_anchor",
+        "recipe",
+        "source_evidence_schema",
+        "movement",
+        "year",
+        "disposition",
+        "gap_pp_exact",
+        "threshold_pp",
+        "rate_change_pct_exact",
+        "cos_change_pct_exact",
+        "vintage"
+      ],
+      "properties": {
+        "company_id": {"type":"string"},
+        "movement_id": {"type":"string"},
+        "input_anchor": {"type":"string"},
+        "recipe": {"const":"pct"},
+        "source_evidence_schema": {"const":"fpline.pct-source/1"},
+        "movement": {
+          "type": "object",
+          "required": ["carrier","origin","destination","service","customer","effective"],
+          "properties": {
+            "carrier": {"type":"string"},
+            "origin": {"type":"string"},
+            "destination": {"type":"string"},
+            "service": {
+              "type": "object",
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["service","tariff_item"]}}
+            },
+            "customer": {
+              "type": ["object","null"],
+              "required": ["name","kind"],
+              "properties": {"name":{"type":"string"},"kind":{"enum":["all","specific"]}}
+            },
+            "effective": {"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":2}
+          }
+        },
+        "year": {"type":"integer"},
+        "disposition": {"enum":["below_threshold","above_threshold","undecidable"]},
+        "gap_pp_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+        "threshold_pp": {"type":"integer"},
+        "rate_change_pct_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+        "cos_change_pct_exact": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"},
+        "vintage": {"const":"latest-at-cut"}
+      },
+      "if": {"required":["disposition"],"properties":{"disposition":{"const":"undecidable"}}},
+      "else": {"properties":{"gap_pp_exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)/[1-9][0-9]*$"}}},
+      "description": "Undecidable can include a measured gap. Use disposition to decide, even when the arithmetic is available."
+    }
+  },
+  "else": {
+    "if": {"properties":{"question_id":{"const":"Q-AGENT-01"}}},
+    "then": {
+      "properties": {
+        "answered_by_expected_refusal": {"const":false},
+        "steps_executed": {"const":2},
+        "next_action": {"type":"null"},
+        "steps": {
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "properties": {
+                "step_index": {"const":0},
+                "ok": {"const":true},
+                "verb": {"const":"anchor.show"},
+                "envelope": {
+                  "properties": {
+                    "verb": {"const":"anchor.show"},
+                    "data": {
+                      "required": ["anchor_id","lane","clear_heads","opaque_commitments"],
+                      "properties": {
+                        "anchor_id": {"type":"string"},
+                        "lane": {"type":"string"},
+                        "clear_heads": {"type":"object","additionalProperties":{"type":"integer","minimum":0}},
+                        "opaque_commitments": {
+                          "type": "object",
+                          "additionalProperties": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+                        },
+                        "cut_earliest_unix_secs": {"type":"integer"}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "properties": {
+                "step_index": {"const":1},
+                "ok": {"const":true},
+                "verb": {"const":"doctor.run"},
+                "envelope": {
+                  "properties": {
+                    "verb": {"const":"doctor.run"},
+                    "data": {
+                      "required": [
+                        "role",
+                        "profile",
+                        "projection_backend",
+                        "projections_rebuilt",
+                        "checks",
+                        "backend_manifest"
+                      ],
+                      "properties": {
+                        "role": {"type":"string"},
+                        "profile": {"type":"string"},
+                        "projection_backend": {"type":"string"},
+                        "projections_rebuilt": {"type":"boolean"},
+                        "checks": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["id","status","evidence","fix"],
+                            "properties": {
+                              "id": {"type":"string"},
+                              "status": {"type":"string"},
+                              "evidence": {"type":"string"},
+                              "fix": {"type":"string"}
+                            }
+                          }
+                        },
+                        "backend_manifest": {
+                          "type": "object",
+                          "required": [
+                            "os",
+                            "arch",
+                            "filesystem_label",
+                            "flush_mode",
+                            "support_status",
+                            "deployment_support",
+                            "support_reason",
+                            "device",
+                            "digest",
+                            "reference_host"
+                          ],
+                          "properties": {
+                            "os": {"type":"string"},
+                            "arch": {"type":"string"},
+                            "filesystem_label": {"type":"string"},
+                            "flush_mode": {"type":"string"},
+                            "support_status": {"type":"string"},
+                            "deployment_support": {"type":"string"},
+                            "support_reason": {"type":"string"},
+                            "device": {"type":["integer","null"]},
+                            "digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+                            "reference_host": {"type":["string","null"]}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

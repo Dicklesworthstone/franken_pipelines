@@ -185,6 +185,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
         ("firm.event.list", include_bytes!("../catalog/firm-event-list.schema.json")),
         ("legal.exposure.show", include_bytes!("../catalog/legal-exposure.schema.json")),
         ("packet.check", include_bytes!("../catalog/packet-check.schema.json")),
+        ("question.run", include_bytes!("../catalog/question-run.schema.json")),
         ("packet.prepare", include_bytes!("../catalog/packet-prepare.schema.json")),
         ("filing.query", include_bytes!("../catalog/filing-query.schema.json")),
         ("filing.get", include_bytes!("../catalog/filing-get.schema.json")),
