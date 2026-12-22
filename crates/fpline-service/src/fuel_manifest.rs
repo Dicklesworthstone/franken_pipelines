@@ -18,8 +18,6 @@ mod clause;
 mod command;
 pub(crate) mod handoff;
 mod prepare;
-#[cfg(test)]
-mod tests;
 pub use command::run;
 
 const GATE: &str = "GATE-TRF-03";
@@ -397,3 +395,6 @@ fn declare(
             && tol.source.origin != EvidenceOrigin::Synthetic,
     })
 }
+
+#[cfg(test)]
+mod tests;
