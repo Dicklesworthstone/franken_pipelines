@@ -55,11 +55,14 @@ pub fn config() -> Digest {
     hash(b"lab-config-v1")
 }
 pub fn budget() -> V {
+    attempt_budget(1)
+}
+pub fn attempt_budget(runs: u64) -> V {
     obj([
-        ("max_steps", V::unsigned(120)),
-        ("max_tokens", V::unsigned(250000)),
-        ("max_tool_calls", V::unsigned(400)),
-        ("max_wall_secs", V::unsigned(3600)),
+        ("max_steps", V::unsigned(120 * runs)),
+        ("max_tokens", V::unsigned(250000 * runs)),
+        ("max_tool_calls", V::unsigned(400 * runs)),
+        ("max_wall_secs", V::unsigned(3600 * runs)),
     ])
 }
 pub fn task() -> V {
@@ -164,7 +167,7 @@ impl Issuers {
                     ("agent", pin(build())),
                     ("config", pin(config())),
                     ("estimate", budget()),
-                    ("remaining", budget()),
+                    ("remaining", attempt_budget(runs)),
                     ("runs", V::unsigned(runs)),
                 ])]),
             ),

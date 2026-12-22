@@ -32,6 +32,12 @@ signed debit against that exact frozen attempt. A timestamp uses the signed
 TSTInfo octet-pair profile of BD-038 with pinned policy, algorithm and key.
 All times used for ordering are whole Unix seconds with uncertainty bounds.
 
+The plan's `estimate` bounds one episode. The arm's `remaining` covers
+the full attempt. The dry run multiplies all four limits by `runs` and
+returns the total, refusing 606 on overflow or any shortfall. Confirmation
+arms share one per-episode envelope and repeat count. Each individual
+start carries only the per-episode envelope.
+
 The M1 candidate profiles are selected with
 `xtask check-layers --profiles registries/m1/build_profiles.toml`.
 The default shipped registry remains the pinned M0 cut. The isolated

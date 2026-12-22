@@ -325,11 +325,11 @@ impl State {
                 args.keys(&["task"])?;
                 check(args.id("task")? == plan.task, Error::Foreign)?;
                 let arm = plan.arm(principal)?;
-                arm.check_budget()?;
+                let charge = arm.check_budget()?;
                 Ok((
                     obj([
                         ("task", V::string(&plan.task)),
-                        ("estimate", arm.estimate.to_json()),
+                        ("estimate", charge.to_json()),
                         (
                             "enrollment",
                             plan.clock

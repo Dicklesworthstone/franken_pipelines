@@ -15,16 +15,23 @@ pub(super) struct Arm {
 }
 
 impl Arm {
-    pub fn check_budget(&self) -> Result<()> {
-        let a = &self.estimate;
-        let b = &self.remaining;
-        check(
-            a.max_steps <= b.max_steps
-                && a.max_tokens <= b.max_tokens
-                && a.max_wall_secs <= b.max_wall_secs
-                && a.max_tool_calls <= b.max_tool_calls,
-            Error::Budget,
-        )
+    /// §30.5 charges the entire registered attempt. Each admitted
+    /// episode still gets only the individual envelope in its spec.
+    pub fn check_budget(&self) -> Result<BudgetSpec> {
+        let charge = |per_run: u64, remaining: u64| {
+            per_run
+                .checked_mul(u64::from(self.runs))
+                .filter(|&all| all <= remaining)
+                .ok_or(Error::Budget)
+        };
+        let per = &self.estimate;
+        let cap = &self.remaining;
+        Ok(BudgetSpec {
+            max_steps: charge(per.max_steps, cap.max_steps)?,
+            max_tokens: charge(per.max_tokens, cap.max_tokens)?,
+            max_wall_secs: charge(per.max_wall_secs, cap.max_wall_secs)?,
+            max_tool_calls: charge(per.max_tool_calls, cap.max_tool_calls)?,
+        })
     }
 }
 
@@ -140,6 +147,17 @@ impl Plan {
                     && arm.estimate.max_wall_secs > 0
                     && arms.insert(principal, arm).is_none(),
                 Error::Invalid,
+            )?;
+        }
+        // The comparison contract is common across confirmation arms.
+        // Account balances may differ, allowances for an episode may not.
+        if lane == Lane::Confirmation
+            && let Some(first) = arms.values().next()
+        {
+            check(
+                arms.values()
+                    .all(|arm| arm.estimate == first.estimate && arm.runs == first.runs),
+                Error::Budget,
             )?;
         }
         let mut events = BTreeSet::new();

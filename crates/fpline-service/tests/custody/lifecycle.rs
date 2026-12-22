@@ -23,6 +23,7 @@ struct Lab {
     signer: [u8; 32],
     issuers: Issuers,
     entropy: Counted,
+    runs: u64,
 }
 impl Lab {
     fn new(runs: u64) -> Self {
@@ -35,6 +36,7 @@ impl Lab {
             plan,
             issuers,
             entropy: Counted { calls: 0, source },
+            runs,
         }
     }
     fn open(&self) -> Engine {
@@ -56,7 +58,10 @@ impl Lab {
     fn freeze(&mut self, c: &mut Engine) -> V {
         let before = self.entropy.calls;
         let checked = self.actor(c, "gym.budget.check", &task()).unwrap();
-        assert_eq!(content(at(&checked, "estimate")), content(&budget()));
+        assert_eq!(
+            content(at(&checked, "estimate")),
+            content(&attempt_budget(self.runs))
+        );
         let registration = self.issuers.registration();
         let frozen = self.actor(c, "gym.agent.register", &registration).unwrap();
         assert_eq!(
@@ -176,6 +181,132 @@ fn budget_check_over_budget_606() {
         assert_eq!((c.sequence(), l.entropy.calls), (0, 0));
     }
     assert_eq!(Error::Budget.refusal(), Some(606));
+}
+
+#[test]
+fn whole_attempt_must_fit_before_any_draw() {
+    for (name, per_run) in [
+        ("max_steps", 120),
+        ("max_tokens", 250000),
+        ("max_wall_secs", 3600),
+        ("max_tool_calls", 400),
+    ] {
+        // A one-unit shortfall, enough for only one run, a checked
+        // multiplication overflow and the exact two-run boundary.
+        for (limit, balance, fits) in [
+            (per_run, 2 * per_run - 1, false),
+            (per_run, per_run, false),
+            (1 << 63, u64::MAX, false),
+            (per_run, 2 * per_run, true),
+        ] {
+            let mut l = Lab::new(2);
+            let mut estimate = budget();
+            let mut remaining = attempt_budget(2);
+            put(&mut estimate, name, V::unsigned(limit));
+            put(&mut remaining, name, V::unsigned(balance));
+            let V::Array(mut arms) = at(&l.plan, "arms").clone() else {
+                unreachable!()
+            };
+            put(&mut arms[0], "estimate", estimate);
+            put(&mut arms[0], "remaining", remaining);
+            put(&mut l.plan, "arms", V::Array(arms));
+            let mut c = l.open();
+            let got = l.actor(&mut c, "gym.budget.check", &task());
+            if fits {
+                assert_eq!(
+                    content(at(&got.unwrap(), "estimate")),
+                    content(&attempt_budget(2))
+                );
+                l.freeze(&mut c);
+                assert_eq!(c.sequence(), 2);
+            } else {
+                assert_eq!(got, Err(Error::Budget));
+                let request = l.issuers.registration();
+                assert_eq!(
+                    l.actor(&mut c, "gym.agent.register", &request),
+                    Err(Error::Estimate)
+                );
+                assert_eq!(l.control(&mut c, "draw", &draw()), Err(Error::Freeze));
+                assert_eq!(c.sequence(), 0);
+            }
+            assert_eq!(l.entropy.calls, 0);
+        }
+    }
+}
+
+#[test]
+fn paired_arms_have_equal_terms_and_separate_handles() {
+    const PEER: &str = "tf_alternative";
+    let mut l = Lab::new(2);
+    let V::Array(mut arms) = at(&l.plan, "arms").clone() else {
+        unreachable!()
+    };
+    let alternative = hash(b"alternative lab build");
+    let mut second = arms[0].clone();
+    put(&mut second, "principal", V::string(PEER));
+    put(&mut second, "agent", pin(alternative));
+    put(&mut second, "gateway_uid", V::unsigned(12002));
+    // A larger available balance does not buy a larger episode budget.
+    put(&mut second, "remaining", attempt_budget(3));
+    arms.push(second);
+    for (name, changed) in [("runs", V::unsigned(3)), ("estimate", attempt_budget(2))] {
+        let mut unfair = arms.clone();
+        put(&mut unfair[1], name, changed);
+        put(&mut l.plan, "arms", V::Array(unfair));
+        assert!(matches!(
+            Plan::parse(&encode_sorted(&l.plan).unwrap()),
+            Err(Error::Budget)
+        ));
+    }
+    put(&mut l.plan, "arms", V::Array(arms));
+    let plan = Plan::parse(&encode_sorted(&l.plan).unwrap()).unwrap();
+    plan.verify_gateways(&BTreeMap::from([
+        (12001, ACTOR.into()),
+        (12002, PEER.into()),
+    ]))
+    .unwrap();
+    let mut c = Custody::open(plan, l.signer, PrivateJournal::open(&l.root).unwrap()).unwrap();
+    l.freeze(&mut c);
+    assert_eq!(l.control(&mut c, "attempt", &obj([])), Err(Error::Freeze));
+    assert_eq!(l.control(&mut c, "draw", &draw()), Err(Error::Freeze));
+    let preview = c
+        .actor(PEER, "gym.budget.check", &task(), &mut l.entropy)
+        .unwrap();
+    assert_eq!(
+        content(at(&preview, "estimate")),
+        content(&attempt_budget(2))
+    );
+    let mut request = l.issuers.registration();
+    put(&mut request, "agent", pin(alternative));
+    let commitment = fpline_gym_scored::custody::agent_commitment(alternative, config(), AT);
+    put(
+        &mut request,
+        "time_receipt",
+        l.issuers.timestamp(commitment, 1),
+    );
+    c.actor(PEER, "gym.agent.register", &request, &mut l.entropy)
+        .unwrap();
+    l.reserve(&mut c);
+    let drawn = l.control(&mut c, "draw", &draw()).unwrap();
+    let stamp = l.issuers.commit(&drawn);
+    l.control(&mut c, "commit", &stamp).unwrap();
+    let mut handles = std::collections::BTreeSet::new();
+    let mut aliases = std::collections::BTreeSet::new();
+    let shared = c.event(Domain::Scenario, EVENTS[1]).unwrap();
+    for (principal, run) in [(PEER, 1), (ACTOR, 0), (ACTOR, 1), (PEER, 0)] {
+        let binding = c
+            .actor(principal, "gym.start", &start(run), &mut l.entropy)
+            .unwrap();
+        assert_eq!(content(at(&binding, "budget")), content(&budget()));
+        assert_eq!(
+            at(&binding, "seed_commitment"),
+            at(&drawn, "seed_commitment")
+        );
+        assert!(handles.insert(string(&binding, "episode").to_owned()));
+        assert!(aliases.insert(string(&binding, "world").to_owned()));
+        assert_eq!(c.event(Domain::Scenario, EVENTS[1]).unwrap(), shared);
+    }
+    assert_eq!((handles.len(), aliases.len()), (4, 4));
 }
 
 #[test]
@@ -582,6 +713,7 @@ fn no_reveal_until_signed_whole_window_retirement() {
         let binding = l.actor(&mut c, "gym.start", &start(run)).unwrap();
         let ep = string(&binding, "episode");
         assert_eq!(string(&binding, "task"), TASK);
+        assert_eq!(content(at(&binding, "budget")), content(&budget()));
         let events = if run == 0 {
             vec![EVENTS[2], EVENTS[1], EVENTS[0], EVENTS[1]]
         } else {
