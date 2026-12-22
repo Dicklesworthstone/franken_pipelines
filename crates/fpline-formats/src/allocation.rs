@@ -1339,7 +1339,7 @@ impl AnyAllocationRecord {
 
 /// Live schema/version dispatcher for all `BD-816` FPLN allocation records.
 /// Refuses unknown schema kind IDs, versions outside N/N-1, truncated frames, and CRC32C flips.
-#[doc = "fpline-fuzz-entry: fpln_codec"]
+#[doc = "fpline-fuzz-entry: allocation_codec"]
 pub fn decode_any(bytes: &[u8]) -> Result<AnyAllocationRecord, AllocationError> {
     if bytes.len() < frame::HEADER_LEN {
         return Err(AllocationError::Codec(CodecError::Truncated {

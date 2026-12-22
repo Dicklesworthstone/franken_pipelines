@@ -757,8 +757,8 @@ impl AnyTrenchM1Delta {
 }
 
 /// Unified fuzz-target entrypoint dispatching all four `BD-110` `CELL-MEAS`/`CELL-EP`
-/// N and N-1 decoders under `fpln_codec` (`§39.12`).
-#[doc = "fpline-fuzz-entry: fpln_codec"]
+/// N and N-1 decoders as `trench_m1_codec` (`§39.12`).
+#[doc = "fpline-fuzz-entry: trench_m1_codec"]
 pub fn decode_any(bytes: &[u8]) -> Result<AnyTrenchM1Delta, CodecError> {
     if bytes.len() < 6 {
         return Err(CodecError::Truncated {

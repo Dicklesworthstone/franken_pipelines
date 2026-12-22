@@ -4,9 +4,12 @@
 //! - `crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs` (`cargo-fuzz` harness);
 //! - `crates/fpline-formats/tests/e2e_bd_013.rs` (`bd013_probe_fuzz_smoke`).
 
-use fpline_formats::allocation::{self, AnyAllocationRecord};
+#[path = "allocation_codec_driver.rs"]
+mod allocation_codec_driver;
+#[path = "trench_m1_codec_driver.rs"]
+mod trench_m1_codec_driver;
+
 use fpline_formats::frame::{self, VersionPolicy};
-use fpline_formats::trench_m1;
 use fpline_formats::{canonical_set, decode_f64, encode_f64, qty, testlog};
 
 /// Exercises all `fpline-formats` decoders and canonical ordering invariants on arbitrary
@@ -68,37 +71,7 @@ pub fn fuzz_one_input(data: &[u8]) {
         assert_eq!(reencoded.as_slice(), data);
     }
 
-    // 6. BD-816 neutral S0 allocation contract (sch_ v1/v2, ms_, alc_, curt_, bil_ credit).
-    if let Ok(decoded) = allocation::decode_any(data) {
-        let reencoded = match decoded {
-            AnyAllocationRecord::ScheduledQuantity(d) => {
-                if d.wire_version == allocation::SCH_LEGACY_VERSION {
-                    d.record
-                        .encode_legacy_v1()
-                        .expect("decoded legacy v1 sch_ must re-encode")
-                } else {
-                    d.record.encode_v2().expect("decoded v2 sch_ must re-encode")
-                }
-            }
-            AnyAllocationRecord::MeasurementVintage(m) => {
-                m.encode().expect("decoded ms_ must re-encode")
-            }
-            AnyAllocationRecord::Allocation(a) => a.encode().expect("decoded alc_ must re-encode"),
-            AnyAllocationRecord::CurtailmentEvent(c) => {
-                c.encode().expect("decoded curt_ must re-encode")
-            }
-            AnyAllocationRecord::ServiceCreditCitation(s) => {
-                s.encode().expect("decoded bil_ credit must re-encode")
-            }
-        };
-        assert_eq!(reencoded.as_slice(), data);
-    }
-
-    // 7. BD-110 CELL-MEAS and CELL-EP N/N-1 delta codecs (v1/v2).
-    if let Ok(decoded) = trench_m1::decode_any(data) {
-        let reencoded = decoded
-            .reencode()
-            .expect("decoded trench_m1 delta must re-encode");
-        assert_eq!(reencoded.as_slice(), data);
-    }
+    // 6 and 7. The BD-816 and BD-110 records also have fuzz targets of their own.
+    allocation_codec_driver::fuzz_one_input(data);
+    trench_m1_codec_driver::fuzz_one_input(data);
 }

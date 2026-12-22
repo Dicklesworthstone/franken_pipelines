@@ -297,3 +297,47 @@ crashes = 0
 timeouts = 0
 elapsed_ms = 0
 note = "crates/fpline-harvest/src/robots.rs::RobotsRules::parse is deployed in M0 code and parses untrusted robots.txt bytes. It is crate-private, so its cargo-fuzz harness reaches it through the public PolicyDocuments::from_received_bytes admission path with fixed valid capture metadata, asserting determinism and the admitted-bytes digest, with four synthetic seeds. Required in M0: plan §57.3 BD-103 requires closure for every registered deployed parser (only the BD-071 EBB parser is excepted), so the receipt must include it beyond the explicit eight-name floor. Zero counts record no execution."
+
+[[target]]
+target_id = "allocation_codec"
+crate = "fpline-formats"
+owner_bead = "BD-816"
+kind = "durable_codec"
+status = "implemented"
+harness = "crates/fpline-formats/fuzz/fuzz_targets/allocation_codec.rs"
+corpus_dir = "fixtures/formats/allocation"
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "blake3:706dad3055f7abecdaf382f6253ca67c968a73c4511d0a294b84cd19a065d7df"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "crates/fpline-formats/src/allocation.rs::decode_any reads every BD-816 allocation record from bytes. The corpus is the bead's golden records with their JSON forms. The crate builds it into every profile, so M0 closure includes it (plan §57.3 BD-103). fpln_codec still runs the same checks. Zero counts record no execution."
+
+[[target]]
+target_id = "trench_m1_codec"
+crate = "fpline-formats"
+owner_bead = "BD-110"
+kind = "durable_codec"
+status = "implemented"
+harness = "crates/fpline-formats/fuzz/fuzz_targets/trench_m1_codec.rs"
+corpus_dir = "fixtures/trench/meas_ep"
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "blake3:b43149166a8d27601b1dba69a3a7ab2d15ef09234c44499d221f4e1be975fa64"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "crates/fpline-formats/src/trench_m1.rs::decode_any reads the four BD-110 CELL-MEAS and CELL-EP records in v1 and v2. The corpus is the bead's golden records and their manifest. The crate builds it into every profile, so M0 closure includes it (plan §57.3 BD-103). fpln_codec still runs the same checks. Zero counts record no execution."

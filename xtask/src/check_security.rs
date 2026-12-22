@@ -4848,7 +4848,8 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml", "bls_ppi_fg", "robots_txt", "cer_csv", "ferc_rss"]),
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml", "bls_ppi_fg", "robots_txt", "cer_csv", "ferc_rss",
+                "allocation_codec", "trench_m1_codec"]),
             "implemented fuzz targets changed in the live registry",
         );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
@@ -4863,8 +4864,8 @@ mod tests {
             run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, (&BTreeMap::new(), &BTreeMap::new()), None);
         assert!(no_runner_diags.is_empty(), "unexpected diags: {no_runner_diags:?}");
         let rows = no_runner_rcpt.get("targets").and_then(Json::as_array).expect("targets");
-        // Tripwire on the live registry size: 12 rows since robots_txt was registered (8157dc6).
-        assert_eq!(rows.len(), 12);
+        // Tripwire on the live registry size: 14 rows since the BD-816 and BD-110 decoders got their own targets.
+        assert_eq!(rows.len(), 14);
         for row in rows {
             assert_eq!(row.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"), "row: {row:?}");
             assert_eq!(row.get("inputs_executed").and_then(Json::as_usize), Some(0), "fabricated count in {row:?}");
@@ -5267,10 +5268,10 @@ mod tests {
             .expect_err("the eight planning-floor parsers do not cover the live registry");
         assert_eq!(floor_only.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
             BTreeSet::from([("fuzz_receipt_missing_m0_target", "ecfr_xml"), ("fuzz_receipt_missing_m0_target", "fpln_codec"),
-                ("fuzz_receipt_missing_m0_target", "robots_txt")]),
+                ("fuzz_receipt_missing_m0_target", "robots_txt"), ("fuzz_receipt_missing_m0_target", "allocation_codec"),
+                ("fuzz_receipt_missing_m0_target", "trench_m1_codec")]),
             "{floor_only:?}");
-        ids.insert("fpln_codec");
-        ids.insert("robots_txt");
+        ids.extend(["fpln_codec", "robots_txt", "allocation_codec", "trench_m1_codec"]);
         let missing_ecfr = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign)).expect_err("missing ecfr_xml");
         assert_eq!(missing_ecfr.len(), 1, "{missing_ecfr:?}");
         assert_eq!((missing_ecfr[0].code.as_str(), missing_ecfr[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ecfr_xml"));
@@ -5533,6 +5534,7 @@ mod tests {
             ("fpln_codec", "fpline-formats"), ("ecfr_xml", "fpline-filing"),
             ("bls_ppi_fg", "fpline-filing"), ("robots_txt", "fpline-harvest"),
             ("cer_csv", "fpline-harvest"), ("ferc_rss", "fpline-harvest"),
+            ("allocation_codec", "fpline-formats"), ("trench_m1_codec", "fpline-formats"),
         ] {
             assert!(discovered.contains(&(target.to_owned(), name.to_owned())), "{discovered:?}");
         }

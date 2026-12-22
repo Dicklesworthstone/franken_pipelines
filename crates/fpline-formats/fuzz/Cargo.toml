@@ -18,4 +18,18 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "allocation_codec"
+path = "fuzz_targets/allocation_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trench_m1_codec"
+path = "fuzz_targets/trench_m1_codec.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
