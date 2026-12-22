@@ -108,6 +108,105 @@ fn gtn_multi_d_rows_identity() {
 }
 
 #[test]
+fn repeated_detail_joins_preserve_one_right_and_one_notice() {
+    let index = File::index();
+    let tariff = File::tariff();
+    let reader = Reader::new(&[&index, &tariff]);
+    let a = index.row(&reader, 1, "East", "1200");
+    let b = index.row(&reader, 2, "East", "1200");
+    let mut by_detail = BTreeMap::from([
+        (
+            a.detail.id().clone(),
+            tariff.bind(&reader, &a, authority_terms()),
+        ),
+        (
+            b.detail.id().clone(),
+            tariff.bind(&reader, &b, authority_terms()),
+        ),
+    ]);
+    let rows = [a, b];
+    let mut book = Book::new();
+    let digest = book.append(&rows, &by_detail, &reader.view()).unwrap();
+    let data = book.snapshot(&cut(1), None, &reader.view()).unwrap();
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].events().len(), 2);
+    assert!(matches!(
+        data[0].events()[0].date,
+        DecisionDate::Expiry { .. }
+    ));
+    assert!(matches!(
+        data[0].events()[1].date,
+        DecisionDate::Rofr { .. }
+    ));
+    assert_eq!(
+        get(data[0].body(), &["findings", "agreement", "admission"]),
+        &text(tariff.admission.fingerprint().unwrap())
+    );
+    by_detail.remove(rows[1].detail.id()).unwrap();
+    assert_eq!(
+        book.append(&rows, &by_detail, &reader.view()).unwrap(),
+        digest
+    );
+    let mut altered = authority_terms();
+    altered.window.as_mut().unwrap().opens = d("2028-06-02");
+    by_detail.insert(
+        rows[1].detail.id().clone(),
+        tariff.bind(&reader, &rows[1], altered),
+    );
+    refuses(book.append(&rows, &by_detail, &reader.view()), 103);
+    assert_eq!(
+        book.snapshot(&cut(1), None, &reader.view()).unwrap()[0].id(),
+        data[0].id()
+    );
+}
+
+#[test]
+fn authority_requires_the_contract_issuer_and_material_admission() {
+    let index = File::index();
+    let tariff = File::tariff();
+    let reader = Reader::new(&[&index, &tariff]);
+    let row = index.row(&reader, 1, "East", "1200");
+    let schedule = tariff.schedule(&reader);
+    let terms = authority_terms();
+    let bind = |issuer, admission: &FilingAdmission| {
+        let mut spec = tariff.spec();
+        spec.kind = LegalKind::ContractTerm;
+        spec.issuer = issuer;
+        spec.status = LegalStatus::Final {
+            judicial_review_pending: false,
+        };
+        spec.payload = LegalPayload::right(
+            key(row.terms.contract.as_str()),
+            terms.commitment(&row, &schedule).unwrap(),
+        )
+        .unwrap();
+        let fact = LegalFact::from_admitted_act(spec, &Label::public()).unwrap();
+        Authority::bind(
+            terms.clone(),
+            &row,
+            &schedule,
+            &fact,
+            admission,
+            &cut(1),
+            &reader.view(),
+        )
+    };
+    refuses(
+        bind(Issuer::Transporter(key("C000060")), &tariff.admission),
+        222,
+    );
+    refuses(
+        bind(
+            Issuer::ContractParties(BTreeSet::from([key("other"), key("party")])),
+            &tariff.admission,
+        ),
+        222,
+    );
+    refuses(bind(Issuer::Ferc, &index.admission), 344);
+    assert!(bind(Issuer::Ferc, &tariff.admission).is_ok());
+}
+
+#[test]
 fn rofr_without_clause_unknown() {
     let file = File::index();
     let tariff = File::tariff();

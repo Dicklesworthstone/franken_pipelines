@@ -4,7 +4,7 @@
 use super::*;
 use fpline_claim::{FilingLocator, LegalPayloadView};
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Revenue313 {
     pub negotiated: Filed,
     pub discounted: Filed,
@@ -69,7 +69,7 @@ impl Revenue313 {
 
 /// The schedule owner resolves the record and decodes the clauses, including
 /// their record-specific locators. An XML company id alone cannot fill this.
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Schedule {
     pub source: Filed,
     pub code: ScopeId,
@@ -156,7 +156,7 @@ impl Notice {
 
 /// A filed agreement's interpreted terms. Its operating LegalFact must
 /// actually commit to this body and the schedule selection (see bind).
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Agreement {
     pub rate: Option<Rate>,
     pub service_all_year: Option<bool>,
@@ -215,12 +215,13 @@ impl Agreement {
         ]))
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Authority {
     pub(crate) terms: Agreement,
     pub(crate) fact: LegalView,
     pub(crate) restrictions: SourceRestrictions,
     commitment: Digest,
+    admission: Digest,
     known: QueryCut,
 }
 impl Authority {
@@ -235,7 +236,17 @@ impl Authority {
     ) -> Result<Self> {
         let commitment = terms.commitment(row, schedule)?;
         let (fact, material) = authorized(SourceRestrictions::from_legal(legal, view))?;
+        let FilingRespondent::Cid(cid) = row.detail.scope.respondent() else {
+            return Err(Error::Support);
+        };
+        let same_issuer = match fact.issuer() {
+            Issuer::Transporter(owner) | Issuer::Operator(owner) => owner == cid,
+            Issuer::ContractParties(parties) => parties.contains(cid),
+            Issuer::Ferc => true,
+            _ => false,
+        };
         if !legal.verify_identity()
+            || !same_issuer
             || fact.kind() != LegalKind::ContractTerm
             || fact.world() != row.detail.scope.world()
             || !fact.status().final_without_review()
@@ -254,8 +265,18 @@ impl Authority {
         {
             return Err(Error::Authority);
         }
+        check_cut(&schedule.source.known, known)?;
         check_cut(known, &row.detail.known)?;
-        admission.fingerprint().map_err(|_| Error::Replay)?;
+        let admitted = admission.fingerprint().map_err(|_| Error::Replay)?;
+        if !admission
+            .restrictions
+            .rights
+            .sources()
+            .iter()
+            .any(|r| r.source.as_bytes() == schedule.source.raw.sha256.as_bytes())
+        {
+            return Err(Error::Grant);
+        }
         if admission.sequence > known.sequence()
             || known.at() > view.viewer.at()
             || !admission.available_to_decider.available_by(known.at())
@@ -277,11 +298,12 @@ impl Authority {
             fact,
             restrictions,
             commitment,
+            admission: admitted,
             known: known.clone(),
         })
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct Joins {
     pub tariff: Option<Schedule>,
     pub agreement: Option<Authority>,
@@ -347,6 +369,7 @@ impl Joins {
             path = a.path.clone();
             agreement = object([
                 ("lf", text(authority.fact.id())),
+                ("admission", text(authority.admission)),
                 ("known", cut_value(&authority.known)),
                 ("terms", a.value()),
             ]);

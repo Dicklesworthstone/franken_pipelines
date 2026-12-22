@@ -59,6 +59,14 @@ const FILES: &[(&str, &str, &[u8])] = &[
     pin!("oil", "crates/fpline-service/src/firm/cer.rs"),
     pin!("cli", "crates/fpline-cli/src/client.rs"),
     pin!("verbs", "crates/fpline-cli/catalog/verbs.toml"),
+    pin!(
+        "right_schema",
+        "crates/fpline-cli/catalog/firm-right-show.schema.json"
+    ),
+    pin!(
+        "events_schema",
+        "crates/fpline-cli/catalog/firm-event-list.schema.json"
+    ),
 ];
 
 // All failure classes have distinct applicability. A refusal on one host
@@ -264,6 +272,10 @@ fn frozen_capacity_rights_across_the_cli() -> Check {
         .map_or_else(|| work.join("pilot.ndjson"), |p| repo.join(p));
     let root = work.join("evidence.cas");
     let mut cas = CasStore::open(&root)?;
+    // Roots are keyed by content. The first publication owns the
+    // provenance, so admit the raw object before pinning the same CSV
+    // among the test inputs. A bare put_bytes cannot create provenance.
+    let liquid = liquids::run(&mut cas)?;
     let mut pins = BTreeMap::<String, String>::new();
     let mut roots = BTreeMap::new();
     for &(k, path, bytes) in FILES {
@@ -347,7 +359,6 @@ fn frozen_capacity_rights_across_the_cli() -> Check {
         Host::new(West, &private(&work, "s01")),
         Host::new(North, &private(&work, "s02")),
     ];
-    let liquid = liquids::run(&mut cas)?;
     let mut traces = Vec::new();
     for (slot, host) in ["s01", "s02"].into_iter().zip(&hosts) {
         traces.push((
@@ -455,6 +466,16 @@ fn frozen_capacity_rights_across_the_cli() -> Check {
         for &(k, _, source) in FILES {
             assert_eq!(store.get_verified(roots[k])?.1, source);
         }
+        let raw = store.verify_object(roots["s03"])?;
+        let provenance = raw
+            .provenance
+            .ok_or("lost CER raw provenance during deduplication")?;
+        assert_eq!(
+            provenance.source_key,
+            cer_common::capture(liquids::CSV, 1, 0).source_key
+        );
+        assert_eq!(provenance.parser_id, fpline_harvest::cer::CER_OIL_PARSER_ID);
+        assert_eq!(raw.raw_sha256, sha256_bytes(liquids::CSV));
         check(&receipt.restore_verified(store, &ctx)?, &traces, &ctx)
     })??;
     println!(

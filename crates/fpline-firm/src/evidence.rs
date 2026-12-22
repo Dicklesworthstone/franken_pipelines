@@ -142,7 +142,7 @@ pub struct Raw {
     pub run: Digest,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Filed {
     pub(crate) scope: Scope,
     pub(crate) route: Route,

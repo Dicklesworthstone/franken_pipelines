@@ -28,6 +28,8 @@ FILES = {
     "s01": "fixtures/wp15/gtn_ioc_design.raw", "s02": "fixtures/wp15/nng_c000060_20261001.raw",
     "s03": "fixtures/wp15/keystone_committed_design.csv", "p313": "fixtures/wp15/firm_313_design.csv",
     "tariff": "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml",
+    "right_schema": "crates/fpline-cli/catalog/firm-right-show.schema.json",
+    "events_schema": "crates/fpline-cli/catalog/firm-event-list.schema.json",
 }
 SHA = {
     "s01": "765a00557822abf2d85f20a8d085154daf53efa76c6a8edd38737ffcd6948a2e",
@@ -131,6 +133,8 @@ class Evidence:
         self.writer = tl.TestlogWriter(BEAD, str(ROOT), __file__, "m1-gateway", pins, revision,
                                        replay_argv=["bash", FILES["script"]])
         self.registries = tl.TestlogRegistries(ROOT / "registries")
+        self.schemas = {verb: decode((ROOT / FILES[key]).read_bytes())
+                        for verb, key in (("firm.event.list", "events_schema"), ("firm.right.show", "right_schema"))}
         self.execs, self.faults, self.steps = set(), set(), set()
         self.inputs = {k: pins[k] for k in ("registry", "driver", "fixtures")}
 
@@ -216,6 +220,11 @@ class Evidence:
                 and envelope["verb"] == "firm." + ".".join(args[:2]))
         data = envelope["data"]
         require(type(data) is dict and data.get("untrusted") == [])
+        if envelope["event"] == "result":
+            shape = self.schemas[envelope["verb"]]
+            require(shape["$id"] == "urn:fpline:" + envelope["verb"] + ":output:1")
+            require(set(shape["required"]) <= set(data) <= set(shape["properties"])
+                    and shape["properties"]["untrusted"]["maxItems"] == 0)
         data = {k: v for k, v in data.items() if k != "untrusted"}
         code = 0
         if envelope["event"] == "refusal":

@@ -84,7 +84,8 @@ pub fn run(cas: &mut CasStore) -> Check<Trace> {
             },
         )
         .unwrap();
-    let (_, data) = cas.get_verified(object.root).unwrap();
+    let (manifest, data) = cas.get_verified(object.root)?;
+    assert_eq!(manifest.provenance.as_ref(), Some(&object.provenance));
     let header = std::str::from_utf8(&data).unwrap().lines().next().unwrap();
     let schema = CerOilSchema::new(
         id("synthetic.oil"),

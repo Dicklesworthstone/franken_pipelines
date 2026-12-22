@@ -5,6 +5,7 @@
   "type": "object",
   "required": ["snapshot","source_anchor","source_sequence","as_known","quarter","at_admission","rejected_details","refusals","events","right_id","legal_fact_id","right"],
   "properties": {
+    "untrusted": {"type": "array", "maxItems": 0},
     "snapshot": {"$ref": "#/$defs/hash"},
     "source_anchor": {
       "type": "string",

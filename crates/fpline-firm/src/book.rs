@@ -330,7 +330,9 @@ impl Book {
         for (key, rows) in grouped {
             let mut attached = rows.keys().filter_map(|id| joins.get(id));
             let evidence = attached.next().unwrap_or(&empty);
-            if attached.next().is_some() {
+            // Owners may join by detail or by instrument. Collapse only
+            // identical evidence, including the source cut and grants.
+            if attached.any(|also| also != evidence) {
                 return Err(Error::Support);
             }
             let prev = preceding.iter().rev().find_map(|e| e.rights.get(&key));
