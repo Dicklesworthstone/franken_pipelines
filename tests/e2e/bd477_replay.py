@@ -418,7 +418,7 @@ def probe():
     if not selected and os.environ.get("XTASK_BIN") == "/usr/bin/false":
         return "/usr/bin/false", True
     parent = cargo_parent.executable()
-    require(selected and parent == Path(selected).absolute() and parent.parent.name == "deps"
+    require(selected and parent == Path(selected).absolute() and cargo_parent.profile_dir(parent)
             and parent.name.startswith(BIN+"-"), "expected Cargo scorer probe")
     return str(parent), False
 

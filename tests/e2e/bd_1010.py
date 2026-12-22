@@ -36,7 +36,7 @@ def reader():
     path = cargo_parent.executable()
     pin = tl.blake3_file(str(path))
     if (path != Path(os.environ["BD1010_PROBE"]) or not path.name.startswith("e2e_bd_1010-")
-            or path.parent.name != "deps" or pin != "blake3:" + os.environ["BD1010_PROBE_DIGEST"]):
+            or not cargo_parent.profile_dir(path) or pin != "blake3:" + os.environ["BD1010_PROBE_DIGEST"]):
         raise ValueError("unbound reader")
     return str(path), pin
 

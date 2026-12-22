@@ -130,9 +130,11 @@ def programs():
     if os.getenv("FPLINED_BIN") == "/usr/bin/false" and not os.getenv("FPLINE_BD326_PROBE"):
         return {"fplined": "/usr/bin/false"}, True
     parent = cargo_parent.executable()
-    daemon = parent.parent.parent / "fplined"
+    profile = cargo_parent.profile_dir(parent)
+    require(profile, "V-12")
+    daemon = profile / "fplined"
     require(parent == Path(os.environ["FPLINE_BD326_PROBE"]).absolute()
-            and parent.parent.name == "deps" and parent.name.startswith(PROBE + "-")
+            and parent.name.startswith(PROBE + "-")
             and daemon == daemon.resolve(strict=True) and daemon.is_file() and os.access(daemon, os.X_OK)
             and daemon == Path(os.environ["FPLINED_BIN"]).absolute(), "V-12")
     return {"fplined": str(daemon), PROBE: str(parent)}, False

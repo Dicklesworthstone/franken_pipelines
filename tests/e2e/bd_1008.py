@@ -31,7 +31,7 @@ def compiled_reader():
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
     path = cargo_parent.executable()
     require(path == Path(os.environ["BD1008_PROBE"]) and path.is_file()
-            and path.name.startswith("e2e_bd_1008-") and path.parent.name == "deps",
+            and path.name.startswith("e2e_bd_1008-") and cargo_parent.profile_dir(path),
             "expected the Cargo integration test binary")
     digest = tl.blake3_file(str(path))
     require(digest == os.environ["BD1008_PROBE_DIGEST"], "unexpected reader executable")

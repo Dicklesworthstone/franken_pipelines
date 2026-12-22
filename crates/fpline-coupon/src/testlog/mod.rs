@@ -17,10 +17,10 @@ pub use validator::{
     validate_log_bytes,
 };
 
-use crate::oracle::read_regular_bounded_opt;
+use crate::oracle::{open_regular_bounded_opt, read_regular_bounded_opt};
 use fpline_claim::Label;
 use fpline_core::Digest;
-use fpline_core::hash::hash;
+use fpline_core::hash::{Hasher, hash};
 use fpline_envelope::{Envelope, Event, ExitCode, JsonValue as EnvJson, validate_ndjson};
 use fpline_formats::testlog::{
     KEYS, MAX_LOG_BYTES, MAX_RECORD_BYTES, Record, SCHEMA, Value, decode, encode,
@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 /// Maximum stdout/stderr bytes captured per real-binary execution (`4 MiB`).
 pub const MAX_EXEC_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum binary size hashed into `exec.bin_digest` (`256 MiB`).
-pub const MAX_BINARY_HASH_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum binary size hashed into `exec.bin_digest` (`2 GiB`; a Linux debug build passes 256 MiB).
+pub const MAX_BINARY_HASH_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Built-in allowed product/dev binary names for `exec.bin`.
 pub const BUILTIN_EXEC_BINS: [&str; 4] = ["fpline", "fplined", "fpline-scored", "xtask"];
 /// Mandatory member keys inside a CAS crash-pack object (`V-21`).
@@ -506,10 +506,26 @@ pub fn is_allowed_env_key(k: &str) -> bool {
 
 /// Compute `blake3:<64hex>` digest of a regular binary file using symlink-safe bounded I/O.
 pub fn hash_binary_file(path: &Path) -> Result<String, TestlogError> {
-    let bytes = read_regular_bounded_opt(path, MAX_BINARY_HASH_BYTES)
+    let mut file = open_regular_bounded_opt(path, MAX_BINARY_HASH_BYTES, "binary")
         .map_err(|e| TestlogError::Io(e.to_string()))?
-        .ok_or_else(|| TestlogError::Io(format!("binary not found: {}", path.display())))?;
-    Ok(format!("blake3:{}", hash(&bytes).to_hex()))
+        .ok_or_else(|| TestlogError::Io(format!("binary not found: {}", path.display())))?
+        .take(MAX_BINARY_HASH_BYTES + 1);
+    let (mut hasher, mut chunk, mut total) = (Hasher::new(), vec![0; 1 << 20], 0);
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&chunk[..n]);
+                total += n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(TestlogError::Io(format!("read binary {}: {e}", path.display()))),
+        }
+    }
+    if total > MAX_BINARY_HASH_BYTES {
+        return Err(TestlogError::Io(format!("binary exceeds {MAX_BINARY_HASH_BYTES}-byte limit")));
+    }
+    Ok(format!("blake3:{}", hasher.finalize().to_hex()))
 }
 
 fn collect_certs_from_env(env: &Envelope) -> Vec<String> {

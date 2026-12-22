@@ -649,7 +649,7 @@ def reader():
         return "/usr/bin/false", tl.blake3_file("/usr/bin/false")
     path = cargo_parent.executable()
     check(path == Path(os.environ["BD1007_PROBE"]) and path.name.startswith("e2e_bd_1007-")
-          and path.parent.name == "deps", "unexpected Cargo parent")
+          and cargo_parent.profile_dir(path), "unexpected Cargo parent")
     pin = tl.blake3_file(str(path))
     check(pin == "blake3:" + os.environ["BD1007_PROBE_DIGEST"], "unbound reader")
     return str(path), pin

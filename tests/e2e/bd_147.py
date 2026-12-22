@@ -222,7 +222,7 @@ def probe():
         return "/usr/bin/false"
     require(selected, "the e2e_bd_147 Cargo integration probe is required")
     parent = cargo_parent.executable()
-    require(parent == Path(selected).absolute() and parent.parent.name == "deps"
+    require(parent == Path(selected).absolute() and cargo_parent.profile_dir(parent)
             and parent.name.startswith("e2e_bd_147-"), "V-12 unexpected Cargo probe")
     return str(parent)
 

@@ -1016,7 +1016,7 @@ def main():
     probe = None
     if "BD142_MONTH_PROBE" in os.environ:
         owner = cargo_parent.executable()
-        if (owner != Path(os.environ["BD142_MONTH_PROBE"]) or owner.parent.name != "deps"
+        if (owner != Path(os.environ["BD142_MONTH_PROBE"]) or not cargo_parent.profile_dir(owner)
                 or not owner.name.startswith("e2e_bd_142_transport-")):
             raise ValueError("unbound month reader")
         probe = owner if sys.platform == "darwin" else Path(f"/proc/{os.getppid()}/exe")

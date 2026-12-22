@@ -685,15 +685,16 @@ mod index_tests {
     }
 }
 
-pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {
+/// Open a regular file without following a link, refusing one longer than `max_bytes`. Errors call it `what`.
+pub(crate) fn open_regular_bounded_opt(path: &Path, max_bytes: u64, what: &str) -> Result<Option<fs::File>, OracleError> {
     let sm = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(OracleError::Cas(format!("stat oracle index: {e}"))),
+        Err(e) => return Err(OracleError::Cas(format!("stat {what}: {e}"))),
         Ok(m) => m,
     };
     if sm.file_type().is_symlink() || !sm.file_type().is_file() {
         return Err(OracleError::Cas(format!(
-            "refusing symlink or non-regular oracle index `{}`",
+            "refusing symlink or non-regular {what} `{}`",
             path.display()
         )));
     }
@@ -706,13 +707,13 @@ pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<
     }
     let file = opts
         .open(path)
-        .map_err(|e| OracleError::Cas(format!("open oracle index: {e}")))?;
+        .map_err(|e| OracleError::Cas(format!("open {what}: {e}")))?;
     let fm = file
         .metadata()
-        .map_err(|e| OracleError::Cas(format!("fstat oracle index: {e}")))?;
+        .map_err(|e| OracleError::Cas(format!("fstat {what}: {e}")))?;
     if !fm.file_type().is_file() {
         return Err(OracleError::Cas(format!(
-            "refusing non-regular oracle index `{}`",
+            "refusing non-regular {what} `{}`",
             path.display()
         )));
     }
@@ -721,16 +722,21 @@ pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<
         use std::os::unix::fs::MetadataExt;
         if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
             return Err(OracleError::Cas(format!(
-                "oracle index identity changed during open `{}`",
+                "{what} identity changed during open `{}`",
                 path.display()
             )));
         }
     }
-    if fm.len() > max_bytes as u64 {
-        return Err(OracleError::Cas(format!(
-            "oracle index exceeds {max_bytes}-byte limit"
-        )));
+    if fm.len() > max_bytes {
+        return Err(OracleError::Cas(format!("{what} exceeds {max_bytes}-byte limit")));
     }
+    Ok(Some(file))
+}
+
+pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {
+    let Some(file) = open_regular_bounded_opt(path, max_bytes as u64, "oracle index")? else {
+        return Ok(None);
+    };
     let mut raw = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut raw)

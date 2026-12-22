@@ -285,7 +285,7 @@ def reader():
     if os.environ.get("XTASK_BIN") == "/usr/bin/false" and "FPLINE_BD351_PROBE" not in os.environ:
         return "/usr/bin/false", True
     path = cargo_parent.executable()
-    if (path != Path(os.environ["FPLINE_BD351_PROBE"]) or path.parent.name != "deps"
+    if (path != Path(os.environ["FPLINE_BD351_PROBE"]) or not cargo_parent.profile_dir(path)
             or not path.name.startswith("e2e_bd_351-")):
         raise ValueError("expected the matching Cargo reader")
     return str(path), False

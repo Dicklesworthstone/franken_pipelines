@@ -50,10 +50,8 @@ fn check_key(key: &str, feed_member: Option<usize>) -> Result<(), BridgeError> {
     if !post_invalid && !feed_invalid {
         return Ok(());
     }
+    let member = feed_member.map_or_else(String::new, |member| format!("member={member} "));
     let mut fields = Vec::new();
-    if let Some(member) = feed_member {
-        fields.push(format!("member={member}"));
-    }
     if post_invalid {
         fields.push(format!("PostEntry.idempotency_key limit={POST_KEY_BYTES}"));
     }
@@ -61,7 +59,7 @@ fn check_key(key: &str, feed_member: Option<usize>) -> Result<(), BridgeError> {
         fields.push(format!("feed.batch_key limit={FEED_KEY_BYTES}"));
     }
     Err(BridgeError::InvalidKey(format!(
-        "FA preflight bytes={len} {} key_digest=blake3:{}",
+        "FA preflight bytes={len} {member}{} key_digest=blake3:{}",
         fields.join(", "),
         hash(key.as_bytes()).to_hex()
     )))

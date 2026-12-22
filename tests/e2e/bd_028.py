@@ -219,7 +219,7 @@ def reader():
     if os.environ.get("XTASK_BIN") == "/usr/bin/false" and "BD028_PROBE" not in os.environ:
         return "/usr/bin/false", True
     parent = cargo_parent.executable()
-    if (parent != Path(os.environ["BD028_PROBE"]) or parent.parent.name != "deps"
+    if (parent != Path(os.environ["BD028_PROBE"]) or not cargo_parent.profile_dir(parent)
             or not parent.name.startswith("e2e_bd_028-")):
         raise ValueError("the BD-028 Cargo reader is required")
     return str(parent), False

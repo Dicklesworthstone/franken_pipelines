@@ -548,7 +548,7 @@ def probe_path():
         return "/usr/bin/false"
     require(selected, "run the e2e_bd_021 Cargo integration test")
     parent = cargo_parent.executable()
-    require(parent == Path(selected).absolute() and parent.parent.name == "deps"
+    require(parent == Path(selected).absolute() and cargo_parent.profile_dir(parent)
             and parent.name.startswith("e2e_bd_021-"), "unexpected BD-021 probe")
     return str(parent)
 

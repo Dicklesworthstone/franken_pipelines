@@ -178,7 +178,7 @@ def programs(probe=PROBE, prefix="FPLINE_BD148"):
         return {probe: "/usr/bin/false"}, True
     parent = cargo_parent.executable()
     require(parent == Path(os.environ[prefix + "_PROBE"]).absolute()
-            and parent.parent.name == "deps" and parent.name.startswith(probe + "-"), "V-12")
+            and cargo_parent.profile_dir(parent) and parent.name.startswith(probe + "-"), "V-12")
     bins = {probe: str(parent)}
     for name, variable in [(SCORER, "FPLINE_SCORED_BIN"), (DAEMON, "FPLINED_BIN"), (CLI, "FPLINE_BIN")]:
         path = Path(os.environ[variable]).resolve(strict=True)

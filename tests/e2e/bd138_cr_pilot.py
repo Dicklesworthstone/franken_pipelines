@@ -89,7 +89,7 @@ def startup():
         bins = {"fplined": tl.blake3_file(programs["fplined"])}
     else:
         parent = cargo_parent.executable()
-        require(parent == Path(os.environ["FPLINE_BD138_PROBE"]).absolute() and parent.parent.name == "deps"
+        require(parent == Path(os.environ["FPLINE_BD138_PROBE"]).absolute() and cargo_parent.profile_dir(parent)
                 and parent.name.startswith(PROBE + "-"), "V-12")
         programs["fpline"] = os.environ["FPLINE_BIN"]
         for name, filename in programs.items():

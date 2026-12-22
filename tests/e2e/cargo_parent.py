@@ -1,6 +1,7 @@
 """Locate the running Cargo test independently of the probe environment."""
 import os
 from pathlib import Path
+import re
 import sys
 
 
@@ -31,3 +32,20 @@ def executable():
     if pid != os.getppid() or not resolved.is_file():
         raise ValueError("lost Cargo parent")
     return resolved
+
+
+def profile_dir(path):
+    """The profile folder of a compiled Cargo test, or None if Cargo did not put the file there.
+
+    Cargo writes <profile>/deps/<test>-<hash>, or with a build folder per unit
+    <profile>/build/<package>/<hash>/out/<test>-<hash>, where both hashes are the same.
+    """
+    folder = Path(path).parent
+    if folder.name == "deps":
+        return folder.parent
+    unit = folder.parent
+    build = unit.parent.parent
+    if (folder.name == "out" and build.name == "build" and re.fullmatch(r"[0-9a-f]{16}", unit.name)
+            and Path(path).stem.endswith("-" + unit.name)):
+        return build.parent
+    return None
