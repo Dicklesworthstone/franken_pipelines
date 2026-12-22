@@ -9,7 +9,7 @@ import subprocess
 import testlog_v1 as tl
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = "fpline-fuel-manifest"
+BIN = "fplined"
 TOL = "TOL-TRF-03-SYNTHETIC"
 TEXT = "Shippers furnish compressor fuel & LAUF retention per Rate Schedule FT-1."
 
@@ -189,7 +189,7 @@ def main():
                            replay_argv=["bash", "tests/e2e/fuel_clause_manifest_replay.sh"])
 
     def execute(name, args, check, trial=None, code=None):
-        proc, execution, elapsed = tl.run_binary(BIN, binary, pin, args, str(ROOT))
+        proc, execution, elapsed = tl.run_binary(BIN, binary, pin, ["fuel-manifest", *args], str(ROOT))
         ok = check(proc)
         fault = refusal = None
         if trial is not None:
@@ -209,7 +209,8 @@ def main():
 
     try:
         execute("candidate", ["--help"], lambda p: p.returncode == 0
-                and "inventory" in p.stdout and "prepare" in p.stdout)
+                and "fplined fuel-manifest inventory " in p.stdout
+                and "fplined fuel-manifest prepare " in p.stdout)
         if not log.step_fail:
             if not bundle:
                 raise ValueError("CAS fixture paths required")

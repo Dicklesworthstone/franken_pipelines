@@ -110,14 +110,27 @@ def service(doc):
 
 
 def prover(doc):
-    argv = shlex.split(one_line(doc, "fpline-fuel-manifest review "))
+    argv = shlex.split(one_line(doc, "fplined fuel-manifest review "))
     base = Path("crates/fpline-service")
     package = tomllib.loads((base / "Cargo.toml").read_text())
-    return (argv == "fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas".split()
-            and package["package"]["name"] == "fpline-service"
-            and any(t["name"] == argv[0] and t["path"] == "src/bin/fpline-fuel-manifest.rs"
-                    and set(t["required-features"]) == {"m0", "m1"}
-                    and (base / t["path"]).is_file() for t in package["bin"]))
+    if (argv != "fplined fuel-manifest review snapshot.json plan.json tolerances.toml public-cas".split()
+            or package["package"]["name"] != "fpline-service"
+            or package["package"].get("autobins", True)
+            or not {"m0", "m1"} <= package["features"].keys()
+            or {t["name"] for t in package["bin"]} != {"fplined", "fpline-scored"}):
+        return False
+    # The review code is now a feature-gated offline subcommand. Verify the
+    # target, module and forwarding path in addition to the worked argv.
+    target = next(t for t in package["bin"] if t["name"] == argv[0])
+    if target["path"] != "src/main.rs":
+        return False
+    main = (base / target["path"]).read_text()
+    module = (base / "src/bin/fpline-fuel-manifest.rs").read_text()
+    return ('#[cfg(all(feature = "m0", feature = "m1"))]\n'
+            '#[path = "bin/fpline-fuel-manifest.rs"]\nmod fuel_manifest;' in main
+            and f'args.first().is_some_and(|s| s == "{argv[1]}")' in main
+            and 'return fuel_manifest::run(&args[1..]);' in main
+            and 'fpline_service::fuel_manifest::run(args)' in module)
 
 
 def main():
@@ -137,6 +150,8 @@ def main():
                   metrics=tl.blake3_file("registries/metrics/metrics_v1.toml"),
                   catalog=tl.blake3_file("crates/fpline-cli/catalog/verbs.toml"),
                   manifest=tl.blake3_file("crates/fpline-service/Cargo.toml"),
+                  daemon=tl.blake3_file("crates/fpline-service/src/main.rs"),
+                  adapter=tl.blake3_file("crates/fpline-service/src/bin/fpline-fuel-manifest.rs"),
                   crosswalk=tl.blake3_file("data/golden/bd-006/crosswalk-42.1.toml"),
                   excerpt=tl.blake3_file(str(RSS)), bd009=tl.blake3_file(str(E2E / "bd-009-plan-lint.py")))
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))

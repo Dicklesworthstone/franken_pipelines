@@ -41,20 +41,22 @@ See the [executable fixture](../fpline-service/tests/filing_fuel/page520/retenti
 
 ### Prepare a fuel review from imported records
 
-Use a standalone public export store and the same Page 520 snapshot as
-the census. The following example uses a 2023–2025 window and one filing
+Run the offline commands with the `fplined` binary from `fpline-service`
+built with both `m0` and `m1`. They use a standalone public export store
+and the same Page 520 snapshot as the census. They do not start a daemon.
+The following example uses a 2023–2025 window and one filing
 year of explicitly reviewed service. Replace the example CID, date and
 record identifiers with those from the actual capture.
 
 ```sh
-fpline-fuel-manifest import C000626 'https://etariff.ferc.gov/TariffList.aspx?cid=C000626' \
+fplined fuel-manifest import C000626 'https://etariff.ferc.gov/TariffList.aspx?cid=C000626' \
   2026-01-02T00:00:00Z export.xml public-cas > records.ndjson
 jq -s '[{cid:"C000626", years:[2025], disposition:"captured",
   service:"FT-1", unit:"Dth", basis:"receipt", field:"plain",
   records:map(select(.cid=="C000626" and .tariff_id=="TRF-404" and .record_id=="4001" and
     .option_code=="A" and (.status.version=="5.2.0" or .status.version=="5.3.0")))}]' \
   records.ndjson > choices.json
-fpline-fuel-manifest prepare snapshot.json 2023 choices.json public-cas > draft.json
+fplined fuel-manifest prepare snapshot.json 2023 choices.json public-cas > draft.json
 ```
 
 Each choice supplies whole objects from the import output. Select only
@@ -70,12 +72,11 @@ For a known gap, use a choice such as
 `{"cid":"C000627","years":[2024,2025],"disposition":"download_denied"}`.
 Unchosen rows stay in the plan with a null disposition. Complete each one,
 check the dates and service, attach any reviewed cash references, and set
-the registered tolerance, policy digest and outcome boundary. Run the
-review binary supplied by the `fpline-service` package with both `m0` and
-`m1` features enabled.
+the registered tolerance, policy digest and outcome boundary. Then review
+the complete plan against the same export store.
 
 ```sh
-fpline-fuel-manifest review snapshot.json plan.json tolerances.toml public-cas
+fplined fuel-manifest review snapshot.json plan.json tolerances.toml public-cas
 ```
 
 Keep the canonical NDJSON private.

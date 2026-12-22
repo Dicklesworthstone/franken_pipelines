@@ -6,6 +6,9 @@
 #![forbid(unsafe_code)]
 
 mod credential_file;
+#[cfg(all(feature = "m0", feature = "m1"))]
+#[path = "bin/fpline-fuel-manifest.rs"]
+mod fuel_manifest;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -96,6 +99,17 @@ fn books_signer_is_local_stable_and_does_not_replace_a_lost_key() {
 
 fn main() -> process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Dispatch before loading session secrets or opening a service store.
+    // Manifest review uses only the operator's standalone public export CAS.
+    if args.first().is_some_and(|s| s == "fuel-manifest") {
+        #[cfg(all(feature = "m0", feature = "m1"))]
+        return fuel_manifest::run(&args[1..]);
+        #[cfg(not(all(feature = "m0", feature = "m1")))]
+        {
+            eprintln!("fplined fuel-manifest requires the m0 and m1 features");
+            return process::ExitCode::from(2);
+        }
+    }
     let mut role = ProcessRole::Daemon;
     let mut explicit_role = false;
     #[cfg(feature = "m1")]
@@ -348,6 +362,8 @@ fn main() -> process::ExitCode {
                 i += 2;
             }
             "--help" | "-h" => {
+                #[cfg(all(feature = "m0", feature = "m1"))]
+                eprintln!("fplined fuel-manifest --help    Review public fuel and LAUF clauses offline");
                 #[cfg(all(feature = "m0", feature = "m1"))]
                 eprintln!("M1 daemon: [--firm-replay <local-cas-root>] with --filing-config for private capacity rights");
                 #[cfg(feature = "m1")]

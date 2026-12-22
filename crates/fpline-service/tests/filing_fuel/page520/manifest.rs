@@ -11,7 +11,8 @@ const TOL_ID: &str = "TOL-TRF-03-SYNTHETIC";
 mod authority;
 
 fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
-    let result = Command::new(env!("CARGO_BIN_EXE_fpline-fuel-manifest"))
+    let result = Command::new(env!("CARGO_BIN_EXE_fplined"))
+        .arg("fuel-manifest")
         .current_dir(dir)
         .args(args)
         .output()

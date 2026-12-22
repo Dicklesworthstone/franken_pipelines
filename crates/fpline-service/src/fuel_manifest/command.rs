@@ -3,12 +3,12 @@ use crate::forecast_log::ForecastLogPolicies;
 use fpline_forecast::ledger::{BlindedCommitment, BlindingNonce};
 use std::io::{Read, Write};
 
-const USAGE: &str = r#"fpline-fuel-manifest inventory SNAPSHOT START_YEAR
-fpline-fuel-manifest import CID CATALOG_URL RETRIEVED_UTC EXPORT_XML PUBLIC_CAS
-fpline-fuel-manifest prepare SNAPSHOT START_YEAR CHOICES PUBLIC_CAS
-fpline-fuel-manifest review SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
-fpline-fuel-manifest commit SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
-fpline-fuel-manifest verify SNAPSHOT PLAN TOLERANCES PUBLIC_CAS POLICIES PROOF
+const USAGE: &str = r#"fplined fuel-manifest inventory SNAPSHOT START_YEAR
+fplined fuel-manifest import CID CATALOG_URL RETRIEVED_UTC EXPORT_XML PUBLIC_CAS
+fplined fuel-manifest prepare SNAPSHOT START_YEAR CHOICES PUBLIC_CAS
+fplined fuel-manifest review SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
+fplined fuel-manifest commit SNAPSHOT PLAN TOLERANCES PUBLIC_CAS
+fplined fuel-manifest verify SNAPSHOT PLAN TOLERANCES PUBLIC_CAS POLICIES PROOF
 
 Use a standalone public export CAS only. No service store, downloads or outcome data.
 Inventory reads a BD-083 snapshot and emits a review plan. Keep every row.
@@ -176,8 +176,7 @@ pub(super) fn verify(
 }
 
 /// Command-line adapter for local public capture review. Never prints input text on errors.
-pub fn run() -> std::result::Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+pub fn run(args: &[String]) -> std::result::Result<(), String> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let bytes = evaluate(&args, std::io::stdin().lock()).map_err(|e| match e {
         Error::Refusal(code) => format!("FPLINE-REF-{code}"),

@@ -1,5 +1,6 @@
 [package]
 name = "fpline-service"
+autobins = false
 default-run = "fplined"
 version.workspace = true
 edition.workspace = true
@@ -16,11 +17,6 @@ path = "src/main.rs"
 name = "fpline-scored"
 path = "src/bin/fpline-scored.rs"
 required-features = ["role-scorer"]
-
-[[bin]]
-name = "fpline-fuel-manifest"
-path = "src/bin/fpline-fuel-manifest.rs"
-required-features = ["m0", "m1"]
 
 [[test]]
 name = "e2e_bd_138"

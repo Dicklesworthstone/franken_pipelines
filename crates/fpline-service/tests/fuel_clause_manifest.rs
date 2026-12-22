@@ -44,7 +44,7 @@ fn fuel_clause_manifest_replay() {
         .unwrap()
         .parent()
         .unwrap();
-    let bin = Path::new(env!("CARGO_BIN_EXE_fpline-fuel-manifest"));
+    let bin = Path::new(env!("CARGO_BIN_EXE_fplined"));
     let dir = std::env::temp_dir().join(format!(
         "bd314-{}-{}",
         std::process::id(),
@@ -54,6 +54,36 @@ fn fuel_clause_manifest_replay() {
             .as_nanos()
     ));
     fs::create_dir(&dir).unwrap();
+    // Neither a manifest operation nor a malformed subcommand may bind a
+    // socket, consume daemon credentials or create a default service store.
+    for args in [&["--help"][..], &["--data-dir", "wrong-store"][..], &[]] {
+        let result = Command::new(bin)
+            .arg("fuel-manifest")
+            .args(args)
+            .current_dir(&dir)
+            .env("FPLINE_SESSION_SECRET", "invalid-for-daemon")
+            .output()
+            .unwrap();
+        if args == ["--help"] {
+            assert!(result.status.success() && result.stderr.is_empty());
+            let help = String::from_utf8(result.stdout).unwrap();
+            for action in [
+                "inventory",
+                "import",
+                "prepare",
+                "review",
+                "commit",
+                "verify",
+            ] {
+                assert!(help.contains(&format!("fplined fuel-manifest {action} ")));
+            }
+        } else {
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("fplined fuel-manifest"));
+        }
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    }
     let mut cas = CasStore::open(dir.join("exports")).unwrap();
     let at = "2026-01-02T00:00:00Z";
     let start = XML.rfind("<record_data>").unwrap();
@@ -120,11 +150,8 @@ fn fuel_clause_manifest_replay() {
     let (manifest, _) = evidence.put_bytes(&bytes).unwrap();
     assert_eq!(evidence.get_verified(manifest.root).unwrap().1, bytes);
     let mut ctx = ValidationContext::default();
-    ctx.known_fixture_bins.insert("fpline-fuel-manifest".into());
-    ctx.expected_bin_digests.insert(
-        "fpline-fuel-manifest".into(),
-        hash_binary_file(bin).unwrap(),
-    );
+    ctx.expected_bin_digests
+        .insert("fplined".into(), hash_binary_file(bin).unwrap());
     ctx.expected_inputs
         .insert("fixtures".into(), hash_binary_file(&bundle).unwrap());
     let result = validate_log_bytes(&bytes, &mut ctx);
