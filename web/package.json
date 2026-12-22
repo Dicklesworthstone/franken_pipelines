@@ -20,6 +20,8 @@
   "devDependencies": {
     "@types/bun": "1.4.5",
     "@types/three": "0.180.0",
+    "manifold-3d": "4.0.0",
+    "meshoptimizer": "1.3.0",
     "playwright-core": "1.65.1",
     "typescript": "5.9.3",
     "wrangler": "4.166.0"
