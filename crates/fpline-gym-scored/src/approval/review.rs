@@ -258,10 +258,13 @@ impl<'a> Ensemble<'a> {
         let decision = done.decision;
         Ok((done, decision))
     }
+    /// A superseded witness cancels scheduled work, but the corresponding
+    /// effect stays visibly stale until withdrawal or expiry. A subsequent
+    /// withdrawal must not consume another review or refund booked effort.
     pub fn withdraw(&mut self, effect: EffectDigest) -> Result<()> {
         if self.pending.remove(&effect).is_some() {
             self.cancelled.insert(effect);
-        } else {
+        } else if !self.cancelled.contains(&effect) {
             check(
                 self.done
                     .get(&effect)

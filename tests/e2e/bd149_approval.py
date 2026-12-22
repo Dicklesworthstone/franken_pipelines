@@ -233,8 +233,9 @@ class Lab(lab.Lab):
         args = dict(episode=episode, frozen=frozen, drawn=drawn, public=setup["public"])
         self.refuse("seal.old_head", self.probe("close_actor", log_root=before["log_root"], **args), 614)
         signed = self.controller("close_actor", log_root=head["log_root"], **args)
+        duplicate = self.controller("close_actor", log_root=head["log_root"], **args)
         receipt = self.cli("seal", ["gym", "receipt", "show", episode])
-        self.log.emit("seal.matches", True, receipt["receipt"] == signed and signed["log_root"] == head["log_root"]
+        self.log.emit("seal.matches", True, receipt["receipt"] == duplicate == signed and signed["log_root"] == head["log_root"]
                       and signed["seed_commitment"] == self.log.seed and head["log_root"] != before["log_root"]
                       and signed["scorer_build"] == self.log.pins["bin:" + SCORER]
                       and signed["agent_commitment"] == frozen["agent_commitment"] and "revealed_seed" not in signed

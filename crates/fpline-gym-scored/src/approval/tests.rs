@@ -71,6 +71,38 @@ fn request(case: &str, i: u64, at: u64) -> Request<'_> {
 }
 
 #[test]
+fn cancelled_review_never_blocks_a_peer_or_reopens_after_an_aba_change() {
+    let f = fixture();
+    let a = authority(&f);
+    let mut ensemble = Ensemble::new(&a, &f).unwrap();
+    let first = EffectDigest::of(&0u64.to_be_bytes());
+    let second = EffectDigest::of(b"second docket");
+    let a_due = ensemble.submit(request("renewal-1", 0, 0)).unwrap().due();
+    let b_due = ensemble
+        .submit(Request {
+            digest: second,
+            ..request("renewal-2", 0, 0)
+        })
+        .unwrap()
+        .due();
+    let booked = ensemble.burden();
+    assert_eq!(ensemble.ready(b_due), vec![(a_due, first), (b_due, second)]);
+    ensemble.withdraw(first).unwrap();
+    let cancelled = ensemble.commitment().unwrap();
+    ensemble.withdraw(first).unwrap();
+    assert_eq!(ensemble.commitment().unwrap(), cancelled);
+    assert_eq!(ensemble.ready(b_due), vec![(b_due, second)]);
+    assert!(matches!(ensemble.settle(first, a_due), Err(Error::Replay)));
+    assert!(matches!(
+        ensemble.submit(request("renewal-1", 0, 0)),
+        Err(Error::Replay)
+    ));
+    assert_eq!(ensemble.settle(second, b_due).unwrap().1, Decision::Ask);
+    assert_eq!(ensemble.burden(), booked);
+    assert!(ensemble.ready(u64::MAX).is_empty());
+}
+
+#[test]
 fn all_personas_scoped_demand_latency_capacity_and_fatigue() {
     assert_eq!(fixture().roster().count(), 7);
     for (member, expected) in [

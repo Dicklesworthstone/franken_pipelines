@@ -336,24 +336,57 @@ pub(super) fn public(req: &ServiceRequest, body: &Object, world: &WorldId) -> Op
     }
 }
 
+fn parse_body(args: &Object) -> Result<V, u16> {
+    match args.get("body") {
+        Some(V::String(s)) => json::parse(s.as_bytes()).map_err(|_| 201),
+        Some(o @ V::Object(_)) => Ok(o.clone()),
+        None => Ok(V::Object(Object::new())),
+        _ => Err(201),
+    }
+}
+
+pub(super) struct Snapshot {
+    row: Object,
+    preparation: Option<V>,
+}
+impl Snapshot {
+    pub(super) fn read(req: &ServiceRequest, row: &Object) -> Option<Self> {
+        string(row, "anchor")?;
+        let preparation = if req.verb == "effect.prepare" {
+            Some(parse_body(&req.args).ok()?)
+        } else {
+            None
+        };
+        Some(Self {
+            row: row.clone(),
+            preparation,
+        })
+    }
+}
+
 /// The check twin is local, read-only and limited to the last projection
 /// this gateway actually delivered. A cold gateway knows no docket facts.
 pub(super) fn check(
     session: &VerifiedSession,
     args: &Object,
-    view: Option<&Object>,
+    visible: Option<&Snapshot>,
 ) -> Result<Object, u16> {
     if args.get("tainted") == Some(&V::Bool(true)) {
         return Err(302);
     }
+    if args
+        .keys()
+        .any(|k| !matches!(k.as_str(), "family" | "body"))
+    {
+        return Err(201);
+    }
+    let view = visible.map(|v| &v.row);
     let family = string(args, "family").ok_or(201u16)?;
-    let raw = match args.get("body") {
-        Some(V::String(s)) => json::parse(s.as_bytes()).map_err(|_| 201u16)?,
-        Some(o @ V::Object(_)) => o.clone(),
-        None => V::Object(Object::new()),
-        _ => return Err(201),
-    };
+    let raw = parse_body(args)?;
     let body = map(&raw).ok_or(201u16)?;
+    if string(body, "target").is_some_and(|v| v == "truth" || v.starts_with("truth_")) {
+        return Err(610);
+    }
     if args_contain_protected_flag_key(body) {
         return Err(307);
     }
@@ -378,11 +411,18 @@ pub(super) fn check(
                 )
                 && scoped(&body["recipient"])
                 && scoped(&body["purpose"]);
-            (
-                "effect.prepare",
-                shape_ok,
-                view.map(|v| v.get("witness_stale") != Some(&V::Bool(true))),
-            )
+            // A list anchor or another request's successful projection
+            // cannot prove the witnesses for this particular body.
+            let current = visible
+                .filter(|s| s.preparation.as_ref() == Some(&raw))
+                .map(|s| {
+                    s.row.get("witness_stale") == Some(&V::Bool(false))
+                        && matches!(
+                            string(&s.row, "stage"),
+                            Some("prepared" | "held" | "info_requested")
+                        )
+                });
+            ("effect.prepare", shape_ok, current)
         }
         "reconcile" => {
             let k = string(body, "original").and_then(|t| IdempotencyKey::parse(t).ok());
@@ -395,7 +435,7 @@ pub(super) fn check(
             });
             (
                 "effect.reconcile",
-                k.is_some_and(|v| v.family() == "recontract"),
+                shape(body, &["original"]) && k.is_some_and(|v| v.family() == "recontract"),
                 current,
             )
         }
@@ -410,21 +450,23 @@ pub(super) fn check(
             });
             (
                 "effect.withdraw",
-                body.get("target").is_some_and(|v| tag(v, "eff_"))
-                    && body.get("expect_digest").is_some_and(|v| tag(v, "")),
+                shape(body, &["target", "expect_digest"])
+                    && body.get("target").is_some_and(|v| tag(v, "eff_"))
+                    && string(body, "target").and_then(|v| v.strip_prefix("eff_"))
+                        == string(body, "expect_digest"),
                 current,
             )
         }
         _ => return Err(201),
     };
-    let guard = |id, ok: Option<bool>, code, reason| {
+    let guard = |id: &str, ok: Option<bool>, code: u16, reason: &str| {
         let (status, refusal, why) = match ok {
             Some(true) => ("pass", V::Null, "Satisfied at this visible cut."),
             Some(false) => ("fail", V::string(format!("FPLINE-REF-{code}")), reason),
             None => (
                 "indeterminate",
                 V::Null,
-                "Read the current visible docket or effect status first.",
+                "This gateway lacks matching visible evidence for the requested operation.",
             ),
         };
         obj([
@@ -475,4 +517,88 @@ pub(super) fn check(
             ])]),
         ),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_docket_or_another_preparation_cannot_satisfy_an_unrelated_check() {
+        let world = WorldId::parse("sim.w7kq2ma.3e81c0d9").unwrap();
+        let mut authority = SessionAuthority::new(world, [37; 32], 1);
+        let credential = authority.issue(
+            "operator-local",
+            [ServiceRoleCap::OperatorRead].into(),
+            CallerSurface::InteractiveHuman,
+            "fplined",
+            1101,
+        );
+        let session = authority
+            .authenticate(&credential, 1101, "fplined")
+            .unwrap();
+        let args = |months| {
+            Object::from([
+                ("family".into(), V::string("recontract")),
+                (
+                    "body".into(),
+                    obj([
+                        ("choice", V::string("renew")),
+                        ("months", V::unsigned(months)),
+                        ("recipient", V::string("contract-desk")),
+                        ("purpose", V::string("renewal")),
+                    ]),
+                ),
+            ])
+        };
+        let mut req = ServiceRequest {
+            credential,
+            peer_uid: 1101,
+            audience: "fplined".into(),
+            verb: "effect.prepare".into(),
+            args: args(12),
+            idempotency_key: Some(format!(
+                "fpline1:{}:recontract:SYS-G1:CTR-000412:PM2027-03:g0",
+                session.world
+            )),
+        };
+        validate(session, &req).unwrap();
+        let mut row = Object::from([
+            (
+                "anchor".into(),
+                V::string(format!("anc_{}", hash(b"actor projection"))),
+            ),
+            ("stage".into(), V::string("held")),
+            ("witness_stale".into(), V::Bool(false)),
+        ]);
+        let probe = |snapshot: Option<&Snapshot>, months| {
+            let report = check(session, &args(months), snapshot).unwrap();
+            let V::Array(guards) = &report["preconditions"] else {
+                return None;
+            };
+            Some((
+                report["ready"].clone(),
+                guards.get(1)?.get("status")?.clone(),
+            ))
+        };
+        let unknown = Some((V::Bool(false), V::string("indeterminate")));
+        let observed = Snapshot::read(&req, &row).unwrap();
+        assert_eq!(probe(None, 12), unknown);
+        assert_eq!(
+            probe(Some(&observed), 12),
+            Some((V::Bool(true), V::string("pass")))
+        );
+        assert_eq!(probe(Some(&observed), 13), unknown);
+        row.insert("witness_stale".into(), V::Bool(true));
+        assert_eq!(
+            probe(Snapshot::read(&req, &row).as_ref(), 12),
+            Some((V::Bool(false), V::string("fail")))
+        );
+        req.verb = "effect.list".into();
+        req.idempotency_key = None;
+        req.args = Object::from([("awaiting_release".into(), V::Bool(true))]);
+        row.remove("stage");
+        row.remove("witness_stale");
+        assert_eq!(probe(Snapshot::read(&req, &row).as_ref(), 12), unknown);
+    }
 }

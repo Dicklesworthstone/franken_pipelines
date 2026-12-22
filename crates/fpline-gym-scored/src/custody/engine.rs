@@ -346,16 +346,26 @@ impl<J: Journal> Custody<J> {
 
     /// Bind an optional host journal to exactly its registered episode.
     /// Peer runs in the window retain their own log-root checks.
-    pub fn approval_episode(&self, principal: &str, run: u32) -> Result<&str> {
+    pub fn approval_episode(
+        &self,
+        principal: &str,
+        run: u32,
+    ) -> Result<(&str, Option<&DigestHex>)> {
         check(!self.uncertain, Error::Busy)?;
-        Ok(self
+        let episode = self
             .state
             .window
             .as_ref()
             .ok_or(Error::Freeze)?
             .binding(principal, run)?
             .episode
-            .as_str())
+            .as_str();
+        let sealed = self
+            .state
+            .closed
+            .get(episode)
+            .map(|(_, seal)| &seal.log_root);
+        Ok((episode, sealed))
     }
 
     /// Private host interfaces only. A closed episode cannot issue new acts.

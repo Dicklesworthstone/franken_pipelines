@@ -515,7 +515,15 @@ impl Candidate<'_> {
                 let d = self.lookup(&k.to_string())?;
                 let current = evidence(text(args, "current")?)?;
                 self.gym.witness(d, current)?;
-                self.witnesses.insert(case.id.clone(), current);
+                let previous = self
+                    .witnesses
+                    .insert(case.id.clone(), current)
+                    .ok_or(MISMATCH)?;
+                if previous != current {
+                    // Never let a stale review poison every subsequent
+                    // clock advance. The docket still shows the old effect.
+                    self.ensemble.withdraw(d)?;
+                }
             }
             "approval.advance" => self.tick(args)?,
             _ => return Err(BAD),

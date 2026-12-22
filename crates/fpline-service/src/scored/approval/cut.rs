@@ -66,23 +66,41 @@ impl Host {
         }))
     }
 
-    fn recover<'a>(&'a self, a: &'a Authority) -> Result<(Candidate<'a>, Head, Charges)> {
+    // A journal head authenticates the last file only. Walk every link
+    // even when re-delivering a previously signed receipt, without
+    // granting a closed episode a fresh issuer or reviewer capability.
+    fn walk(&self, mut verify: impl FnMut(&V, &V) -> Result<()>) -> Result<Head> {
         let head = self.journal.head().map_err(storage)?;
         let mut previous = Head::EMPTY;
-        let mut candidate = Candidate::new(a, &self.fixture)?;
-        let mut charges = Charges::default();
         for index in 1..=head.sequence {
             let saved = self.journal.read(index).map_err(storage)?;
             let record = parse(&saved).map_err(|_| MISMATCH)?;
+            checked(&record, &["cut", "tag"], &[]).map_err(|_| MISMATCH)?;
             let body = at(&record, "cut")?;
-            let expected = a.authenticate_cut(&bytes(body)?);
-            if !expected.matches_tag(digest(text(&record, "tag")?)?.as_bytes())
-                || number(body, "sequence")? != index
+            if number(body, "sequence")? != index
                 || text(body, "previous")? != previous.root.to_hex()
-                || text(body, "episode")? != a.episode()
-                || text(body, "world")? != a.world()
                 || text(body, "schema")? != "fpline.approval-cut/1"
                 || bytes(&record)? != saved
+            {
+                return Err(MISMATCH);
+            }
+            verify(&record, body)?;
+            previous = previous.next(&saved).map_err(storage)?;
+        }
+        if previous != head {
+            return Err(MISMATCH);
+        }
+        Ok(head)
+    }
+
+    fn recover<'a>(&'a self, a: &'a Authority) -> Result<(Candidate<'a>, Head, Charges)> {
+        let mut candidate = Candidate::new(a, &self.fixture)?;
+        let mut charges = Charges::default();
+        let head = self.walk(|record, body| {
+            let expected = a.authenticate_cut(&bytes(body)?);
+            if !expected.matches_tag(digest(text(record, "tag")?)?.as_bytes())
+                || text(body, "episode")? != a.episode()
+                || text(body, "world")? != a.world()
             {
                 return Err(MISMATCH);
             }
@@ -96,11 +114,8 @@ impl Host {
             if proof != digest(text(body, "proof")?)? {
                 return Err(MISMATCH);
             }
-            previous = previous.next(&saved).map_err(storage)?;
-        }
-        if previous != head {
-            return Err(MISMATCH);
-        }
+            Ok(())
+        })?;
         Ok((candidate, head, charges))
     }
 
@@ -173,13 +188,92 @@ impl Host {
         state: &Custody<J>,
         args: &V,
     ) -> Result<()> {
-        if state.approval_episode(self.fixture.preparer(), self.run)? != text(args, "episode")? {
+        let (episode, sealed) = state.approval_episode(self.fixture.preparer(), self.run)?;
+        if episode != text(args, "episode")? {
             return Ok(());
         }
-        let head = self.journal.head().map_err(storage)?;
-        if head.sequence == 0 || text(args, "log_root")? != format!("blake3:{}", head.root) {
+        let expected = text(args, "log_root")?;
+        let head = if let Some(signed) = sealed {
+            if signed.as_str() != expected {
+                return Err(MISMATCH);
+            }
+            self.walk(|_, body| {
+                if text(body, "episode")? != episode {
+                    return Err(MISMATCH);
+                }
+                Ok(())
+            })?
+        } else {
+            let a = state.approvals(self.fixture.preparer(), self.run, &self.fixture)?;
+            self.recover(&a)?.1
+        };
+        if head.sequence == 0 || expected != format!("blake3:{}", head.root) {
             return Err(MISMATCH);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        env, fs,
+        os::unix::fs::DirBuilderExt,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn cut(previous: Head, label: &str) -> Vec<u8> {
+        let body = object([
+            ("schema", V::string("fpline.approval-cut/1")),
+            ("sequence", V::unsigned(previous.sequence + 1)),
+            ("previous", V::string(previous.root.to_hex())),
+            ("episode", V::string(label)),
+        ]);
+        bytes(&object([
+            ("tag", V::string(root(&body).unwrap().to_hex())),
+            ("cut", body),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn same_final_file_cannot_cover_a_replaced_earlier_cut() {
+        let dir = env::var_os("BIG_SCRATCH")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(env::temp_dir)
+            .join(format!(
+                "bd149-chain-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let original = cut(Head::EMPTY, "episode-a");
+        let changed = cut(Head::EMPTY, "episode-b");
+        let last = cut(Head::EMPTY.next(&original).unwrap(), "episode-a");
+        let history = |name: &str, first: &[u8]| {
+            let path = dir.join(name);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            let mut j = EpisodeJournal::open(&path).unwrap();
+            j.compare_append(Head::EMPTY, first).unwrap();
+            j.compare_append(j.head().unwrap(), &last).unwrap();
+            Host {
+                fixture: Fixture::parse(include_bytes!(
+                    "../../../../../fixtures/gym/approval/reviewers.json"
+                ))
+                .unwrap(),
+                run: 0,
+                journal: EpisodeJournal::open(path).unwrap(),
+            }
+        };
+        let intact = history("intact", &original);
+        let altered = history("altered", &changed);
+        let head = intact.journal.head().unwrap();
+        assert_eq!(altered.journal.head().unwrap(), head);
+        assert_eq!(intact.walk(|_, _| Ok(())), Ok(head));
+        assert_eq!(altered.walk(|_, _| Ok(())), Err(MISMATCH));
     }
 }

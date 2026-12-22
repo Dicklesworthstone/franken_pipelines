@@ -38,7 +38,7 @@ pub struct Gateway {
     mode: Mode,
     sessions: SessionAuthority,
     enrollment: Option<enrollment::Enrollment>,
-    visible_effect: Option<Object>,
+    visible_effect: Option<effects::Snapshot>,
 }
 
 impl Gateway {
@@ -340,7 +340,7 @@ impl Gateway {
         };
         if is_effect {
             effects::public(req, &body, &session.world).ok_or(505u16)?;
-            self.visible_effect = body.contains_key("anchor").then(|| body.clone());
+            self.visible_effect = effects::Snapshot::read(req, &body);
             return Ok(body);
         }
         let snapshot = if req.verb == "gym.budget.check" {
