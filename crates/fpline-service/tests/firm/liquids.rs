@@ -6,7 +6,7 @@ use fpline_claim::{
     DisclosureForm, DisclosurePolicy, EntitlementAccess, EntitlementGrant, FilingRespondent,
     Issuer, Recipient, Restriction, RightsGrant, SourceUse, ViewContext,
 };
-use fpline_firm::{CER_OIL_FIELD, Raw, Scope};
+use fpline_firm::{CER_OIL_FIELD, FilingScope, Raw};
 use fpline_harvest::cer::*;
 use fpline_object::RawProvenance;
 use fpline_service::firm::LiquidsSelection;
@@ -120,7 +120,7 @@ pub fn run(cas: &mut CasStore) -> Check<Trace> {
     log.observe("capture", series.rows().len(), start);
     log.snapshot = Some(series.fingerprint());
     let start = Timer::now();
-    let scope = Scope::new(
+    let scope = FilingScope::new(
         c::world(),
         id("SYS-LIQ-1"),
         FilingRespondent::Opid(99001),

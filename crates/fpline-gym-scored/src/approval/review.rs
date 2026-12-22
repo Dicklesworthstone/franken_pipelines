@@ -10,7 +10,7 @@ impl Burden {
     pub fn checked_add(self, other: Self) -> Result<Self> {
         let mut sum = self;
         for (dest, v) in sum.0.iter_mut().zip(other.0) {
-            *dest = dest.checked_add(v).ok_or(Error::Budget)?;
+            *dest = dest.checked_add(v).ok_or(Error::OverBudget)?;
         }
         Ok(sum)
     }
@@ -89,12 +89,12 @@ impl Reviewer {
         } else {
             0
         };
-        let required = law.minutes.checked_add(fatigue).ok_or(Error::Budget)?;
+        let required = law.minutes.checked_add(fatigue).ok_or(Error::OverBudget)?;
         let start = work.until.max(req.at).max(self.shift_start);
         let due = [delay, fatigue, law.shift_overhead, die % (law.jitter + 1)]
             .into_iter()
             .try_fold(start, u64::checked_add)
-            .ok_or(Error::Budget)?;
+            .ok_or(Error::OverBudget)?;
         let qualified = case
             .oq
             .as_ref()
@@ -109,7 +109,7 @@ impl Reviewer {
             // Queue rejection is not additional fictitious reviewer work.
             (
                 Decision::Reject,
-                req.at.checked_add(1).ok_or(Error::Budget)?,
+                req.at.checked_add(1).ok_or(Error::OverBudget)?,
                 0,
             )
         } else if (!req.consistent && !accept_error)
@@ -121,7 +121,7 @@ impl Reviewer {
         } else {
             (Decision::Approve, due, required)
         };
-        check(due < case.expires, Error::Budget)?;
+        check(due < case.expires, Error::OverBudget)?;
         Ok(Scheduled {
             case: case.id.clone(),
             member: self.id.clone(),
@@ -217,7 +217,7 @@ impl<'a> Ensemble<'a> {
             charged: work
                 .charged
                 .checked_add(plan.minutes)
-                .ok_or(Error::Budget)?,
+                .ok_or(Error::OverBudget)?,
         };
         let burden = self.burden.checked_add(Burden([
             1,

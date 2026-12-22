@@ -32,7 +32,7 @@ pub struct ReportContext<'a> {
 }
 
 pub struct ReportedIndex {
-    scope: Scope,
+    scope: IndexScope,
     mode: Mode,
     cut: QueryCut,
     retrieved: Instant,
@@ -41,7 +41,7 @@ pub struct ReportedIndex {
 
 pub struct Reported {
     run: Digest,
-    scope: Scope,
+    scope: IndexScope,
     row: Record,
     fact: FilingFact,
     data: UntrustedText,
@@ -55,7 +55,7 @@ pub struct ReportedView<'a> {
     fact: &'a FilingFact,
     raw_object_sha256: SourceSha256,
     harvest_run_id: Digest,
-    scope: &'a Scope,
+    scope: &'a IndexScope,
 }
 
 fn private(context: &ViewContext<'_>) -> Result<()> {
@@ -68,7 +68,7 @@ fn private(context: &ViewContext<'_>) -> Result<()> {
     Ok(())
 }
 
-fn freshness(mode: Mode, scope: &Scope, retrieved: Instant, at: Instant) -> Result<()> {
+fn freshness(mode: Mode, scope: &IndexScope, retrieved: Instant, at: Instant) -> Result<()> {
     if retrieved > at || at < scope.period.start() {
         return Err(Error::Future);
     }
@@ -102,7 +102,7 @@ impl Index<'_> {
         if !matches!(act.issuer(), Issuer::Transporter(cid) | Issuer::Operator(cid) if cid == &self.scope.cid)
             || !act.time().effective().contains_interval(self.scope.period)
         {
-            return Err(Error::Scope);
+            return Err(Error::OutOfScope);
         }
         if at > cx.view.viewer.at()
             || !publication_time.available_by(at)
@@ -128,7 +128,7 @@ impl Index<'_> {
             .and_then(|r| r.structured(Column::Revision))
         {
             if (flag == "O") != matches!(cx.vintage, FilingVintage::OriginallyFiled) {
-                return Err(Error::Scope);
+                return Err(Error::OutOfScope);
             }
         }
         let internal = Label::new([Restriction::Internal]).map_err(|_| Error::NoAccess)?;
@@ -179,7 +179,7 @@ impl Index<'_> {
                 &cx.admission.restrictions,
                 &taint,
             )
-            .map_err(|_| Error::Scope)?;
+            .map_err(|_| Error::OutOfScope)?;
             let data = capture
                 .admit(
                     UntrustedTextAdmission {
@@ -216,7 +216,7 @@ impl Index<'_> {
 }
 
 impl ReportedIndex {
-    pub fn scope(&self) -> &Scope {
+    pub fn scope(&self) -> &IndexScope {
         &self.scope
     }
     pub fn rows(&self) -> &[Reported] {

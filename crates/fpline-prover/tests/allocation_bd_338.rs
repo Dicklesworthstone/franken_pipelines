@@ -299,7 +299,7 @@ fn pins_disallow_cross_day_foreign_and_reselected_inputs() {
             }
             2 => {
                 m.schedule.receipt_scope = "scope:private".into();
-                Scope
+                OutOfScope
             }
             3 => {
                 m.schedule

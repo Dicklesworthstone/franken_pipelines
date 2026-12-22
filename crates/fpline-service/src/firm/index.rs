@@ -6,7 +6,7 @@ use crate::ebb_ioc::Snapshot;
 use fpline_claim::{FilingRespondent, FilingVintage};
 use fpline_core::{ClauseId, ContractId, PointId, hash::hash};
 use fpline_firm::{
-    Amount, Daily, Filed, Holder, IndexLine, PostedPath, PostedTerms, PostedUnit, Raw, Scope,
+    Amount, Daily, Filed, FilingScope, Holder, IndexLine, PostedPath, PostedTerms, PostedUnit, Raw,
     Service,
 };
 use fpline_formats::json::{Value as V, encode_sorted};
@@ -24,7 +24,7 @@ pub struct PostingMap {
 }
 
 impl PostingMap {
-    fn scope(&self, index: &Snapshot) -> Result<Scope> {
+    fn scope(&self, index: &Snapshot) -> Result<FilingScope> {
         let posted = index.reported().scope();
         if self.cid.as_str() != posted.cid()
             || self.schema != index.schema().structure_hash
@@ -69,7 +69,7 @@ impl PostingMap {
             ),
         ]);
         let identity = hash(&encode_sorted(&rules).map_err(|_| Error::Schema)?);
-        Scope::new(
+        FilingScope::new(
             index.input.world.clone(),
             self.system.clone(),
             FilingRespondent::Cid(self.cid.clone()),
@@ -242,7 +242,7 @@ fn terms(
 /// leave the service only under the same grant as the whole snapshot.
 pub struct IndexEdition {
     pub(super) snapshot: Snapshot,
-    pub(super) scope: Scope,
+    pub(super) scope: FilingScope,
     pub(super) vintage: FilingVintage,
     pub(super) lines: Vec<IndexLine>,
     pub(super) refused: BTreeMap<FilingFactId, Error>,
@@ -361,7 +361,7 @@ impl IndexEdition {
             refused,
         })
     }
-    pub fn scope(&self) -> &Scope {
+    pub fn scope(&self) -> &FilingScope {
         &self.scope
     }
     pub fn rows(&self) -> &[IndexLine] {

@@ -60,7 +60,7 @@ impl Record {
 }
 pub struct Index<'a> {
     pub(super) bytes: &'a [u8],
-    pub(super) scope: Scope,
+    pub(super) scope: IndexScope,
     pub(super) layout: Digest,
     pub(super) source: SourceSha256,
     pub(super) rows: Vec<Record>,
@@ -72,7 +72,7 @@ impl Index<'_> {
     pub fn rows(&self) -> &[Record] {
         &self.rows
     }
-    pub fn scope(&self) -> &Scope {
+    pub fn scope(&self) -> &IndexScope {
         &self.scope
     }
     pub fn layout(&self) -> Digest {
@@ -204,18 +204,18 @@ fn fields(
     }
     Ok(out)
 }
-fn same_scope(scope: &Scope, cells: &BTreeMap<Column, String>) -> Result<()> {
+fn same_scope(scope: &IndexScope, cells: &BTreeMap<Column, String>) -> Result<()> {
     if cells.get(&Cid).map(String::as_str) != Some(scope.cid())
         || cells.get(&Quarter).and_then(|v| date(v).ok()) != Some(scope.quarter())
     {
-        return Err(Error::Scope);
+        return Err(Error::OutOfScope);
     }
     Ok(())
 }
 
 /// Byte-preserving ingestion. Blank cells remain unknown. HDAPF detail
 /// relationships use the physical detail index, never a contract id join.
-pub fn parse<'a>(raw: &'a [u8], scope: &Scope, layout: &Layout) -> Result<Index<'a>> {
+pub fn parse<'a>(raw: &'a [u8], scope: &IndexScope, layout: &Layout) -> Result<Index<'a>> {
     if raw.is_empty() || raw.len() > fpline_claim::MAX_UNTRUSTED_CAPTURE_BYTES {
         return Err(Error::Drift);
     }

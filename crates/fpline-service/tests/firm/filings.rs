@@ -5,15 +5,15 @@ use fpline_claim::*;
 use fpline_core::ClauseId;
 use fpline_filing::etariff::decode_etariff;
 use fpline_firm::{
-    Agreement, Authority, Filed, IndexLine, Joins, Notice, Rate, Raw, Revenue313, Route, Schedule,
-    Scope,
+    Agreement, Authority, Filed, FilingScope, IndexLine, Joins, Notice, Rate, Raw, Revenue313,
+    Route, Schedule,
 };
 use fpline_money::{Ccy, Money};
 use fpline_service::{firm::IndexEdition, harvest_store::CapturedBytes};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, LegalTime, SupportedTime, TimeInterval};
 
 pub fn filing(
-    scope: &Scope,
+    scope: &FilingScope,
     issuer: Issuer,
     raw: Raw,
     admission: &FilingAdmission,
@@ -28,7 +28,7 @@ pub fn filing(
 }
 
 fn source_spec(
-    scope: &Scope,
+    scope: &FilingScope,
     issuer: Issuer,
     raw: Raw,
     admission: &FilingAdmission,
@@ -284,7 +284,7 @@ fn agreement(
     .unwrap()
 }
 
-fn respondent(scope: &Scope) -> Option<&ScopeId> {
+fn respondent(scope: &FilingScope) -> Option<&ScopeId> {
     match scope.respondent() {
         FilingRespondent::Cid(cid) => Some(cid),
         _ => None,

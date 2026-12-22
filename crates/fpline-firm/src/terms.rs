@@ -199,7 +199,7 @@ impl PostedTerms {
         }
         Ok((end, span))
     }
-    pub(crate) fn identity(&self, scope: &Scope) -> Result<Digest> {
+    pub(crate) fn identity(&self, scope: &FilingScope) -> Result<Digest> {
         // Admission clock, quantity, parties, rate, and dates are facts
         // about the instrument, never components of its durable path key.
         pin(&object([

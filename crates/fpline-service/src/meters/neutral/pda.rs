@@ -22,7 +22,7 @@ fn refusal(e: calc::Error) -> ReadError {
         E::MethodNotInPda => Method,
         E::GasDayBoundaryMismatch => GasDay,
         E::ToleranceUnregistered => Tolerance,
-        E::Support | E::Scope | E::Custody => Support,
+        E::Support | E::OutOfScope | E::Custody => Support,
         _ => Allocation,
     }
 }

@@ -35,7 +35,7 @@ impl Charges {
         *used = used
             .checked_add(1)
             .filter(|n| *n <= limit)
-            .ok_or(Error::Budget)?;
+            .ok_or(Error::OverBudget)?;
         Ok(())
     }
 }

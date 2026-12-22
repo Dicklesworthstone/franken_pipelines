@@ -12,7 +12,7 @@ pub enum Vintage {
 pub(crate) struct Right {
     pub(crate) id: RuntimeId,
     pub(crate) legal: LegalFact,
-    pub(crate) scope: Scope,
+    pub(crate) scope: FilingScope,
     pub(crate) known: QueryCut,
     pub(crate) terms: PostedTerms,
     pub(crate) end: CivilDate,
@@ -236,7 +236,7 @@ impl RightView {
 
 struct Edition {
     known: QueryCut,
-    scope: Scope,
+    scope: FilingScope,
     vintage: FilingVintage,
     rights: BTreeMap<Digest, Right>,
     digest: Digest,

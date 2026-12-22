@@ -47,7 +47,7 @@ pub fn assignment_bytes(
         || company_token.len() > 128
         || company_token.chars().any(char::is_control)
     {
-        return Err(Error::Scope);
+        return Err(Error::OutOfScope);
     }
     encode([
         ("domain", V::string("fpline.ebb.ioc.filer/1")),
@@ -97,7 +97,7 @@ impl FilerEvidence<'_> {
             || self.cid != posting.scope().cid()
             || !self.validity.contains_interval(posting.scope().period())
         {
-            return Err(Error::Scope);
+            return Err(Error::OutOfScope);
         }
         let assignment =
             assignment_bytes(self.operator, self.cid, self.company_token, self.validity)?;
@@ -107,12 +107,12 @@ impl FilerEvidence<'_> {
             CidEvidence::Ecollection { feed, filing_id } => {
                 let capture = feed.capture();
                 if capture.decision != *decision {
-                    return Err(Error::Scope);
+                    return Err(Error::OutOfScope);
                 }
                 let admission = &capture.admission;
                 let pin = require(admission, capture.source_sha256.as_bytes(), cut)?;
                 let mut items = feed.items().iter().filter(|v| v.filing_id == filing_id);
-                let item = items.next().ok_or(Error::Scope)?;
+                let item = items.next().ok_or(Error::OutOfScope)?;
                 if items.next().is_some()
                     || item.cid != self.cid
                     || !matches!(
@@ -120,7 +120,7 @@ impl FilerEvidence<'_> {
                         FeedForm::Form2 | FeedForm::Form2A | FeedForm::Form3QGas
                     )
                 {
-                    return Err(Error::Scope);
+                    return Err(Error::OutOfScope);
                 }
                 if capture.retrieved_at > cut.at() || item.publication.instant > cut.at() {
                     return Err(Error::Future);
@@ -133,9 +133,9 @@ impl FilerEvidence<'_> {
             }
             CidEvidence::Pudl { row, admission } => {
                 let pin = require(admission, row.artifact_sha256.as_bytes(), cut)?;
-                row.validate().map_err(|_| Error::Scope)?;
+                row.validate().map_err(|_| Error::OutOfScope)?;
                 if !matches!(&row.respondent,PudlRespondentId::Cid(cid) if cid==self.cid) {
-                    return Err(Error::Scope);
+                    return Err(Error::OutOfScope);
                 }
                 // The PUDL publication claim never establishes availability.
                 (admission, pin, row.canonical_digest())
@@ -204,7 +204,7 @@ impl FilerEvidence<'_> {
                 .iter()
                 .any(|t| t.company_id() != Some(self.company_token))
         {
-            return Err(Error::Scope);
+            return Err(Error::OutOfScope);
         }
         joined.witness = proof;
         Ok((joined, proof))

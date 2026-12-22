@@ -7,7 +7,7 @@ use fpline_claim::{
     LegalFact,
 };
 use fpline_core::hash::hash;
-use fpline_firm::{CER_THROUGHPUT, CommittedTranche, Filed, OilVolume, Raw, Scope};
+use fpline_firm::{CER_THROUGHPUT, CommittedTranche, Filed, FilingScope, OilVolume, Raw};
 use fpline_formats::json::{Value as V, encode_sorted};
 use fpline_harvest::cer::{
     CerMonthlySeriesKey, CerOilSeriesSnapshot, CerOilSnapshot, MAX_CER_BYTES,
@@ -18,7 +18,7 @@ use fpline_time::{Month, TimeInterval};
 /// The exact source dimensions have already been reconciled by the source
 /// owner. No substring search for a particular point or company is allowed.
 pub struct LiquidsSelection<'a> {
-    pub scope: Scope,
+    pub scope: FilingScope,
     pub series: &'a CerOilSeriesSnapshot,
     pub committed_key: &'a CerMonthlySeriesKey,
     pub month: Month,

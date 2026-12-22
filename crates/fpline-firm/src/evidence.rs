@@ -66,7 +66,7 @@ impl Gap {
 /// The source owner's resolved entity-to-system mapping. A document with
 /// the same name but a different world, period or respondent cannot join.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Scope {
+pub struct FilingScope {
     pub(crate) world: WorldId,
     pub(crate) system: ScopeId,
     pub(crate) respondent: FilingRespondent,
@@ -74,7 +74,7 @@ pub struct Scope {
     pub(crate) span: TimeInterval,
     pub(crate) identity: Digest,
 }
-impl Scope {
+impl FilingScope {
     pub fn new(
         world: WorldId,
         system: ScopeId,
@@ -144,7 +144,7 @@ pub struct Raw {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct Filed {
-    pub(crate) scope: Scope,
+    pub(crate) scope: FilingScope,
     pub(crate) route: Route,
     pub(crate) raw: Raw,
     pub(crate) fact: FilingFactView,
@@ -237,7 +237,7 @@ impl Filed {
     /// Consume the actual guarded ff_ and its issuer's lf_. Calendar time,
     /// source publication, admission and the viewer's clock all stay distinct.
     pub fn from_admitted(
-        scope: Scope,
+        scope: FilingScope,
         route: Route,
         raw: Raw,
         row: &FilingFact,

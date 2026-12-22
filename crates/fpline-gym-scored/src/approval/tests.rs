@@ -279,7 +279,7 @@ fn worked_6c_burden_never_netting_time_or_shield_into_money() {
     }
     assert_eq!(
         Burden([u64::MAX; 6]).checked_add(Burden([1; 6])),
-        Err(Error::Budget)
+        Err(Error::OverBudget)
     );
 }
 

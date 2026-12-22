@@ -20,7 +20,7 @@ fn reject(case: RefusalCase, seed: u64, path: &Path) -> Error {
     if case == RefusalCase::Channel {
         reg.channels.clear();
     }
-    if case == RefusalCase::Budget {
+    if case == RefusalCase::OverBudget {
         reg.seats[0].budget.max_steps = 3;
     }
     let tf = caller(&reg, TF);
@@ -118,7 +118,7 @@ fn reject(case: RefusalCase, seed: u64, path: &Path) -> Error {
                 cp.digest(),
             ))
         }
-        RefusalCase::Budget => {
+        RefusalCase::OverBudget => {
             let before = game.evidence();
             let e =
                 error(game.prepare_control(tf, &view.slot, Control::TakeOver { tier: Tier::C }));
@@ -187,7 +187,7 @@ refusal_cases! {
     e1_step_after_close_603 => (Ended, 603, "EpisodeEnded"),
     unknown_or_foreign_handle_604 => (Unknown, 604, "UnknownEpisode"),
     e10_engine_change_605 => (EngineChanged, 605, "MidEpisodeEngineChange"),
-    takeover_over_budget_606 => (Budget, 606, "BudgetExhausted"),
+    takeover_over_budget_606 => (OverBudget, 606, "BudgetExhausted"),
     unmodelled_channel_607 => (Channel, 607, "UnmodelledChannel"),
     resume_digest_mismatch_621 => (Checkpoint, 621, "CheckpointDigestMismatch"),
 }
@@ -301,7 +301,7 @@ fn budget_exhausted_606_then_controllers_run() {
 #[test]
 fn takeover_includes_the_current_interrupt_but_no_future_secret_events() {
     let work = scratch("takeover");
-    for (steps, expected) in [(4, Err(Error::Budget)), (5, Ok(()))] {
+    for (steps, expected) in [(4, Err(Error::OverBudget)), (5, Ok(()))] {
         let mut reg = registration(71, false);
         reg.seats[0].budget.max_steps = steps;
         let tf = caller(&reg, TF);

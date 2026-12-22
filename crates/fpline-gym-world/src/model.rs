@@ -106,7 +106,7 @@ impl Registration {
             {
                 return Err(Error::Invalid("invalid principal or turn allocation"));
             }
-            remaining = debit(&remaining, &seat.budget).ok_or(Error::Budget)?;
+            remaining = debit(&remaining, &seat.budget).ok_or(Error::OverBudget)?;
             b.text(&seat.principal);
             b.blob(
                 &fpline_formats::json::encode_sorted(&seat.scope.to_json()?)

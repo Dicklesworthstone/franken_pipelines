@@ -49,7 +49,7 @@ impl StartPermit {
         )?;
         check(self.world == *world, Error::World)?;
         check(self.seed == seed, Error::Replay)?;
-        check(self.estimate == spec.budgets, Error::Budget)
+        check(self.estimate == spec.budgets, Error::OverBudget)
     }
     fn actor(&self) -> V {
         obj([

@@ -7,7 +7,7 @@ use fpline_formats::{allocation as wire, hex};
 use fpline_money::{Ccy, Money};
 use fpline_tariff::{
     ChargeabilityChronology, ChargeabilityEvent, OperativeRoute, RefundScope,
-    billing::{Fuel, Reservation, Scope, Terms, Tracker, refund::Order},
+    billing::{BillingScope, Fuel, Reservation, Terms, Tracker, refund::Order},
     correction::production_month,
 };
 use fpline_time::CivilDate;
@@ -21,7 +21,7 @@ pub(super) struct Agreement {
     pub terms: Terms,
     pub boundary: String,
     pub chronology: ChargeabilityChronology,
-    pub determinant: Option<(Scope, Q, bool)>,
+    pub determinant: Option<(BillingScope, Q, bool)>,
     pub tracker: Option<String>,
     pub anchor: String,
     pub seq: u64,
@@ -47,7 +47,7 @@ fn num<T: std::str::FromStr>(m: &Map, k: &str) -> Option<T> {
 fn day(m: &Map, k: &str) -> Option<CivilDate> {
     m.get(k)?.as_str()?.parse().ok()
 }
-fn scope(m: &Map) -> Option<Scope> {
+fn scope(m: &Map) -> Option<BillingScope> {
     let system = id(m, "system")?;
     let agreement = id(m, "agreement")?;
     if system.strip_prefix("SYS-")?.is_empty()
@@ -56,7 +56,7 @@ fn scope(m: &Map) -> Option<Scope> {
     {
         return None;
     }
-    Some(Scope {
+    Some(BillingScope {
         system,
         agreement,
         shipper: id(m, "shipper")?,
@@ -524,7 +524,7 @@ mod tests {
         .unwrap();
         let month = fpline_time::Month::new(2025, 2).unwrap();
         let mut t = Terms {
-            scope: Scope {
+            scope: BillingScope {
                 system: "SYS-GAS-1".into(),
                 shipper: "SHP-ALPHA".into(),
                 agreement: "sa_A".into(),

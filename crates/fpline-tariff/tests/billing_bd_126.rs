@@ -23,7 +23,7 @@ fn date(s: &str) -> CivilDate {
 }
 fn sample() -> (Terms, Determinant, ChargeabilityEvent) {
     let month = Month::new(2027, 3).unwrap();
-    let scope = Scope {
+    let scope = BillingScope {
         system: "SYS-A".into(),
         shipper: "ship_one".into(),
         agreement: "sa_A".into(),
@@ -501,14 +501,14 @@ fn replay_bd816_shared_firm_shortfall_from_five_frozen_frames() {
         include_bytes!("../../../fixtures/formats/allocation/v2/sch_bumped_epsq_curt_1.bin"),
         include_bytes!("../../../fixtures/formats/allocation/v2/sch_curt_2.bin"),
     ];
-    let scope = Scope {
+    let scope = BillingScope {
         month: Month::new(2025, 2).unwrap(),
         system: "SYS-GAS-1".into(),
         shipper: "SHP-ALPHA".into(),
         ..sample().0.scope
     };
     let custody = BTreeSet::from(["scope:public-tariff-curtailment".into()]);
-    let replay = |credit: &ServiceCreditCitation, s: &Scope, contract: &str| {
+    let replay = |credit: &ServiceCreditCitation, s: &BillingScope, contract: &str| {
         Outage {
             event: &event,
             schedules: &schedules,
@@ -526,7 +526,7 @@ fn replay_bd816_shared_firm_shortfall_from_five_frozen_frames() {
             pool: q(20)
         })
     );
-    let other = Scope {
+    let other = BillingScope {
         shipper: "SHP-BETA".into(),
         ..scope.clone()
     };

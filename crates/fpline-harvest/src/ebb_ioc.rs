@@ -34,7 +34,7 @@ const MAX_ROW_BYTES: usize = 4096; // exact FilingFact raw token bound
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Drift,
-    Scope,
+    OutOfScope,
     Stale,
     Future,
     Unavailable,
@@ -58,7 +58,7 @@ impl Error {
     }
     pub const fn code(self) -> u16 {
         match self {
-            Self::Drift | Self::Scope => 242,
+            Self::Drift | Self::OutOfScope => 242,
             Self::Stale => 241,
             Self::Future => 208,
             Self::Unavailable => 340,
@@ -80,12 +80,12 @@ type Result<T> = std::result::Result<T, Error>;
 /// eTariff filer token is checked at the service boundary, never used to
 /// manufacture this mapping. Quarter end is exclusive.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Scope {
+pub struct IndexScope {
     cid: ScopeId,
     quarter: CivilDate,
     period: TimeInterval,
 }
-impl Scope {
+impl IndexScope {
     pub fn new(cid: &str, quarter: CivilDate) -> Result<Self> {
         if cid.len() != 7
             || !cid.starts_with('C')
@@ -93,19 +93,19 @@ impl Scope {
             || quarter.day() != 1
             || !matches!(quarter.month(), 1 | 4 | 7 | 10)
         {
-            return Err(Error::Scope);
+            return Err(Error::OutOfScope);
         }
         let (year, month) = if quarter.month() == 10 {
-            (quarter.year().checked_add(1).ok_or(Error::Scope)?, 1)
+            (quarter.year().checked_add(1).ok_or(Error::OutOfScope)?, 1)
         } else {
             (quarter.year(), quarter.month() + 3)
         };
-        let end = CivilDate::new(year, month, 1).map_err(|_| Error::Scope)?;
-        let utc = |d| Instant::from_utc(d, 0, 0, 0).map_err(|_| Error::Scope);
+        let end = CivilDate::new(year, month, 1).map_err(|_| Error::OutOfScope)?;
+        let utc = |d| Instant::from_utc(d, 0, 0, 0).map_err(|_| Error::OutOfScope);
         Ok(Self {
-            cid: ScopeId::parse(cid).map_err(|_| Error::Scope)?,
+            cid: ScopeId::parse(cid).map_err(|_| Error::OutOfScope)?,
             quarter,
-            period: TimeInterval::new(utc(quarter)?, utc(end)?).map_err(|_| Error::Scope)?,
+            period: TimeInterval::new(utc(quarter)?, utc(end)?).map_err(|_| Error::OutOfScope)?,
         })
     }
     pub fn cid(&self) -> &str {

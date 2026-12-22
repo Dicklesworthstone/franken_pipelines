@@ -31,7 +31,7 @@ pub struct Access<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Posting {
     operator: ScopeId,
-    scope: Scope,
+    scope: IndexScope,
     layout: Layout,
     endpoints: BTreeSet<String>,
 }
@@ -40,7 +40,7 @@ impl Posting {
     /// register. The allowlist does not create a permission or alter policy.
     pub fn new(
         operator: ScopeId,
-        scope: Scope,
+        scope: IndexScope,
         layout: Layout,
         endpoints: BTreeSet<String>,
     ) -> Result<Self> {
@@ -58,7 +58,7 @@ impl Posting {
         }
         Ok(this)
     }
-    pub fn scope(&self) -> &Scope {
+    pub fn scope(&self) -> &IndexScope {
         &self.scope
     }
     pub fn operator(&self) -> &ScopeId {

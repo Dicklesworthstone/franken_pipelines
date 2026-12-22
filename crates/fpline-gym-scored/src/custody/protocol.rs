@@ -22,7 +22,7 @@ impl Arm {
             per_run
                 .checked_mul(u64::from(self.runs))
                 .filter(|&all| all <= remaining)
-                .ok_or(Error::Budget)
+                .ok_or(Error::OverBudget)
         };
         let per = &self.estimate;
         let cap = &self.remaining;
@@ -157,7 +157,7 @@ impl Plan {
             check(
                 arms.values()
                     .all(|arm| arm.estimate == first.estimate && arm.runs == first.runs),
-                Error::Budget,
+                Error::OverBudget,
             )?;
         }
         let mut events = BTreeSet::new();

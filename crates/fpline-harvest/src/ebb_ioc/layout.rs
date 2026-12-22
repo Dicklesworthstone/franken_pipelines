@@ -269,7 +269,7 @@ impl Layout {
     pub fn assess<'a>(
         &self,
         bytes: &'a [u8],
-        scope: &Scope,
+        scope: &IndexScope,
         at: Instant,
     ) -> Result<(crate::vintage::SchemaFingerprint, Result<Index<'a>>)> {
         let parsed = match super::route::check_body(bytes) {

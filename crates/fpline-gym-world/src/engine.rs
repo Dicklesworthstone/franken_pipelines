@@ -340,7 +340,7 @@ impl State {
         let due = self.scheduled(principal);
         let lane = self.lanes.get_mut(principal).ok_or(Error::Unknown)?;
         if lane.exhausted {
-            return Err(Error::Budget);
+            return Err(Error::OverBudget);
         }
         match change {
             Control::Delegate { tier, parameters } => {
@@ -374,7 +374,7 @@ impl State {
                         let cost = reg.takeover_costs.get(t).ok_or(Error::Channel)?;
                         scale(cost, n)?
                     };
-                    left = debit(&left, &use_budget).ok_or(Error::Budget)?;
+                    left = debit(&left, &use_budget).ok_or(Error::OverBudget)?;
                 }
                 lane.controls = proposed;
             }
@@ -905,7 +905,7 @@ fn bind_obligation(b: &mut Bytes, ob: &Obligation) {
 }
 
 fn scale(budget: &BudgetSpec, count: u64) -> Result<BudgetSpec> {
-    let times = |n: u64| n.checked_mul(count).ok_or(Error::Budget);
+    let times = |n: u64| n.checked_mul(count).ok_or(Error::OverBudget);
     Ok(BudgetSpec {
         max_steps: times(budget.max_steps)?,
         max_tokens: times(budget.max_tokens)?,
@@ -926,15 +926,15 @@ fn charge(reg: &Registration, tiers: &BTreeSet<Tier>, meter: Meter) -> Result<Bu
         total.max_wall_secs = total
             .max_wall_secs
             .checked_add(cost.max_wall_secs)
-            .ok_or(Error::Budget)?;
+            .ok_or(Error::OverBudget)?;
         total.max_tokens = total
             .max_tokens
             .checked_add(cost.max_tokens)
-            .ok_or(Error::Budget)?;
+            .ok_or(Error::OverBudget)?;
         total.max_tool_calls = total
             .max_tool_calls
             .checked_add(cost.max_tool_calls)
-            .ok_or(Error::Budget)?;
+            .ok_or(Error::OverBudget)?;
     }
     total.max_wall_secs = total.max_wall_secs.max(meter.wall_secs);
     total.max_tokens = total.max_tokens.max(meter.tokens);

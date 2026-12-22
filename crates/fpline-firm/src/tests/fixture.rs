@@ -26,8 +26,8 @@ pub fn cut(n: u64) -> QueryCut {
         .unwrap();
     QueryCut::new(RuntimeId::parse(&format!("anc_{n:016}")).unwrap(), n, t).unwrap()
 }
-pub fn scope(system: &str) -> Scope {
-    Scope::new(
+pub fn scope(system: &str) -> FilingScope {
+    FilingScope::new(
         world(),
         key(system),
         FilingRespondent::Cid(key("C000516")),
@@ -36,7 +36,7 @@ pub fn scope(system: &str) -> Scope {
     )
     .unwrap()
 }
-pub fn gas() -> Scope {
+pub fn gas() -> FilingScope {
     scope("SYS-GAS-1")
 }
 pub fn span() -> TimeInterval {
@@ -151,7 +151,7 @@ pub struct File {
     pub raw: Raw,
     pub source: SourceRights,
     pub admission: FilingAdmission,
-    pub scope: Scope,
+    pub scope: FilingScope,
     pub route: Route,
     pub known: QueryCut,
     pub span: TimeInterval,

@@ -29,7 +29,7 @@ pub enum Error {
     GasDayBoundaryMismatch = 186,
     ToleranceUnregistered = 187,
     Arithmetic = 201,
-    Scope = 301,
+    OutOfScope = 301,
     Custody = 303,
     KeyConflict = 560,
     StaleAnchor = 561,
@@ -376,7 +376,7 @@ impl Prepared {
         let tol = tolerance(tolerance_id)?;
         GasDayKey::new(p.day.year, p.day.month, p.day.day).map_err(|_| GasDayBoundaryMismatch)?;
         if p.scope.is_empty() || p.scope != allowed_scope {
-            return Err(Scope);
+            return Err(OutOfScope);
         }
         if p.members.is_empty() {
             return Err(AllocationIncomplete);
@@ -415,7 +415,7 @@ impl Prepared {
                 return Err(GasDayBoundaryMismatch);
             }
             if s.receipt_scope != p.scope {
-                return Err(Scope);
+                return Err(OutOfScope);
             }
             if let Some(c) = &s.curtailment_ref {
                 if c.source_access_scope != p.scope {

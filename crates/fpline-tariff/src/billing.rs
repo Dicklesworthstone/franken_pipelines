@@ -58,7 +58,7 @@ pub enum Fuel {
     CashCentsPerDth(Q),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Scope {
+pub struct BillingScope {
     pub system: String,
     pub shipper: String,
     pub agreement: String,
@@ -67,7 +67,7 @@ pub struct Scope {
 }
 #[derive(Clone, Debug)]
 pub struct Terms {
-    pub scope: Scope,
+    pub scope: BillingScope,
     pub first: CivilDate,
     pub last: CivilDate,
     pub mdq: Q,
@@ -81,7 +81,7 @@ pub struct Terms {
 }
 #[derive(Clone, Debug)]
 pub struct Determinant {
-    pub scope: Scope,
+    pub scope: BillingScope,
     pub vintage: Option<u32>,
     pub readings: Vec<(CivilDate, Q)>,
     pub overrun_dth: Q,
@@ -145,7 +145,7 @@ impl Lines {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Bill {
-    pub scope: Scope,
+    pub scope: BillingScope,
     pub vintage: u32,
     pub determinant: Digest,
     pub lines: Lines,
@@ -155,7 +155,7 @@ pub struct Bill {
 
 pub fn compile(
     terms: &Terms,
-    requested: &Scope,
+    requested: &BillingScope,
     input: Option<&Determinant>,
     chronology: &ChargeabilityChronology,
     anchor: &str,
@@ -352,7 +352,7 @@ pub fn outage_credit(
     event: &CurtailmentEvent,
     schedules: &[&[u8]],
     contract: &str,
-    scope: &Scope,
+    scope: &BillingScope,
     custody: &BTreeSet<String>,
     rate_cents: Q,
 ) -> Result<(Money, CurtailmentCitation)> {
@@ -376,7 +376,7 @@ fn verified_outage(
     event: &CurtailmentEvent,
     schedules: &[&[u8]],
     contract: &str,
-    scope: &Scope,
+    scope: &BillingScope,
     custody: &BTreeSet<String>,
 ) -> Result<CurtailmentCitation> {
     if !custody.contains(&event.source_access_scope) {
@@ -452,7 +452,7 @@ pub struct ServiceCredit {
 impl Outage<'_> {
     pub fn for_agreement(
         &self,
-        scope: &Scope,
+        scope: &BillingScope,
         contract: &str,
         custody: &BTreeSet<String>,
         rate_cents: Q,

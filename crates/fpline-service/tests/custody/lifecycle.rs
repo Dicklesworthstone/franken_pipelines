@@ -172,7 +172,7 @@ fn budget_check_over_budget_606() {
         let mut c = l.open();
         assert_eq!(
             l.actor(&mut c, "gym.budget.check", &task()),
-            Err(Error::Budget)
+            Err(Error::OverBudget)
         );
         assert_eq!(
             l.actor(&mut c, "gym.start", &start(0)),
@@ -180,7 +180,7 @@ fn budget_check_over_budget_606() {
         );
         assert_eq!((c.sequence(), l.entropy.calls), (0, 0));
     }
-    assert_eq!(Error::Budget.refusal(), Some(606));
+    assert_eq!(Error::OverBudget.refusal(), Some(606));
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn whole_attempt_must_fit_before_any_draw() {
                 l.freeze(&mut c);
                 assert_eq!(c.sequence(), 2);
             } else {
-                assert_eq!(got, Err(Error::Budget));
+                assert_eq!(got, Err(Error::OverBudget));
                 let request = l.issuers.registration();
                 assert_eq!(
                     l.actor(&mut c, "gym.agent.register", &request),
@@ -255,7 +255,7 @@ fn paired_arms_have_equal_terms_and_separate_handles() {
         put(&mut l.plan, "arms", V::Array(unfair));
         assert!(matches!(
             Plan::parse(&encode_sorted(&l.plan).unwrap()),
-            Err(Error::Budget)
+            Err(Error::OverBudget)
         ));
     }
     put(&mut l.plan, "arms", V::Array(arms));

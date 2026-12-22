@@ -8,7 +8,7 @@ use fpline_core::{
 use fpline_harvest::{
     AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec, PolicyDocuments,
     SourceRequest, SourceRoute,
-    ebb_ioc::{Access, Delimiter, Error, FlatMap, Layout, Plan, Posting, SOURCE, Scope},
+    ebb_ioc::{Access, Delimiter, Error, FlatMap, IndexScope, Layout, Plan, Posting, SOURCE},
     governor::{GovernorConfig, HostClass, HostConfig, PipelineDay},
 };
 use fpline_time::{CivilDate, TimeInterval};
@@ -40,8 +40,8 @@ impl Pilot {
             Self::North => NNG,
         }
     }
-    pub fn scope(self) -> Scope {
-        Scope::new(
+    pub fn scope(self) -> IndexScope {
+        IndexScope::new(
             match self {
                 Self::West => "C000516",
                 Self::North => "C000060",
