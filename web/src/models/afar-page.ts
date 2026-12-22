@@ -29,6 +29,12 @@ const CLOSE = 0.08;
 /** Corners this different in the way they face are kept apart. */
 const CREASE = Math.cos((40 * Math.PI) / 180);
 
+/** The room the station's first engine and compressor take up, from its hall's own middle: along, up, across. */
+const UNIT = [
+  [-8.7, 4.1],
+  [0.02, 4.9],
+  [-3.2, 3.2],
+] as const;
 interface Soup {
   /** Nine numbers a triangle, in metres from the base place's middle; the same for the way each corner faces. */
   at: number[];
@@ -141,7 +147,7 @@ function gather(root: THREE.Object3D, to: Soup, stray = STRAY) {
 }
 
 /** Looks at one thing from all round it, level and from above, about as finely as it is ever drawn. */
-function around(soup: Soup): [THREE.Camera, number, number][] {
+function around(soup: Soup, fine = 64): [THREE.Camera, number, number][] {
   const box = new THREE.Box3().setFromArray(soup.at);
   const [middle, half] = [box.getCenter(V()), box.getSize(V()).length() / 2];
   return [8, 24, 50].flatMap((up) =>
@@ -150,7 +156,7 @@ function around(soup: Soup): [THREE.Camera, number, number][] {
       const c = new THREE.OrthographicCamera(-half, half, half, -half, 1, 6 * half);
       c.position.set(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)).multiplyScalar(3 * half).add(middle);
       c.lookAt(middle);
-      return [c, 64, 64];
+      return [c, fine, fine];
     }),
   );
 }
@@ -263,10 +269,16 @@ export async function start(machines: Machines) {
     pieces.push(pack(name, own, showing(own, around(own))));
     for (const o of all) o.visible = false;
   }
-  // The station once more, by itself and plainer: the opening scene stands it on the map.
-  const small: Soup = { at: [], out: [], colour: [] };
-  gather(places[2]!.group, small, 0.3);
-  const mini = [pack("station", small, showing(small, around(small)))];
+  // One of the station's engines with its compressor, by itself: the opening scene stands it on the map.
+  const [small, whole] = [0, 1].map((): Soup => ({ at: [], out: [], colour: [] })) as [Soup, Soup];
+  const hall = places[2]!.group;
+  gather(hall, whole, 0.09);
+  for (let t = 0; t < whole.at.length; t += 9) {
+    if (![0, 1, 2].every((k) => [0, 3, 6].every((c) => whole.at[t + c + k]! - hall.position.getComponent(k) > UNIT[k]![0] && whole.at[t + c + k]! - hall.position.getComponent(k) < UNIT[k]![1]))) continue;
+    for (let i = t; i < t + 9; i++) small.at.push(whole.at[i]!), small.out.push(whole.out[i]!);
+    small.colour.push(...whole.colour.slice(t / 3, t / 3 + 3));
+  }
+  const mini = [pack("station", small, showing(small, around(small, 150)))];
   const models = await fetchModel("cars");
   for (const kind of CARS)
     for (const part of ["body", "rest"]) {

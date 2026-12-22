@@ -20,7 +20,7 @@ const filings: Chapter = {
   blurb: "Rerun FERC’s review of the oil pipeline index, read a real Form 6 page byte by byte, and see the lost gas that 101 gas pipeline systems reported.",
   place: {
     name: "meter",
-    alt: "A meter station: three yellow meters side by side on steel pipe, behind a fence.",
+    alt: "A turbine meter on a gas line at a town’s regulator yard, its case cut open to show the rotor and the gears.",
     pins: [{ mark: "transmitter", label: "Gas received, 2025", value: `${shown.gas.received} billion Dth`, known: "reported", tag: "Filed" }],
   },
   tiles: [
@@ -100,7 +100,7 @@ const rates: Chapter = {
   blurb: "Carry an oil rate ceiling through six Julys, audit a freight bill four ways, and find the day a refund would outgrow its reserve.",
   place: {
     name: "rack",
-    alt: "Tanker trucks filling under a lit canopy at an oil terminal.",
+    alt: "A tank truck filling from below at an oil terminal’s loading rack on an October afternoon.",
     pins: [{ mark: "truck", label: "Billed", value: "$1.40 a barrel", known: "reported", tag: "Reported" }, { mark: "canopy", label: "Filed rate", value: "$1.25 a barrel", known: "measured", tag: "Tariff" }],
   },
   tiles: [
@@ -176,7 +176,7 @@ const liquids: Chapter = {
   blurb: "Share out a full oil line by the tariff’s own rule, follow batches down the pipe, and settle a quality bank when crudes mix.",
   place: {
     name: "tanks",
-    alt: "Six oil tanks with a slice cut away, showing crudes of different colors, and a tanker at the dock.",
+    alt: "Two floating-roof tanks and two smaller ones inside their dikes at an oil terminal, with wooded hills behind.",
     pins: [{ mark: "light", label: "Light sweet", value: "0.00% sulfur", known: "measured", tag: "Tested" }, { mark: "heavy", label: "Heavy sour", value: "2.00%", known: "measured", tag: "Tested" }, { mark: "blend", label: "The blend", value: "1.11% by mass", known: "modelled", tag: "Calculated" }],
   },
   tiles: [
@@ -251,7 +251,7 @@ const gasday: Chapter = {
   blurb: "Gas days of 23, 24 and 25 hours, five nomination cycles, and shippers’ shares that add up exactly to the meter reading.",
   place: {
     name: "power",
-    alt: "A gas line running past a power plant toward a lit town.",
+    alt: "A gas-fired power plant in a river valley, with its turbine hall opened to show the gas turbine turning.",
     pins: [{ mark: "stack", label: "March 13", value: "10,435 Dth an hour", known: "modelled", tag: "Calculated" }, { mark: "town", label: "The day", value: "23 hours", known: "measured", tag: "Calendar" }],
   },
   panel: calendar,
@@ -310,7 +310,7 @@ const books: Chapter = {
   blurb: "Correct one invoice and follow the change through payables, expense, EBITDA and the payment calendar, with the first posting kept.",
   place: {
     name: "office",
-    alt: "An office building at dusk with most of its windows lit.",
+    alt: "The company’s brick office on a town street in October, with maples turning along the sidewalk.",
     pins: [{ mark: "roof", label: "Invoice", value: "$100 → $95", known: "reported", tag: "Corrected" }, { mark: "door", label: "First entry", value: "kept", known: "unseen", tag: "Reversed" }],
   },
   panel: ripple,
@@ -371,7 +371,7 @@ const evidence: Chapter = {
   blurb: "Each number is a claim with a source, a time, an uncertainty and a limit on its use. The weakest input sets the limit for the result.",
   place: {
     name: "trench",
-    alt: "Two workers beside an open dig, where a buried gas line has been uncovered.",
+    alt: "Two workers in an open dig, inspecting a weld on a buried gas line while an excavator trenches beside them.",
     pins: [{ mark: "pipe", label: "This stretch", value: "dug up and read", known: "measured", tag: "Measured" }, { mark: "beyond", label: "The next mile", value: "nobody has looked", known: "unseen", tag: "Not observed" }],
   },
   tiles: [
@@ -477,7 +477,7 @@ const agents: Chapter = {
   blurb: `Run the real fpline command line in your browser: ${cli.total} commands, one JSON shape, numbered refusals, and approvals tied to exact words.`,
   place: {
     name: "control",
-    alt: "A control room with its roof off: a wall of screens, three desks and two people.",
+    alt: "A control room with two people at a curved console, facing a wall of screens that show the company’s own lines.",
     pins: [{ mark: "screens", label: "execution_authorized", value: "false", known: "refused", tag: "Always" }, { mark: "desk", label: "Release", value: "a named person", known: "reported", tag: "Required" }],
   },
   panel: commandPanel,
@@ -562,7 +562,7 @@ const gym: Chapter = {
   blurb: "Hydrotest is a gym where AI agents run a synthetic pipeline company, due in spring 2027. Play a week on the gas desk and seal a forecast.",
   place: {
     name: "model",
-    alt: "The same pipeline company drawn as a pink wireframe.",
+    alt: "The same valley and pipeline company drawn as pink contour lines and wireframe.",
     pins: [{ mark: "roof", label: "Rivals’ plans", value: "hidden", known: "refused", tag: "Sealed" }, { mark: "truck", label: "The agent sees", value: "what an operator would", known: "measured", tag: "Observed" }],
   },
   panel: sealed,
@@ -682,7 +682,7 @@ const engine: Chapter = {
   blurb: `${crates.length} Rust crates, ${grouped(totals.lines)} lines and ${grouped(totals.tests)} tests, with exact arithmetic and no unsafe code. See how they fit together and what comes next.`,
   place: {
     name: "spread",
-    alt: "A pipeline under construction: laid pipe, loose joints beside a ditch, then survey stakes.",
+    alt: "A pipeline under construction: sidebooms lowering welded pipe into a trench, loose joints along the way, then survey stakes.",
     pins: [{ mark: "staked", label: "Coming next", value: "flow physics", known: "unseen", tag: "On the route" }, { mark: "laid", label: "In the ground", value: `${crates.length} crates`, known: "measured", tag: "Running" }],
   },
   tiles: [
@@ -746,7 +746,7 @@ const hero = `
 <div class="console-role"><p class="label">Read the line as</p>${seg("role", "Whose desk to read the line from", [["operator", "Operator"], ["shipper", "Shipper"], ["scheduler", "Scheduler"], ["rates", "Rate analyst"], ["accountant", "Accountant"], ["agent", "AI agent"]], "operator")}</div>
 <div class="console-set">${range("demand", "Gas taken at the far end", 500, 1150, 10, 900, "900 MMcf a day")}<div class="toggles">${toggle("trip", "Shut down station 3")}${toggle("offline", "Lose the delivery meter")}</div></div>
 <div class="reads three">${read("pressure", "Pressure at delivery")}${read("pack", "Gas in the line")}${read("known", "How delivery pressure is known")}</div></div>
-<p class="fine">A simulated 300-mile gas line. <span data-slot="time">Steady</span>.</p></div>
+<p class="fine">A simulated 300-mile gas line, drawn over the real Appalachians to New York Harbor. <span data-slot="time">Steady</span>.</p></div>
 </section>`;
 
 const FACTS: [pic: Icon, n: string, what: string, detail: string, to: string, colour: string][] = [
@@ -771,10 +771,10 @@ const jobs: { pic: Icon; who: string; job: string; today: string; here: string; 
 ];
 const pinned = (j: (typeof jobs)[number]) => {
   const [left, top] = spot("all", j.mark);
-  return `<button type="button" tabindex="-1" data-mark="${j.mark}" style="--chapter:${j.chapter.colour};left:${left.toFixed(1)}%;top:${top.toFixed(1)}%"${left > 80 ? " data-left" : ""}><i></i><span><small>${j.job}</small><b>${j.n}</b></span></button>`;
+  return `<button type="button" tabindex="-1" data-mark="${j.mark}" style="--chapter:${j.chapter.colour};left:${left.toFixed(1)}%;top:${top.toFixed(1)}%"${left > 80 ? " data-left" : ""}${["roof", "light"].includes(j.mark) ? " data-tall" : ""}><i></i><span><small>${j.job}</small><b>${j.n}</b></span></button>`;
 };
 const uses = `<section class="uses" id="uses" aria-labelledby="uses-title"><div class="wrap"><div class="sec-head reveal"><div>${eyebrow("Six jobs")}<h2 class="d2" id="uses-title">${title("Put it to work on *your side of the line*.")}</h2></div><div class="aside"><p class="kicker">Pick a place in the company to see the job it does there.</p></div></div></div>
-<div class="company" data-fig="jobs"><div class="stage"><div class="frame"><img class="still" src="/media/places/all.webp" alt="A model pipeline company at dusk: a gas line running past meters, a compressor station and a power plant, and an oil line from a tank farm to a truck terminal." width="1920" height="860" loading="lazy" decoding="async"></div><div class="view" data-slot="scene" aria-hidden="true"></div><div class="spots frame" data-slot="spots" aria-hidden="true">${jobs.map(pinned).join("")}</div></div>
+<div class="company" data-fig="jobs"><div class="stage"><div class="frame"><img class="still" src="/media/places/all.webp" alt="A model pipeline company in a real Pennsylvania river valley in October: a power plant and an oil terminal by the river, a compressor station in the woods, and the town of Jersey Shore beyond." width="1920" height="860" loading="lazy" decoding="async"></div><div class="view" data-slot="scene" aria-hidden="true"></div><div class="spots frame" data-slot="spots" aria-hidden="true">${jobs.map(pinned).join("")}</div></div>
 <div class="wrap company-over"><div class="job-panes">${jobs
   .map(
     (j, i) =>
@@ -782,14 +782,15 @@ const uses = `<section class="uses" id="uses" aria-labelledby="uses-title"><div 
   )
   .join("")}</div><div class="company-bar"><button type="button" class="btn sm whole" data-slot="whole">Whole company</button><ul class="job-list" role="tablist" aria-label="Jobs">${jobs
   .map((j, i) => `<li role="presentation"><button type="button" role="tab" id="job-tab-${i}" aria-controls="job-${i}" aria-selected="false" data-place="${j.place}" style="--chapter:${j.chapter.colour}">${icon(j.pic)}<span><strong>${j.job}</strong><small>${j.who}</small></span></button></li>`)
-  .join("")}</ul></div></div></div></section>`;
+  .join("")}</ul></div></div></div>
+<div class="wrap stand"><p>The valley is real: the West Branch of the Susquehanna at Jersey Shore, Pennsylvania, with its hills, crops, streets and rooftops as federal surveys recorded them. The company is ours. Its engine, meters, valves and diggers are solved while you watch by <a href="https://github.com/Dicklesworthstone/frankensim">FrankenSim</a>, compiled to WebAssembly.</p><p class="fine">Country: USGS 3D Elevation Program, laser survey, land cover and hydrography; USDA Cropland Data Layer, 2025; Census TIGER roads and railroads; ORNL and FEMA USA Structures. Opening scene: USGS elevation and Natural Earth rivers, with heights drawn 42 times as tall.</p></div></section>`;
 
 const NEXT: [pic: Icon, who: string, says: string, chips: string[], action: string, to: string][] = [
   ["bill", "You pay or set rates", "Run a ceiling, a freight bill or a refund on your own numbers.", ["fpline tariff ceiling run", "fpline ratebase screen run"], "Check a rate", "#rates"],
   ["bot", "You build agents", "An agent finds its own way with three calls.", ["fpline", "fpline robot-docs", "fpline question run Q-AGENT-01"], "Open the terminal", "#terminal"],
   ["crate", "You write Rust", "Take one crate and leave the rest.", ["fpline-tariff", "fpline-time", "fpline-batch"], "See the crates", "#crates"],
 ];
-const close = `<section class="close" aria-labelledby="close-title">${scenery({ name: "town", alt: "The gas line reaching a small city at night, with a light in most windows.", pins: [] })}<div class="wrap"><div class="reveal close-copy">${eyebrow("Start here")}<h2 class="d2" id="close-title">${title("Run it on *a number you know*.")}</h2><p class="lede">Clone the repository, give it a rate or a bill you’ve already worked out, and compare the cents. It’s free and open source.</p><div class="cta"><a class="btn go" href="${repo}">Get the code${icon("out")}</a><a class="btn" href="${readmeUrl}">Read the README${icon("out")}</a><a class="btn" href="${issuesUrl}">Open an issue${icon("out")}</a></div></div><ul class="next reveal">${NEXT.map(
+const close = `<section class="close" aria-labelledby="close-title">${scenery({ name: "town", alt: "The gas line reaching a small Pennsylvania town in October, with a regulator yard between the houses.", pins: [] })}<div class="wrap"><div class="reveal close-copy">${eyebrow("Start here")}<h2 class="d2" id="close-title">${title("Run it on *a number you know*.")}</h2><p class="lede">Clone the repository, give it a rate or a bill you’ve already worked out, and compare the cents. It’s free and open source.</p><div class="cta"><a class="btn go" href="${repo}">Get the code${icon("out")}</a><a class="btn" href="${readmeUrl}">Read the README${icon("out")}</a><a class="btn" href="${issuesUrl}">Open an issue${icon("out")}</a></div></div><ul class="next reveal">${NEXT.map(
   ([pic, who, says, chips, action, to]) => `<li><span class="pic">${icon(pic)}</span><h3>${who}</h3><p>${says}</p><div>${chips.map((c) => `<code>${c}</code>`).join("")}</div><a class="more" href="${to}">${action}${icon("down")}</a></li>`,
 ).join("")}</ul></div></section>`;
 

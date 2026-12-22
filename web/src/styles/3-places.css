@@ -321,6 +321,16 @@
   left: auto;
   right: -1rem;
 }
+/* Two pins on one site: the taller stem lifts its label over the other's. */
+.spots button:not([data-tall]) {
+  z-index: 1;
+}
+.spots [data-tall] i {
+  height: 6.6rem;
+}
+.spots [data-tall] span {
+  bottom: 6.55rem;
+}
 @media (hover: hover) {
   .spots button:hover span {
     transform: translateY(-3px);

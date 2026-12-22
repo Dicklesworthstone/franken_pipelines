@@ -69,7 +69,10 @@ function hole(): THREE.Group {
       const off = Math.max(0, Math.abs(x) - half[0], Math.abs(z) - half[1]);
       const y = Math.min(0, -deep + off / back);
       const rough = steady(i, k) - 0.5;
-      pit.put(i, k, at[0] + x + rough * 0.1, y + (off > 0 && y < -0.02 ? rough * 0.16 : rough * 0.05) - (y >= -0.001 ? 0.04 : 0), at[1] + z + (steady(k, i) - 0.5) * 0.1, Math.min(0.45, (-y / deep) * 0.45));
+      // Its lip lies a finger's width over the ground, and its outermost edge turns down into it, so no daylight shows.
+      const rim = i === 0 || k === 0 || i === n - 1 || k === m - 1;
+      const lip = y >= -0.001 ? (rim ? -0.4 : 0.02 + rough * 0.02) : off > 0 && y < -0.02 ? rough * 0.16 : rough * 0.05;
+      pit.put(i, k, at[0] + x + rough * 0.1, y + lip, at[1] + z + (steady(k, i) - 0.5) * 0.1, Math.min(0.45, (-y / deep) * 0.45));
     }
   pit.done();
   const heap = new Sheet(41, 31, material("soil"));

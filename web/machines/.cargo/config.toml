@@ -1,0 +1,4 @@
+# FrankenSim's linear algebra (crates/fs-la/build.rs) will not build until it is told which dependency graph it is part
+# of. This names every build of this crate as one class of development builds; it is no evidence about the graph itself.
+[env]
+FRANKENSIM_DEPGRAPH_SALT = "franken-pipelines-web-machines-dev-v1"

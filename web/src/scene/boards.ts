@@ -58,6 +58,13 @@ const write = (g: Pen, text: string, x: number, y: number, size: number, colour:
 
 /** How many samples a trend holds, and the seconds between them. */
 const TREND = { count: 240, every: 0.5 } as const;
+/** The spans a trend may show, in samples: the shortest that holds all there is, so a line always crosses its chart. */
+const SPANS = [
+  [20, "10 seconds"],
+  [60, "30 seconds"],
+  [120, "1 minute"],
+  [TREND.count, "2 minutes"],
+] as const;
 const DOTS = 720;
 /** The wall is 5 by 2 displays drawn as one picture; the desks share a sheet of 4 by 4. */
 const WALL = { w: 3040, h: 684, cell: [608, 342] } as const;
@@ -193,7 +200,9 @@ export class Boards {
     });
   }
   private trends(g: Pen, box: Box, names: Name[], title: string) {
-    const [x, y, w, h] = this.pane(g, box, title, "2 minutes");
+    const held = this.past[names[0]!].length;
+    const [wide, spoken] = SPANS.find(([n]) => n >= held) ?? SPANS[3];
+    const [x, y, w, h] = this.pane(g, box, title, spoken);
     const u = box[3] / 342;
     const [x0, y0, x1, y1] = [x + 58 * u, y + 40 * u, x + w, y + h - 6 * u];
     const all = names.flatMap((n) => this.past[n]);
@@ -218,7 +227,7 @@ export class Boards {
       g.lineWidth = 3 * u;
       g.lineJoin = "round";
       g.beginPath();
-      list.forEach((v, i) => g.lineTo(x1 - ((list.length - 1 - i) / (TREND.count - 1)) * (x1 - x0), y1 + ((v - lo) / (hi - lo)) * (y0 - y1)));
+      list.forEach((v, i) => g.lineTo(x1 - ((list.length - 1 - i) / (wide - 1)) * (x1 - x0), y1 + ((v - lo) / (hi - lo)) * (y0 - y1)));
       g.stroke();
       this.value(g, n, x + (k * w) / 2, y + 26 * u, 28 * u);
     });

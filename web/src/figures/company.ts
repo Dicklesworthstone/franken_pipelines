@@ -70,7 +70,11 @@ export async function company(root: HTMLElement) {
   const surface = canvas.transferControlToOffscreen();
   const size = () => ask({ size: [Math.max(1, host.clientWidth), Math.max(1, host.clientHeight), Math.min(devicePixelRatio, 1.5)] });
   const pinned = pins.map((p) => [p.style.left, p.style.top] as const);
-  const put = (at: readonly (readonly [string, string])[]) => pins.forEach((p, i) => ([p.style.left, p.style.top] = at[i]!));
+  const put = (at: readonly (readonly [string, string])[]) =>
+    pins.forEach((p, i) => {
+      [p.style.left, p.style.top] = at[i]!;
+      p.toggleAttribute("data-left", parseFloat(p.style.left) > 80);
+    });
 
   let timer = 0;
   const photograph = show;

@@ -5,7 +5,7 @@ import type { Shot } from "../stage";
 /** The place that everything else is measured from. */
 export const BASE = "terminal" satisfies Site;
 /** Over the river's south bank, a thousand feet up, looking up the valley: the terminal, the power plant, the station, the town. */
-export const OVER: Shot = { eye: [1125, 330, 1177], look: [-900, -40, -420], fov: 33, wide: 2.2 };
+export const OVER: Shot = { eye: [830, 280, 870], look: [-1280, -40, -613], fov: 38.5, wide: 2.2 };
 /** How far the view may be dragged round, either way, and up: radians. */
 export const SWING = [0.35, 0.3] as const;
 function swung(yaw: number, up: number): Shot {
