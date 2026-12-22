@@ -129,6 +129,7 @@ refusals = [103, 108, 151, 201, 208, 221, 222, 241, 242, 270, 305, 306, 340, 341
 idempotency = "none"
 examples = [
   { description = "Inspect the reported terms and dated events for one exact right version.", argv = ["fpline", "firm", "right", "show", "cr_abababababababababababababababababababababababababababababababab"] },
+  { description = "Read this right as it was known at a retained anchor.", argv = ["fpline", "firm", "right", "show", "cr_abababababababababababababababababababababababababababababababab", "--as-of", "anc_0000000000000042"] },
 ]
 mcp_cluster = "firm"
 tui_view = "firm"
