@@ -160,7 +160,7 @@ impl Entry {
             role: self.frozen.role.kind(),
             family: key.family().to_owned(),
             phase: self.effect.phase(),
-            witness_stale: self.effect.phase().pending() && self.witness != self.frozen.witness,
+            witness_stale: self.effect.phase().pending() && self.witness_stale,
             difference,
             questions: self.questions.clone(),
             rejection: self.rejection.as_ref().map(|r| r.0.clone()),

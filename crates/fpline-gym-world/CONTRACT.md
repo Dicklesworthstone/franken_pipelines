@@ -52,6 +52,12 @@ Installed robot transport and caller authentication belong to the host.
 
 ## Invariants
 
+BD-149 shares `Release::stage` between the event engine and the scorer's
+synthetic approval journal. The writer checks the proposed effect against
+its prepared identity and records one use of the opaque token reference
+per durable episode. The applied action may differ under a shield. The
+engine never receives a signing key, persona law or token verifier.
+
 - L-1 through L-3 and D-27 require a single-threaded, context-free engine,
   `#![forbid(unsafe_code)]`, zero nightly features and no `fpline-authz` edge.
 - GYM-E1 through E5 preserve reset, final observations, disjoint end conditions,

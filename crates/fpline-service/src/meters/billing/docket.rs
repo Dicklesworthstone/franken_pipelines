@@ -562,13 +562,22 @@ impl ServiceNode {
 
     fn docket_error(&self, session: &VerifiedSession, verb: &str, error: Refusal) -> ServiceReply {
         let (c, t, m, exit) = docket_details(error);
+        // This endpoint has neither an entitled Shadow target nor a
+        // company binding from which to construct an agenda action.
+        let reason = if c == 305 && verb == "effect.list"
+            && matches!(session.world, WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. })
+        {
+            "Shadow has no minter or release docket. No visible target or bound company is available here."
+        } else {
+            m
+        };
         self.reply_refusal_for(
             Some(session),
             Some(POST.as_str()),
             verb,
             c,
             t,
-            m,
+            reason,
             exit,
             vec![],
         )

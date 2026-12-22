@@ -38,7 +38,9 @@ impl Authority {
     pub fn principal(&self) -> &str {
         &self.principal
     }
-    pub const fn limits(&self) -> (u64,u64) { (self.max_actor_calls,self.max_steps) }
+    pub const fn limits(&self) -> (u64, u64) {
+        (self.max_actor_calls, self.max_steps)
+    }
     pub const fn commitment(&self) -> Digest {
         self.seed
     }

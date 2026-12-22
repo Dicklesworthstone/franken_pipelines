@@ -66,7 +66,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["prover", "fuel", "show", ..]
         | ["prover", "ppa", "prepare" | "check", ..]
         | ["tariff", "bill" | "true-up", "prepare" | "check", ..]
-        | ["effect", "list" | "status" | "withdraw", ..]
+        | ["effect", "list" | "status" | "withdraw" | "prepare" | "reconcile", ..]
         | ["gym", "agent", "register" | "check", ..]
         | ["gym", "budget", "check", ..]
         | ["gym", "receipt", "show", ..]
@@ -2336,6 +2336,9 @@ fn catalog_read_arguments(
         if matches!(verb, "gym.budget.check" | "gym.agent.check" | "gym.receipt.show") && name == "--idempotency-key" {
             return Err("gym checks and receipt reads take no idempotency key");
         }
+        if matches!(verb, "effect.status" | "effect.list") && name == "--idempotency-key" {
+            return Err("effect reads take no idempotency key");
+        }
         if (verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "effect.reconcile" | "gym.agent.register")) && name == "--idempotency-key" {
             domain.push(format!("--key={value}"));
             transport.push(name.to_owned());
@@ -3041,6 +3044,48 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn gym_approval_routes_keep_business_and_repair_keys_separate() {
+        let original = "fpline1:sim.wabcdef.1234abcd:recontract:SYS-G1:CTR-000412:PM2027-03:g0";
+        let successor = original.replace(":g0", ":g1");
+        let body = r#"{"choice":"renew","months":12,"recipient":"contract-desk","purpose":"renewal"}"#;
+        let answers = r#"{"term":"blake3:5aa95735037638d341358e6234f69cb68316b32c54f366f056f67ae9faf96a40"}"#;
+        let origin = r#"{"wf_id":"WF-04","occurrence":"CTR-000412.PM2027-03","step_id":"recontract"}"#;
+        let words = ["effect","prepare","recontract","--body",body,"--review-answers",answers,
+            "--supersede",original,"--workflow-ref",origin,"--key",successor.as_str()];
+        assert!(needs_catalog_for_parse(&words));
+        assert!(parse_daemon_command_fast(&words).unwrap().is_none());
+        let call = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(call.verb,"effect.prepare");
+        assert!(requires_idempotency_key(call.verb));
+        assert_eq!(call.idempotency_key.as_deref(),Some(successor.as_str()));
+        assert_eq!(call.args.len(),5);
+        assert_eq!(call.args["family"],JsonValue::string("recontract"));
+        assert_eq!(call.args["body"],json::parse(body.as_bytes()).unwrap());
+        assert_eq!(call.args["review_answers"],json::parse(answers.as_bytes()).unwrap());
+        assert_eq!(call.args["supersede"],JsonValue::string(original));
+        assert_eq!(call.args["workflow_ref"],JsonValue::string(origin));
+        assert!(parse_daemon_command(&words[..11]).is_err());
+        let foreign = original.replace("wabcdef","wghijkl");
+        let mut changed = words;
+        changed[8] = &foreign;
+        assert!(parse_daemon_command(&changed).is_err());
+        let repair = format!("fpline1:sim.wabcdef.1234abcd:reconcile:SYS-G1:eff_{}:NT:g0","1".repeat(64));
+        let retry = repair.replace(":g0",":g1");
+        let probe = ["effect","reconcile",&successor,"--key",&retry,"--supersede",&repair];
+        assert!(needs_catalog_for_parse(&probe));
+        let parsed = parse_daemon_command(&probe).unwrap().unwrap();
+        assert_eq!(parsed.verb,"effect.reconcile");
+        assert_eq!(parsed.idempotency_key.as_deref(),Some(retry.as_str()));
+        assert_eq!(parsed.args,BTreeMap::from([("original".into(),JsonValue::string(&successor)),
+            ("supersede".into(),JsonValue::string(&repair))]));
+        assert!(parse_daemon_command(&["effect","reconcile",&successor,"--key",original]).is_err());
+        assert!(parse_daemon_command(&["effect","status",original,"--key",original]).is_err());
+        assert!(parse_daemon_command(&["effect","list","--awaiting-release","--key",original]).is_err());
+        assert!(parse_daemon_command(&["effect","prepare","recontract","--body",body,"--key",original,
+            "--key",original]).is_err());
     }
 
     #[test]

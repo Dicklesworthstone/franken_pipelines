@@ -1,6 +1,48 @@
 use super::*;
 use fpline_authz::effect::Phase;
 
+/// Private state of the synthetic counterparty. There is no actor codec,
+/// Debug implementation or conversion to a BeliefWorld. Only the applied
+/// action and its bound payload can change a position. Reviewer identity
+/// and credentials are unavailable to this transition.
+struct TruthWorld {
+    world: WorldId,
+    positions: BTreeMap<(ScopeId, ScopeId, ScopeId), V>,
+}
+
+impl TruthWorld {
+    fn apply(&mut self, applied: &Applied, payload: &V) -> Admission<Digest> {
+        if applied.world != self.world {
+            return Err(Refusal::WrongWorld);
+        }
+        let encoded = encode_sorted(payload).map_err(|_| Refusal::Stale)?;
+        if applied.action != EffectDigest::of(&encoded) {
+            return Err(Refusal::Stale);
+        }
+        let slot_field = |name| {
+            let value = payload
+                .get(name)
+                .and_then(V::as_str)
+                .ok_or(Refusal::Stale)?;
+            ScopeId::parse(value).map_err(|_| Refusal::Stale)
+        };
+        let slot = (
+            slot_field("scope")?,
+            slot_field("subject")?,
+            slot_field("coordinate")?,
+        );
+        let old = self.positions.get(&slot).cloned().unwrap_or(V::Null);
+        let response = root(&object([
+            ("world", V::string(self.world.to_string())),
+            ("prior", old),
+            ("current", payload.clone()),
+        ]))
+        .map_err(|_| Refusal::Stale)?;
+        self.positions.insert(slot, payload.clone());
+        Ok(response)
+    }
+}
+
 /// Requests are replayed into a fresh candidate. Every mutation including
 /// a schedule, an absorbed label and a simulated ACK dies with the candidate
 /// if the durable cut cannot be installed.
@@ -17,7 +59,7 @@ pub(super) struct Candidate<'a> {
     intents: BTreeMap<EffectDigest, Digest>,
     receivers: BTreeMap<ScopeId, Receiver>,
     applied: BTreeMap<Digest, Receipt>,
-    positions: BTreeMap<String, V>,
+    truth: TruthWorld,
     witnesses: BTreeMap<String, Digest>,
     observed: BTreeSet<Digest>,
 }
@@ -46,7 +88,10 @@ impl<'a> Candidate<'a> {
             intents: BTreeMap::new(),
             receivers,
             applied: BTreeMap::new(),
-            positions: BTreeMap::new(),
+            truth: TruthWorld {
+                world: world(authority.world())?,
+                positions: BTreeMap::new(),
+            },
             witnesses,
             observed: BTreeSet::new(),
         })
@@ -306,8 +351,13 @@ impl<'a> Candidate<'a> {
             by: "sealed".into(),
         };
         let k = intent.key().to_string();
+        let original = self.identities.get(&k).ok_or(MISMATCH)?;
         if !release
-            .stage(&DigestHex::from_digest(d.digest()), &k, &mut self.uses)
+            .stage(
+                &DigestHex::from_digest(original.digest()),
+                &k,
+                &mut self.uses,
+            )
             .map_err(|_| MISMATCH)?
         {
             return Err(MISMATCH);
@@ -321,33 +371,7 @@ impl<'a> Candidate<'a> {
         let destination = &dispatch.applied().destination;
         let payload = self.payloads.get(&d).ok_or(MISMATCH)?;
         let receiver = self.receivers.get_mut(destination).ok_or(MISMATCH)?;
-        let positions = &mut self.positions;
-        let ack = receiver.deliver(&dispatch, |applied| {
-            let encoded = encode_sorted(payload).map_err(|_| Refusal::Stale)?;
-            if applied.action != EffectDigest::of(&encoded) {
-                return Err(Refusal::Stale);
-            }
-            // Only the applied position and existing state enter this
-            // simulated counterparty. No reviewer or credential enters W.
-            let site = payload
-                .get("scope")
-                .and_then(V::as_str)
-                .ok_or(Refusal::Stale)?;
-            let right = payload
-                .get("subject")
-                .and_then(V::as_str)
-                .ok_or(Refusal::Stale)?;
-            let slot = format!("{site}/{right}");
-            let old = positions
-                .insert(slot.clone(), payload.clone())
-                .unwrap_or(V::Null);
-            root(&object([
-                ("position", V::string(slot)),
-                ("prior", old),
-                ("current", payload.clone()),
-            ]))
-            .map_err(|_| Refusal::Stale)
-        })?;
+        let ack = receiver.deliver(&dispatch, |applied| self.truth.apply(applied, payload))?;
         self.applied.insert(dispatch.id(), ack.clone());
         if drop_ack {
             self.gym.unknown(d)?;
@@ -553,5 +577,52 @@ impl Candidate<'_> {
 
     pub(super) fn export(&self, grant: &fpline_gym_scored::approval::Retired) -> Result<V> {
         with(self.ensemble.export(grant)?, "flags", flags()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_is_bound_to_the_episode_payload_and_month() -> Result<()> {
+        let own = world("sim.w7kq2ma.3e81c0d9")?;
+        let mut truth = TruthWorld {
+            world: own.clone(),
+            positions: BTreeMap::new(),
+        };
+        let mut other = TruthWorld {
+            world: own.clone(),
+            positions: BTreeMap::new(),
+        };
+        let request = |coordinate: &str| {
+            object([
+                ("scope", V::string("SYS-G1")),
+                ("subject", V::string("CTR-000412")),
+                ("coordinate", V::string(coordinate)),
+                ("choice", V::string("renew")),
+                ("months", V::unsigned(12)),
+            ])
+        };
+        let march = request("PM2027-03");
+        let april = request("PM2027-04");
+        let mut action = Applied {
+            world: world("sim.wabcdef.1234abcd")?,
+            destination: scope("contract-desk")?,
+            action: EffectDigest::of(&bytes(&march)?),
+        };
+        assert_eq!(truth.apply(&action, &march), Err(Refusal::WrongWorld));
+        action.world = own;
+        assert_eq!(truth.apply(&action, &april), Err(Refusal::Stale));
+        assert!(truth.positions.is_empty());
+        let first = truth.apply(&action, &march)?;
+        assert_eq!(other.apply(&action, &march)?, first);
+        action.action = EffectDigest::of(&bytes(&april)?);
+        let second = truth.apply(&action, &april)?;
+        assert_ne!(first, second);
+        assert_eq!(other.apply(&action, &april)?, second);
+        assert_eq!(truth.positions.len(), 2);
+        assert_eq!(other.positions, truth.positions);
+        Ok(())
     }
 }

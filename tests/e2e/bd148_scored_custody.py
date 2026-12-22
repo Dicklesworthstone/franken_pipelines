@@ -46,6 +46,7 @@ FILES = {
     "probe": "crates/fpline-service/tests/custody/probe.rs",
     "lifecycle": "crates/fpline-service/tests/custody/lifecycle.rs",
     "evidence": "crates/fpline-service/tests/custody/evidence.rs",
+    "process": "crates/fpline-service/tests/custody/process.rs",
     "scorer": "crates/fpline-service/src/bin/fpline-scored.rs",
     "socket": "crates/fpline-service/src/scored/mod.rs",
     "journal": "crates/fpline-service/src/scored/journal.rs",
@@ -97,6 +98,15 @@ def encode(obj):
 
 def safe_bytes(data):
     return all(value.encode() not in data for value in CANARIES)
+
+
+def public_data(envelope):
+    # FMT-ENV-1 requires an explicit untrusted array, including on
+    # refusals. These endpoints never return untrusted text. Preserve
+    # the whole envelope for the execution digest.
+    data = envelope["data"]
+    require(type(data) is dict and data.get("untrusted") == [], "V-13")
+    return {key: value for key, value in data.items() if key != "untrusted"}
 
 
 def actor_channel(path, verb, args):
@@ -163,13 +173,13 @@ def command_record(name, binary, args, status, envelope=None):
                 anchor_before=None, anchor_after=None, certs=[])
 
 
-def programs():
+def programs(probe=PROBE, prefix="FPLINE_BD148"):
     if not os.getenv("FPLINE_SCORED_BIN") and os.getenv("XTASK_BIN") == "/usr/bin/false":
-        return {PROBE: "/usr/bin/false"}, True
+        return {probe: "/usr/bin/false"}, True
     parent = cargo_parent.executable()
-    require(parent == Path(os.environ["FPLINE_BD148_PROBE"]).absolute()
-            and parent.parent.name == "deps" and parent.name.startswith(PROBE + "-"), "V-12")
-    bins = {PROBE: str(parent)}
+    require(parent == Path(os.environ[prefix + "_PROBE"]).absolute()
+            and parent.parent.name == "deps" and parent.name.startswith(probe + "-"), "V-12")
+    bins = {probe: str(parent)}
     for name, variable in [(SCORER, "FPLINE_SCORED_BIN"), (DAEMON, "FPLINED_BIN"), (CLI, "FPLINE_BIN")]:
         path = Path(os.environ[variable]).resolve(strict=True)
         require(path.name == name and path.is_file() and os.access(path, os.X_OK), "V-12")
@@ -179,26 +189,27 @@ def programs():
     return bins, False
 
 
-def sources(bins, smoke):
-    pins = {name: tl.blake3_file(str(ROOT / path)) for name, path in FILES.items()}
+def sources(bins, smoke, *, files=FILES, bead=BEAD, faults=FAULTS, prefix="FPLINE_BD148",
+            library_name="bd148-custody-v1"):
+    pins = {name: tl.blake3_file(str(ROOT / path)) for name, path in files.items()}
     pins["world"] = tl.blake3_bytes(WORLD.encode())
     pins.update({"bin:" + name: tl.blake3_file(path) for name, path in bins.items()})
     library = None
     if not smoke:
-        library = decode(os.environ["FPLINE_BD148_TRIALS"])
+        library = decode(os.environ[prefix + "_TRIALS"])
         require(library["schema"] == "fpline.fault_library_v10/1"
-                and library["library_name"] == "bd148-custody-v1"
-                and set(library["classes"]) == set(FAULTS), "V-10")
-        for name, control in FAULTS.items():
+                and library["library_name"] == library_name
+                and set(library["classes"]) == set(faults), "V-10")
+        for name, control in faults.items():
             item = library["classes"][name]
-            require(item["kind"] == "deterministic" and item["owner_bead"] == BEAD
+            require(item["kind"] == "deterministic" and item["owner_bead"] == bead
                     and item["trials"] == 1 and item["controls"] == [control], "V-10")
         pins["mutation_library"] = library["library_digest"]
-        pins["mutation_cas"] = "blake3:" + os.environ["FPLINE_BD148_CAS"]
+        pins["mutation_cas"] = "blake3:" + os.environ[prefix + "_CAS"]
     revision, _ = tl.commit_digest(str(ROOT), list(pins.values()))
     if revision != "snapshot":
         for args in (["ls-files", "--error-unmatch", "--"], ["diff", "--quiet", revision, "--"]):
-            if subprocess.run(["git", *args, *FILES.values()], cwd=ROOT, capture_output=True,
+            if subprocess.run(["git", *args, *files.values()], cwd=ROOT, capture_output=True,
                               check=False, timeout=30).returncode:
                 revision = "snapshot"
                 break
@@ -209,10 +220,18 @@ def sources(bins, smoke):
 
 
 class Evidence:
+    bead = BEAD
+    gate = GATE
+    faults_spec = FAULTS
+    canaries = CANARIES
+    driver = __file__
+    replay = ["bash", FILES["script"]]
+    inputs = ("fixtures", "seal", "profiles", "registry", "driver")
+
     def __init__(self, pins, revision, library):
         self.pins = pins
-        self.writer = tl.TestlogWriter(BEAD, str(ROOT), __file__, "m1-scorer", pins, revision,
-                                       replay_argv=["bash", FILES["script"]])
+        self.writer = tl.TestlogWriter(self.bead, str(ROOT), self.driver, "m1-scorer", pins, revision,
+                                       replay_argv=self.replay)
         self.library = library
         self.registries = tl.TestlogRegistries(ROOT / "registries")
         self.steps = set()
@@ -235,14 +254,14 @@ class Evidence:
             name = step[6:]
             self.faults.add(step)
             fault = dict(library=self.library["library_digest"], trial=0,
-                         control=FAULTS[name] if ok else "missed", **{"class": name})
+                         control=self.faults_spec[name] if ok else "missed", **{"class": name})
             decision = "caught" if ok else "missed"
         if execution:
             self.executed.add(step)
-        inputs = {k: self.pins[k] for k in ("fixtures", "seal", "profiles", "registry", "driver")}
-        self.writer.emit(step=step, inputs=inputs, gate=GATE, stage=None,
+        inputs = {k: self.pins[k] for k in self.inputs}
+        self.writer.emit(step=step, inputs=inputs, gate=self.gate, stage=None,
                          seed=dict(kind="commitment", value=self.seed) if self.seed else None,
-                         expected=dict(tl.capture_typed_value(expected), src="spec:BD-148"),
+                         expected=dict(tl.capture_typed_value(expected), src="spec:" + self.bead),
                          observed=tl.capture_typed_value(observed), cmp_op="eq",
                          verdict="PASS" if ok else "FAIL",
                          decision=decision if ok or fault else "indeterminate",
@@ -261,15 +280,15 @@ class Evidence:
                 record["seed"] = dict(kind="commitment", value=self.seed)
         stage = Path(tempfile.mkdtemp(prefix=".bd148-", dir=output.parent)) / "custody.ndjson"
         report = self.writer.finish_and_write(str(stage))
-        raw, trace = tl.validate_log_bytes(stage.read_bytes(), expected_bead=BEAD,
+        raw, trace = tl.validate_log_bytes(stage.read_bytes(), expected_bead=self.bead,
             expected_bin_digests=self.writer.required_bins, log_path=stage,
             require_exec_steps=frozenset(self.executed), require_fault_steps=frozenset(self.faults),
-            fault_library=self.library, registries=self.registries, canaries=frozenset(CANARIES))
+            fault_library=self.library, registries=self.registries, canaries=frozenset(self.canaries))
         require(compare_digest(raw, report["log_digest"]) and compare_digest(trace, report["trace_digest"]))
         if report["verdict"] == "FAIL":
             os.link(tl.crash_pack_path(stage, self.writer.run_id), tl.crash_pack_path(output, self.writer.run_id))
         else:
-            require(self.seed is not None and self.faults == {"fault." + k for k in FAULTS})
+            require(self.seed is not None and self.faults == {"fault." + k for k in self.faults_spec})
         os.link(stage, output)
         print(tl.canonical_json(dict(report, eligible=False, commitment=self.seed, log_path=str(output))))
         return 0 if report["verdict"] == "PASS" else 8
@@ -301,6 +320,10 @@ def check_report(data, time_code, build_code, key_code, budget_code):
 
 
 class Lab:
+    probe_name = PROBE
+    action = "bd148_lab_action"
+    marker = MARK
+
     def __init__(self, bins, log):
         self.bins = bins
         self.log = log
@@ -331,15 +354,16 @@ class Lab:
     def probe(self, op, **fields):
         if op != "setup":
             fields["socket"] = str(self.custody)
-        argv = ["--exact", "bd148_lab_action", "--ignored", "--nocapture", "--test-threads=1"]
-        result = subprocess.run([self.bins[PROBE], *argv], input=encode(dict(op=op, **fields)),
+        argv = ["--exact", self.action, "--ignored", "--nocapture", "--test-threads=1"]
+        result = subprocess.run([self.bins[self.probe_name], *argv], input=encode(dict(op=op, **fields)),
                                 capture_output=True, timeout=TIMEOUT, check=False, **self.identity(self.scorer))
         require(result.returncode == 0 and safe_bytes(result.stdout + result.stderr), "V-11")
-        rows = [line.split(MARK, 1)[1] for line in result.stdout.splitlines() if MARK in line]
+        rows = [line.split(self.marker, 1)[1] for line in result.stdout.splitlines() if self.marker in line]
         require(len(rows) == 1, "V-11")
         if op == "setup":
             self.log.emit("exec.provision", 0, result.returncode,
-                          execution=command_record(PROBE, self.log.pins["bin:"+PROBE], argv, result.returncode))
+                          execution=command_record(self.probe_name, self.log.pins["bin:"+self.probe_name],
+                                                   argv, result.returncode))
         return decode(rows[0])
 
     def sandbox(self, **fields):
@@ -372,11 +396,11 @@ class Lab:
         self.process = self.launch(SCORER, self.scorer, ["--state-dir", str(self.private), "--socket",
             str(self.custody), "--gateway", f"{self.actor}={ACTOR}"], self.custody, 0o660)
 
-    def gateway_start(self, suffix, count, receipt_world=None):
+    def gateway_start(self, suffix, count, receipt_world=None, *, simulation_world=WORLD):
         area = self.public / suffix
         self.socket = area / "run" / "api.sock"
         self.credential = area / "operator.cred.json"
-        scope = ["--receipt-world", receipt_world] if receipt_world else ["--simulation-world", WORLD]
+        scope = ["--receipt-world", receipt_world] if receipt_world else ["--simulation-world", simulation_world]
         args = ["--role", "gateway", "--data-dir", str(area), "--socket", str(self.socket),
                 *scope, "--credential-out", str(self.credential),
                 "--custody-socket", str(self.custody), "--scorer-uid", str(self.scorer),
@@ -413,11 +437,12 @@ class Lab:
                              check=False, timeout=TIMEOUT, **self.identity(self.actor))
         require(safe_bytes(run.stdout + run.stderr) and len(run.stdout.splitlines()) == 1, "V-14")
         env = decode(run.stdout)
+        data = public_data(env)
         require(env["mode"] == mode and env["verb"] == ".".join(command[:3]) and env["v"] == 1, "V-13")
         record = command_record(CLI, self.log.pins["bin:"+CLI], argv, run.returncode, env)
         actual = 0
         if env["event"] == "refusal":
-            require(not env["data"] and env["refusal"] is not None, "V-13")
+            require(not data and env["refusal"] is not None, "V-13")
             ref = env["refusal"]
             require(ref["title"] == self.log.registries.refusals[ref["code"]]["name"], "V-09")
             actual = int(ref["code"].removeprefix("FPLINE-REF-"))
@@ -427,9 +452,9 @@ class Lab:
         else:
             require(env["event"] == "result" and env["refusal"] is None, "V-13")
             if command[:3] == ["gym", "agent", "check"]:
-                require(env["anchor"] == env["data"]["anchor"], "V-13")
+                require(env["anchor"] == data["anchor"], "V-13")
         self.log.emit(step, refusal or 0, actual, code=actual or None, execution=record)
-        return env["data"]
+        return data
 
     def refuse(self, step, answer, code):
         observed = answer.get("refusal", 0) if set(answer) == {"refusal"} else 0

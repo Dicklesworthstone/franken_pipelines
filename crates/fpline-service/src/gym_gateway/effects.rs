@@ -186,11 +186,22 @@ fn detail(req: &ServiceRequest, row: &Object, world: &WorldId) -> Option<()> {
         "questions",
         "rejection",
         "successor",
-        "sim_act",
         "receipt",
         "intent",
     ]);
     let stage = string(row, "stage")?;
+    let has_intent = matches!(
+        stage,
+        "released"
+            | "dispatched"
+            | "receipted"
+            | "reconciled"
+            | "indeterminate"
+            | "confirmed_not_applied"
+    );
+    if has_intent {
+        names.push("sim_act");
+    }
     if stage == "indeterminate" {
         names.push("repair");
     }
@@ -212,15 +223,7 @@ fn detail(req: &ServiceRequest, row: &Object, world: &WorldId) -> Option<()> {
     {
         return None;
     }
-    if matches!(
-        stage,
-        "released"
-            | "dispatched"
-            | "receipted"
-            | "reconciled"
-            | "indeterminate"
-            | "confirmed_not_applied"
-    ) {
+    if has_intent {
         let act = map(&row["sim_act"])?;
         if !shape(act, &["world_id", "role", "effect_digest", "actor"])
             || string(act, "world_id")? != world.to_string()
@@ -231,7 +234,7 @@ fn detail(req: &ServiceRequest, row: &Object, world: &WorldId) -> Option<()> {
         {
             return None;
         }
-    } else if row["sim_act"] != V::Null || row["intent"] != V::Null {
+    } else if row["intent"] != V::Null {
         return None;
     }
     if matches!(stage, "receipted" | "reconciled") {

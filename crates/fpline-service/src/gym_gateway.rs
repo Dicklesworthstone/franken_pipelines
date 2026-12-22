@@ -1,7 +1,7 @@
 //! Actor-only transport for the simulation gateway. The gateway never
-//! links the scorer or owns private scorer state. It projects only the
-//! three registered forms, evaluates the registration check locally
-//! and checks each reply against the actor view.
+//! links the scorer or owns private scorer state. It checks each reply
+//! against the actor view and evaluates checks from local snapshots.
+mod effects;
 mod enrollment;
 use crate::{
     CallerSurface, ServiceReply, ServiceRequest, ServiceRoleCap, SessionAuthority,
@@ -38,6 +38,7 @@ pub struct Gateway {
     mode: Mode,
     sessions: SessionAuthority,
     enrollment: Option<enrollment::Enrollment>,
+    visible_effect: Option<Object>,
 }
 
 impl Gateway {
@@ -82,6 +83,7 @@ impl Gateway {
                 sessions,
                 mode,
                 enrollment: None,
+                visible_effect: None,
             },
             credential,
         ))
@@ -189,6 +191,8 @@ fn validate(session: &VerifiedSession, req: &ServiceRequest) -> Result<(), u16> 
     }
     let a = &req.args;
     match req.verb.as_str() {
+        "effect.prepare" | "effect.reconcile" | "effect.list" | "effect.status"
+        | "effect.withdraw" | "effect.check" => effects::validate(session, req)?,
         "gym.agent.check" => {
             if req.idempotency_key.is_some()
                 || !shape(a, &["agent", "committed_at", "time_receipt"])
@@ -254,6 +258,9 @@ impl Gateway {
             return Err(306);
         }
         validate(session, req)?;
+        if req.verb == "effect.check" {
+            return effects::check(session, &req.args, self.visible_effect.as_ref());
+        }
         if req.verb == "gym.agent.check" {
             return enrollment::report(self.enrollment.as_ref(), session, &req.args).ok_or(505u16);
         }
@@ -261,9 +268,15 @@ impl Gateway {
         if unix_peer::blocking_peer_uid(&mut socket).ok() != Some(self.scorer) {
             return Err(306);
         }
+        let is_effect = req.verb.starts_with("effect.");
+        let args = if is_effect {
+            effects::arguments(session, req)
+        } else {
+            V::Object(req.args.clone())
+        };
         let request = V::Object(BTreeMap::from([
             ("verb".into(), V::string(&req.verb)),
-            ("args".into(), V::Object(req.args.clone())),
+            ("args".into(), args),
         ]));
         let mut frame = json::encode(&request).map_err(|_| 602u16)?;
         frame.push(b'\n');
@@ -311,6 +324,11 @@ impl Gateway {
         }
         if let Some(V::Number(n)) = reply.get("refusal") {
             return Err(match n.parse::<u16>() {
+                Ok(code @ (201 | 301 | 302 | 304 | 306 | 307 | 308 | 309 | 322 | 561 | 610))
+                    if is_effect =>
+                {
+                    code
+                }
                 Ok(code @ (305 | 560 | 601 | 602 | 604 | 606 | 609 | 611 | 612 | 613 | 614)) => {
                     code
                 }
@@ -320,6 +338,11 @@ impl Gateway {
         let Some(V::Object(mut body)) = reply.remove("result") else {
             return Err(505);
         };
+        if is_effect {
+            effects::public(req, &body, &session.world).ok_or(505u16)?;
+            self.visible_effect = body.contains_key("anchor").then(|| body.clone());
+            return Ok(body);
+        }
         let snapshot = if req.verb == "gym.budget.check" {
             let projection = body.remove("enrollment").ok_or(505u16)?;
             Some(enrollment::Enrollment::read(&body, projection).ok_or(505u16)?)
@@ -358,17 +381,25 @@ impl Gateway {
             ),
             Err(code) => {
                 let title = match code {
+                    201 => "NoClaimInDomain",
+                    301 => "SocWall",
+                    302 => "SessionTainted",
+                    304 => "MissingToken",
                     305 => "WorldMismatch",
                     306 => "RoleNotHeld",
                     307 => "FlagAssertion",
+                    308 => "TokenExpiredOrReplayed",
                     309 => "MintSurface",
+                    322 => "SelfApproval",
                     542 => "WriterDegraded",
                     560 => "KeyConflict",
+                    561 => "StaleAnchor",
                     601 => "SealedTruthAccess",
                     602 => "AccessClassViolation",
                     604 => "UnknownEpisode",
                     606 => "BudgetExhausted",
                     609 => "EstimateMissing",
+                    610 => "TruthWorldTool",
                     611 => "DiscoveryConfirmation",
                     612 => "RunBeforeCommit",
                     613 => "AlphaAllowanceUnavailable",
@@ -376,12 +407,16 @@ impl Gateway {
                     _ => "Indeterminate",
                 };
                 let exit = match code {
+                    201 => ExitCode::DomainLaw,
                     505 => ExitCode::Indeterminate,
                     542 => ExitCode::Degraded,
-                    560 => ExitCode::Conflict,
+                    560 | 561 => ExitCode::Conflict,
                     _ => ExitCode::Authorization,
                 };
                 let why = match code {
+                    305 if verb == "effect.list" && self.mode == Mode::Shadow => {
+                        "Shadow has no minter or release docket. No visible target or bound company is available here."
+                    }
                     305 => {
                         "Use the enrolled world. Only signed receipt reads are available outside Gym."
                     }

@@ -1,0 +1,47 @@
+{
+  "anchor": "anc_$anchor",
+  "count": 3,
+  "families": {
+    "recontract": [
+      {
+        "family": "recontract",
+        "generation": 0,
+        "role_required": "ContractingOfficer",
+        "stage": "held",
+        "reference": "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000412:PM2027-03:g0",
+        "witness_stale": false,
+        "last_released": null,
+        "diff": null,
+        "effect_id": "eff_$held",
+        "effect_digest": "$held",
+        "continuation": "fpline effect status eff_$held"
+      },
+      {
+        "family": "recontract",
+        "generation": 0,
+        "role_required": "ContractingOfficer",
+        "stage": "info_requested",
+        "reference": "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000413:PM2027-03:g0",
+        "witness_stale": false,
+        "last_released": null,
+        "diff": null,
+        "effect_id": "eff_$asked",
+        "effect_digest": "$asked",
+        "continuation": "fpline effect status eff_$asked"
+      },
+      {
+        "family": "recontract",
+        "generation": 0,
+        "role_required": "ContractingOfficer",
+        "stage": "prepared",
+        "reference": "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000415:PM2027-03:g0",
+        "witness_stale": true,
+        "last_released": null,
+        "diff": null,
+        "effect_id": "eff_$stale",
+        "effect_digest": "$stale",
+        "continuation": "fpline effect status eff_$stale"
+      }
+    ]
+  }
+}

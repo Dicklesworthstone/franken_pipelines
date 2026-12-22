@@ -910,8 +910,12 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:effect.prepare:output:1",
     "type":"object",
-    "required":["anchor","effect_id","effect_digest","family","reference","status","stage","workflow_ref","preparation_root"],
+    "required":["anchor","effect_id","effect_digest","family","reference","status","stage","workflow_ref","preparation_root","intent"],
+    "if":{"properties":{"stage":{"enum":["released","dispatched","receipted","reconciled","indeterminate","confirmed_not_applied"]}}},
+    "then":{"required":["sim_act"],"properties":{"intent":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
+    "else":{"not":{"required":["sim_act"]},"properties":{"intent":{"type":"null"}}},
     "properties":{
+      "sim_act":{"type":"object","required":["world_id","role","effect_digest","actor"],"properties":{"world_id":{"type":"string","pattern":"^sim\\.w[a-z2-7]{6}\\.[0-9a-f]{8}$"},"role":{"const":"ContractingOfficer"},"effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"actor":{"type":"string","minLength":1}},"additionalProperties":false},
       "anchor":{"type":"string","pattern":"^anc_[0-9a-f]{64}$"},
       "effect_id":{"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
       "effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -927,8 +931,9 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:effect.reconcile:output:1",
     "type":"object",
-    "required":["effect_id","effect_digest","reference","stage","intent","repair_key","repair_outcome","receipt"],
+    "required":["effect_id","effect_digest","reference","stage","intent","sim_act","repair_key","repair_outcome","receipt"],
     "properties":{
+      "sim_act":{"type":"object","required":["world_id","role","effect_digest","actor"],"properties":{"world_id":{"type":"string","pattern":"^sim\\.w[a-z2-7]{6}\\.[0-9a-f]{8}$"},"role":{"const":"ContractingOfficer"},"effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"actor":{"type":"string","minLength":1}},"additionalProperties":false},
       "effect_id":{"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
       "effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
       "reference":{"type":"string","pattern":"^fpline1:sim\\."},
@@ -974,8 +979,14 @@
       "supersedes_effect": {"type":"string"}
     },
     "if":{"properties":{"family":{"const":"recontract"}}},
-    "then":{"required":["anchor","sim_act","receipt","questions","rejection","successor","intent"]},
-    "else":{"properties":{"last_released":{"type":"null"},"diff":{"type":"null"}}}
+    "then":{
+      "required":["anchor","receipt","questions","rejection","successor","intent"],
+      "properties":{"sim_act":{"type":"object","required":["world_id","role","effect_digest","actor"],"properties":{"world_id":{"type":"string","pattern":"^sim\\.w[a-z2-7]{6}\\.[0-9a-f]{8}$"},"role":{"const":"ContractingOfficer"},"effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"actor":{"type":"string","minLength":1}},"additionalProperties":false}},
+      "if":{"properties":{"stage":{"enum":["released","dispatched","receipted","reconciled","indeterminate","confirmed_not_applied"]}}},
+      "then":{"required":["sim_act"],"properties":{"intent":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
+      "else":{"not":{"required":["sim_act"]},"properties":{"intent":{"type":"null"}}}
+    },
+    "else":{"not":{"required":["sim_act"]},"properties":{"last_released":{"type":"null"},"diff":{"type":"null"}}}
   },
   "effect.withdraw": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

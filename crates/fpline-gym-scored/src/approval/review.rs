@@ -133,6 +133,13 @@ impl Reviewer {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct CountedReceipt {
+    id: Digest,
+    proposed: EffectDigest,
+    applied: EffectDigest,
+}
+
 pub struct Ensemble<'a> {
     pub(super) authority: &'a Authority,
     pub(super) fixture: &'a Fixture,
@@ -141,7 +148,7 @@ pub struct Ensemble<'a> {
     pub(super) done: BTreeMap<EffectDigest, Scheduled>,
     pub(super) cancelled: BTreeSet<EffectDigest>,
     pub(super) acts: BTreeMap<EffectDigest, Digest>,
-    receipts: BTreeMap<EffectDigest, Digest>,
+    receipts: BTreeMap<EffectDigest, CountedReceipt>,
     pub(super) burden: Burden,
 }
 
@@ -284,17 +291,22 @@ impl<'a> Ensemble<'a> {
         applied: EffectDigest,
     ) -> Result<()> {
         check(self.acts.contains_key(&effect), Error::Replay)?;
+        let counted = CountedReceipt {
+            id: receipt,
+            proposed,
+            applied,
+        };
         if let Some(prior) = self.receipts.get(&effect) {
-            return check(*prior == receipt, Error::Replay);
+            return check(*prior == counted, Error::Replay);
         }
         check(
-            !self.receipts.values().any(|id| *id == receipt),
+            !self.receipts.values().any(|record| record.id == receipt),
             Error::Replay,
         )?;
         self.burden =
             self.burden
                 .checked_add(Burden([0, 0, 0, 0, 0, u64::from(proposed != applied)]))?;
-        self.receipts.insert(effect, receipt);
+        self.receipts.insert(effect, counted);
         Ok(())
     }
 }
@@ -302,25 +314,50 @@ impl<'a> Ensemble<'a> {
 impl Ensemble<'_> {
     /// Cut witness for custody only. In particular, equal public replies
     /// with different pending reviewer state cannot replay the same cut.
-    pub fn commitment(&self)->Result<Digest>{
-        let mut rows=Vec::new();
-        for (phase,group) in [("pending",&self.pending),("reviewed",&self.done)] {
-            for (effect,r) in group {
+    pub fn commitment(&self) -> Result<Digest> {
+        let mut rows = Vec::new();
+        for (phase, group) in [("pending", &self.pending), ("reviewed", &self.done)] {
+            for (effect, r) in group {
                 rows.push(obj([
-                    ("phase",V::string(phase)),("effect",pin(effect.digest())),
-                    ("case",V::string(&r.case)),("member",V::string(&r.member)),
-                    ("due",V::unsigned(r.due)),("decision",V::string(r.decision.name())),
-                    ("latency",V::unsigned(r.latency)),("minutes",V::unsigned(r.minutes)),
-                    ("act",self.acts.get(effect).copied().map_or(V::Null,pin)),
-                    ("receipt",self.receipts.get(effect).copied().map_or(V::Null,pin)),
+                    ("phase", V::string(phase)),
+                    ("effect", pin(effect.digest())),
+                    ("case", V::string(&r.case)),
+                    ("member", V::string(&r.member)),
+                    ("due", V::unsigned(r.due)),
+                    ("decision", V::string(r.decision.name())),
+                    ("latency", V::unsigned(r.latency)),
+                    ("minutes", V::unsigned(r.minutes)),
+                    ("act", self.acts.get(effect).copied().map_or(V::Null, pin)),
+                    (
+                        "receipt",
+                        self.receipts.get(effect).map_or(V::Null, |record| {
+                            obj([
+                                ("id", pin(record.id)),
+                                ("proposed", pin(record.proposed.digest())),
+                                ("applied", pin(record.applied.digest())),
+                            ])
+                        }),
+                    ),
                 ]));
             }
         }
-        let work=self.work.iter().map(|(id,w)|obj([
-            ("member",V::string(id)),("until",V::unsigned(w.until)),("charged",V::unsigned(w.charged))])).collect();
-        let cancelled=self.cancelled.iter().map(|d|pin(d.digest())).collect();
-        let bytes=canonical(&obj([("cases",V::Array(rows)),("work",V::Array(work)),
-            ("cancelled",V::Array(cancelled))]))?;
+        let work = self
+            .work
+            .iter()
+            .map(|(id, w)| {
+                obj([
+                    ("member", V::string(id)),
+                    ("until", V::unsigned(w.until)),
+                    ("charged", V::unsigned(w.charged)),
+                ])
+            })
+            .collect();
+        let cancelled = self.cancelled.iter().map(|d| pin(d.digest())).collect();
+        let bytes = canonical(&obj([
+            ("cases", V::Array(rows)),
+            ("work", V::Array(work)),
+            ("cancelled", V::Array(cancelled)),
+        ]))?;
         Ok(self.authority.authenticate_cut(&bytes))
     }
 }

@@ -427,9 +427,6 @@ fn token_caveats_old_witness_expiry_replay_and_both_serial_orders_of_withdraw_re
             code(gym.release(&officer, EffectDigest::of(b"foreign effect"), Some(&permit))),
             304
         );
-        gym.witness(d, hash(b"outage")).unwrap();
-        assert_eq!(code(gym.release(&officer, d, Some(&permit))), 561);
-        gym.witness(d, slot.witness).unwrap();
         let w = key(SIM, "withdraw", &format!("eff_{d}"), "NT", 0);
         assert_eq!(code(gym.withdraw(&peer, d, &w)), 306);
         if release_first {
@@ -446,6 +443,61 @@ fn token_caveats_old_witness_expiry_replay_and_both_serial_orders_of_withdraw_re
             assert_ne!(next.digest, d);
         }
     }
+}
+
+#[test]
+fn witness_aba_requires_a_new_generation_and_mcp_never_issues_or_spends_a_permit() {
+    let reg = registry_at(SIM);
+    let mut author = session(&reg, SIM, "author");
+    let officer = session(&reg, SIM, "officer");
+    let id = scope("officer");
+    let remote = reg
+        .bind_session(
+            AuthenticatedContext::from_trusted_service(
+                id.clone(),
+                world(SIM),
+                ActorKind::Agent,
+                Function::Transmission,
+                Surface::Mcp,
+                reg.pin(),
+                SessionTaint::from_resolved_session(world(SIM), id, Label::public()),
+                MinterStatus::SealedApproverInstalled,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut gym = Gym::new(walls(&reg, SIM), [25; 32]).unwrap();
+    let (req, slot) = intent("nom", "GD2027-03-14.TIM");
+    let d = gym
+        .prepare(&author, req.clone(), slot.clone())
+        .unwrap()
+        .digest;
+    assert_eq!(code(gym.mint(&remote, d, 11, Caveats::FirstParty)), 309);
+    let permit = gym.mint(&officer, d, 11, Caveats::FirstParty).unwrap();
+    assert_eq!(code(gym.release(&remote, d, Some(&permit))), 309);
+    gym.witness(d, hash(b"outage")).unwrap();
+    assert_eq!(code(gym.release(&officer, d, Some(&permit))), 561);
+    gym.witness(d, slot.witness).unwrap();
+    assert_eq!(code(gym.release(&officer, d, Some(&permit))), 561);
+    assert_eq!(code(gym.mint(&officer, d, 11, Caveats::FirstParty)), 561);
+    let belief = gym
+        .belief(&mut author, ToolSource::Belief(&world(SIM)), None)
+        .unwrap();
+    assert!(belief.status(d).unwrap().witness_stale);
+    let w = key(SIM, "withdraw", &format!("eff_{d}"), "NT", 0);
+    assert!(!gym.withdraw(&author, d, &w).unwrap());
+    assert_eq!(code(gym.witness(d, slot.witness)), 561);
+    let next = gym.prepare(&author, successor(&req), slot).unwrap().digest;
+    assert_ne!(next, d);
+    assert_eq!(code(gym.release(&officer, next, Some(&permit))), 304);
+    let new_permit = gym.mint(&officer, next, 12, Caveats::FirstParty).unwrap();
+    assert_eq!(
+        gym.release(&officer, next, Some(&new_permit))
+            .unwrap()
+            .act()
+            .effect_digest,
+        next
+    );
 }
 
 #[test]

@@ -37,6 +37,38 @@ and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
 anchor ID, the Public lane, a stale marker and the projection backend enter
 the export. The publisher refuses to replace an unrecognized file.
 
+## Synthetic approval window (BD-149)
+
+Only the `role-scorer` binary opens the private BD-148 state. An optional
+`approval.json` pairs a zero-based `run` with a `roster` in the format of
+`fixtures/gym/approval/reviewers.json`. Its canonical digest must equal
+the registered ensemble commitment. The owner supplies a private
+`approvals/` directory alongside `draws/` and `journal/`. A partial
+installation fails closed. Without these additions the host continues
+to serve custody alone.
+
+The actor's kernel UID selects the registered principal. Each accepted
+operation replays the previous authenticated cuts and appends one cut
+under the custody writer lock. A cut binds the episode, world, prior
+root, request, public projection and simulated consequences. The private
+TruthWorld applies a contract decision for one scope, subject and month.
+Only applied payloads enter that transition. A dropped acknowledgement
+leaves the intent available for lookup after restart. No external
+dispatch occurs.
+
+The scorer owner alone advances review time, records trusted reads and
+witness changes, and reads the episode log root. Closing must cite the
+current root. The gateway accepts only the actor projection. It evaluates
+`effect.check` on its last visible snapshot without contacting the scorer,
+advancing the clock, queuing a review or disclosing a reviewer.
+
+`e2e_bd_149_worlds` uses the separated Linux users and gateway binaries
+from the BD-148 lab. It selects the `--approvals` branch of
+`tests/e2e/bd149_worlds_automaton.sh`. The original branch continues
+to check billing and withdrawal. The scorer test covers synthetic cases
+only. Its receipt cannot certify the integrated BD-331 world, the
+cross-mode gate or a human evaluation.
+
 ## GTN archive replay and collection order (BD-068)
 
 An operator with public and operator read access can run

@@ -17,7 +17,7 @@ pub(super) struct Tokens {
 impl Tokens {
     pub(super) fn new(world: &WorldId, secret: [u8; 32]) -> Admission<Self> {
         same_sim(world, world)?;
-        if secret == [0; 32] {
+        if Digest::from_bytes(secret).matches_tag(&[0; 32]) {
             return Err(Refusal::MissingToken);
         }
         let key = keyed_hash(

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-fn write_new(path: &str, data: &[u8]) {
+pub(super) fn write_new(path: &str, data: &[u8]) {
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -22,7 +22,7 @@ fn write_new(path: &str, data: &[u8]) {
     file.write_all(data).unwrap();
     file.sync_all().unwrap();
 }
-fn read_key(name: &str) -> [u8; 32] {
+pub(super) fn read_key(name: &str) -> [u8; 32] {
     let mut file = fs::File::open(name).expect("open lab issuer key");
     assert_eq!(file.metadata().unwrap().len(), 32);
     let mut key = [0; 32];
@@ -63,7 +63,7 @@ fn setup(req: &V) {
     ]));
 }
 
-fn control(socket: &str, verb: &str, body: V) -> Result<V, u64> {
+pub(super) fn control(socket: &str, verb: &str, body: V) -> Result<V, u64> {
     let mut channel = UnixStream::connect(socket).unwrap();
     let uid = fpline_runtime::unix_peer::current_process_uid().unwrap();
     assert!(uid != 0 && fpline_runtime::unix_peer::blocking_peer_uid(&mut channel).unwrap() == uid);
@@ -87,7 +87,7 @@ fn control(socket: &str, verb: &str, body: V) -> Result<V, u64> {
     Ok(at(&reply, "result").clone())
 }
 
-fn inspect(socket: &str, req: &V, keys: &Issuers) -> Result<V, u64> {
+pub(super) fn inspect(socket: &str, req: &V, keys: &Issuers) -> Result<V, u64> {
     let run = |v, a| control(socket, v, a);
     Ok(match string(req, "op") {
         "reserve" | "changed_attempt" | "below_minimum" => {

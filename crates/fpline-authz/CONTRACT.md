@@ -120,8 +120,8 @@ BD-046. Domain family registration remains required for the OQ, integrity and
 MAOP roles whose section 6.6 entries specify descriptive scopes rather than
 machine family identifiers. The catalog keeps these family sets empty.
 
-M1 token signing/verification, effect automata, SimActs, full information walls,
-memory-store independence and the approver ensemble belong to BD-149.
+The M1 Gym writer below requires a trusted host to supply each enrolled
+principal, recovered read history, current role catalog and episode key.
 PrincipalView explicitly reports that M1 wall enforcement is required; holding a
 role never substitutes for it. GATE-CORE-03 (BD-150, one million paired token
 cases) and GATE-CORE-14 (BD-153, authority/physics independence) remain unqualified.
@@ -133,6 +133,33 @@ closure are not claimed. No physics crate currently exists to provide a real
 authority-independence replay; absence of a dependency today is not that proof.
 
 ## BD-149 simulation preparations
+
+The scorer owns one `gym::Gym` per simulated episode. The writer uses
+the same `effect::step` transition table as the other modes. It binds
+the exact episode, preparer, role, destination, workflow, evidence and
+payload before review. A request retry reuses its original resolution.
+Changed input under the same key gives 560. A material witness change
+marks the preparation stale even if the old bytes return. Release then
+gives 561 until the caller prepares an eligible successor and obtains
+fresh approval.
+
+The scorer supplies a sealed reviewer. Self approval and an AgentOfficer
+from the preparer's model family give 322. Only first-party permits are
+accepted. A missing permit gives 304, a different world gives 305, and
+expiry or nonce reuse gives 308. MCP cannot mint or spend permits.
+Release consumes the nonce with the dispatch intent. An uncertain delivery
+is probed under a separate repair key against the original intent. The
+receiver uses the same receipt for every delivery of that intent.
+
+`Walls` binds five disjoint stores to each principal. A read joins the
+labels of the authenticated session and its retained episode history.
+Disclosure across a wall gives 301. A session holding non-public TF
+information cannot prepare a marketing effect (302). The authorized
+BeliefWorld alone supplies the docket, previous releases, differences,
+status and cursor. A truth handle gives 610. These synthetic rules make
+no real-world compliance claim.
+
+### Billing and tracker preparations
 
 The reducer checks the world, frozen effect digest and permitted transitions
 of admitted records. It has no authority to mint a token, release a bill,

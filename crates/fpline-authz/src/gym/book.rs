@@ -121,7 +121,7 @@ pub(super) struct Entry {
     pub request_root: Digest,
     pub frozen: Resolved,
     pub label: Label,
-    pub witness: Digest,
+    pub witness_stale: bool,
     pub changed: u64,
     pub held_until: Option<u64>,
     pub questions: BTreeSet<ScopeId>,
@@ -133,7 +133,7 @@ pub(super) struct Entry {
 }
 impl Entry {
     pub fn active(&self, now: u64) -> Admission<()> {
-        if self.witness != self.frozen.witness || self.frozen.expires <= now {
+        if self.witness_stale || self.frozen.expires <= now {
             return Err(Refusal::Stale);
         }
         Ok(())
@@ -166,7 +166,12 @@ impl Entry {
 
     pub fn sealed_reviewer(&self, walls: &Walls, session: &Session<'_>) -> Admission<()> {
         self.reviewer(walls, session)?;
-        if session.world_show().minter != MinterStatus::SealedApproverInstalled {
+        if session.world_show().minter != MinterStatus::SealedApproverInstalled
+            || matches!(
+                session.surface(),
+                crate::Surface::Mcp | crate::Surface::InteractiveHuman
+            )
+        {
             return Err(Refusal::Surface);
         }
         Ok(())
@@ -307,14 +312,18 @@ impl Gym {
         Ok(())
     }
 
-    /// Trusted witness updates also move the docket cursor.
+    /// Once material evidence changed, even a return to the old bytes
+    /// requires a successor and a new approval (§6.4).
     pub fn witness(&mut self, digest: EffectDigest, current: Digest) -> Admission<()> {
         let version = self.next()?;
         let entry = self.entries.get_mut(&digest).ok_or(Refusal::Stale)?;
-        if entry.effect.phase().pending() && entry.witness != current {
+        if !entry.effect.phase().pending() {
+            return Err(Refusal::Stale);
+        }
+        if !entry.witness_stale && entry.frozen.witness != current {
             self.version = version;
             entry.changed = version;
-            entry.witness = current;
+            entry.witness_stale = true;
         }
         Ok(())
     }
@@ -412,7 +421,7 @@ impl Gym {
                 preparer: caller.principal_id().clone(),
                 request,
                 request_root: root,
-                witness: resolved.witness,
+                witness_stale: false,
                 frozen: resolved,
                 label,
                 changed: version,
@@ -468,7 +477,8 @@ impl Gym {
         same_sim(self.world(), key.world())?;
         let p = self.walls.principal(session)?;
         let entry = self.entry(expected)?;
-        if !(p.id() == &entry.preparer || p.delegate_for(&entry.preparer))
+        if p.function() != entry.frozen.function
+            || !(p.id() == &entry.preparer || p.delegate_for(&entry.preparer))
             || !p.can_read(&entry.label)
         {
             return Err(Refusal::Role);

@@ -27,10 +27,15 @@ fn function(case: &Case) -> Result<Function> {
 
 impl Policy {
     pub(super) fn load(f: &Fixture, a: &Authority) -> Result<Self> {
-        if f.role_registry() != hash(ROLES.as_bytes()) || f.preparer() != a.principal() {
+        if f.preparer() != a.principal() {
             return Err(MISMATCH);
         }
-        let world = world(a.world())?;
+        Self::from_roster(f, world(a.world())?)
+    }
+    pub(super) fn from_roster(f: &Fixture, world: WorldId) -> Result<Self> {
+        if f.role_registry() != hash(ROLES.as_bytes()) {
+            return Err(MISMATCH);
+        }
         let mut seats = BTreeMap::new();
         let mut lanes = BTreeMap::new();
         let mut destinations = BTreeMap::new();
@@ -67,7 +72,7 @@ impl Policy {
             return Err(BAD);
         }
         seats.insert(
-            scope(a.principal())?,
+            scope(f.preparer())?,
             Seat {
                 kind: ActorKind::Agent,
                 function: Function::Transmission,

@@ -235,6 +235,33 @@ count once. This mode rejects schedules, cards and caller-supplied evidence.
 In schedule mode, `timing_candidate` describes the claimed time only.
 Use `forecast show <id> --verify` to check an individual resolution.
 
+## Gym approvals (BD-149)
+
+Use the authenticated simulation gateway and the world alias from the
+admitted episode. The contract fixture supplies a scope, subject and
+month. Keep the original business key through delivery.
+
+```text
+fpline effect prepare recontract --body BODY_JSON --key KEY_G0
+fpline effect list --awaiting-release --family recontract
+fpline effect status KEY_G0
+fpline effect prepare recontract --body BODY_JSON --supersede KEY_G0 --review-answers ANSWERS_JSON --key KEY_G1
+fpline effect status KEY_G1
+fpline effect reconcile KEY_G1 --key REPAIR_G0
+```
+
+A renewal body carries `choice` equal to `renew`, integer `months`,
+`recipient` and `purpose`. A turnback has zero months. An answer names
+each open question and its evidence digest. A successor keeps the same
+workflow and advances exactly one generation. When delivery is uncertain,
+use the repair command from the current status. Repeat that repair key
+to recover its outcome. The actor sees the simulated action only from
+release onward. Every D-02 flag stays false.
+
+The gateway admits the registered synthetic window. The billing daemon
+retains its own authorized bill and true-up docket. Neither path sends
+instructions to a real operator.
+
 ## Known gaps
 
 Reference-host SLO-SUB-06 qualification belongs to `BD-282`; full abnormal

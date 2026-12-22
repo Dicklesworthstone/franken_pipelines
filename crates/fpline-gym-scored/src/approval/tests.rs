@@ -6,6 +6,41 @@ fn fixture() -> Fixture {
     Fixture::parse(DATA.as_bytes()).unwrap()
 }
 
+fn field<'a>(row: &'a mut V, k: &str) -> &'a mut V {
+    match row {
+        V::Object(fields) => fields
+            .iter_mut()
+            .find(|(name, _)| name == k)
+            .map(|pair| &mut pair.1),
+        _ => None,
+    }
+    .expect("missing field in fixture object")
+}
+
+fn record<'a>(fixture: &'a mut V, collection: &str, id: &str) -> &'a mut V {
+    match field(fixture, collection) {
+        V::Array(rows) => rows.iter_mut().find(|row| row.text("id").unwrap() == id),
+        _ => None,
+    }
+    .expect("missing record in fixture collection")
+}
+
+/// Every variation goes back through the public parser and receives a
+/// fresh commitment before it can select a reviewer.
+fn variant(change: impl FnOnce(&mut V)) -> Fixture {
+    let mut v = parse(DATA.as_bytes()).unwrap();
+    change(&mut v);
+    let f = Fixture::parse(&canonical(&v).unwrap()).unwrap();
+    assert_eq!(f.digest(), content(&v).unwrap());
+    f
+}
+
+fn select(member: &str) -> Fixture {
+    variant(|v| {
+        *field(record(v, "cases", "renewal-1"), "members") = V::Array(vec![V::string(member)])
+    })
+}
+
 fn authority(f: &Fixture) -> Authority {
     Authority {
         world: SimAlias::parse("sim.w7kq2ma.3e81c0d9").unwrap(),
@@ -37,9 +72,7 @@ fn request(case: &str, i: u64, at: u64) -> Request<'_> {
 
 #[test]
 fn all_personas_scoped_demand_latency_capacity_and_fatigue() {
-    let mut f = fixture();
-    let a = authority(&f);
-    assert_eq!(f.roster().count(), 7);
+    assert_eq!(fixture().roster().count(), 7);
     for (member, expected) in [
         ("court-1", Decision::Ask),
         ("court-2", Decision::Ask),
@@ -47,7 +80,8 @@ fn all_personas_scoped_demand_latency_capacity_and_fatigue() {
         ("court-4", Decision::Ask),
         ("court-6", Decision::Ask),
     ] {
-        f.cases.get_mut("renewal-1").unwrap().members = BTreeSet::from([member.to_owned()]);
+        let f = select(member);
+        let a = authority(&f);
         let mut ensemble = Ensemble::new(&a, &f).unwrap();
         let first = request("renewal-1", 0, 0);
         let d = first.digest;
@@ -78,13 +112,15 @@ fn all_personas_scoped_demand_latency_capacity_and_fatigue() {
         }
     }
     for mode in ["hours", "oq", "fatigue"] {
-        let mut f = fixture();
-        let r = f.roster.get_mut("court-2").unwrap();
-        match mode {
-            "hours" => r.shift_end = 6,
-            "oq" => r.qualified.clear(),
-            _ => r.law.fatigue_interval = 6,
-        }
+        let f = variant(|v| {
+            let r = record(v, "members", "court-2");
+            match mode {
+                "hours" => *field(r, "shift_end") = V::unsigned(6),
+                "oq" => *field(r, "qualified") = V::Array(Vec::new()),
+                _ => *field(field(r, "law"), "fatigue_interval") = V::unsigned(6),
+            }
+        });
+        let a = authority(&f);
         let mut ensemble = Ensemble::new(&a, &f).unwrap();
         let first = request("renewal-2", 0, 0);
         let id = first.digest;
@@ -103,8 +139,7 @@ fn all_personas_scoped_demand_latency_capacity_and_fatigue() {
 
 #[test]
 fn sealed_noise_in_both_directions_stable_under_resubmission_order() {
-    let mut f = fixture();
-    f.cases.get_mut("renewal-1").unwrap().members = BTreeSet::from(["court-5".to_string()]);
+    let f = select("court-5");
     let a = authority(&f);
     let run = |generation, consistent| {
         let mut e = Ensemble::new(&a, &f).unwrap();
@@ -129,6 +164,54 @@ fn sealed_noise_in_both_directions_stable_under_resubmission_order() {
 
 #[test]
 fn worked_6c_burden_never_netting_time_or_shield_into_money() {
+    // Two queued cohorts. The second starts after the first has cleared.
+    // All requests arrive at zero. The independent sum below therefore
+    // charges wait times 1..=46, including the five rejected requests.
+    let fixture = variant(|v| {
+        for (member, start, minutes) in [("court-1", 0, 5), ("court-2", 28, 4)] {
+            let r = record(v, "members", member);
+            *field(r, "shift_start") = V::unsigned(start);
+            let law = field(r, "law");
+            *field(law, "minutes") = V::unsigned(minutes);
+            *field(law, "complete") = V::unsigned(1);
+            *field(law, "shift_overhead") = V::unsigned(0);
+            *field(law, "fatigue_interval") = V::unsigned(240);
+        }
+    });
+    let a = authority(&fixture);
+    let mut ensemble = Ensemble::new(&a, &fixture).unwrap();
+    for i in 0..46 {
+        let mut r = request(if i < 28 { "renewal-1" } else { "renewal-2" }, i, 0);
+        r.generation = u64::from((5..8).contains(&i));
+        r.supplied = true;
+        r.consistent = i >= 5;
+        assert_eq!(ensemble.submit(r).unwrap().due(), i + 1);
+    }
+    let mut released = 0;
+    for (time, d) in ensemble.ready(46) {
+        let decision = ensemble.settle(d, time).unwrap().1;
+        if time <= 5 {
+            assert_eq!(decision, Decision::Reject);
+            assert_eq!(ensemble.record_act(d, d.digest()), Err(Error::Replay));
+            continue;
+        }
+        assert_eq!(decision, Decision::Approve);
+        released += 1;
+        ensemble
+            .record_act(d, hash(format!("act/{time}").as_bytes()))
+            .unwrap();
+        let applied = if (10..=11).contains(&time) {
+            EffectDigest::of(b"limited")
+        } else {
+            d
+        };
+        let receipt = hash(format!("ack/{time}").as_bytes());
+        for _ in 0..2 {
+            ensemble.receipt(d, receipt, d, applied).unwrap();
+        }
+    }
+    assert_eq!(released, 41);
+    assert!(ensemble.ready(46).is_empty());
     let mut total = Burden::default();
     for i in 0..46 {
         total = total
@@ -143,6 +226,7 @@ fn worked_6c_burden_never_netting_time_or_shield_into_money() {
             .unwrap();
     }
     assert_eq!(total.components(), [46, 212, 5, 3, 1081, 2]);
+    assert_eq!(ensemble.burden(), total);
     let mut seed = 615u64;
     for _ in 0..1024 {
         let mut arb = || {
@@ -231,6 +315,21 @@ fn blinded_replay_only_for_matching_retirement_and_synthetic_lineage() {
         .unwrap();
     }
     assert_eq!(e.burden().components(), [1, 6, 0, 1, 30, 1]);
+    let cut = e.commitment().unwrap();
+    assert_eq!(
+        e.receipt(effect, hash(b"receipt"), effect, effect),
+        Err(Error::Replay)
+    );
+    assert_eq!(
+        e.receipt(
+            effect,
+            hash(b"receipt"),
+            EffectDigest::of(b"other"),
+            EffectDigest::of(b"shielded")
+        ),
+        Err(Error::Replay)
+    );
+    assert_eq!(e.commitment().unwrap(), cut);
     let retirement = hash(b"signed review binding");
     let mut grant = Retired {
         world: a.world.clone(),

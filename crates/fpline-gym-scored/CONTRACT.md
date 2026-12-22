@@ -5,7 +5,7 @@
 - **Subsystem (§42.3):** Hydrotest (scorer logic)
 - **kLOC target:** 7.0
 - **First ship:** M1
-- **Authoring beads:** `BD-148` (`fpl-bd-148-6tr`) for M1 custody and `BD-477` (`fpl-bd-477-c0v8`) for the M2 continuation slice
+- **Authoring beads:** `BD-148` (`fpl-bd-148-6tr`) for M1 custody, `BD-149` (`fpl-bd-149-e8u`) for synthetic reviewers and `BD-477` (`fpl-bd-477-c0v8`) for M2 continuation
 - **Earliest consumers:** `BD-149` for M1 and `BD-191` (`fpl-bd-191-jz1z`) for continuation
 - **Status:** Partial. Two feature-selected kernels await central qualification.
 
@@ -70,6 +70,22 @@ anniversaries and civil dates. This slice depends on core, formats, time
 and units. Its caller supplies the complete registered input.
 
 ## Outputs
+
+With `custody`, BD-149's `approval::Fixture` pins the private roster,
+scoped cases, synthetic lineage and role registry. The admitted episode
+supplies the persona draws. Auto, SimHuman and AgentOfficer can follow
+strict, lax, slow, noisy and capacity-limited policies. The caller sees
+only the resulting decisions and timing. The scorer accounts separately
+for requests, reviewer minutes, rejections, resubmissions, total latency
+and receipts with a changed applied action. None of those counts is cash.
+
+Only the named private replay recipient can obtain
+`fpline.synthetic-review/1` after the signed retirement and exact log
+root match. This record joins the two-field SimActAudit to the actor's
+SimAct and supplies simulator and fixture digests, roster, scopes, roles,
+dispositions, latency and separate offered and adopted indicators. It is
+synthetic input for BD-221 and BD-250. Human participants and BD-227
+labels remain disabled. No measured human outcome follows from these rows.
 
 The gateway accepts `gym budget check <task>`, `gym agent register --agent
 <build> --committed-at <unix_seconds> --time-receipt <signed_hex> --key
@@ -194,9 +210,8 @@ the separate full-cash reference in `tests/e2e/bd351_full_cash.py` from
 
 ## Known gaps
 
-The custody permit does not implement the downstream world, approver
-policies, verifier or adversarial release qualification. Those remain
-with BD-331, BD-149, BD-329 and BD-155. BD-190 owns the authenticated
+BD-331 owns the downstream world, BD-329 the replay verifier and BD-155
+adversarial release qualification. BD-190 owns the authenticated
 RegCo decisions and matched-position legality. BD-191 owns the selector
 and integrated reversal claim. No local result substitutes for any of those
 records. OPEN-VALUE-CONVENTIONS remains open. Conditional continuation
