@@ -91,7 +91,7 @@ labels remain disabled. No measured human outcome follows from these rows.
 The gateway accepts `gym budget check <task>`, `gym agent register --agent
 <build> --committed-at <unix_seconds> --time-receipt <signed_hex> --key
 <registration_key>` and `gym receipt show <episode>`. The registration
-key is `fpline1:<gateway-world>:gym:operator-local:agent:NT:g0`. Credentials
+key is `fpline1:<world>:gym:operator-local:agent:NT:g0`. Credentials
 bind the local session. The scorer selects its arm using the kernel UID.
 Use `gym agent check` with the same build, time and proof, omitting
 `--key`, to inspect the independent timestamp, build, slot and budget
