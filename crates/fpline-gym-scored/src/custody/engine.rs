@@ -295,6 +295,107 @@ impl<J: Journal> Custody<J> {
     pub fn sequence(&self) -> u64 {
         self.sequence
     }
+
+    fn reviewer_binding(
+        &self,
+        principal: &str,
+        run: u32,
+        fixture: &approval::Fixture,
+    ) -> Result<approval::Authority> {
+        check(!self.uncertain, Error::Busy)?;
+        check(
+            fixture.digest() == self.plan.ensemble && principal == fixture.preparer(),
+            Error::Replay,
+        )?;
+        let p = self.state.permit(&self.plan, principal, run)?;
+        check(
+            self.state.started.contains(p.episode.as_str()),
+            Error::Foreign,
+        )?;
+        let window = self.state.window.as_ref().ok_or(Error::Freeze)?;
+        let mut draws = BTreeMap::new();
+        for case in fixture.cases() {
+            let draw = window.event(Domain::Persona, &self.plan, &case.event)?;
+            let scoped = keyed_hash(draw.as_bytes(), &run.to_be_bytes());
+            draws.insert(case.event.clone(), scoped);
+        }
+        let binding = canonical(&obj([
+            ("plan", pin(self.plan.pin)),
+            ("episode", V::string(p.episode.as_str())),
+            ("world", V::string(p.world.as_str())),
+            ("seed", pin(p.seed)),
+        ]))?;
+        let key = keyed_hash(
+            &derive_key("fpline.gym.synthetic.episode.v1", &self.signing),
+            &binding,
+        )
+        .into_bytes();
+        Ok(approval::Authority {
+            world: p.world,
+            episode: p.episode,
+            principal: p.principal,
+            key,
+            draws,
+            simulator: self.plan.scorer,
+            fixture: self.plan.ensemble,
+            seed: p.seed,
+            max_actor_calls: p.estimate.max_tool_calls,
+            max_steps: p.estimate.max_steps,
+        })
+    }
+
+    /// Bind an optional host journal to exactly its registered episode.
+    /// Peer runs in the window retain their own log-root checks.
+    pub fn approval_episode(&self, principal: &str, run: u32) -> Result<&str> {
+        check(!self.uncertain, Error::Busy)?;
+        Ok(self
+            .state
+            .window
+            .as_ref()
+            .ok_or(Error::Freeze)?
+            .binding(principal, run)?
+            .episode
+            .as_str())
+    }
+
+    /// Private host interfaces only. A closed episode cannot issue new acts.
+    pub fn approvals(
+        &self,
+        principal: &str,
+        run: u32,
+        fixture: &approval::Fixture,
+    ) -> Result<approval::Authority> {
+        self.start_permit(principal, run)?;
+        check(self.state.retirement.is_none(), Error::Sealed)?;
+        self.reviewer_binding(principal, run, fixture)
+    }
+
+    pub fn retired_approvals(
+        &self,
+        recipient: &str,
+        run: u32,
+        fixture: &approval::Fixture,
+        log_root: Digest,
+    ) -> Result<(approval::Authority, approval::Retired)> {
+        check(recipient == self.plan.recipient, Error::Sealed)?;
+        let retirement = content(self.state.retirement.as_ref().ok_or(Error::Sealed)?)?;
+        let authority = self.reviewer_binding(fixture.preparer(), run, fixture)?;
+        check(
+            self.state
+                .closed
+                .get(authority.episode())
+                .is_some_and(|(_, seal)| seal.log_root == DigestHex::from_digest(log_root)),
+            Error::Sealed,
+        )?;
+        let grant = approval::Retired {
+            world: authority.world.clone(),
+            episode: authority.episode.clone(),
+            fixture: authority.fixture,
+            retirement,
+            binding: authority.authenticate_cut(retirement.as_bytes()),
+        };
+        Ok((authority, grant))
+    }
 }
 
 impl State {

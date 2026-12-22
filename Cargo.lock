@@ -641,6 +641,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-claim",
  "fpline-core",
+ "fpline-envelope",
  "fpline-formats",
  "fpline-registry",
 ]

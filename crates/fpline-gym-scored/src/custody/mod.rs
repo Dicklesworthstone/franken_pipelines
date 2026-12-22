@@ -12,6 +12,8 @@ use fpline_gym_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../approval/mod.rs"]
+pub mod approval;
 mod authority;
 mod engine;
 mod manifest;
@@ -25,6 +27,7 @@ pub use protocol::Plan;
 /// Errors carry no secret, user-supplied text or process-specific diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    SelfApproval,
     World,
     KeyConflict,
     Sealed,
@@ -47,6 +50,7 @@ pub enum Error {
 impl Error {
     pub const fn refusal(self) -> Option<u16> {
         match self {
+            Self::SelfApproval => Some(322),
             Self::World => Some(305),
             Self::KeyConflict => Some(560),
             Self::Sealed => Some(601),

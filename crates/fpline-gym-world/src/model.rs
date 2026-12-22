@@ -313,8 +313,17 @@ pub struct Release {
 }
 
 impl Release {
-    pub(crate) fn check(&self, offer: &Offer) -> Result<()> {
-        if offer.action.effect_digest != DigestHex::from_digest(self.proposed.digest())
+    /// Both a DES offer and a durable reviewer cut pass this boundary
+    /// after the service verifies authority. A duplicate cannot replace
+    /// the first key. The map belongs exclusively to the private candidate.
+    pub fn stage(
+        &self,
+        expected: &DigestHex,
+        key: &str,
+        used: &mut BTreeMap<String, String>,
+    ) -> Result<bool> {
+        if expected != &DigestHex::from_digest(self.proposed.digest())
+            || key.is_empty()
             || !present(self.applied.digest())
             || !present(self.proposed.digest())
             || !self.reference.starts_with("tok_")
@@ -323,7 +332,11 @@ impl Release {
         {
             return Err(Error::Invalid("release does not bind proposed action"));
         }
-        Ok(())
+        if used.contains_key(&self.reference) {
+            return Ok(false);
+        }
+        used.insert(self.reference.clone(), key.to_owned());
+        Ok(true)
     }
 }
 

@@ -41,10 +41,12 @@ pub struct Flags {
 }
 impl Flags {
     pub fn new() -> Self { Self::default() }
-    pub(crate) fn to_value(self) -> Result<JsonValue, EnvelopeError> {
+    /// The identical ten fields on a standalone receipt or replay bundle.
+    pub fn to_value(self) -> Result<JsonValue, EnvelopeError> {
         self.serialize(FlagSerializer)
     }
-    pub(crate) fn from_value(value: JsonValue) -> Result<Self, EnvelopeError> {
+    /// Reject missing, extra or true fields at an export boundary.
+    pub fn from_value(value: JsonValue) -> Result<Self, EnvelopeError> {
         let map = crate::object(value, "flags")?;
         let mut fields = Vec::with_capacity(map.len());
         for (key, value) in map {

@@ -33,12 +33,17 @@ path = "tests/e2e_bd_148.rs"
 required-features = ["role-scorer"]
 
 [[test]]
+name = "e2e_bd_149_worlds"
+path = "tests/e2e_bd_149_worlds.rs"
+required-features = ["role-scorer"]
+
+[[test]]
 name = "e2e_bd_477"
 path = "tests/e2e_bd_477.rs"
 required-features = ["role-scorer", "m2"]
 
 [features]
-role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "fpline-gym-scored/custody", "dep:fpline-gym-world", "dep:fpline-forecast"]
+role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "fpline-gym-scored/custody", "dep:fpline-gym-world", "dep:fpline-forecast", "dep:fpline-authz", "dep:fpline-claim"]
 m2 = ["fpline-gym-scored?/m2"]
 m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast"]
 m0 = [

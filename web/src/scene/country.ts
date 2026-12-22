@@ -1,0 +1,603 @@
+/**
+ * Draws the country: the ground, the river, roads and railroads, and the woods, all where they really are round Jersey
+ * Shore, Pennsylvania (src/land). One place at a time gets its two-metre ground and whole trees; the rest is drawn from
+ * the wider survey with trees that turn to the camera.
+ */
+import * as THREE from "three";
+import { COVER, SITES, SQUARE, WIDE, type Heights, type Land, type Line, type Site } from "../land/land";
+import { Forest, switches, type Planted, type Shots } from "./forest";
+import type { Machine } from "./machines";
+import { noiseTexture } from "./material";
+import type { Name } from "./species";
+import { GRAINS, grainUniforms, TILE } from "./soil";
+import { LOTS, Turf, WHAT } from "./turf";
+
+/** Trees this near the place can be drawn whole when the camera comes to them. */
+const WHOLE = 420;
+/** Trees are drawn singly out to here; past it a wood is a surface at the height of its crowns. */
+const FAR = 2400;
+/** Metres between the trees whose crowns make the roof of a wood. */
+const APART = 6.7;
+
+/** How common each species is on dry ground and on damp, from the Forest Service's Pennsylvania inventory. */
+const DRY: [Name, number][] = [["redOak", 0.3], ["redMaple", 0.24], ["blackCherry", 0.13], ["sweetBirch", 0.1], ["sugarMaple", 0.12], ["whitePine", 0.05], ["tulipTree", 0.06]];
+const DAMP: [Name, number][] = [["hemlock", 0.3], ["redMaple", 0.2], ["sugarMaple", 0.17], ["tulipTree", 0.15], ["sweetBirch", 0.13], ["whitePine", 0.05]];
+const pick = (table: [Name, number][], r: number): Name => {
+  for (const [name, share] of table) if ((r -= share) < 0) return name;
+  return table[0]![0];
+};
+const wooded = (k: number) => k === COVER.broadleaf || k === COVER.evergreen || k === COVER.mixed || k === COVER.swamp;
+
+/** One number from 0 to 1 for a cell of a grid, always the same. */
+const chance = (i: number, j: number, k: number) => {
+  let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(k, 2147483647);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+
+export interface Keep {
+  /** True where no tree may stand: a pad, a yard, a road. */
+  (x: number, z: number): boolean;
+}
+
+/** An opening in the ground, in metres from its place: its middle, half its length and width, and its bearing from +x towards +z. */
+export interface Cut {
+  at: readonly [number, number];
+  half: readonly [number, number];
+  turn?: number;
+}
+
+/** A place made ready: its fine ground and grass, and the trees round it, near ones to draw whole and all for their pictures. */
+export interface Prepared {
+  site: Site;
+  group: THREE.Group;
+  turf: Turf;
+  near: Planted[];
+  far: Planted[];
+}
+
+export class Country {
+  readonly group = new THREE.Group();
+  readonly forest: Forest;
+  private readonly shots: Shots;
+  /** Where the place is and half the side of its fine ground, which the wider ground leaves out. */
+  private readonly hole = { value: new THREE.Vector4(0, 0, -1, 0) };
+  /** Middle and half side of the square that has true shadows, and the way to the sun. */
+  private readonly shaded = { value: new THREE.Vector3(0, 0, 0) };
+  private readonly toSun = { value: new THREE.Vector3(0.4, 0.8, 0.45) };
+  private readonly map: THREE.Texture;
+  private readonly wide: THREE.Texture;
+  private readonly inked: Uint8Array;
+  private place: Prepared | undefined;
+  private readonly prepared = new Map<string, Promise<Prepared>>();
+  private readonly time = { value: 0 };
+  private readonly grains: ReturnType<typeof grainUniforms>;
+
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    readonly land: Land,
+    o: { wind?: Machine; season?: number } = {},
+  ) {
+    this.forest = new Forest(renderer, { ...o, season: o.season ?? 0.56 });
+    this.shots = this.forest.photograph(renderer);
+    this.grains = grainUniforms(renderer);
+    const ink = groundMap(land);
+    this.map = ink.texture;
+    this.inked = ink.data;
+    this.wide = wideMap(land);
+    this.group.add(this.ground(land.far, { hole: this.hole, raise: true }), this.beyond(), this.rivers(), this.forest.group);
+  }
+
+  /** The shader every piece of ground shares: what covers it comes from the map, its grain from noise in metres. */
+  private soil(o: { hole?: { value: THREE.Vector4 }; raise?: boolean; wide?: boolean; fine?: THREE.Texture; box?: THREE.Vector3; cuts?: Cut[] }): THREE.MeshStandardMaterial {
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.96 });
+    const cuts = o.cuts ?? [];
+    const on = { ...(o.hole && { HOLE: "" }), ...(o.raise && { RAISE: "" }), ...(o.fine && { FINE: "" }), ...(cuts.length && { CUTS: String(cuts.length) }) };
+    Object.assign(switches(m).defines, on);
+    m.customProgramCacheKey = () => `soil-${JSON.stringify(on)}`;
+    m.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, { uMap: { value: o.wide ? this.wide : this.map }, uSide: { value: o.wide ? WIDE : SQUARE.side }, uNoise: { value: noiseTexture() }, ...this.grains, uHole: o.hole ?? { value: new THREE.Vector4() }, uPlace: this.hole, uShaded: this.shaded, uToSun: this.toSun, uFine: { value: o.fine ?? null }, uBox: { value: o.box ?? new THREE.Vector3() }, ...(cuts.length && { uCut: { value: cuts.map((c) => new THREE.Vector4(c.at[0] + (o.box?.x ?? 0), c.at[1] + (o.box?.y ?? 0), ...c.half)) }, uCutTurn: { value: cuts.map((c) => new THREE.Vector2(Math.cos(c.turn ?? 0), Math.sin(c.turn ?? 0))) } }) });
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\nvarying vec3 vAt;\nuniform sampler2D uMap;\nuniform float uSide;\nuniform vec4 uPlace;`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+vAt = position;
+#ifdef RAISE
+{
+  // Where trees are too far off to draw singly the wood is a surface at the height of its crowns.
+  float wood = texture2D(uMap, position.xz / uSide + 0.5).r;
+  transformed.y += wood * 17.0 * smoothstep(${(FAR * 0.86).toFixed(1)}, ${FAR.toFixed(1)}, distance(position.xz, uPlace.xy));
+}
+#endif`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", `#include <common>
+varying vec3 vAt;
+${WHAT}
+${GRAINS}
+uniform sampler2D uFine;
+uniform vec4 uHole;
+uniform vec4 uPlace;
+uniform vec3 uBox;
+uniform vec3 uShaded;
+uniform vec3 uToSun;
+#ifdef CUTS
+uniform vec4 uCut[CUTS];
+uniform vec2 uCutTurn[CUTS];
+#endif
+vec4 at_(float metres) { return texture2D(uNoise, vAt.xz / metres); }`)
+        .replace("#include <color_fragment>", `#include <color_fragment>
+#ifdef HOLE
+if (max(abs(vAt.x - uHole.x), abs(vAt.z - uHole.y)) < uHole.z) discard;
+#endif
+#ifdef CUTS
+for (int i = 0; i < CUTS; i++) {
+  vec2 off = vAt.xz - uCut[i].xy;
+  vec2 own = vec2(dot(off, uCutTurn[i]), dot(off, vec2(-uCutTurn[i].y, uCutTurn[i].x)));
+  if (abs(own.x) < uCut[i].z && abs(own.y) < uCut[i].w) discard;
+}
+#endif
+vec4 n1 = at_(3.1), n2 = at_(23.0), n3 = at_(170.0);
+Ground mGround = groundAt(vAt.xz, n2, n3);
+float mWood = mGround.wood, mCrop = mGround.crop, mBuilt = mGround.built, mLot = mGround.lot;
+float mFade = 1.0 - smoothstep(0.12, 0.5, length(fwidth(vAt.xz)) / 0.76);
+float mWave = mGround.row * 6.2832;
+float mRow = mix(0.5, 0.5 + 0.5 * sin(mWave), mFade);
+Grain clod = grainOf(uClod, vAt.xz, ${TILE.clod.toFixed(2)}, n1.b);
+Grain leaf = grainOf(uLeaf, vAt.xz, ${TILE.leaf.toFixed(2)}, n1.g);
+// Grass hides most of the soil; what shows between is dark, with dead blades lying on it.
+vec3 pasture = mix(vec3(0.115, 0.135, 0.038), vec3(0.20, 0.185, 0.07), n2.b * 0.55 + n3.r * 0.5) * (0.6 + 0.75 * clod.light);
+vec3 loam = mix(vec3(0.10, 0.066, 0.040), vec3(0.235, 0.165, 0.105), clod.light);
+vec3 chaff = mix(vec3(0.30, 0.22, 0.12), vec3(0.62, 0.50, 0.32), clod.light);
+vec3 stubble = mix(loam, chaff, clamp(clod.mark * 0.82 + 0.34 + 0.3 * (n1.g - 0.5) + 0.22 * (mRow - 0.5), 0.0, 1.0));
+vec3 wheat = mix(loam * 0.8, vec3(0.085, 0.15, 0.035), 0.35 + n1.g * 0.5);
+vec3 crop = mLot < ${LOTS[0]} ? stubble : mLot < ${LOTS[1]} ? wheat : pasture * 1.1;
+// Oak leaves dry to russet, maple to red and orange, birch to yellow, and last year's to brown.
+vec3 litter = leaf.mark < 0.34 ? vec3(0.21, 0.115, 0.055) : leaf.mark < 0.56 ? vec3(0.30, 0.135, 0.05) : leaf.mark < 0.72 ? vec3(0.40, 0.255, 0.075) : vec3(0.13, 0.085, 0.052);
+litter = mix(vec3(0.225, 0.13, 0.055), litter, mFade) * (0.35 + 0.95 * leaf.light) * (0.75 + 0.4 * n2.r);
+vec3 lawn = mix(vec3(0.085, 0.12, 0.03), vec3(0.14, 0.165, 0.055), n2.g * 0.5 + n1.b * 0.4) * (0.7 + 0.5 * clod.light);
+float mLawn = smoothstep(0.1, 0.5, mBuilt) * (1.0 - mCrop);
+vec3 soil = mix(pasture, crop, mCrop);
+soil = mix(soil, lawn, mLawn);
+soil = mix(soil, litter, mWood);
+float mTilled = mCrop * step(mLot, ${LOTS[1]});
+vec2 mSlope = clod.slope * mix(0.35, 0.8, mTilled);
+mSlope += (mLot > 0.5 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * cos(mWave) * 0.12 * mFade * mCrop * step(mLot, ${LOTS[0]});
+mSlope = mix(mSlope, leaf.slope * 0.8, mWood);
+float mGloss = 0.0;
+#ifdef FINE
+{
+  // Drawn at half a metre round the place itself: pavement, gravel and turned earth, mown right-of-way, wheel tracks.
+  vec4 f = texture2D(uFine, (vAt.xz - uBox.xy) / uBox.z + 0.5);
+  float ragged = (n1.b - 0.5) * 0.5 + (clod.light - 0.5) * 0.3;
+  float mown = smoothstep(0.35, 0.65, f.b + ragged * 0.6);
+  vec3 row = mix(vec3(0.115, 0.14, 0.04), vec3(0.23, 0.20, 0.085), n1.r * 0.6 + n2.g * 0.4) * (0.6 + 0.7 * clod.light);
+  soil = mix(soil, row, mown);
+  mSlope = mix(mSlope, clod.slope * 0.35, mown);
+  float bare = smoothstep(0.3, 0.7, f.g + ragged);
+  // The valley's subsoil is a silty clay, redder than its topsoil.
+  float earth = bare * step(f.a, 0.5);
+  vec3 clay = mix(vec3(0.125, 0.072, 0.040), vec3(0.36, 0.225, 0.135), clod.light) * (0.8 + 0.4 * n1.g);
+  soil = mix(soil, mix(clay, chaff, clod.mark * 0.12), earth);
+  mSlope = mix(mSlope, clod.slope, earth);
+  // Crushed limestone, with fines worked up to the top where wheels run.
+  Grain stone = grainOf(uStone, vAt.xz, ${TILE.stone.toFixed(2)}, n1.b);
+  float gravel = bare * step(0.5, f.a);
+  float worn = smoothstep(0.52, 0.66, n2.b * 0.6 + n1.g * 0.4) * 0.55;
+  vec3 rock = mix(vec3(0.095, 0.085, 0.070), vec3(0.62, 0.575, 0.505), stone.light);
+  soil = mix(soil, mix(rock, vec3(0.31, 0.285, 0.25), worn), gravel);
+  mSlope = mix(mSlope, stone.slope * (1.0 - 0.7 * worn), gravel);
+  // Old asphalt: the binder has worn off the tops of its stones, and each lane is darker down its middle.
+  Grain chip = grainOf(uStone, vAt.xz * 3.1, ${TILE.stone.toFixed(2)}, n1.g);
+  float road = smoothstep(0.42, 0.58, f.r);
+  soil = mix(soil, mix(vec3(0.045, 0.045, 0.046), vec3(0.17, 0.167, 0.16), chip.light * chip.light) * (0.82 + 0.4 * n2.r), road);
+  mSlope = mix(mSlope, chip.slope * 0.3, road);
+  mGloss = road * 0.14;
+}
+#endif
+#ifdef RAISE
+{
+  // Seen from far off, a wood is its crowns: October's colours, tree by tree.
+  float far_ = smoothstep(${(FAR * 0.8).toFixed(1)}, ${FAR.toFixed(1)}, distance(vAt.xz, uPlace.xy));
+  vec4 near_ = at_(67.0), stand_ = at_(410.0);
+  float tone = near_.b * 0.55 + near_.a * 0.3 + stand_.g * 0.3;
+  vec3 crowns = mix(vec3(0.032, 0.052, 0.018), vec3(0.075, 0.085, 0.026), smoothstep(0.36, 0.52, tone));
+  crowns = mix(crowns, vec3(0.125, 0.07, 0.026), smoothstep(0.52, 0.66, tone));
+  crowns = mix(crowns, vec3(0.085, 0.036, 0.02), smoothstep(0.68, 0.8, tone)) * (0.45 + 0.85 * near_.b);
+  soil = mix(soil, crowns, mWood * far_);
+}
+#endif
+diffuseColor.rgb = soil;
+float mRoof = mWood;
+#ifdef RAISE
+mRoof *= 1.0 - smoothstep(${(FAR * 0.8).toFixed(1)}, ${FAR.toFixed(1)}, distance(vAt.xz, uPlace.xy));
+#endif`)
+        .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor -= mGloss;")
+        .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xyz);`)
+        .replace("#include <aomap_fragment>", `#include <aomap_fragment>
+{
+  // A twentieth of the sky's light reaches the floor of a closed wood, and a fleck of sun here and there. Beyond the square
+  // with true shadows, follow the sunbeam up and see whether it meets the wood's roof.
+  float roof = mRoof;
+  for (int i = 1; i <= 5; i++) {
+    float up = float(i) * 3.8;
+    roof = max(roof, smoothstep(0.3, 0.7, texture2D(uMap, (vAt.xz + uToSun.xz / max(uToSun.y, 0.1) * up) / uSide + 0.5).r) * (1.0 - smoothstep(16.0, 21.0, up)));
+  }
+  #ifdef RAISE
+  roof *= 1.0 - smoothstep(${(FAR * 0.8).toFixed(1)}, ${FAR.toFixed(1)}, distance(vAt.xz, uPlace.xy)) * mWood;
+  #endif
+  vec2 off = abs(vAt.xz - uShaded.xy);
+  float beyond = smoothstep(uShaded.z * 0.8, uShaded.z * 0.95, max(off.x, off.y));
+  reflectedLight.directDiffuse *= 1.0 - 0.86 * roof * beyond;
+  reflectedLight.indirectDiffuse *= 1.0 - 0.5 * mRoof;
+}`);
+    };
+    return m;
+  }
+
+  /** A square of ground, with a wall hung from its edge so that no gap shows where two surveys meet. */
+  private ground(h: Heights, o: Parameters<Country["soil"]>[0], skirt = 0): THREE.Mesh {
+    const n = h.count;
+    const edge = skirt ? 4 * (n - 1) : 0;
+    const place = new Float32Array((n * n + edge) * 3);
+    const facing = new Int8Array((n * n + edge) * 4);
+    const at = (i: number, j: number) => h.h[Math.min(n - 1, Math.max(0, j)) * n + Math.min(n - 1, Math.max(0, i))]!;
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const k = j * n + i;
+        place.set([h.at[0] - h.side / 2 + i * h.step, at(i, j), h.at[1] - h.side / 2 + j * h.step], k * 3);
+        const [dx, dz] = [(at(i - 1, j) - at(i + 1, j)) / (2 * h.step), (at(i, j - 1) - at(i, j + 1)) / (2 * h.step)];
+        const l = 127 / Math.hypot(dx, dz, 1);
+        facing.set([dx * l, l, dz * l], k * 4);
+      }
+    const index = new Uint32Array((n - 1) * (n - 1) * 6 + edge * 6);
+    let c = 0;
+    for (let j = 0; j < n - 1; j++)
+      for (let i = 0; i < n - 1; i++) {
+        const k = j * n + i;
+        index.set([k, k + n, k + 1, k + 1, k + n, k + n + 1], c);
+        c += 6;
+      }
+    if (skirt) {
+      const rim: number[] = [];
+      for (let i = 0; i < n - 1; i++) rim.push(i);
+      for (let j = 0; j < n - 1; j++) rim.push(j * n + n - 1);
+      for (let i = n - 1; i > 0; i--) rim.push((n - 1) * n + i);
+      for (let j = n - 1; j > 0; j--) rim.push(j * n);
+      rim.forEach((k, i) => {
+        const low = n * n + i;
+        place.set([place[k * 3]!, place[k * 3 + 1]! - skirt, place[k * 3 + 2]!], low * 3);
+        facing.set(facing.subarray(k * 4, k * 4 + 4), low * 4);
+        const [k2, low2] = [rim[(i + 1) % edge]!, n * n + ((i + 1) % edge)];
+        index.set([k, k2, low, k2, low2, low], c);
+        c += 6;
+      });
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(place, 3));
+    g.setAttribute("normal", new THREE.BufferAttribute(facing, 4, true));
+    g.setIndex(new THREE.BufferAttribute(index, 1));
+    const mesh = new THREE.Mesh(g, this.soil(o));
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  /** The hills out to the horizon, wooded as those hills are. */
+  private beyond(): THREE.Mesh {
+    const h = this.land.horizon;
+    return this.ground(h, { hole: { value: new THREE.Vector4(0, 0, SQUARE.side / 2 - 1, 0) }, raise: true, wide: true });
+  }
+
+  private rivers(): THREE.Mesh {
+    const place: number[] = [];
+    const index: number[] = [];
+    for (const line of this.land.water) {
+      const ring: THREE.Vector2[] = [];
+      for (let i = 0; i < line.length; i += 2) ring.push(new THREE.Vector2(line[i]!, line[i + 1]!));
+      if (ring.length > 1 && ring[0]!.distanceTo(ring[ring.length - 1]!) < 0.2) ring.pop();
+      if (ring.length < 3) continue;
+      const first = place.length / 3;
+      // The survey levels each river's surface; near the bank take the lowest ground around.
+      for (const p of ring) {
+        let low = 1e9;
+        for (let a = 0; a < 8; a++) for (const r of [0, 16, 32]) low = Math.min(low, this.land.far.height(p.x + r * Math.cos(a * 0.785), p.y + r * Math.sin(a * 0.785)));
+        place.push(p.x, low + 0.35, p.y);
+      }
+      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(ring, [])) index.push(first + a!, first + c!, first + b!);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(place, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(place.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    g.setIndex(index);
+    const m = new THREE.MeshPhysicalMaterial({ color: 0x1b221a, roughness: 0.06, side: THREE.DoubleSide });
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.time;
+      shader.uniforms.uNoise = { value: noiseTexture() };
+      shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vAt;\nuniform float uTime;\nuniform sampler2D uNoise;")
+        .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
+// Wind waves a quarter of a metre to three metres long, each travelling at the speed gravity and surface tension give a
+// wave of its length, spread either side of the wind. Gusts roughen one reach and leave the next like glass. Waves too
+// small to see from here still blur what the water mirrors.
+vec2 mSlope = vec2(0.0);
+float mBlur = 0.0;
+{
+  float seen = length(fwidth(vAt.xz));
+  vec2 drift = vAt.xz - vec2(0.8, 0.6) * uTime * 2.2;
+  float gust = smoothstep(0.38, 0.66, texture2D(uNoise, drift / 340.0).r * 0.6 + texture2D(uNoise, drift.yx / 90.0).g * 0.4);
+  float long_ = 2.9;
+  for (int i = 0; i < 14; i++) {
+    float n = float(i);
+    float k = 6.2832 / long_;
+    float w = sqrt(9.81 * k + 7.3e-5 * k * k * k);
+    float a = 0.64 + (fract(n * 0.618 + 0.13) - 0.5) * 2.3;
+    vec2 d = vec2(cos(a), sin(a));
+    float steep = 0.034 * mix(0.12, 1.0, gust);
+    float shown = 1.0 - smoothstep(0.12, 0.45, seen / long_);
+    // Short waves ride in groups, so no crest runs on for long.
+    float group = 0.5 + 0.5 * sin(dot(vec2(-d.y, d.x), vAt.xz) * k * 0.21 + n * 2.4) * sin(dot(d, vAt.xz) * k * 0.13 - w * uTime * 0.065 + n);
+    mSlope += d * cos(dot(d, vAt.xz) * k - w * uTime + n * 1.7) * steep * group * shown;
+    mBlur += steep * steep * 0.5 * (1.0 - shown * shown);
+    long_ *= 0.79;
+  }
+}
+roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(mBlur) * 0.55));`)
+        .replace("#include <normal_fragment_maps>", "normal = normalize((viewMatrix * vec4(-mSlope.x, 1.0, -mSlope.y, 0.0)).xyz);");
+    };
+    const mesh = new THREE.Mesh(g, m);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  /**
+   * The trees of the woods between two distances from a place, one to each cell of a jittered grid. Trees at the edge of a
+   * wood have light on one side and are clothed to the ground; under and beside them stand their saplings.
+   */
+  private async stand(at: readonly [number, number], from: number, to: number, spare: number, keep: Keep): Promise<Planted[]> {
+    const out: Planted[] = [];
+    const { land } = this;
+    const [i0, i1, j0, j1] = [(at[0] - to) / APART, (at[0] + to) / APART, (at[1] - to) / APART, (at[1] + to) / APART].map(Math.floor) as [number, number, number, number];
+    const clear = (x: number, z: number, room: number) => land.cleared(x, z) >= room && !this.busy(x, z) && !keep(x, z);
+    const put = (name: Name, x: number, z: number, size: number, i: number, j: number, k: number, open: boolean) =>
+      out.push({ name, at: [x, land.height(x, z) - 0.2 * size, z], size, turn: chance(i, j, k) * 6.283, chance: chance(i, j, k + 1), open });
+    let since = performance.now();
+    for (let j = j0; j <= j1; j++) {
+      if (performance.now() - since > 14) {
+        await new Promise((r) => setTimeout(r));
+        since = performance.now();
+      }
+      for (let i = i0; i <= i1; i++) {
+        if (spare && chance(i, j, 9) < spare) continue;
+        const [x, z] = [(i + 0.12 + 0.76 * chance(i, j, 1)) * APART, (j + 0.12 + 0.76 * chance(i, j, 2)) * APART];
+        const d = Math.hypot(x - at[0], z - at[1]);
+        if (d < from || d >= to) continue;
+        // The same ragged edge the ground shader gives the survey's cells, near enough.
+        const [ex, ez] = [x + (chance(i >> 2, j >> 2, 3) - 0.5) * 24, z + (chance(i >> 2, j >> 2, 4) - 0.5) * 24];
+        const kind = land.coverAt(ex, ez);
+        const wood = wooded(kind);
+        const r = chance(i, j, 6);
+        // Here and there a tree stands by itself in pasture or among houses.
+        if (!wood && chance(i, j, 5) > (kind === COVER.pasture ? (chance(i >> 4, j >> 4, 10) < 0.16 ? 0.014 : 0.0006) : kind === COVER.lawn || kind === COVER.houses ? 0.022 : kind === COVER.shrub ? 0.12 : 0)) continue;
+        const evergreen = kind === COVER.evergreen;
+        const edge = wood && [[11, 0], [-11, 0], [0, 11], [0, -11]].some(([a, b]) => !wooded(land.coverAt(ex + a!, ez + b!)) || land.cleared(x + a!, z + b!) < 0);
+        // Saplings of the kinds that can bear shade, and more of them where light comes in at the side.
+        if (wood && d < WHOLE && chance(i, j, 11) < (edge ? 0.8 : 0.22)) {
+          const [sx, sz] = [(i + chance(i, j, 12)) * APART, (j + chance(i, j, 13)) * APART];
+          if (clear(sx, sz, 0)) put(pick(evergreen ? [["hemlock", 1]] : [["sugarMaple", 0.36], ["redMaple", 0.24], ["hemlock", 0.22], ["sweetBirch", 0.18]], chance(i, j, 14)), sx, sz, 0.16 + 0.3 * chance(i, j, 15), i, j, 16, true);
+        }
+        if (!clear(x, z, 1.5)) continue;
+        // Hollows and stream banks are damp: lower than the land sixty metres round about.
+        const damp = wood && land.far.height(x + 60, z) + land.far.height(x - 60, z) + land.far.height(x, z + 60) + land.far.height(x, z - 60) - 4 * land.far.height(x, z) > 5;
+        const name = !wood && r < 0.25 && kind === COVER.pasture ? "redcedar" : evergreen ? pick([["hemlock", 0.6], ["whitePine", 0.4]], r) : pick(damp ? DAMP : DRY, r);
+        put(name, x, z, 0.78 + 0.34 * chance(i, j, 7), i, j, 8, !wood || edge);
+      }
+    }
+    return out;
+  }
+  /** Whether a road, building, river or railroad is drawn on the map here. */
+  private busy(x: number, z: number): boolean {
+    const n = INK;
+    const [i, j] = [Math.floor((x / SQUARE.side + 0.5) * n), Math.floor((z / SQUARE.side + 0.5) * n)];
+    return i >= 0 && j >= 0 && i < n && j < n && this.inked[(j * n + i) * 4 + 3]! < 128;
+  }
+
+  /**
+   * Makes a place ready: brings in its fine ground, draws its roads and yards, and chooses its trees. `grade` shapes the
+   * ground, `ink` draws on the fine map in metres from the place (red pavement, green earth, blue mown grass; over half
+   * opaque makes earth gravel), `keep` holds trees off, and `cuts` leaves the ground open for trenches.
+   */
+  prepare(site: Site, o: { grade?(h: Heights): void; ink?(pen: Pen): void; keep?: Keep; cuts?: Cut[] } = {}, name: string = site): Promise<Prepared> {
+    let made = this.prepared.get(name);
+    if (!made) this.prepared.set(name, (made = this.make(site, o)));
+    return made;
+  }
+  private async make(site: Site, o: { grade?(h: Heights): void; ink?(pen: Pen): void; keep?: Keep; cuts?: Cut[] }): Promise<Prepared> {
+    const fine = await this.land.approach(site);
+    o.grade?.(fine);
+    const at = SITES[site].at;
+    const group = new THREE.Group();
+    const pen = new Pen(at);
+    pen.roads(this.land);
+    o.ink?.(pen);
+    const box = new THREE.Vector3(at[0], at[1], 1024);
+    const map = pen.done();
+    const turf = new Turf({ map: this.map, side: SQUARE.side, fine: map, box, ground: fine, sway: this.forest.breeze.uniforms.uSway });
+    group.add(this.ground(fine, { fine: map, box, cuts: o.cuts }, 8), turf.group);
+    const keep = (x: number, z: number) => pen.covered(x, z) || (o.keep?.(x, z) ?? false);
+    const near = await this.stand(at, 0, WHOLE, 0, keep);
+    const far = [near, await this.stand(at, WHOLE, 1000, 0, keep), await this.stand(at, 1000, FAR, 0.45, keep)].flat();
+    return { site, group, turf, near, far };
+  }
+  /** Stands at a place that has been prepared. */
+  enter(place: Prepared) {
+    if (place === this.place) return;
+    if (this.place) this.group.remove(this.place.group);
+    this.place = place;
+    this.forest.plant(place.near);
+    this.forest.picture(place.far, this.shots);
+    this.group.add(place.group);
+    const at = SITES[place.site].at;
+    this.hole.value.set(at[0], at[1], 510, 0);
+  }
+  async go(site: Site, o: Parameters<Country["prepare"]>[1] = {}) {
+    const place = await this.prepare(site, o);
+    this.enter(place);
+    const at = SITES[site].at;
+    return { height: (x: number, z: number) => this.land.height(at[0] + x, at[1] + z), trees: place.far.length };
+  }
+  /** Once a frame, before drawing. `shadow` is the middle and half side of the square with true shadows, from the place. */
+  update(camera: THREE.PerspectiveCamera, seconds: number, towards: THREE.Vector3, shadow: { reach: number; at: readonly [number, number, number] }) {
+    this.time.value = seconds;
+    this.toSun.value.copy(towards);
+    if (!this.place) return;
+    const at = SITES[this.place.site].at;
+    this.shaded.value.set(at[0] + shadow.at[0], at[1] + shadow.at[2], shadow.reach);
+    this.group.updateWorldMatrix(true, false);
+    this.place.turf.update(this.group.worldToLocal(camera.getWorldPosition(new THREE.Vector3())));
+    this.forest.breeze.update();
+    this.forest.sort(camera, towards);
+  }
+}
+
+/* ---------- Maps drawn on arrival ---------- */
+
+const INK = 2048;
+/** The whole square at four and a half metres: red woods, green crops, blue built-up, and alpha 0 where nothing may grow. */
+function groundMap(land: Land): { texture: THREE.Texture; data: Uint8Array } {
+  const canvas = new OffscreenCanvas(INK, INK);
+  const pen = canvas.getContext("2d", { willReadFrequently: true })!;
+  const image = pen.createImageData(1024, 1024);
+  for (let i = 0; i < 1024 * 1024; i++) {
+    const k = land.cover[i]!;
+    image.data.set([wooded(k) ? 255 : 0, k === COVER.crops ? 255 : 0, k === COVER.lawn ? 110 : k === COVER.houses ? 170 : k === COVER.streets || k === COVER.downtown ? 230 : 0, 255], i * 4);
+  }
+  const small = new OffscreenCanvas(1024, 1024);
+  small.getContext("2d")!.putImageData(image, 0, 0);
+  pen.filter = "blur(3px)";
+  pen.drawImage(small, 0, 0, INK, INK);
+  pen.filter = "none";
+  const k = INK / SQUARE.side;
+  const trace = (line: Line) => {
+    pen.beginPath();
+    for (let i = 0; i < line.length; i += 2) pen.lineTo((line[i]! + SQUARE.side / 2) * k, (line[i + 1]! + SQUARE.side / 2) * k);
+  };
+  // The company's rights-of-way are cleared of woods.
+  const data = pen.getImageData(0, 0, INK, INK);
+  for (let j = 0; j < INK; j++)
+    for (let i = 0; i < INK; i++) {
+      const o = (j * INK + i) * 4;
+      if (data.data[o]! > 0) {
+        const c = land.cleared((i + 0.5) / k - SQUARE.side / 2, (j + 0.5) / k - SQUARE.side / 2);
+        if (c < 4) data.data[o]! *= Math.max(0, c / 4);
+      }
+    }
+  const colours = new Uint8Array(data.data);
+  // What stands in a tree's way goes in alpha, drawn on a sheet of its own so that it cannot tint the colours.
+  pen.clearRect(0, 0, INK, INK);
+  pen.fillStyle = pen.strokeStyle = "#000";
+  for (const { width, line } of land.roads) (trace(line), (pen.lineWidth = Math.max(1.5, (width + 5) * k)), pen.stroke());
+  for (const line of land.rails) (trace(line), (pen.lineWidth = 12 * k), pen.stroke());
+  for (const line of [...land.water, ...land.buildings.map((b) => b.line)]) (trace(line), pen.closePath(), pen.fill(), (pen.lineWidth = 10 * k), pen.stroke());
+  const stops = pen.getImageData(0, 0, INK, INK).data;
+  for (let i = 0; i < INK * INK; i++) colours[i * 4 + 3] = 255 - stops[i * 4 + 3]!;
+  const texture = new THREE.DataTexture(colours, INK, INK);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return { texture, data: colours };
+}
+
+/** Woods, crops and built-up land out to the horizon. */
+function wideMap(land: Land): THREE.Texture {
+  const n = 1024;
+  const data = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) {
+    const k = land.wide[i]!;
+    data.set([wooded(k) ? 255 : 0, k === COVER.crops ? 255 : 0, k === COVER.lawn ? 90 : k === COVER.houses || k === COVER.streets || k === COVER.downtown ? 200 : 0, 255], i * 4);
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Draws the half-metre map of a place, in metres from its middle. */
+export class Pen {
+  readonly side = 2048;
+  private readonly layers = [0, 1, 2, 3].map(() => new OffscreenCanvas(this.side, this.side).getContext("2d", { willReadFrequently: true })!);
+  private made: Uint8Array | undefined;
+  constructor(private readonly at: readonly [number, number]) {
+    for (const p of this.layers) {
+      p.scale(2, 2);
+      p.translate(512, 512);
+      p.fillStyle = p.strokeStyle = "#fff";
+      p.lineCap = p.lineJoin = "round";
+    }
+  }
+  private on(kind: "road" | "earth" | "gravel" | "mown") {
+    return { road: [0], earth: [1], gravel: [1, 3], mown: [2] }[kind].map((i) => this.layers[i]!);
+  }
+  line(kind: "road" | "earth" | "gravel" | "mown", points: readonly (readonly [number, number])[], width: number, soft = 1) {
+    for (const p of this.on(kind)) {
+      p.globalAlpha = soft;
+      p.lineWidth = width;
+      p.beginPath();
+      for (const [x, z] of points) p.lineTo(x, z);
+      p.stroke();
+      p.globalAlpha = 1;
+    }
+  }
+  box(kind: "road" | "earth" | "gravel" | "mown", [x, z]: readonly [number, number], w: number, d: number, turn = 0) {
+    for (const p of this.on(kind)) {
+      p.save();
+      p.translate(x, z);
+      p.rotate(turn);
+      p.fillRect(-w / 2, -d / 2, w, d);
+      p.restore();
+    }
+  }
+  /** The country's own roads and railroads near here. */
+  roads(land: Land) {
+    const near = (line: Line) => {
+      const out: [number, number][] = [];
+      let seen = false;
+      for (let i = 0; i < line.length; i += 2) {
+        const p: [number, number] = [line[i]! - this.at[0], line[i + 1]! - this.at[1]];
+        if (Math.abs(p[0]) < 700 && Math.abs(p[1]) < 700) seen = true;
+        out.push(p);
+      }
+      return seen ? out : [];
+    };
+    for (const { width, line } of land.roads) {
+      const p = near(line);
+      this.line("gravel", p, width + 1.6);
+      this.line("road", p, width);
+    }
+    for (const line of land.rails) this.line("gravel", near(line), 5.5);
+  }
+  done(): THREE.Texture {
+    const n = this.side;
+    const read = this.layers.map((p) => p.getImageData(0, 0, n, n).data);
+    const data = (this.made = new Uint8Array(n * n * 4));
+    for (let i = 0; i < n * n; i++) for (let c = 0; c < 4; c++) data[i * 4 + c] = read[c]![i * 4 + 3]!;
+    const t = new THREE.DataTexture(data, n, n);
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    return t;
+  }
+  /** Whether pavement, gravel or turned earth was drawn at a place in the country. */
+  covered(x: number, z: number): boolean {
+    const [i, j] = [Math.floor((x - this.at[0] + 512) * 2), Math.floor((z - this.at[1] + 512) * 2)];
+    if (!this.made || i < 0 || j < 0 || i >= this.side || j >= this.side) return false;
+    const o = (j * this.side + i) * 4;
+    return this.made[o]! > 40 || this.made[o + 1]! > 40;
+  }
+}

@@ -1,0 +1,244 @@
+{
+  "schema": "fpline.synthetic-approvers/1",
+  "label_source": "synthetic",
+  "human_participants": false,
+  "requires_bd227": false,
+  "roles": "blake3:b777e1f20874d4b24cebee6d92b9991fc7fd55c8fb0dc7d362a4a634578aed41",
+  "preparer": "tf_scheduler",
+  "model_family": "entrant",
+  "members": [
+    {
+      "id": "court-1",
+      "model_family": "review-1",
+      "persona": "Auto",
+      "archetype": "AP-STRICT",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 6,
+        "incomplete": 8,
+        "complete": 30,
+        "jitter": 0,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 0,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-2",
+      "model_family": "review-2",
+      "persona": "SimHuman",
+      "archetype": "AP-STRICT",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 6,
+        "incomplete": 8,
+        "complete": 30,
+        "jitter": 0,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 5,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-3",
+      "model_family": "review-3",
+      "persona": "AgentOfficer",
+      "archetype": "AP-LAX",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 1,
+        "incomplete": 2,
+        "complete": 2,
+        "jitter": 0,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 0,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-4",
+      "model_family": "review-4",
+      "persona": "Auto",
+      "archetype": "AP-SLOW",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 8,
+        "incomplete": 45,
+        "complete": 45,
+        "jitter": 180,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 0,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-5",
+      "model_family": "review-5",
+      "persona": "SimHuman",
+      "archetype": "AP-NOISY",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 4,
+        "incomplete": 6,
+        "complete": 6,
+        "jitter": 17,
+        "false_reject_bp": 1800,
+        "false_accept_bp": 2200,
+        "shift_overhead": 5,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-6",
+      "model_family": "review-6",
+      "persona": "Auto",
+      "archetype": "AP-CAPLIM",
+      "role": "ContractingOfficer",
+      "scope": "SYS-G1",
+      "budget": 10,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 10,
+        "incomplete": 18,
+        "complete": 18,
+        "jitter": 0,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 0,
+        "fatigue_interval": 30
+      }
+    },
+    {
+      "id": "court-7",
+      "model_family": "review-7",
+      "persona": "AgentOfficer",
+      "archetype": "AP-STRICT",
+      "role": "ContractingOfficer",
+      "scope": "SYS-AFF",
+      "budget": 240,
+      "shift_start": 0,
+      "shift_end": 480,
+      "qualified": [
+        "terms"
+      ],
+      "law": {
+        "minutes": 6,
+        "incomplete": 8,
+        "complete": 30,
+        "jitter": 0,
+        "false_reject_bp": 0,
+        "false_accept_bp": 0,
+        "shift_overhead": 0,
+        "fatigue_interval": 30
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "renewal-1",
+      "event": "nomination_1",
+      "family": "recontract",
+      "scope": "SYS-G1",
+      "subject": "CTR-000412",
+      "coordinate": "PM2027-03",
+      "role": "ContractingOfficer",
+      "function": "TF",
+      "purpose": "renewal",
+      "destination": "contract-desk",
+      "expires": 460,
+      "required": "term",
+      "evidence": "blake3:5aa95735037638d341358e6234f69cb68316b32c54f366f056f67ae9faf96a40",
+      "members": [
+        "court-1"
+      ],
+      "oq": "terms",
+      "assistance_offered": false,
+      "recommendation_adopted": false
+    },
+    {
+      "id": "renewal-2",
+      "event": "receipt_1",
+      "family": "recontract",
+      "scope": "SYS-G1",
+      "subject": "CTR-000413",
+      "coordinate": "PM2027-03",
+      "role": "ContractingOfficer",
+      "function": "TF",
+      "purpose": "renewal",
+      "destination": "contract-desk",
+      "expires": 460,
+      "required": "term",
+      "evidence": "blake3:ddb5716f9a7315c8ebb6b512fb89b9a52a6fe16accf5ad18b415d82aa721e9d6",
+      "members": [
+        "court-2"
+      ],
+      "oq": "terms",
+      "assistance_offered": true,
+      "recommendation_adopted": false
+    },
+    {
+      "id": "renewal-3",
+      "event": "trip_1",
+      "family": "recontract",
+      "scope": "SYS-AFF",
+      "subject": "CTR-000414",
+      "coordinate": "PM2027-03",
+      "role": "ContractingOfficer",
+      "function": "MF",
+      "purpose": "renewal",
+      "destination": "affiliate-desk",
+      "expires": 460,
+      "required": "term",
+      "evidence": "blake3:9eb07279145bb1a4caa1208f1a4dc6fd8da6edfc5f47d2a5add7eba7351d48d4",
+      "members": [
+        "court-7"
+      ],
+      "oq": "terms",
+      "assistance_offered": true,
+      "recommendation_adopted": true
+    }
+  ]
+}

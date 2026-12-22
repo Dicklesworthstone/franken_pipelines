@@ -296,6 +296,10 @@ impl<H> SurfaceCatalog<H> {
                     "Exact predecessor key; lifecycle eligibility is checked by the effect owner."));
                 binding.input.arguments.push(Argument::shared("review_answers", ArgumentKind::Object, false,
                     "Structured answers for the owning effect's review schema."));
+            } else if row.id == "effect.reconcile" && row.class == VerbClass::Prepare
+                && row.effect == VerbEffect::Record {
+                binding.input.arguments.push(Argument::shared("supersede", ArgumentKind::String, false,
+                    "Exact prior nonterminal reconcile key for the next probe generation."));
             }
             binding.input.normalize()?;
             let input = json::encode(&binding.input.schema()).map_err(|_| SurfaceError::Limit)?;

@@ -5,5 +5,8 @@
 #[cfg(feature = "custody")]
 pub mod custody;
 
+#[cfg(feature = "custody")]
+pub use custody::approval;
+
 #[cfg(feature = "m2")]
 pub mod continuation;

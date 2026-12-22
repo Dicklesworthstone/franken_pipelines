@@ -1,0 +1,38 @@
+[package]
+name = "fpline-web-machines"
+version = "0.1.0"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+description = "The moving machines on franken-pipelines.com, solved with FrankenSim and compiled to plain wasm32 exports."
+
+# Its own workspace, like web/engine: nothing in the product depends on this crate, and it is the only crate in this
+# repository that links FrankenSim.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# FrankenSim itself builds against its neighbours, so it is taken from the checkout next to this repository. The commit
+# each machines.wasm was built from is written beside it.
+fs-atmo = { path = "../../../frankensim/crates/fs-atmo" }
+fs-flux = { path = "../../../frankensim/crates/fs-flux" }
+fs-ga = { path = "../../../frankensim/crates/fs-ga" }
+fs-gas = { path = "../../../frankensim/crates/fs-gas" }
+fs-kinematics = { path = "../../../frankensim/crates/fs-kinematics" }
+fs-machine = { path = "../../../frankensim/crates/fs-machine" }
+fs-mbd = { path = "../../../frankensim/crates/fs-mbd" }
+
+[lints.rust]
+# deny, not forbid: `exports` in lib.rs must allow `#[unsafe(no_mangle)]`.
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

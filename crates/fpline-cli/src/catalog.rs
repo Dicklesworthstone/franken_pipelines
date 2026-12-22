@@ -234,7 +234,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
                 // effect.check also dispatches to concrete M1 family checks.
                 let owning_prepare = if verb == "effect.check" {
                     JsonValue::Object(BTreeMap::from([("enum".into(), JsonValue::Array([
-                        "effect.prepare", "effect.withdraw", "prover.ppa.prepare",
+                        "effect.prepare", "effect.withdraw", "effect.reconcile", "prover.ppa.prepare",
                         "tariff.bill.prepare", "tariff.true_up.prepare",
                     ].into_iter().map(JsonValue::string).collect()))]))
                 } else {
@@ -302,7 +302,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 id: input_id,
                 arguments,
             },
-            workflow_ref: false,
+            workflow_ref: verb_id == "effect.prepare",
             prepare_stage: prepare_stage.map(ToOwned::to_owned),
         });
         handlers.insert(handler_id.into(), Handler::Daemon);
@@ -1667,12 +1667,32 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "effect.prepare",
+        "effect_prepare",
+        "Prepare a registered recontract decision in an admitted Gym window, or answer the previous review.",
+        vec![
+            Argument { position: Some(0), required: true,
+                ..choice_arg("family", "Registered effect family.", &["recontract"]) },
+            Argument { required: true, ..object_arg("body", "Choice, term in months, recipient and purpose.") },
+            str_arg("expect_anchor", "Require the current authorized docket anchor.", false),
+            str_arg("remediation", "Digest of the remediating claim on an eligible successor.", false),
+        ],
+        Some("recontract"),
+    );
+    add_daemon(
+        "effect.reconcile",
+        "effect_reconcile",
+        "Probe an indeterminate simulated delivery under a separate repair key. Never dispatch again.",
+        vec![Argument { position: Some(0), ..str_arg("original", "Original business key.", true) }],
+        Some("probe"),
+    );
+    add_daemon(
         "effect.list",
         "effect_list",
-        "Group the preparer's pending simulated bills and true-ups by family.",
+        "Group visible pending effects by family, including Gym holds and questions.",
         vec![
             Argument { required: true, ..bool_arg("awaiting_release", "List pending effects.") },
-            str_arg("family", "Restrict to bill or trueup.", false),
+            str_arg("family", "Restrict to an installed family such as bill, trueup or recontract.", false),
             str_arg("since", "Retained anchor before a preparation or witness change.", false),
         ],
         None,

@@ -162,6 +162,8 @@ fn parse_daemon_command_opt(
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
         ["packet", "check", rest @ ..] => ("packet.check", rest),
         ["effect", "check", rest @ ..] => ("effect.check", rest),
+        ["effect", "prepare", rest @ ..] => ("effect.prepare", rest),
+        ["effect", "reconcile", rest @ ..] => ("effect.reconcile", rest),
         ["effect", "list", rest @ ..] => ("effect.list", rest),
         ["effect", "status", rest @ ..] => ("effect.status", rest),
         ["effect", "withdraw", rest @ ..] => ("effect.withdraw", rest),
@@ -246,7 +248,7 @@ fn parse_daemon_command_opt(
         || verb.starts_with("books.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
-        || matches!(verb, "effect.list" | "effect.status" | "effect.withdraw")
+        || matches!(verb, "effect.list" | "effect.status" | "effect.withdraw" | "effect.prepare" | "effect.reconcile")
         || matches!(verb, "prover.fuel.show" | "prover.lauf_posterior.run" | "tariff.capture.show")
         || tariff_source_mode
     {
@@ -2269,6 +2271,8 @@ fn catalog_read_arguments(
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
         "tariff.bill.prepare" => &["fpline", "tariff", "bill", "prepare"],
         "effect.list" => &["fpline", "effect", "list"],
+        "effect.prepare" => &["fpline", "effect", "prepare"],
+        "effect.reconcile" => &["fpline", "effect", "reconcile"],
         "effect.status" => &["fpline", "effect", "status"],
         "effect.withdraw" => &["fpline", "effect", "withdraw"],
         "tariff.bill.check" => &["fpline", "tariff", "bill", "check"],
@@ -2332,7 +2336,7 @@ fn catalog_read_arguments(
         if matches!(verb, "gym.budget.check" | "gym.agent.check" | "gym.receipt.show") && name == "--idempotency-key" {
             return Err("gym checks and receipt reads take no idempotency key");
         }
-        if (verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "gym.agent.register")) && name == "--idempotency-key" {
+        if (verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "effect.reconcile" | "gym.agent.register")) && name == "--idempotency-key" {
             domain.push(format!("--key={value}"));
             transport.push(name.to_owned());
             transport.push(value.to_owned());
@@ -2405,7 +2409,7 @@ fn catalog_read_arguments(
             return Err("--outbox-digest requires a nonzero 64-digit lowercase hex digest");
         }
     }
-    if verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "gym.agent.register") { args.remove("key"); }
+    if verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "effect.reconcile" | "gym.agent.register") { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
             return Err("coverage requires a canonical --as-of anchor");
@@ -2604,6 +2608,8 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "packet.prepare"
             | "prover.ppa.prepare"
             | "tariff.bill.prepare"
+            | "effect.prepare"
+            | "effect.reconcile"
             | "effect.withdraw"
             | "tariff.true_up.prepare"
             | "ratebase.screen.register"

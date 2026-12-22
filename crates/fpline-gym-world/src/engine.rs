@@ -1086,8 +1086,7 @@ impl<'a, D: Domain> Candidate<'a, D> {
                 self.actions.root()
             }
             Route::Release(release) => {
-                release.check(&offer)?;
-                if self.state.used.contains_key(&release.reference) {
+                if !release.stage(&offer.action.effect_digest, key, &mut self.state.used)? {
                     self.record(
                         &offer,
                         actor,
@@ -1100,9 +1099,6 @@ impl<'a, D: Domain> Candidate<'a, D> {
                     }
                     self.actions.root()
                 } else {
-                    self.state
-                        .used
-                        .insert(release.reference.clone(), key.clone());
                     self.audit.text(&release.reference);
                     self.audit.text(key);
                     boundary(CrashPoint::AfterRelease)?;

@@ -15,9 +15,9 @@ const web = resolve(import.meta.dir, "..");
 const repo = resolve(web, "..");
 const base = process.env.RCH_TARGET_BASE || process.env.TMPDIR || tmpdir();
 
-async function sh(cmd: string[], env: Record<string, string> = {}) {
+async function sh(cmd: string[], env: Record<string, string> = {}, cwd = repo) {
   console.log("$ " + cmd.join(" "));
-  const code = await Bun.spawn(cmd, { cwd: repo, env: { ...process.env, ...env }, stdout: "inherit", stderr: "inherit" }).exited;
+  const code = await Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "inherit", stderr: "inherit" }).exited;
   if (code !== 0) throw Error(`${cmd[0]} exited with ${code}`);
 }
 
@@ -44,15 +44,17 @@ function frankensim() {
  */
 async function module(name: "engine" | "terminal" | "machines") {
   const crate = name === "machines" ? "machines" : "engine";
+  const home = join(web, crate);
   const target = join(base, `rch_target_fpline_web_${name}`);
   const built = join(target, `wasm32-unknown-unknown/release/fpline_web_${crate}.wasm`);
   const out = join(web, `${crate}/dist/${name}.wasm`);
   const source = crate === "machines" ? frankensim() : "";
   if (!process.argv.includes("--no-build")) {
-    const cargo = ["cargo", "build", "--release", "-j", "1", "--target", "wasm32-unknown-unknown", "--manifest-path", `web/${crate}/Cargo.toml`];
+    const cargo = ["cargo", "build", "--release", "-j", "1", "--target", "wasm32-unknown-unknown", "--manifest-path", join(home, "Cargo.toml")];
+    // From the crate's own folder, so that its .rch/config.toml holds for it and for nothing else here.
     if (name === "terminal") cargo.push("--features", "terminal");
-    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo]);
-    else await sh(cargo, { CARGO_TARGET_DIR: target });
+    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo], {}, home);
+    else await sh(cargo, { CARGO_TARGET_DIR: target }, home);
   }
   if (!existsSync(built)) throw Error(`${built} is missing: did rch copy it back?`);
   if (statSync(built).mtimeMs < newest(crate)) throw Error(`${built} is older than its sources`);

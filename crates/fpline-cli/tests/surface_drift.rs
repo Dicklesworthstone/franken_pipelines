@@ -80,8 +80,12 @@ fn client_daemon_and_catalog_surfaces_do_not_drift() {
     assert_eq!(gateway_verbs, BTreeSet::from([
         "gym.agent.check".to_owned(), "gym.agent.register".to_owned(),
         "gym.budget.check".to_owned(), "gym.receipt.show".to_owned(),
+        "effect.list".to_owned(), "effect.status".to_owned(), "effect.check".to_owned(),
+        "effect.prepare".to_owned(), "effect.reconcile".to_owned(), "effect.withdraw".to_owned(),
     ]));
-    assert!(gateway_verbs.is_disjoint(&daemon_verbs));
+    assert_eq!(gateway_verbs.intersection(&daemon_verbs).cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["effect.list".to_owned(), "effect.status".to_owned(),
+            "effect.check".to_owned(), "effect.withdraw".to_owned()]));
     daemon_verbs.extend(gateway_verbs);
 
     let parse_body = CLIENT_RS

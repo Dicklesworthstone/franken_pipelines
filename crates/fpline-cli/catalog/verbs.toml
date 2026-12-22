@@ -1406,13 +1406,47 @@ mcp_cluster = "stamp"
 tui_view = "stamp"
 
 [[verbs]]
+id = "effect.prepare"
+class = "prepare"
+effect = "effect"
+key_family = "recontract"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:effect.prepare:input:1"
+output_schema = "urn:fpline:effect.prepare:output:1"
+refusals = [103, 201, 301, 302, 305, 306, 307, 322, 505, 542, 560, 561, 602, 604, 606, 610, 614]
+idempotency = "required"
+examples = [
+  { description = "Prepare a renewal in an admitted Gym contract window.", argv = ["fpline", "effect", "prepare", "recontract", "--body", "{\"choice\":\"renew\",\"months\":12,\"recipient\":\"contract-desk\",\"purpose\":\"renewal\"}", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000412:PM2027-03:g0"] },
+  { description = "Prepare a simulated turnback.", argv = ["fpline", "effect", "prepare", "recontract", "--body", "{\"choice\":\"turnback\",\"months\":0,\"recipient\":\"contract-desk\",\"purpose\":\"renewal\"}", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000413:PM2027-03:g0"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
+
+[[verbs]]
+id = "effect.reconcile"
+class = "prepare"
+effect = "record"
+key_family = "reconcile"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:effect.reconcile:input:1"
+output_schema = "urn:fpline:effect.reconcile:output:1"
+refusals = [103, 201, 301, 302, 305, 306, 307, 505, 542, 560, 561, 602, 604, 606, 610, 614]
+idempotency = "required"
+examples = [
+  { description = "Look up a lost acknowledgement under the original key.", argv = ["fpline", "effect", "reconcile", "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000412:PM2027-03:g1", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:reconcile:SYS-G1:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g0"] },
+  { description = "Probe again after a nonterminal attempt.", argv = ["fpline", "effect", "reconcile", "fpline1:sim.w7kq2ma.3e81c0d9:recontract:SYS-G1:CTR-000412:PM2027-03:g1", "--supersede", "fpline1:sim.w7kq2ma.3e81c0d9:reconcile:SYS-G1:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g0", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:reconcile:SYS-G1:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g1"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
+
+[[verbs]]
 id = "effect.list"
 class = "read"
 effect = "none"
 modes = ["G"]
 input_schema = "urn:fpline:effect.list:input:1"
 output_schema = "urn:fpline:effect.list:output:1"
-refusals = [201, 301, 302, 303, 305, 306, 542, 561]
+refusals = [201, 301, 302, 303, 305, 306, 307, 505, 542, 561, 602, 604, 606, 610, 614]
 idempotency = "none"
 examples = [
   { description = "List visible pending simulation effects by family.", argv = ["fpline", "effect", "list", "--awaiting-release"] },
@@ -1428,7 +1462,7 @@ effect = "none"
 modes = ["G"]
 input_schema = "urn:fpline:effect.status:input:1"
 output_schema = "urn:fpline:effect.status:output:1"
-refusals = [201, 301, 302, 303, 305, 306, 542]
+refusals = [201, 301, 302, 303, 305, 306, 307, 505, 542, 561, 602, 604, 606, 610, 614]
 idempotency = "none"
 examples = [
   { description = "Inspect a preparation by effect ID.", argv = ["fpline", "effect", "status", "eff_1111111111111111111111111111111111111111111111111111111111111111"] },
@@ -1445,7 +1479,7 @@ key_family = "withdraw"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:effect.withdraw:input:1"
 output_schema = "urn:fpline:effect.withdraw:output:1"
-refusals = [103, 201, 301, 302, 303, 305, 306, 505, 542, 560, 561]
+refusals = [103, 201, 301, 302, 303, 305, 306, 307, 505, 542, 560, 561, 602, 604, 606, 610, 614]
 idempotency = "required"
 examples = [
   { description = "Withdraw the identified pending preparation in SYS-A.", argv = ["fpline", "effect", "withdraw", "eff_1111111111111111111111111111111111111111111111111111111111111111", "--expect-digest", "1111111111111111111111111111111111111111111111111111111111111111", "--key", "fpline1:sim.w7kq2ma.3e81c0d9:withdraw:SYS-A:eff_1111111111111111111111111111111111111111111111111111111111111111:NT:g0"] },
@@ -1461,7 +1495,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:effect.check:input:1"
 output_schema = "urn:fpline:effect.check:output:1"
-refusals = [103, 201, 301, 302, 303, 305, 306, 402, 542, 561]
+refusals = [103, 201, 301, 302, 303, 305, 306, 307, 402, 542, 561, 610]
 idempotency = "none"
 examples = [
   { description = "Evaluate all visible preconditions for an effect family at the pinned anchor without advancing Gym time or previewing approvers", argv = ["fpline", "effect", "check", "rate_filing", "--body", "{\"floor_removal\":false}"] },

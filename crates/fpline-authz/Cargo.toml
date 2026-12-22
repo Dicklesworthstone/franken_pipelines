@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 fpline-claim = { path = "../fpline-claim" }
 fpline-core = { path = "../fpline-core" }
+fpline-envelope = { path = "../fpline-envelope" }
 fpline-registry = { path = "../fpline-registry" }
 
 [dev-dependencies]

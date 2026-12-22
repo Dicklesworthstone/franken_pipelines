@@ -892,15 +892,51 @@
               "continuation": {"type":"string"},
               "effect_id": {"type":"string"},
               "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-              "family": {"enum":["bill","trueup"]},
+              "family": {"enum":["bill","trueup","recontract"]},
               "generation": {"type":"integer","minimum":0},
               "witness_stale": {"type":"boolean"},
-              "last_released": {"type":"null"},
-              "diff": {"type":"null"}
-            }
+              "last_released": {"oneOf":[{"type":"null"},{"type":"string","pattern":"^eff_[0-9a-f]{64}$"}]},
+              "diff": {"oneOf":[{"type":"null"},{"type":"object","required":["payload_changed","recipient_changed","evidence_changed"],"properties":{"payload_changed":{"type":"boolean"},"recipient_changed":{"type":"boolean"},"evidence_changed":{"type":"boolean"}},"additionalProperties":false}]}
+            },
+            "if":{"properties":{"family":{"const":"recontract"}}},
+            "then":{"properties":{"stage":{"enum":["prepared","held","info_requested"]}}},
+            "else":{"properties":{"last_released":{"type":"null"},"diff":{"type":"null"}}}
           }
         }
       }
+    }
+  },
+  "effect.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:effect.prepare:output:1",
+    "type":"object",
+    "required":["anchor","effect_id","effect_digest","family","reference","status","stage","workflow_ref","preparation_root"],
+    "properties":{
+      "anchor":{"type":"string","pattern":"^anc_[0-9a-f]{64}$"},
+      "effect_id":{"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "family":{"const":"recontract"},
+      "reference":{"type":"string","pattern":"^fpline1:sim\\."},
+      "status":{"enum":["prepared","already_prepared"]},
+      "stage":{"type":"string"},
+      "workflow_ref":{"type":"object","required":["wf_id","occurrence","step_id"],"properties":{"wf_id":{"const":"WF-04"},"occurrence":{"type":"string"},"step_id":{"const":"recontract"}},"additionalProperties":false},
+      "preparation_root":{"type":"string","pattern":"^[0-9a-f]{64}$"}
+    }
+  },
+  "effect.reconcile": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:effect.reconcile:output:1",
+    "type":"object",
+    "required":["effect_id","effect_digest","reference","stage","intent","repair_key","repair_outcome","receipt"],
+    "properties":{
+      "effect_id":{"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "reference":{"type":"string","pattern":"^fpline1:sim\\."},
+      "stage":{"enum":["receipted","indeterminate","confirmed_not_applied","reconciled"]},
+      "intent":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "repair_key":{"type":"string","pattern":"^fpline1:sim\\.[^:]+:reconcile:"},
+      "repair_outcome":{"enum":["receipted","indeterminate","confirmed_not_applied"]},
+      "receipt":{"oneOf":[{"type":"null"},{"type":"object","required":["receipt_id","intent","world_id","effect_digest","proposed_digest","released_digest","destination","applied_action","ack_provenance","response","flags"]}]}
     }
   },
   "effect.status": {
@@ -928,21 +964,27 @@
       "continuation": {"type":"string"},
       "effect_id": {"type":"string"},
       "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "family": {"enum":["bill","trueup"]},
+      "family": {"enum":["bill","trueup","recontract"]},
       "generation": {"type":"integer","minimum":0},
       "witness_stale": {"type":"boolean"},
-      "last_released": {"type":"null"},
-      "diff": {"type":"null"},
+      "last_released": {"oneOf":[{"type":"null"},{"type":"string","pattern":"^eff_[0-9a-f]{64}$"}]},
+      "diff": {"oneOf":[{"type":"null"},{"type":"object","required":["payload_changed","recipient_changed","evidence_changed"],"properties":{"payload_changed":{"type":"boolean"},"recipient_changed":{"type":"boolean"},"evidence_changed":{"type":"boolean"}},"additionalProperties":false}]},
       "preparation_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "withdrawal_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "supersedes_effect": {"type":"string"}
-    }
+    },
+    "if":{"properties":{"family":{"const":"recontract"}}},
+    "then":{"required":["anchor","sim_act","receipt","questions","rejection","successor","intent"]},
+    "else":{"properties":{"last_released":{"type":"null"},"diff":{"type":"null"}}}
   },
   "effect.withdraw": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:effect.withdraw:output:1",
     "type": "object",
-    "required": ["slot","world","reference","effect_id","effect_digest","status","seq","cas_root"],
+    "required": ["slot","world","reference","effect_id","effect_digest","status"],
+    "if":{"properties":{"reference":{"pattern":"^fpline1:sim\\.[^:]+:recontract:"}}},
+    "then":{"required":["withdrawal_root"]},
+    "else":{"required":["seq","cas_root"]},
     "properties": {
       "slot": {"type":"string"},
       "world": {"type":"string"},
@@ -950,6 +992,7 @@
       "effect_id": {"type":"string"},
       "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "status": {"enum":["withdrawn","already_withdrawn"]},
+      "withdrawal_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "seq": {"type":"integer","minimum":0},
       "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"}
     }

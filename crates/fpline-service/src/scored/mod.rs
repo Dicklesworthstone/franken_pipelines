@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod approval;
 mod journal;
 pub use journal::{DurableEntropy, PrivateJournal};
 
@@ -136,12 +137,15 @@ fn read_request(stream: &mut UnixStream) -> Result<V> {
     }
     Ok(request)
 }
-fn write_reply(stream: &mut UnixStream, reply: Result<V>) -> Result<()> {
+fn write_reply(
+    stream: &mut UnixStream,
+    reply: std::result::Result<V, approval::Fault>,
+) -> Result<()> {
     let body = match reply {
         Ok(v) => V::Object(vec![("result".into(), v)]),
         Err(e) => V::Object(vec![(
             "refusal".into(),
-            e.refusal().map_or(V::Null, |n| V::unsigned(n.into())),
+            e.code().map_or(V::Null, |n| V::unsigned(n.into())),
         )]),
     };
     let mut bytes = encode_sorted(&body).map_err(|_| Error::Invalid)?;
@@ -183,6 +187,7 @@ pub fn serve(args: impl Iterator<Item = OsString>) -> Result<()> {
         .map_err(|_| Error::Storage)?;
     let journal = PrivateJournal::open(&opts.dir.join("journal"))?;
     let mut state = Custody::open(plan, signing, journal)?;
+    let mut approvals = approval::Host::open(&opts.dir, opts.owner)?;
     let mut random = DurableEntropy::open(&opts.dir.join("draws"), &signing)?;
     let listener = UnixListener::bind(&opts.socket).map_err(io_error)?;
     fs::set_permissions(&opts.socket, fs::Permissions::from_mode(0o660)).map_err(io_error)?;
@@ -196,7 +201,7 @@ pub fn serve(args: impl Iterator<Item = OsString>) -> Result<()> {
             continue;
         }
         let Ok(request) = read_request(&mut stream) else {
-            let _ = write_reply(&mut stream, Err(Error::Invalid));
+            let _ = write_reply(&mut stream, Err(Error::Invalid.into()));
             continue;
         };
         let Some(verb) = request.get("verb").and_then(V::as_str) else {
@@ -205,15 +210,26 @@ pub fn serve(args: impl Iterator<Item = OsString>) -> Result<()> {
         let Some(args) = request.get("args") else {
             continue;
         };
-        let reply = if let Some(principal) = principal {
-            state.actor(principal, verb, args, &mut random)
+        let reply = if approval::handles(verb) {
+            match approvals.as_mut() {
+                Some(host) => host.request(&state, principal.map(String::as_str), verb, args),
+                None => Err(Error::Visibility.into()),
+            }
+        } else if let Some(principal) = principal {
+            state
+                .actor(principal, verb, args, &mut random)
+                .map_err(Into::into)
         } else if verb == "stop" && matches!(args,V::Object(entries) if entries.is_empty()) {
             let _ = write_reply(&mut stream, Ok(V::Bool(true)));
             break;
         } else {
-            state.control(verb, args, &mut random)
+            let bound = match (verb, approvals.as_ref()) {
+                ("close", Some(host)) => host.require_head(&state, args),
+                _ => Ok(()),
+            };
+            bound.and_then(|()| state.control(verb, args, &mut random).map_err(Into::into))
         };
-        let uncertain = matches!(reply, Err(Error::Busy | Error::Storage));
+        let uncertain = reply.as_ref().err().is_some_and(|e| e.uncertain());
         // A dropped response must not undo an acknowledged durable page.
         let _ = write_reply(&mut stream, reply);
         if uncertain {

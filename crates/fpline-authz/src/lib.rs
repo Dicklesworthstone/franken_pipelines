@@ -7,13 +7,14 @@
 //! epoch AND digest; a request cannot choose its world, function or roles.
 //!
 //! Role checks are necessary conditions, not release tokens or disclosure
-//! grants. M1 owns effect verification, token cryptography, memory walls and the
-//! complete release path. Current disclosure still uses fpline-claim's guards.
-//! This crate neither constructs a keyring nor mints an episode alias.
+//! grants. The Gym writer consumes the scorer's episode key, binds reviewed
+//! effects to that episode and applies disclosure and memory walls. It
+//! cannot create an episode alias or mint in Shadow or Live.
 #![forbid(unsafe_code)]
 
 mod error;
 pub mod effect;
+pub mod gym;
 mod model;
 mod registry;
 mod session;
