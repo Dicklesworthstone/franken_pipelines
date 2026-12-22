@@ -281,7 +281,7 @@ impl Terminal {
                 Turn::Going => f64::MAX,
             };
             let gap = (stop - t.along).max(0.0);
-            let cruise = if t.along < -20.0 || t.along > 30.0 {
+            let cruise: f64 = if t.along < -20.0 || t.along > 30.0 {
                 5.0
             } else {
                 3.0

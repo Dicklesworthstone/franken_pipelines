@@ -74,9 +74,12 @@ export class Stage {
   readonly towards = new THREE.Vector3(0.4, 0.8, 0.45).normalize();
   private shot: Shot | undefined;
   private shift: [number, number] = [0, 0];
+  /** How long the picture is exposed: 1 for a room, less out of doors. */
+  exposure = 1;
 
-  constructor(lit: Lit, canvas?: HTMLCanvasElement) {
-    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" }));
+  /** Stages can share a renderer: each draws with its own light when it is its turn. */
+  constructor(lit: Lit, on?: HTMLCanvasElement | OffscreenCanvas | THREE.WebGLRenderer) {
+    const r = (this.renderer = on instanceof THREE.WebGLRenderer ? on : new THREE.WebGLRenderer({ canvas: on, antialias: true, powerPreference: "high-performance" }));
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -89,14 +92,14 @@ export class Stage {
   light(lit: Lit) {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment?.dispose();
-    const { sun, scene, renderer } = this;
+    const { sun, scene } = this;
     if (lit.place === "hall") {
       scene.environment = pmrem.fromScene(hall(), 0.02).texture;
       scene.environmentIntensity = 0.62;
       this.towards.set(-0.38, 0.86, 0.5).normalize();
       sun.color.set("#fff2df");
       sun.intensity = 2.1;
-      renderer.toneMappingExposure = 1;
+      this.exposure = 1;
     } else if (lit.place === "room") {
       scene.environment = null;
     } else {
@@ -133,13 +136,17 @@ export class Stage {
       scene.add(sky);
       sun.color.setRGB(1, 0.93 - 0.35 * Math.max(0, 0.3 - Math.sin(h)), 0.82 - 0.9 * Math.max(0, 0.35 - Math.sin(h)));
       sun.intensity = 5;
-      renderer.toneMappingExposure = 0.78;
+      this.exposure = 0.78;
       if (lit.haze) scene.fog = new THREE.FogExp2(0xa9bdd0, lit.haze);
     }
     pmrem.dispose();
-    const { reach, at } = lit.shadow ?? { reach: 8, at: [0, 0, 0] };
     sun.castShadow = true;
     sun.shadow.mapSize.setScalar(lit.detail ?? 2048);
+    this.shade(lit.shadow ?? { reach: 8, at: [0, 0, 0] });
+  }
+  /** Puts the true shadows round a place: its middle, and half the side of the square they cover. */
+  shade({ reach, at }: { reach: number; at: readonly [number, number, number] }) {
+    const { sun } = this;
     sun.shadow.bias = -0.0002;
     sun.shadow.normalBias = reach / 400;
     sun.shadow.radius = 4;
@@ -148,6 +155,7 @@ export class Stage {
     c.right = c.top = reach;
     c.near = 1;
     c.far = reach * 8;
+    c.updateProjectionMatrix();
     sun.target.position.set(...at);
     sun.position.set(...at).addScaledVector(this.towards, reach * 4);
   }
@@ -193,6 +201,7 @@ export class Stage {
     return { x: (p.x + 1) / 2, y: (1 - p.y) / 2, seen: p.z < 1 };
   }
   draw() {
+    this.renderer.toneMappingExposure = this.exposure;
     this.renderer.render(this.scene, this.camera);
   }
 }

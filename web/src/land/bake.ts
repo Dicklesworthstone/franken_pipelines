@@ -5,7 +5,7 @@
  * It is a square 9,216 m a side round Jersey Shore, Pennsylvania, where Pine Creek meets the West Branch of the
  * Susquehanna. Everything comes from public federal data:
  *   heights    USGS 3D Elevation Program
- *   cover      National Land Cover Database 2021
+ *   cover      USDA Cropland Data Layer 2025, with its fields; National Land Cover Database 2021 out to the horizon
  *   roads      Census Bureau TIGER, with the railroads
  *   rivers     USGS National Hydrography Dataset
  *   buildings  USA Structures (Oak Ridge National Laboratory and FEMA): outline, height and kind only
@@ -15,6 +15,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fields } from "./fields";
 import { SITES, SQUARE, WIDE, type LandHead } from "./land";
 
 const { west, south, side } = SQUARE;
@@ -125,6 +126,17 @@ async function cover(name: string, box: [number, number, number, number], count:
   return kinds;
 }
 
+/** The Cropland Data Layer's own class numbers for a year, on the page's nine-metre cells. */
+async function crops(year: number): Promise<Uint8Array> {
+  const count = 1024;
+  const time = Date.UTC(year, 0, 1);
+  const box = [west, south, east, north].join(",");
+  const raw = await get(`crops-${year}.bsq`, `https://pdi.scinet.usda.gov/image/rest/services/CDL_WM/ImageServer/exportImage?bbox=${box}&bboxSR=26918&imageSR=26918&size=${count},${count}&format=bsq&pixelType=U8&interpolation=RSP_NearestNeighbor&time=${time}&f=image`);
+  // The classes, a byte each, and after them a bit for each cell that has one.
+  if (raw.byteLength < count * count) throw new Error(`crops ${year}: ${raw.byteLength} bytes`);
+  return new Uint8Array(raw, 0, count * count);
+}
+
 /* ---------- Lines and outlines ---------- */
 
 type Ring = [number, number][];
@@ -171,6 +183,22 @@ function thin(line: Ring, off: number): Ring {
   }
   return far <= off ? [a, b] : [...thin(line.slice(0, at + 1), off).slice(0, -1), ...thin(line.slice(at), off)];
 }
+/** The part of an outline inside the wider square: rivers run on for a hundred kilometres past it (Sutherland and Hodgman). */
+function inside(ring: Ring): Ring {
+  const half = WIDE / 2 - 200;
+  for (const [axis, sign] of [[0, 1], [0, -1], [1, 1], [1, -1]] as const) {
+    const next: Ring = [];
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length]!;
+      const [a, b] = [half - sign * p[axis], half - sign * q[axis]];
+      if (a >= 0) next.push(p);
+      if (a >= 0 !== b >= 0) next.push([p[0] + ((q[0] - p[0]) * a) / (a - b), p[1] + ((q[1] - p[1]) * a) / (a - b)]);
+    });
+    ring = next;
+    if (!ring.length) return ring;
+  }
+  return ring;
+}
 const TIGER = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/Transportation/MapServer";
 const NHD = "https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer";
 const BUILDINGS = "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0";
@@ -178,13 +206,15 @@ const BUILDINGS = "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/ser
 /* ---------- Together ---------- */
 
 const wider: [number, number, number, number] = [middle.x - WIDE / 2, middle.y - WIDE / 2, middle.x + WIDE / 2, middle.y + WIDE / 2];
-const [far, wide, kinds, wideKinds, main, streets, rails, banks, ponds, creeks, homes, ...near] = await Promise.all([
+const [far, wide, sown, wideKinds, main, streets, state, rails, banks, ponds, creeks, homes, ...near] = await Promise.all([
   heights("far", [west, south, east, north], 513),
   heights("horizon-513", wider, 513),
-  cover("cover", [west, south, east, north], 1024),
+  Promise.all([crops(2025), crops(2024)]),
   cover("cover-wide", wider, 1024),
   features("roads-main", `${TIGER}/3`, "MTFCC"),
   features("roads-local", `${TIGER}/8`, "MTFCC"),
+  // The third layer has the federal highways only; the state's own routes are in this one, with those again.
+  features("roads-state", `${TIGER}/6`, "MTFCC,NAME,RTTYP"),
   features("rails", `${TIGER}/9`, "MTFCC"),
   features("rivers", `${NHD}/9`, "FTYPE"),
   features("ponds", `${NHD}/12`, "FTYPE"),
@@ -197,7 +227,23 @@ const tenth = (n: number) => Math.round(n * 10);
 /** Points as tenths of a metre, each after the first as a step from the last. */
 const flat = (r: Ring): number[] => r.flatMap((p, i) => (i ? [tenth(p[0]) - tenth(r[i - 1]![0]), tenth(p[1]) - tenth(r[i - 1]![1])] : [tenth(p[0]), tenth(p[1])]));
 const WIDTHS: Record<string, number> = { S1100: 22, S1200: 11, S1400: 6.4, S1500: 3.2, S1630: 6, S1640: 7, S1730: 4, S1740: 4 };
-const roads = [...main, ...streets].flatMap((f) => lines(f).map((l) => ({ width: WIDTHS[String(f.properties.MTFCC)] ?? 5, line: flat(thin(l.map(local), 0.6)) })));
+const ways = (all: Feature[]) => all.flatMap((f) => lines(f).map((l) => ({ width: WIDTHS[String(f.properties.MTFCC)] ?? 5, line: thin(l.map(local), 0.6) })));
+const taken = ways([...main, ...streets]);
+const long = (l: Ring) => l.reduce((s, q, i) => (i ? s + Math.hypot(q[0] - l[i - 1]![0], q[1] - l[i - 1]![1]) : 0), 0);
+/** A road is listed once for each of its names, whole or in part. One that lies along another adds nothing. */
+const along = (l: Ring, other: Ring) => {
+  const near = ([x, z]: Ring[number]) => other.some(([ax, az], i) => {
+    const q = other[i + 1];
+    if (!q) return false;
+    const n = (q[0] - ax) ** 2 + (q[1] - az) ** 2 || 1;
+    const s = Math.max(0, Math.min(1, ((x - ax) * (q[0] - ax) + (z - az) * (q[1] - az)) / n));
+    return Math.hypot(ax + s * (q[0] - ax) - x, az + s * (q[1] - az) - z) < 1.5;
+  });
+  return l.filter(near).length > 0.9 * l.length;
+};
+for (const one of ways(state).sort((p, q) => long(q.line) - long(p.line))) if (!taken.some((r) => along(one.line, r.line))) taken.push({ ...one, width: 9 });
+// Those from the state come last: the town's measured street widths go by a road's number.
+const roads = taken.map(({ width, line }) => ({ width, line: flat(line) }));
 const KIND: Record<string, number> = { Residential: 0, Commercial: 1, Industrial: 2, Agriculture: 3, Education: 4, Government: 4, Assembly: 5 };
 const buildings = homes.flatMap((f) => {
   const area = Number(f.properties.SQMETERS ?? 0);
@@ -212,7 +258,7 @@ const buildings = homes.flatMap((f) => {
 const head: LandHead = {
   roads,
   rails: rails.flatMap((f) => lines(f).map((l) => flat(thin(l.map(local), 0.8)))),
-  water: [...banks, ...ponds].flatMap((f) => rings(f).map((r) => flat(thin(r.map(local), 1.5)))),
+  water: [...banks, ...ponds].flatMap((f) => rings(f).map((r) => inside(r.map(local))).filter((r) => r.length > 2).map((r) => flat(thin(r, 1.5)))),
   creeks: creeks.flatMap((f) => lines(f).map((l) => flat(thin(l.map(local), 1.5)))),
   buildings,
 };
@@ -224,7 +270,10 @@ async function write(name: string, bytes: Uint8Array | string) {
 // Two classes a byte.
 const pairs = (k: Uint8Array) => Uint8Array.from({ length: k.length / 2 }, (_, i) => k[i * 2]! | (k[i * 2 + 1]! << 4));
 await write("map.json.gz", JSON.stringify(head));
-await write("cover.bin.gz", pairs(kinds));
+const grown = fields(sown[0], sown[1], 1024);
+await write("cover.bin.gz", pairs(grown.cover));
+await write("fields.bin.gz", grown.fields);
+console.log(`${grown.count} fields`);
 await write("wide.bin.gz", pairs(wideKinds));
 await write("far.bin.gz", packed(far, 513, 0.1));
 await write("horizon.bin.gz", packed(wide, 513, 0.5));

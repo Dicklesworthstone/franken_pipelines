@@ -32,8 +32,8 @@ const walk = (dir: string, under = ""): string[] =>
   existsSync(dir) ? readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name), `${under}${name}/`) : [under + name])) : [];
 
 /* ---------- Files ---------- */
-for (const name of ["engine", "terminal"]) {
-  const module = join(root, `engine/dist/${name}.wasm`);
+for (const [name, crate] of [["engine", "engine"], ["terminal", "engine"], ["machines", "machines"]]) {
+  const module = join(root, `${crate}/dist/${name}.wasm`);
   if (!existsSync(module)) throw Error(`${module} is missing: run \`bun run wasm\` first.`);
   emit(`wasm/${name}.wasm`, readFileSync(module));
 }
@@ -57,6 +57,12 @@ const body = page();
 emit("search.json", JSON.stringify(search()));
 
 /* ---------- Scripts ---------- */
+const script = async (entry: string) => {
+  const made = await Bun.build({ entrypoints: [join(root, entry)], target: "browser", format: "esm", minify: true });
+  if (!made.success) throw new AggregateError(made.logs, `${entry} did not bundle`);
+  return made.outputs[0]!.text();
+};
+emit("assets/world.js", await script("src/client/world-worker.ts"));
 // Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
 const bundle = await Bun.build({
   entrypoints: [join(root, "src/client/home.ts")],
@@ -69,6 +75,8 @@ const bundle = await Bun.build({
     ENGINE_URL: JSON.stringify(version("/wasm/engine.wasm")),
     TERMINAL_URL: JSON.stringify(version("/wasm/terminal.wasm")),
     SEARCH_URL: JSON.stringify(version("/search.json")),
+    WORLD_URL: JSON.stringify(version("/assets/world.js")),
+    SOLVER_URL: JSON.stringify(version("/wasm/machines.wasm")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),
   },
 });
@@ -90,7 +98,7 @@ const scripts = `<link rel="modulepreload" href="${version("/assets/home.js")}">
 const headline = "Pipeline numbers that show their work";
 emit(
   "index.html",
-  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, stamp, share: share("home", `${headline}. A model pipeline company at dusk: tanks, a truck terminal, a control room and a power plant, with a number pinned to each.`) }),
+  shell({ path: "/", title: `FrankenPipelines · ${headline}`, body, nav, scripts, version, stamp, share: share("home", `${headline}. A model pipeline company in a Pennsylvania river valley: an oil terminal, a compressor station and a power plant, with a number pinned to each.`) }),
 );
 for (const c of chapters)
   emit(

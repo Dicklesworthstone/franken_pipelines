@@ -9,18 +9,12 @@ import { SUN } from "../../land/sun";
 import { AXLE, CELL, FAN, GSU, HOUSE, INLET, LEADS, STACK } from "../../models/power-plan";
 import { fence } from "../fence";
 import { Plume } from "../plume";
-import { crewOf, lie, many, set, V, type Kit, type Place } from "../set";
+import { crewOf, many, set, V, type Kit, type Place } from "../set";
 import { Line, slack, strands, type Strand } from "../wires";
+import { POWER, YARDS } from "./yards";
 
-/** Everything is set out from the turbine's first wheel, which stands this far east of the site's middle. */
-const EAST = -LEADS.x;
-const YARD = -0.12;
-/** Ground the plant stands on: middle and half sides. */
-const PAD = { at: [52, -32], half: [100, 80] } as const;
+const { east: EAST, yard: YARD, tower: TOWER, grid: GRID } = POWER;
 const STEAM = { at: [47, -50], half: [19, 13] } as const;
-const TOWER = { x: 32, z: -92 } as const;
-/** The switchyard: the frame the wires come down on, the three tubes of the bus, then breaker, switch and frame of each bay. */
-const GRID = { first: -58, bus: [-64, -67, -70], breaker: -79, open: -87, last: -97, bays: [-8, 8], phase: 3 } as const;
 
 export interface Options {
   /** Leaves the whole hall standing, for a view from the air. */
@@ -126,22 +120,12 @@ export async function power(kit: Kit, o: Options = {}): Promise<Place> {
     level: 0,
     shadow: { reach: 74, at: [EAST + 8, 0, -18] },
     grade(heights) {
-      this.level = lie(heights, "power", [90, 80]);
+      this.level = YARDS.power.grade(heights);
       const [x, z] = SITES.power.at;
-      heights.grade({ at: [x + PAD.at[0], z + PAD.at[1]], half: PAD.half, blend: 60, level: this.level + YARD });
       line.stand((a, c) => (heights.holds(x + a, z + c, 4) ? heights : kit.land.far).height(x + a, z + c) - this.level);
     },
-    ink(pen) {
-      const [[cx, cz], [hx, hz]] = [PAD.at, PAD.half];
-      pen.box("mown", [cx, cz], hx * 2, hz * 2);
-      pen.box("gravel", [0.5, (y0 + y1) / 2], 41, y0 - y1 + 4);
-      pen.box("gravel", [EAST + 20, -8], 104, 52);
-      pen.box("gravel", [TOWER.x + ((CELL.count - 1) / 2) * CELL.side, TOWER.z], CELL.count * CELL.side + 12, CELL.side + 12);
-      pen.line("road", [[-30, 34], [128, 34], [128, -76], [14.5, -76.5]], 7);
-      pen.line("road", [[-30, 34], [-30, -50], [22, -50]], 7);
-      pen.line("road", [[40, 34], [40, 200]], 7);
-    },
-    keep: (x, z) => Math.abs(x - SITES.power.at[0] - PAD.at[0]) < PAD.half[0] + 26 && Math.abs(z - SITES.power.at[1] - PAD.at[1]) < PAD.half[1] + 26,
+    ink: YARDS.power.ink,
+    keep: YARDS.power.keep,
     marks: { turbine: V(EAST - 2.5, AXLE + 1.4, 1.2), stack: V(EAST + STACK.x + STACK.r, STACK.tall - 3, 0), line: V(first[0], 36, first[1]) },
     step(seconds) {
       plant.step(seconds);

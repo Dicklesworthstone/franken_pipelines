@@ -2,7 +2,7 @@
 import * as THREE from "three";
 import type { Heights, Land, Site } from "../land/land";
 import { SITES } from "../land/land";
-import type { Cut, Keep, Pen } from "./country";
+import type { Cut, Keep, Pen, Ready } from "./country";
 import type { Planted } from "./forest";
 import type { Machine, Machines } from "./machines";
 import type { Model } from "./model";
@@ -31,6 +31,8 @@ export interface Place {
   cuts?: Cut[];
   trees?: readonly Planted[];
   paving?: Uint8Array;
+  /** Other places whose ground is laid out too. */
+  also?: Ready["also"];
   marks: Record<string, THREE.Vector3>;
   /** Advances the place's machines by so many of their own seconds and puts every part where they say. */
   step(seconds: number): void;

@@ -3,16 +3,16 @@
  * The middle unit runs and is cut open; the hall's near roof and wall are left off so that it can be seen from the yard.
  */
 import * as THREE from "three";
-import { SITES } from "../../land/land";
 import { fence } from "../fence";
-import { crewOf, lie, set, V, type Kit, type Place } from "../set";
+import { crewOf, set, V, type Kit, type Place } from "../set";
 import { Unit } from "../unit";
+import { STATION, YARDS } from "./yards";
 
 /** A unit's own frame within the hall's, whose floor is 0: along, up, and the pitch between units. */
 const UNIT = { x: -4, y: 1.9, pitch: 9.9 } as const;
-const YARD = -0.15;
+const YARD = STATION.yard;
 const HEADER = { suction: 19.2, discharge: 22.4, end: 14.85 } as const;
-const FENCE = { x: [-27, 36], z: [-34, 38] } as const;
+const FENCE = STATION.fence;
 const COOLER = { x: -16.2, disc: 4.42, at: 2.25, rpm: 300 } as const;
 export interface Options {
   /** Leaves the whole hall standing, for a view from the air. */
@@ -72,15 +72,10 @@ export async function station(kit: Kit, o: Options = {}): Promise<Place> {
     level: 0,
     shadow: { reach: 42, at: [3, 0, 0] },
     grade(h) {
-      this.level = lie(h, "station", [34, 36]);
-      h.grade({ at: [SITES.station.at[0] + 4, SITES.station.at[1] + 2], half: [36, 41], blend: 34, level: this.level + YARD });
+      this.level = YARDS.station.grade(h);
     },
-    ink(pen) {
-      pen.box("gravel", [(x0 + x1) / 2, (z0 + z1) / 2], x1 - x0 + 4, z1 - z0 + 4);
-      pen.line("road", [[12, z1 - 8], [12, z1 + 30], [30, 110], [60, 200]], 6);
-      pen.box("road", [12, 25], 9, 22);
-    },
-    keep: (x, z) => Math.abs(z - SITES.station.at[1] - 2) < 52 && Math.abs(x - SITES.station.at[0] - 4) < 46,
+    ink: YARDS.station.ink,
+    keep: YARDS.station.keep,
     marks: { station: V(UNIT.x + 1.6, UNIT.y + 2.4, 0) },
     step(seconds) {
       machine.step(seconds);

@@ -4,29 +4,63 @@
  * brings new ones in at the edge and moves none, and they lean with the same wind as the trees.
  */
 import * as THREE from "three";
-import type { Heights } from "../land/land";
+import { FIELD, FIELDS, type Heights } from "../land/land";
 import { noiseTexture, rng } from "./material";
 
 /**
- * What covers a place, for the ground's own shader and for these plants alike. The survey's cells are thirty metres square;
+ * What covers a place, for the ground's own shader and for these plants alike. The survey's cells are ten metres square;
  * their edges are broken up at the scale of hedges and tree lines.
  */
 export const WHAT = `
 uniform sampler2D uMap;
 uniform sampler2D uNoise;
 uniform float uSide;
-struct Ground { float wood; float crop; float built; float lot; float row; };
+uniform highp usampler2D uFields;
+// What holds the ground at a place. A field's kind is one of: ${FIELD.corn} corn stubble, ${FIELD.soy} soybean stubble, ${FIELD.sown} new wheat, ${FIELD.hay} hay,
+// ${FIELD.bare} bare; its number is its own, from 0 to 1, and across is metres over its rows, which run the way it is long.
+struct Ground { float wood; float crop; float built; float kind; float number; float across; vec2 over; };
 Ground groundAt(vec2 p, vec4 n23, vec4 n170) {
   vec4 what = texture2D(uMap, p / uSide + 0.5 + (n23.rg - 0.5) * 24.0 / uSide);
-  // Ploughed land keeps straighter edges than woods do.
-  what.g = texture2D(uMap, p / uSide + 0.5 + (n170.ba - 0.5) * 14.0 / uSide).g;
-  // Farmers mow, plough and sow whole fields: every couple of hundred metres the crop changes, and its rows turn.
+  Ground g = Ground(smoothstep(0.35, 0.65, what.r), 0.0, what.b, 0.0, 0.0, 0.0, vec2(0.0, 1.0));
+#ifdef WIDER
+  // Past the survey of the fields, farmers still mow, plough and sow by the field, some two hundred metres to a side.
   vec2 field = floor((p + (n170.rg - 0.5) * 26.0) / vec2(210.0, 150.0));
-  float lot = fract(sin(dot(mod(field, 512.0), vec2(41.3, 289.1))) * 43758.5);
-  return Ground(smoothstep(0.35, 0.65, what.r), smoothstep(0.35, 0.65, what.g), what.b, lot, (lot > 0.5 ? p.x : p.y) / 0.76);
+  vec2 lot = fract(sin(vec2(dot(mod(field, 512.0), vec2(41.3, 289.1)), dot(mod(field, 512.0), vec2(97.7, 157.3)))) * 43758.5);
+  g.crop = smoothstep(0.35, 0.65, what.g);
+  g.kind = lot.x < 0.4 ? ${FIELD.corn}.0 : lot.x < 0.72 ? ${FIELD.soy}.0 : lot.x < 0.82 ? ${FIELD.sown}.0 : ${FIELD.hay}.0;
+  g.number = lot.y;
+  if (lot.y > 0.5) g.over = vec2(1.0, 0.0);
+#else
+  // Of the four cells round a place, the field that weighs most has it, so that edges run straight between cells.
+  vec2 q = (p / uSide + 0.5) * ${FIELDS}.0 - 0.5 + (n23.ba - 0.5) * 0.35;
+  ivec2 i = ivec2(floor(q));
+  vec2 f = q - vec2(i);
+  uvec2 c[4];
+  float w[4];
+  for (int k = 0; k < 4; k++) {
+    ivec2 o = ivec2(k & 1, k >> 1);
+    c[k] = texelFetch(uFields, clamp(i + o, ivec2(0), ivec2(${FIELDS - 1})), 0).rg;
+    w[k] = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+  }
+  uvec2 best = uvec2(0u);
+  float most = 0.0;
+  for (int k = 0; k < 4; k++) {
+    float all_ = 0.0;
+    for (int l = 0; l < 4; l++) if (c[l] == c[k]) all_ += w[l];
+    if (all_ > most) { most = all_; best = c[k]; }
+  }
+  g.crop = best.x > 0u ? 1.0 : 0.0;
+  g.wood *= 1.0 - g.crop;
+  g.kind = float(best.x & 7u);
+  g.number = float(best.y) / 255.0;
+  float way = float(best.x >> 3u) * ${(Math.PI / 32).toFixed(8)};
+  g.over = vec2(-sin(way), cos(way));
+#endif
+  g.across = dot(p, g.over);
+  return g;
 }`;
-/** Fields with a lot below the first number are corn stubble; below the second, winter wheat; the rest are in grass. */
-export const LOTS = [0.62, 0.82] as const;
+/** Metres from one row of corn to the next, and of wheat. */
+export const ROW = { corn: 0.76, wheat: 0.19 } as const;
 
 const HEAD = `
 ${WHAT}
@@ -127,12 +161,13 @@ export class Turf {
   private readonly eye = { value: new THREE.Vector3() };
   private readonly heights: THREE.DataTexture;
 
-  constructor(o: { map: THREE.Texture; side: number; fine: THREE.Texture; box: THREE.Vector3; ground: Heights; sway: THREE.IUniform }) {
+  constructor(o: { map: THREE.Texture; fields: THREE.Texture; side: number; fine: THREE.Texture; box: THREE.Vector3; ground: Heights; sway: THREE.IUniform }) {
     const { ground } = o;
     this.heights = new THREE.DataTexture(ground.h as Float32Array<ArrayBuffer>, ground.count, ground.count, THREE.RedFormat, THREE.FloatType);
     this.heights.needsUpdate = true;
     const uniforms = {
       uMap: { value: o.map },
+      uFields: { value: o.fields },
       uNoise: { value: noiseTexture() },
       uSide: { value: o.side },
       uFine: { value: o.fine },
@@ -173,15 +208,16 @@ vec4 n23 = textureLod(uNoise, p / 23.0, 0.0), n170 = textureLod(uNoise, p / 170.
 Ground k = groundAt(p, n23, n170);
 vec4 f = textureLod(uFine, (p - uBox.xy) / uBox.z + 0.5, 0.0);
 float mown = smoothstep(0.35, 0.65, f.b);
-float sown = k.crop * step(${LOTS[0]}, k.lot) * step(k.lot, ${LOTS[1]}) * (1.0 - mown);
-float stubble = k.crop * step(k.lot, ${LOTS[0]}) * (1.0 - mown);
+float sown = k.crop * float(k.kind == ${FIELD.sown}.0) * (1.0 - mown);
+float stubble = k.crop * float(k.kind == ${FIELD.corn}.0 || k.kind == ${FIELD.soy}.0 || k.kind == ${FIELD.bare}.0) * (1.0 - mown);
 float lawn = smoothstep(0.1, 0.5, k.built) * (1.0 - k.crop) * (1.0 - mown);
 // Grazed pasture is short and tufty; a right-of-way is mown once a year; wheat in October is a hand high.
 float tall = mix(0.11 + 0.16 * n3.b * n3.b + 0.12 * step(0.93, h2.x), 0.075, lawn);
 tall = mix(tall, 0.26 + 0.34 * n3.r, mown);
 tall = mix(tall, 0.1, sown);
+tall = mix(tall, 0.13 + 0.05 * n3.b, k.crop * float(k.kind == ${FIELD.hay}.0) * (1.0 - mown));
 float share = (1.0 - stubble) * (1.0 - 0.93 * k.wood * (1.0 - mown)) * (1.0 - smoothstep(0.3, 0.55, max(f.r, f.g) + (n3.b - 0.5) * 0.3));
-share *= mix(1.0, smoothstep(0.1, 0.35, abs(fract(k.row * 4.0) - 0.5)), sown);
+share *= mix(1.0, smoothstep(0.1, 0.35, abs(fract(k.across / ${ROW.wheat}) - 0.5)), sown);
 share *= (1.0 - smoothstep(${(reach * 0.55).toFixed(1)}, ${reach.toFixed(1)}, far_)) * smoothstep(${(from * 0.8).toFixed(1)}, ${(from + 0.01).toFixed(2)}, far_);
 if (h.z > share) tall = 0.0;
 tall *= 0.65 + 0.6 * h.w;
@@ -204,16 +240,17 @@ vLit = mix(0.28, 1.1, up);`;
     const blade = "attribute vec4 blade;\nattribute vec2 side;";
     add(cells(tuft(9, 0.12, 1, 3, 3), 150), "near", blade, grass(0.2, 15, 0, 0.0028));
     add(cells(tuft(11, 0.4, 1, 2, 4), 170), "far", blade, grass(0.62, 52, 9, 0.0085));
-    for (const swap of [0, 1])
-      add(cells(stalk(), swap ? 84 : 300, swap ? 300 : 84), `stubble-${swap}`, "attribute vec2 what;", `
-const vec2 C = vec2(${swap ? "0.76, 0.19" : "0.19, 0.76"});
+    // One stalk to each cell of a grid, moved over to the nearest row of the field it falls in.
+    add(cells(stalk(), 150, 150), "stubble", "attribute vec2 what;", `
+const float C = 0.38;
 vec2 id = floor(uEye.xz / C) + cell;
 vec4 h = chance(id, 3u), h2 = chance(id, 4u);
-vec2 p = (id + ${swap ? "vec2(0.25 + (h.x - 0.5) * 0.05, h.y)" : "vec2(h.y, 0.25 + (h.x - 0.5) * 0.05)"}) * C;
+vec2 p = (id + h.xy) * C;
 vec4 n23 = textureLod(uNoise, p / 23.0, 0.0), n170 = textureLod(uNoise, p / 170.0, 0.0);
 Ground k = groundAt(p, n23, n170);
 vec4 f = textureLod(uFine, (p - uBox.xy) / uBox.z + 0.5, 0.0);
-float here = k.crop * step(k.lot, ${LOTS[0]}) * ${swap ? "step(0.5, k.lot)" : "(1.0 - step(0.5, k.lot))"} * (1.0 - k.wood);
+float here = k.crop * float(k.kind == ${FIELD.corn}.0) * (1.0 - k.wood);
+p += k.over * ((floor(k.across / ${ROW.corn}) + 0.5 + (h2.x - 0.5) * 0.07) * ${ROW.corn} - k.across);
 here *= 1.0 - smoothstep(0.25, 0.5, max(max(f.r, f.g), f.b));
 here *= 1.0 - smoothstep(17.0, 28.0, distance(p, uEye.xz));
 float size = step(h.z, here * 0.86);

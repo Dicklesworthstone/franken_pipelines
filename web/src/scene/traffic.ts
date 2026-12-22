@@ -3,7 +3,7 @@
  * what is comfortable in it, and keeps a gap from the car ahead: the intelligent driver model of Treiber, Hennecke and
  * Helbing (Physical Review E 62, 2000), with its published figures for a town.
  */
-import type { Cars, CarName } from "./cars";
+import type { CarName } from "./cars";
 
 const STEP = 2;
 /** Metres per second each second: pulling away, slowing in comfort, and what a bend may push sideways. */
@@ -20,6 +20,23 @@ const roll = (n: number) => {
 };
 const round = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
+/** Whatever drives: cars, or trucks with their trailers. */
+export interface Fleet<Kind extends string = CarName> {
+  /** The middle of an axle; its height is the wheels' radius. */
+  axle(kind: Kind, end: "front" | "rear"): { y: number };
+  put(i: number, height: (x: number, z: number) => number, x: number, z: number, turn: number, spin: number): void;
+}
+export interface Pace {
+  /** Metres per second on a clear, straight road: the slowest driver's, and how much more the fastest likes. */
+  likes: number;
+  spread: number;
+  /** Metres from one's nose to one's tail. */
+  long: number;
+  /** All go the way the line does, on its right. */
+  oneWay: boolean;
+  /** How hard it pulls away, as a share of what a car does. */
+  pull: number;
+}
 interface Driver {
   car: number;
   lane: 1 | -1;
@@ -30,19 +47,22 @@ interface Driver {
   spin: number;
   radius: number;
 }
-export class Traffic {
+export class Traffic<Kind extends string = CarName> {
   private readonly road: { x: number; z: number; turn: number; most: number }[];
   private readonly drivers: Driver[];
   private readonly long: number;
+  private readonly pace: Pace;
   /** `first` is the number of the first of these cars among `cars`; `aside` is metres from the road's middle to a lane's. */
   constructor(
-    private readonly cars: Cars,
-    kinds: readonly CarName[],
+    private readonly cars: Fleet<Kind>,
+    kinds: readonly Kind[],
     first: number,
     line: readonly (readonly [number, number])[],
     private readonly height: (x: number, z: number) => number,
     private readonly aside: number,
+    pace: Partial<Pace> = {},
   ) {
+    this.pace = { likes: 12.2, spread: 2.6, long: LENGTH, pull: 1, oneWay: false, ...pace };
     let even: [number, number][] = [];
     for (let i = 0; i + 1 < line.length; i++) {
       const [a, b] = [line[i]!, line[i + 1]!];
@@ -61,13 +81,14 @@ export class Traffic {
       const bend = Math.abs(round(turns[Math.min(last, i + 1)]! - turns[i]!)) / STEP;
       return { x, z, turn: turns[i]!, most: Math.min(40, Math.sqrt(ASIDE / Math.max(bend, 1e-4))) };
     });
-    const each = Math.ceil(kinds.length / 2);
+    const { oneWay } = this.pace;
+    const each = oneWay ? kinds.length : Math.ceil(kinds.length / 2);
     this.drivers = kinds.map((kind, k) => ({
       car: first + k,
-      lane: k % 2 ? 1 : -1,
-      s: ((Math.floor(k / 2) + 0.2 + 0.6 * roll(k)) / each) * this.long,
-      v: 11,
-      likes: 12.2 + 2.6 * roll(k + 40),
+      lane: oneWay || k % 2 ? 1 : -1,
+      s: (((oneWay ? k : Math.floor(k / 2)) + 0.2 + 0.6 * roll(k)) / each) * this.long,
+      v: this.pace.likes * 0.9,
+      likes: this.pace.likes + this.pace.spread * roll(k + 40),
       spin: 0,
       radius: cars.axle(kind, "front").y,
     }));
@@ -85,14 +106,14 @@ export class Traffic {
       let [gap, closing] = [1e9, 0];
       for (const o of this.drivers) {
         if (o === d || o.lane !== d.lane) continue;
-        const free = ((((o.s - d.s) % this.long) + this.long) % this.long) - LENGTH;
+        const free = ((((o.s - d.s) % this.long) + this.long) % this.long) - this.pace.long;
         if (free < gap) [gap, closing] = [free, d.v - o.v];
       }
       // Each bend ahead allows as much speed here as can be shed in comfort before it.
       let likes = d.likes;
       for (let off = 0; off < 60; off += 6) likes = Math.min(likes, Math.sqrt(this.at(d.lane > 0 ? d.s + off : this.long - d.s - off).most ** 2 + 2 * PULL * off));
       const want = LEAST + Math.max(0, d.v * HEADWAY + (d.v * closing) / (2 * Math.sqrt(PULL * SLOW)));
-      return PULL * (1 - (d.v / likes) ** 4 - (want / Math.max(0.5, gap)) ** 2);
+      return this.pace.pull * PULL * (1 - (d.v / likes) ** 4 - (want / Math.max(0.5, gap)) ** 2);
     });
     this.drivers.forEach((d, i) => {
       d.v = Math.max(0, d.v + Math.max(-7, pushes[i]!) * dt);

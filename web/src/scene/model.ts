@@ -1,6 +1,7 @@
 /** Reads a baked model (src/models/finish.ts) into three.js geometry, one mesh for each paint on each piece. */
 import { MeshoptDecoder } from "meshoptimizer/decoder";
 import * as THREE from "three";
+import { unzipped } from "../land/unzip";
 import { material, type Material } from "./material";
 
 type Chunk = [at: number, length: number];
@@ -20,6 +21,8 @@ export interface ModelFile {
   name: string;
   marks: Record<string, [number, number, number]>;
   pieces: PieceFile[];
+  /** For a room, the most light any corner carries; `wear` holds each one's share. */
+  lit?: number;
 }
 
 export interface Model {
@@ -70,6 +73,7 @@ export async function model(file: Uint8Array): Promise<Model> {
   const head = new DataView(file.buffer, file.byteOffset).getUint32(0, true);
   const about = JSON.parse(new TextDecoder().decode(file.subarray(4, 4 + head))) as ModelFile;
   const base = Math.ceil((4 + head) / 4) * 4;
+  const paint = (name: Material) => material(name, about.lit);
   const made = new Map<string, { geometry: THREE.BufferGeometry; paints: Material[] }>();
   const piece = (name: string) => {
     let one = made.get(name);
@@ -86,14 +90,14 @@ export async function model(file: Uint8Array): Promise<Model> {
     piece,
     mesh(name) {
       const { geometry, paints } = piece(name);
-      const mesh = new THREE.Mesh(geometry, paints.map(material));
+      const mesh = new THREE.Mesh(geometry, paints.map(paint));
       mesh.name = name;
       mesh.castShadow = mesh.receiveShadow = true;
       return mesh;
     },
     copies(name, count) {
       const { geometry, paints } = piece(name);
-      const mesh = new THREE.InstancedMesh(geometry, paints.map(material), count);
+      const mesh = new THREE.InstancedMesh(geometry, paints.map(paint), count);
       mesh.name = name;
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -101,8 +105,5 @@ export async function model(file: Uint8Array): Promise<Model> {
     },
   };
 }
-export const fetchModel = async (name: string): Promise<Model> => {
-  const answer = await fetch(`/media/models/${name}.bin`);
-  if (!answer.ok) throw new Error(`The model ${name} did not load: ${answer.status}`);
-  return model(new Uint8Array(await answer.arrayBuffer()));
-};
+/** A model by name, as src/models/bake.ts wrote it. */
+export const fetchModel = async (name: string): Promise<Model> => model(await unzipped(`/media/models/${name}.bin.gz`));

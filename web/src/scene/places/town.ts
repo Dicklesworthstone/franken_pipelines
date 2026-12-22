@@ -104,7 +104,7 @@ export async function town(kit: Kit, o: { office?: boolean } = {}): Promise<Plac
   const stall = (i: number) => lotAt(-OFFICE.half[0] - STALLS.out, (i - (STALLS.count - 1) / 2) * STALLS.wide - 1.5);
   const staff = ([[0, "sport"], [1, "saloon"], [3, "pickup"], [4, "sport"], [6, "estate"], [7, "saloon"]] as const).map(([i, kind], k) => {
     const [x, z] = stall(i);
-    return { x, z, turn: OFFICE.turn + (chance(k + 300) < 0.8 ? 0 : Math.PI), kind, colour: colourOf(chance(k + 310)), size: "near" } as const;
+    return { x, z, turn: OFFICE.turn + (chance(k + 300) < 0.8 ? 0 : Math.PI), kind, colour: colourOf(chance(k * 1.7 + 321)), size: "near" } as const;
   });
   const still = [...parked, own, ...staff];
   const all = new Cars(cars, [...still, ...driving.map((kind, i): Car => ({ kind, size: "near", colour: colourOf(chance(i + 900)) }))]);
@@ -140,12 +140,14 @@ export async function town(kit: Kit, o: { office?: boolean } = {}): Promise<Plac
       pen.clear(YARD.at, 2 * X + 2.4, 2 * Z + 2.4, YARD.turn);
       pen.box("gravel", YARD.at, 2 * X + 2.4, 2 * Z + 2.4, YARD.turn);
       pen.clear(OFFICE.at, 2 * OFFICE.half[0] + 7, 2 * OFFICE.half[1] + 6, OFFICE.turn);
-      pen.box("mown", OFFICE.at, 2 * OFFICE.half[0] + 7, 2 * OFFICE.half[1] + 6, OFFICE.turn);
+      // Stone under the building and its walks; what is left of the lot is lawn.
+      pen.box("gravel", OFFICE.at, 2 * OFFICE.half[0] + 1.6, 2 * OFFICE.half[1] + 4.4, OFFICE.turn);
+      pen.box("gravel", lotAt(-OFFICE.half[0] - 1.8, OFFICE.half[1] - 3), 4, 11, OFFICE.turn);
       pen.box("road", lotAt(-OFFICE.half[0] - STALLS.out - 2, -1.5), 13, STALLS.count * STALLS.wide + 4, OFFICE.turn);
     },
     paving: paved,
-    keep: (x, z) => built.holds(x, z) || inOffice(x - at[0], z - at[1], 2),
-    trees: built.trees.filter((t) => !inYard(t.at[0] - at[0], t.at[2] - at[1], 2) && !inOffice(t.at[0] - at[0], t.at[2] - at[1], 2.5) && !stripes(t.at[0] - at[0], t.at[2] - at[1])),
+    keep: (x, z) => built.holds(x, z) || inOffice(x - at[0], z - at[1], 4.6),
+    trees: built.trees.filter((t) => !inYard(t.at[0] - at[0], t.at[2] - at[1], 2) && !inOffice(t.at[0] - at[0], t.at[2] - at[1], 5) && !stripes(t.at[0] - at[0], t.at[2] - at[1])),
     marks: { town: V(150, height(150, 40) + 12, 40), station: V(YARD.at[0], RUN.height + 1.2, YARD.at[1]), roof: home.group.localToWorld(home.marks.roof), door: home.group.localToWorld(home.marks.door) },
     step(seconds) {
       traffic.step(seconds);

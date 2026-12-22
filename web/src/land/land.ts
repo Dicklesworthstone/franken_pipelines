@@ -2,6 +2,7 @@
  * The country the scenes stand in, as the page reads it: heights, cover, roads, rivers and buildings of the real square
  * round Jersey Shore, Pennsylvania, baked by src/land/bake.ts. Nothing here draws.
  */
+import { unzipped } from "./unzip";
 export const SQUARE = {
   /** UTM zone 18 north, metres. */
   west: 306_000,
@@ -184,11 +185,18 @@ export class Heights {
 /** What grows or stands on a piece of ground, from the National Land Cover Database. */
 export const COVER = { water: 1, lawn: 2, houses: 3, streets: 4, downtown: 5, bare: 6, broadleaf: 7, evergreen: 8, mixed: 9, shrub: 10, grass: 11, pasture: 12, crops: 13, swamp: 14, marsh: 15 } as const;
 
+/** What a field holds in the middle of October: corn or soybean stubble, new wheat or a cover crop, hay, or bare ground. */
+export const FIELD = { corn: 1, soy: 2, sown: 3, hay: 4, bare: 5 } as const;
+/** Cells a side in the picture of the fields, two bytes each: kind and heading (of 32 in a half turn, from +x toward +z), then the field's own number. */
+export const FIELDS = 2048;
+
 export class Land {
   readonly far: Heights;
   readonly horizon: Heights;
   readonly cover: Uint8Array;
-  /** The same for the wider square, a cell every 48 m. */
+  /** Every field (see {@link FIELDS}), first all the kinds and headings, then all the numbers. */
+  readonly fields: Uint8Array;
+  /** The cover of the wider square, a cell every 48 m. */
   readonly wide: Uint8Array;
   readonly roads: { width: number; line: Line }[];
   readonly rails: Line[];
@@ -204,7 +212,9 @@ export class Land {
     wide: Uint8Array,
     far: Uint8Array,
     horizon: Uint8Array,
+    fields: Uint8Array,
   ) {
+    this.fields = fields;
     this.far = new Heights(far, 513, 0.1, [0, 0], SQUARE.side);
     this.horizon = new Heights(horizon, 513, 0.5, [0, 0], WIDE);
     const apart = (pairs: Uint8Array) => Uint8Array.from({ length: pairs.length * 2 }, (_, i) => (i & 1 ? pairs[i >> 1]! >> 4 : pairs[i >> 1]! & 15));
@@ -218,8 +228,8 @@ export class Land {
   }
   /** `bytes` answers the unzipped file of a name under media/land. */
   static async open(bytes: (name: string) => Promise<Uint8Array>): Promise<Land> {
-    const [map, cover, wide, far, horizon] = await Promise.all(["map.json", "cover.bin", "wide.bin", "far.bin", "horizon.bin"].map(bytes));
-    return new Land(bytes, JSON.parse(new TextDecoder().decode(map!)) as LandHead, cover!, wide!, far!, horizon!);
+    const [map, cover, wide, far, horizon, fields] = await Promise.all(["map.json", "cover.bin", "wide.bin", "far.bin", "horizon.bin", "fields.bin"].map(bytes));
+    return new Land(bytes, JSON.parse(new TextDecoder().decode(map!)) as LandHead, cover!, wide!, far!, horizon!, fields!);
   }
   /** Loads the two-metre ground round a place. */
   async approach(site: Site): Promise<Heights> {
@@ -258,13 +268,5 @@ export class Land {
   }
 }
 
-/** Fetches a gzipped file and opens it in the browser. */
-export const fetchLand = (base = "/media/land/") =>
-  Land.open(async (name) => {
-    const r = await fetch(`${base}${name}.gz`);
-    if (!r.ok || !r.body) throw new Error(`${name}: ${r.status}`);
-    // Some servers undo the gzip on the way; the first two bytes tell.
-    const got = new Uint8Array(await r.arrayBuffer());
-    if (got[0] !== 0x1f || got[1] !== 0x8b) return got;
-    return new Uint8Array(await new Response(new Blob([got]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  });
+/** The country, fetched as the site serves it. */
+export const fetchLand = (base = "/media/land/") => Land.open((name) => unzipped(`${base}${name}.gz`));

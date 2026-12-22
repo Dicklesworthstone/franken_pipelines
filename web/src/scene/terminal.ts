@@ -35,6 +35,8 @@ class Truck {
     this.at = Object.fromEntries((["x", "z", "tractor", "tailx", "tailz", "trailer", "steer", "wheels", "sink", "nod", "trailernod", "hose", "along", "speed"] as const).map((k) => [k, machine.index(`${name}.${k}`)])) as typeof this.at;
     this.cab = models.tractor.mesh("tractor");
     this.barrel = models.trailer.mesh("trailer");
+    this.tractor.name = "tractor";
+    this.trailer.name = "trailer";
     this.tractor.add(this.cab);
     this.trailer.add(this.barrel);
     into.add(this.tractor, this.trailer);

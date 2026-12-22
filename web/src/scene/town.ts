@@ -140,6 +140,19 @@ export interface TownScene {
   through(via: readonly [number, number], from: readonly [number, number], to: readonly [number, number]): (readonly [number, number])[];
 }
 
+/** The surveyed square's trees, and whether a place lies in that square. Country metres. */
+export function townTrees(land: Land, data: Town, street: (x: number, z: number) => boolean): Pick<TownScene, "trees" | "holds"> {
+  const trees = data.trees.flatMap((t, i): Planted[] => {
+    const slim = t.crown / t.tall;
+    const r = chance(i, 1);
+    const name: Name = slim < 0.2 && t.tall > 7 && r < 0.75 ? (r < 0.4 ? "whitePine" : "hemlock") : t.tall < 5.5 && slim < 0.45 && r < 0.4 ? "redcedar" : pick(street(t.x, t.z) ? (["sugarMaple", "redMaple", "redMaple", "sugarMaple", "redOak"] as Name[]) : (["sugarMaple", "redMaple", "redOak", "tulipTree", "sweetBirch", "redMaple", "whitePine"] as Name[]).filter((n) => n in SPECIES), chance(i, 2));
+    const y = land.height(t.x, t.z);
+    return [{ name, at: [t.x, y - 0.12, t.z], size: t.tall / SPECIES[name].open.height, turn: chance(i, 3) * 6.283, chance: chance(i, 4), open: true }];
+  });
+  const box = { x: data.trees.reduce((m, t) => [Math.min(m[0]!, t.x), Math.max(m[1]!, t.x)], [1e9, -1e9]), z: data.trees.reduce((m, t) => [Math.min(m[0]!, t.z), Math.max(m[1]!, t.z)], [1e9, -1e9]) };
+  return { trees, holds: (x, z) => x > box.x[0]! && x < box.x[1]! && z > box.z[0]! && z < box.z[1]! };
+}
+
 /** Builds the town round a place. All that comes back is in metres from `at`, with `level` as height 0. */
 export function buildTown(land: Land, data: Town, o: { at: readonly [number, number]; level: number; eye: readonly [number, number]; also?: readonly [number, number]; near?: number; reach?: number }): TownScene {
   const { at, level, eye, also = eye, near = 190, reach = 2000 } = o;
@@ -543,20 +556,12 @@ export function buildTown(land: Land, data: Town, o: { at: readonly [number, num
   square.translate(0, 0.75, 0);
   group.add(frames.mesh(windowFrame(), claddingMaterial()), doors.mesh(doorFrame(), claddingMaterial()), panes.mesh(square, paneMaterial()));
 
-  const trees = data.trees.flatMap((t, i): Planted[] => {
-    const slim = t.crown / t.tall;
-    const r = chance(i, 1);
-    const street = toStreet(t.x - at[0], t.z - at[1]).d < 12;
-    const name: Name = slim < 0.2 && t.tall > 7 && r < 0.75 ? (r < 0.4 ? "whitePine" : "hemlock") : t.tall < 5.5 && slim < 0.45 && r < 0.4 ? "redcedar" : pick(street ? (["sugarMaple", "redMaple", "redMaple", "sugarMaple", "redOak"] as Name[]) : (["sugarMaple", "redMaple", "redOak", "tulipTree", "sweetBirch", "redMaple", "whitePine"] as Name[]).filter((n) => n in SPECIES), chance(i, 2));
-    const y = land.height(t.x, t.z);
-    return [{ name, at: [t.x, y - 0.12, t.z], size: t.tall / SPECIES[name].open.height, turn: chance(i, 3) * 6.283, chance: chance(i, 4), open: true }];
-  });
-  const box = { x: data.trees.reduce((m, t) => [Math.min(m[0]!, t.x), Math.max(m[1]!, t.x)], [1e9, -1e9]), z: data.trees.reduce((m, t) => [Math.min(m[0]!, t.z), Math.max(m[1]!, t.z)], [1e9, -1e9]) };
+  const { trees, holds } = townTrees(land, data, (x, z) => toStreet(x - at[0], z - at[1]).d < 12);
   const reaches = (a: readonly [number, number], b: readonly [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 3;
   return {
     group,
     trees,
-    holds: (x, z) => x > box.x[0]! && x < box.x[1]! && z > box.z[0]! && z < box.z[1]!,
+    holds,
     drives,
     blocks: all,
     roads,

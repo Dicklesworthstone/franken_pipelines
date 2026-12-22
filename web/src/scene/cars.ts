@@ -26,7 +26,7 @@ export class Cars {
   private readonly slots: { body: THREE.InstancedMesh; rest: THREE.InstancedMesh; wheel?: THREE.InstancedMesh; at: number; kind: CarName }[] = [];
   private readonly axles = new Map<CarName, THREE.Matrix4[]>();
   constructor(
-    private readonly model: Model,
+    private readonly model: Pick<Model, "copies" | "marks">,
     cars: readonly Car[],
   ) {
     const alike = new Map<string, number[]>();

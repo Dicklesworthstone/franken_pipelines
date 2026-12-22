@@ -285,16 +285,14 @@ export const qAxis = (axis: THREE.Vector3, ang: number, out = new THREE.Quaterni
 
 /** Whether canvases can be drawn (a browser). Without one (a Bun script) the materials go without textures. */
 export function canDraw(): boolean {
-  return typeof document !== "undefined" && typeof document.createElement === "function";
+  return typeof OffscreenCanvas !== "undefined";
 }
-export function canvas2d(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
+export function canvas2d(w: number, h: number): [OffscreenCanvas, OffscreenCanvasRenderingContext2D] {
+  const c = new OffscreenCanvas(w, h);
   return [c, c.getContext("2d")!];
 }
 /** A texture whose UVs are metres, repeating every `tile` metres. */
-export function canvasTex(c: HTMLCanvasElement, srgb: boolean, tile: number): THREE.CanvasTexture {
+export function canvasTex(c: OffscreenCanvas, srgb: boolean, tile: number): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -304,7 +302,7 @@ export function canvasTex(c: HTMLCanvasElement, srgb: boolean, tile: number): TH
   return t;
 }
 /** A tangent-space normal map from a height function on the unit square (periodic), `k` its strength. */
-export function normalMap(S: number, h: (u: number, v: number) => number, k: number): HTMLCanvasElement {
+export function normalMap(S: number, h: (u: number, v: number) => number, k: number): OffscreenCanvas {
   const [c, x] = canvas2d(S, S);
   const hs = new Float32Array(S * S);
   for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) hs[j * S + i] = h(i / S, j / S);
@@ -325,7 +323,7 @@ export function normalMap(S: number, h: (u: number, v: number) => number, k: num
 }
 
 /** 2/1 twill: diagonal wales with a little yarn noise. One tile is `n` wales. */
-export function twill(seed: number, n: number): HTMLCanvasElement {
+export function twill(seed: number, n: number): OffscreenCanvas {
   const r = rng(seed);
   const noise = new Float32Array(64 * 64).map(() => r());
   const nz = (u: number, v: number) => noise[(Math.floor(v * 64) % 64) * 64 + (Math.floor(u * 64) % 64)]!;
@@ -339,7 +337,7 @@ export function twill(seed: number, n: number): HTMLCanvasElement {
 }
 
 /** Fine skin: pores and a soft mottling, as a bump map. */
-export function skinBump(): HTMLCanvasElement {
+export function skinBump(): OffscreenCanvas {
   const S = 256;
   const [c, x] = canvas2d(S, S);
   const r = rng(4242);
@@ -360,7 +358,7 @@ export function skinBump(): HTMLCanvasElement {
 }
 
 /** Hair: fine strands running down the texture's v, light and dark. */
-export function hairStrands(): HTMLCanvasElement {
+export function hairStrands(): OffscreenCanvas {
   const S = 256;
   const [c, x] = canvas2d(S, S);
   const r = rng(9091);
@@ -560,7 +558,8 @@ export function peopleMaterials(): PeopleMaterials {
       const k = c.getHex();
       let m = hairs.get(k);
       if (!m) {
-        m = new THREE.MeshPhysicalMaterial({ vertexColors: true, color: c, roughness: 0.5, metalness: 0, map: T.strands, anisotropy: 0.7, anisotropyRotation: Math.PI / 2, sheen: 0.2, sheenRoughness: 0.4 });
+        m = new THREE.MeshPhysicalMaterial({ vertexColors: true, color: c, roughness: 0.62, metalness: 0, map: T.strands, anisotropy: 0.7, anisotropyRotation: Math.PI / 2, specularIntensity: 0.55 });
+        strands(m);
         hairs.set(k, m);
       }
       return m;
@@ -569,6 +568,51 @@ export function peopleMaterials(): PeopleMaterials {
   return matCache;
 }
 
+
+/** How long short hair stands off the head, in metres, and in how many layers it is drawn. */
+const HAIR = { long: 0.011, layers: 16 } as const;
+/** Hair drawn strand by strand: each layer keeps the strands that reach it, so the outline is of hairs, not of a cap. */
+function strands(m: THREE.MeshPhysicalMaterial) {
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float shell;\nvarying float vShell;\nvarying vec2 vRoot;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+vShell = shell;
+vRoot = uv;
+transformed += objectNormal * shell * ${HAIR.long.toFixed(4)};`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>
+varying float vShell;
+varying vec2 vRoot;
+float chance(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+{
+  // Strands lie over one another along the head: a layer higher up shows hair rooted a little way back.
+  vec2 at = vRoot + vec2(sin(vRoot.y * 190.0 + vRoot.x * 40.0) * 0.0012, vShell * 0.016);
+  vec2 cell = at / vec2(0.0009, 0.0085);
+  cell.y += chance(vec2(floor(cell.x), 7.0)) * 9.0;
+  float tall = 0.35 + 0.65 * chance(floor(cell));
+  float side = abs(fract(cell.x) - 0.5) * 2.0;
+  if (vShell > 0.01 && (tall < vShell || side > 1.05 - vShell * 0.75)) discard;
+  diffuseColor.rgb *= (0.42 + 0.58 * vShell) * (0.8 + 0.4 * chance(floor(cell) + 3.0));
+}`);
+  };
+}
+/** The layers of a bare head's hair. Under a hat the hair keeps its one. */
+function layered(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const n = g.getAttribute("position").count;
+  const out = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(g.attributes)) {
+    const from = a.array as Float32Array;
+    const to = new (from.constructor as Float32ArrayConstructor)(from.length * HAIR.layers);
+    for (let k = 0; k < HAIR.layers; k++) to.set(from, from.length * k);
+    out.setAttribute(name, new THREE.BufferAttribute(to, a.itemSize, a.normalized));
+  }
+  out.setAttribute("shell", new THREE.BufferAttribute(Float32Array.from({ length: n * HAIR.layers }, (_, i) => Math.floor(i / n) / (HAIR.layers - 1)), 1));
+  const index = g.index ? [...g.index.array] : Array.from({ length: n }, (_, i) => i);
+  out.setIndex(Array.from({ length: HAIR.layers }, (_, k) => index.map((i) => i + n * k)).flat());
+  return out;
+}
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Skinned geometry: a vertex soup per material, filled by lofts (rings swept along a body part) and primitives.  */
@@ -2498,7 +2542,7 @@ export function plainDress(seed = 1): Dresser {
       { key: "cloth", geometry: cloth.geometry(), material: M.cloth },
       { key: "gear", geometry: gear.geometry(), material: M.gear },
       { key: "skin", geometry: skin.geometry(), material: M.skin(tone) },
-      { key: "hair", geometry: hair.geometry(), material: M.hair(pick(HAIR_COLOURS)) },
+      { key: "hair", geometry: layered(hair.geometry()), material: M.hair(pick(HAIR_COLOURS)) },
     ];
   };
 }

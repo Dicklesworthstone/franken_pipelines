@@ -97,9 +97,9 @@ const LOOKS = {
   fabric: { colour: "#2f353b", rough: 0.97, grain: [0.35, 0.0016], uneven: 0.4, dust: 0.2 },
   laminate: { colour: "#b9b4a8", rough: 0.5, coat: 0.1, grain: [0.02, 0.004], uneven: 0.2, dust: 0.1 },
   plaster: { colour: "#b5b6b1", rough: 0.92, grain: [0.12, 0.004], uneven: 0.15, dust: 0.05 },
-  felt: { colour: "#4a5a63", rough: 0.98, grain: [0.5, 0.0025], uneven: 0.3, dust: 0.05 },
-  carpet: { colour: "#3b4146", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
-  carpetTwo: { colour: "#40474c", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
+  felt: { colour: "#5f727c", rough: 0.98, grain: [0.5, 0.0025], uneven: 0.3, dust: 0.05 },
+  carpet: { colour: "#565c60", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
+  carpetTwo: { colour: "#5d6468", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
   acoustic: { colour: "#d8d8d2", rough: 0.97, grain: [1.1, 0.005], uneven: 0.2, dust: 0 },
   cocoa: { colour: "#2a1509", rough: 0.08, coat: 1, uneven: 0, dust: 0 },
   glass: { colour: "#16222a", metal: 0.1, rough: 0.05, coat: 1, uneven: 0, dust: 0.2 },
@@ -259,6 +259,8 @@ const FRAGMENT_AO = `#include <aomap_fragment>
 #ifdef LIT
   // A room's surfaces carry their lamps' light. The lamps on the stage are there for whoever moves about in it.
   reflectedLight.indirectDiffuse = material.diffuseColor * vLit * vLit * LIT * vec3(1.0, 0.955, 0.885);
+  // The lamps' own light is in there already; a little more of it lets whoever moves about throw a shadow.
+  reflectedLight.directDiffuse *= 0.3;
 #else
   reflectedLight.indirectDiffuse *= sky;
 #endif
@@ -295,6 +297,8 @@ export function used<M extends THREE.MeshStandardMaterial & { defines?: Record<s
 }
 
 const made = new Map<string, THREE.MeshStandardMaterial>();
+/** How bright a room's lamps are, for a camera set to show the room and not the lamps. */
+const LAMPS = 7;
 /** The one material of this name on the page. In a room that carries its own light, `lit` is the most of it. */
 export function material(name: Material, lit?: number): THREE.MeshStandardMaterial {
   const key = lit === undefined ? name : `${name} ${lit}`;
@@ -309,7 +313,7 @@ export function material(name: Material, lit?: number): THREE.MeshStandardMateri
     m.name = name;
     used(m, { uneven: look.uneven, dustAmount: look.dust, mudAmount: look.mud, grain: look.grain });
     const own = m as { defines?: Record<string, unknown> };
-    if (lit !== undefined) own.defines = { ...own.defines, LIT: lit.toFixed(4) };
+    if (lit !== undefined) own.defines = { ...own.defines, LIT: (lit * LAMPS).toFixed(4) };
     made.set(key, m);
   }
   return m;

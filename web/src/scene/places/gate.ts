@@ -2,15 +2,15 @@
  * A town's gate: two meter runs side by side, one in service and one shut in and ready, with the building that samples the
  * gas (web/machines/src/meter.rs). The meter in service is cut open so that its rotor and gears can be seen turning.
  */
-import { SITES } from "../../land/land";
 import { plan, RUN, VALVE } from "../../models/meter-plan";
 import { fence } from "../fence";
 import { Meter } from "../meter";
-import { crewOf, lie, many, set, V, type Kit, type Place } from "../set";
+import { crewOf, many, set, V, type Kit, type Place } from "../set";
 import * as THREE from "three";
+import { GATE, YARDS } from "./yards";
 
 const SPARE = -2.6;
-const FENCE = { x: [-13, 16], z: [-11, 9] } as const;
+const FENCE = GATE.fence;
 export async function gate(kit: Kit): Promise<Place> {
   const [meter, run, yard, filter, side] = await Promise.all(["meter", "meter-run", "gate-yard", "separator", "side-gate"].map((n) => kit.model(n)));
   const { train } = plan(kit.machines.shape("meter"));
@@ -46,16 +46,10 @@ export async function gate(kit: Kit): Promise<Place> {
     level: 0,
     shadow: { reach: 22, at: [0, 0, -1] },
     grade(h) {
-      this.level = lie(h, "gate", [14, 11]);
-      h.grade({ at: SITES.gate.at, half: [22, 17], blend: 22, level: this.level });
+      this.level = YARDS.gate.grade(h);
     },
-    ink(pen) {
-      pen.box("gravel", [(x0 + x1) / 2, (z0 + z1) / 2], x1 - x0 + 3, z1 - z0 + 3);
-      pen.line("gravel", [[x1 - 3.5, z1], [x1 - 3.5, 40], [60, 90], [160, 120]], 5);
-      pen.line("mown", [[-200, 0], [x0 - 4, 0]], 16);
-      pen.line("mown", [[x1 + 4, 0], [200, 0]], 16);
-    },
-    keep: (x, z) => Math.abs(z - SITES.gate.at[1]) < 26 && Math.abs(x - SITES.gate.at[0]) < 36,
+    ink: YARDS.gate.ink,
+    keep: YARDS.gate.keep,
     marks: { meter: V(0.05, RUN.height + 0.35, 0), transmitter: V(-0.62, RUN.height + 0.75, 0.45) },
     step(seconds) {
       machine.step(seconds);

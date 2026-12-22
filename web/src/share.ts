@@ -40,7 +40,9 @@ interface Card {
   eyebrow: string;
   /** Lines are broken by hand; one phrase is picked out, as in a chapter title. */
   headline: string;
-  shot: Shot | keyof typeof PHOTOS;
+  place: keyof typeof PHOTOS;
+  /** Where from, if not from the place's own view. */
+  shot?: Shot;
   shift?: number;
   rise?: number;
   pins: (Omit<Pinned, "known" | "tag"> & { known?: Pinned["known"]; tag?: string; colour?: string })[];
@@ -131,7 +133,7 @@ const home: Card = {
   colour: "#ffe04a",
   eyebrow: "FERC’s own answers, rerun in your browser",
   headline: "Pipeline numbers\nthat *show their work*.",
-  shot: { eye: [-13, 14, 32], look: [-1.5, 4.3, 0], fov: 38 },
+  place: "all",
   shift: 0.1,
   pins: [
     { mark: "blend", label: "Sulfur in the blend", value: "1.11%", colour: "#ff9466" },
@@ -148,7 +150,7 @@ const cards: Card[] = [
   ...chapters.map((c): Card => {
     const words = COPY[c.id];
     if (!words) throw Error(`No share card for ${c.id}`);
-    return { rise: 0.07, id: c.id, colour: c.colour, eyebrow: c.label, shot: c.place.name, pins: c.place.pins, ...words };
+    return { rise: 0.07, id: c.id, colour: c.colour, eyebrow: c.label, place: c.place.name, pins: c.place.pins, ...words };
   }),
 ];
 
@@ -297,8 +299,7 @@ async function preview(c: Card) {
     [c.id, 630],
     [`${c.id}-wide`, 600],
   ] as const) {
-    const photo = typeof c.shot === "string" ? PHOTOS[c.shot]! : { shot: c.shot };
-    const back = await room.take({ ...photo, marks: c.pins.map((p) => p.mark as Mark), width: 2400, height: height * 2, shift: c.shift ?? 0.2, rise: c.rise, over: 1.5, type: "image/png" });
+    const back = await room.take({ ...PHOTOS[c.place]!, shot: c.shot, marks: c.pins.map((p) => p.mark as Mark), width: 2400, height: height * 2, shift: c.shift ?? 0.2, rise: c.rise, over: 1.5, type: "image/png" });
     await page.setViewportSize({ width: 1200, height });
     const html = chart
       ? markup({ ...c, pins: [] }, chart.image, (m) => back.marks[m as Mark]!).replace('class="back"', 'class="field"') + chart.answer

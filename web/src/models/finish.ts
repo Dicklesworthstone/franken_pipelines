@@ -447,6 +447,10 @@ function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number, l
   return m;
 }
 
+/** How far in from a corner its light is looked for, in metres. */
+const INTO = 0.035;
+/** On walls and ceilings the edge of each thin panel would darken half a metre, so their light is taken in front of it. */
+const OFF: Partial<Record<Material, number>> = { plaster: 0.12, acoustic: 0.05 };
 /** The light on every corner of a room's pieces, and the most of it that is worth telling apart. */
 function room(cut: { m: Mesh; s: Smooth }[]): { of: Float32Array[]; most: number } {
   // Glass lets light by.
@@ -454,8 +458,34 @@ function room(cut: { m: Mesh; s: Smooth }[]): { of: Float32Array[]; most: number
   const meshes = solid.map((m) => ({ pos: m.pos, mat: m.mat.filter((_, t) => m.keep[t]), tri: m.tri.filter((_, k) => m.keep[Math.floor(k / 3)]) }));
   const rays = new Rays(meshes);
   const starts = cut.map(((n) => ({ s }: { s: Smooth }) => (n += s.vert.length) - s.vert.length)(0));
-  const at = Float32Array.from(cut.flatMap(({ m, s }) => s.vert.flatMap((v) => [m.pos[v * 3]!, m.pos[v * 3 + 1]!, m.pos[v * 3 + 2]!])));
+  // A corner is where things meet, and its own dark is only an inch or so deep, but would be drawn over the whole of the
+  // triangles it belongs to. So its light is taken a little way in, toward the middle of those triangles.
+  const at = Float32Array.from(
+    cut.flatMap(({ m, s }) => {
+      const sum = new Float64Array(s.vert.length * 4);
+      for (let t = 0; t < s.tri.length; t += 3)
+        for (let k = 0; k < 3; k++) {
+          const c = s.tri[t + k]!;
+          for (let j = 0; j < 3; j++) for (let a = 0; a < 3; a++) sum[c * 4 + a]! += m.pos[s.vert[s.tri[t + j]!]! * 3 + a]! / 3;
+          sum[c * 4 + 3]!++;
+        }
+      return s.vert.flatMap((v, c) => {
+        const own = [0, 1, 2].map((a) => m.pos[v * 3 + a]!);
+        const way = own.map((p, a) => sum[c * 4 + a]! / (sum[c * 4 + 3]! || 1) - p);
+        const far = Math.hypot(...way);
+        const step = far > 1e-6 ? Math.min(INTO / far, 0.4) : 0;
+        return own.map((p, a) => p + way[a]! * step);
+      });
+    }),
+  );
   const facing = Float32Array.from(cut.flatMap(({ s }) => s.vert.flatMap((_, c) => [s.normal[c * 4]!, s.normal[c * 4 + 1]!, s.normal[c * 4 + 2]!])));
+  const off = Float32Array.from(
+    cut.flatMap(({ m, s }) => {
+      const far = new Array<number>(s.vert.length).fill(2e-3);
+      s.tri.forEach((c, k) => (far[c] = OFF[paints[m.mat[Math.floor(k / 3)]!]!] ?? 2e-3));
+      return far;
+    }),
+  );
   const corners = Int32Array.from(cut.flatMap(({ s }, i) => s.tri.filter((_, k) => solid[i]!.keep[Math.floor(k / 3)]).map((c) => c + starts[i]!)));
   const mats = meshes.flatMap((m) => m.mat);
   const lamps: number[] = [];
@@ -469,7 +499,7 @@ function room(cut: { m: Mesh; s: Smooth }[]): { of: Float32Array[]; most: number
       const down = (b[2]! - a[2]!) * (c[0]! - a[0]!) - (b[0]! - a[0]!) * (c[2]! - a[2]!);
       if (down < -1e-6) lamps.push(...a, ...b, ...c);
     });
-  const all = gather(rays, { at, facing, corners, sends: Float32Array.from(mats, (p) => nature(paints[p]!).albedo), glows: Float32Array.from(mats, (p) => nature(paints[p]!).glow) }, Float32Array.from(lamps));
+  const all = gather(rays, { at, facing, off, corners, sends: Float32Array.from(mats, (p) => nature(paints[p]!).albedo), glows: Float32Array.from(mats, (p) => nature(paints[p]!).glow) }, Float32Array.from(lamps));
   const sorted = all.slice().sort();
   console.log("light:", lamps.length / 9, "lamp faces;", all.length, "corners; middling", sorted[sorted.length >> 1]!.toFixed(3), "bright", sorted[Math.floor(sorted.length * 0.99)]!.toFixed(3));
   return { most: sorted[Math.floor(sorted.length * 0.998)]!, of: cut.map(({ s }, i) => all.subarray(starts[i]!, starts[i]! + s.vert.length)) };

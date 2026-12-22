@@ -13,30 +13,29 @@ import { chromium, type Browser } from "playwright-core";
 import type { Mark, Place, Shot, World } from "./client/world";
 
 export interface Photo {
-  shot: Place;
+  place: Place;
   marks: Mark[];
-  /** Draws the wireframe country in this colour instead of the lit one. */
-  model?: number;
+  /** Seconds the place has been running when its picture is taken. */
+  after?: number;
 }
 export const PHOTOS: Record<string, Photo> = {
-  all: { shot: "all", marks: ["meter", "station", "stack", "roof", "screens", "light", "truck", "strung"] },
-  meter: { shot: "meter", marks: ["meter", "transmitter"] },
-  trench: { shot: "trench", marks: ["pipe", "beyond"] },
-  station: { shot: "station", marks: ["station"] },
-  rack: { shot: "rack", marks: ["truck", "canopy"] },
-  tanks: { shot: "tanks", marks: ["light", "heavy", "blend"] },
-  power: { shot: "power", marks: ["stack", "town"] },
-  office: { shot: "office", marks: ["roof", "door"] },
-  control: { shot: "control", marks: ["screens", "desk"] },
-  model: { shot: "all", marks: ["roof", "truck"], model: 0xff86b8 },
-  spread: { shot: "spread", marks: ["laid", "strung", "staked"] },
-  town: { shot: "town", marks: [] },
+  all: { place: "all", marks: ["meter", "station", "stack", "roof", "screens", "light", "truck"], after: 24 },
+  meter: { place: "meter", marks: ["meter", "transmitter"] },
+  trench: { place: "trench", marks: ["pipe", "beyond"] },
+  station: { place: "station", marks: ["station"] },
+  rack: { place: "rack", marks: ["truck", "canopy"] },
+  tanks: { place: "tanks", marks: ["light", "heavy", "blend"] },
+  power: { place: "power", marks: ["stack", "town"], after: 40 },
+  office: { place: "office", marks: ["roof", "door"], after: 6 },
+  control: { place: "control", marks: ["screens", "desk"] },
+  model: { place: "model", marks: ["roof", "truck"] },
+  spread: { place: "spread", marks: ["laid", "strung", "staked"] },
+  town: { place: "town", marks: [], after: 6 },
 };
 
-export interface Frame {
-  shot: Place | Shot;
-  marks: Mark[];
-  model?: number;
+export interface Frame extends Photo {
+  /** Where from, if not from the place's own view. */
+  shot?: Shot;
   width: number;
   height: number;
   /** How far right of centre the subject sits, as a share of the width. */
@@ -58,8 +57,13 @@ export async function studio(browser: Browser) {
   const code = await bundle.outputs[0]!.text();
   const server = Bun.serve({
     port: 0,
-    fetch: (r) =>
-      new URL(r.url).pathname === "/world.js" ? new Response(code, { headers: { "content-type": "text/javascript" } }) : new Response("<!doctype html><title>places</title>", { headers: { "content-type": "text/html" } }),
+    fetch(r) {
+      const { pathname } = new URL(r.url);
+      if (pathname === "/world.js") return new Response(code, { headers: { "content-type": "text/javascript" } });
+      if (pathname === "/wasm/machines.wasm") return new Response(Bun.file(join(root, "machines/dist/machines.wasm")));
+      if (/^\/media(\/[\w-][\w.-]*)+$/.test(pathname)) return new Response(Bun.file(join(root, pathname)));
+      return new Response("<!doctype html><title>places</title>", { headers: { "content-type": "text/html" } });
+    },
   });
   const page = await browser.newPage();
   page.on("pageerror", (e) => console.error(e.message));
@@ -69,21 +73,22 @@ export async function studio(browser: Browser) {
     async take(frame: Frame): Promise<{ image: Buffer; marks: Marks }> {
       const made = await page.evaluate(async (f) => {
         const url = "/world.js";
-        const { world, SHOTS } = (await import(url)) as typeof import("./client/world");
-        // One scene serves every ordinary picture; each wireframe colour needs its own.
-        const views = ((globalThis as { views?: Map<number | undefined, World> }).views ??= new Map());
-        const view = views.get(f.model) ?? world({ fine: true, model: f.model });
-        views.set(f.model, view);
+        const { World, SHOTS } = (await import(url)) as typeof import("./client/world");
+        // One world serves every picture.
+        const view = await ((globalThis as { view?: Promise<World> }).view ??= World.open("/wasm/machines.wasm", undefined, { fine: true }));
         view.size(f.width * f.over, f.height * f.over);
-        view.aim(typeof f.shot === "string" ? SHOTS[f.shot] : f.shot, f.shift, f.rise);
-        view.draw(0);
+        await view.show(f.place);
+        view.aim(f.shot ?? SHOTS[f.place], f.shift, f.rise);
+        view.run(f.after ?? 3);
+        // The clouds, the trees' pictures and the reflections settle over the first frames.
+        for (let i = 0; i < 4; i++) view.draw(1 / 60);
         // Read before the first wait: another picture may move the camera during it.
         const round = (n: number) => Math.round(n * 1000) / 1000;
         const marks = f.marks.map((m) => [m, [round(view.spot(m).x), round(view.spot(m).y)]] as const);
         const small = new OffscreenCanvas(f.width, f.height);
         const pen = small.getContext("2d")!;
         pen.imageSmoothingQuality = "high";
-        pen.drawImage(view.canvas, 0, 0, f.width, f.height);
+        pen.drawImage(view.renderer.domElement, 0, 0, f.width, f.height);
         const bytes = new Uint8Array(await (await small.convertToBlob({ type: f.type, quality: 0.84 })).arrayBuffer());
         let text = "";
         for (const b of bytes) text += String.fromCharCode(b);
