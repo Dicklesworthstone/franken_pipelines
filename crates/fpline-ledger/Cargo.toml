@@ -14,11 +14,6 @@ fpline-object = { path = "../fpline-object" }
 fpline-runtime = { path = "../fpline-runtime" }
 fpline-time = { path = "../fpline-time" }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# Enumerate local interface addresses without DNS or outbound connections. This is the release
-# asupersync resolves, so it adds no package outside the admitted stack (INV-SUB-15).
-nix = { version = "0.31.4", default-features = false, features = ["net"] }
-
 [dev-dependencies]
 fpline-projection = { path = "../fpline-projection", default-features = false }
 

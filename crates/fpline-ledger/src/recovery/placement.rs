@@ -75,7 +75,8 @@ impl BackupPlacement {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs::{self, File};
-    use std::net::IpAddr;
+    use std::io::ErrorKind;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::os::fd::AsRawFd;
     use std::path::Path;
 
@@ -88,12 +89,38 @@ mod linux {
         let primary = fs::read_link(format!("/proc/self/fd/{}", source.as_raw_fd())).ok()?;
         let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
         let peer = mounted_server(&mounts, mount_id(source)?, &primary, mount_id(target)?, domain)?;
-        let local = nix::ifaddrs::getifaddrs().ok()?.filter_map(|interface| {
-            let addr = interface.address?;
-            addr.as_sockaddr_in().map(|v| IpAddr::V4(v.ip()))
-                .or_else(|| addr.as_sockaddr_in6().map(|v| IpAddr::V6(v.ip()).to_canonical()))
-        });
+        let trie = fs::read_to_string("/proc/self/net/fib_trie").ok()?;
+        // A kernel without IPv6 has no table. Any other failure leaves the placement unconfirmed.
+        let inet6 = match fs::read_to_string("/proc/self/net/if_inet6") {
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            table => table.ok()?,
+        };
+        let local = local_ipv4(&trie)?.into_iter().chain(local_ipv6(&inet6)?);
         Some(is_remote(peer, local))
+    }
+
+    /// The addresses this host answers for: a `|-- address` leaf that carries a `/32 host LOCAL` route.
+    /// Broadcast and unicast routes on the same leaf are not addresses of the host.
+    fn local_ipv4(trie: &str) -> Option<Vec<IpAddr>> {
+        let mut found = Vec::new();
+        let mut leaf = None;
+        for line in trie.lines().map(str::trim) {
+            if let Some(address) = line.strip_prefix("|-- ") {
+                leaf = Some(address.parse::<Ipv4Addr>().ok()?);
+            } else if line.starts_with("/32 ") && line.ends_with(" LOCAL") {
+                found.push(IpAddr::V4(leaf?));
+            }
+        }
+        Some(found)
+    }
+
+    /// Each row starts with the address as 32 hexadecimal digits.
+    fn local_ipv6(table: &str) -> Option<Vec<IpAddr>> {
+        table.lines().map(|line| {
+            let digits = line.split_ascii_whitespace().next().filter(|d| d.len() == 32)?;
+            let bits = u128::from_str_radix(digits, 16).ok()?;
+            Some(IpAddr::V6(Ipv6Addr::from(bits)).to_canonical())
+        }).collect()
     }
 
     fn is_remote(peer: IpAddr, local: impl Iterator<Item = IpAddr>) -> bool {
@@ -193,6 +220,38 @@ mod linux {
             assert!(!is_remote(server, [client, server].into_iter()));
             assert!(!is_remote(server, std::iter::empty()));
             assert!(!is_remote("127.0.0.1".parse().unwrap(), [client].into_iter()));
+        }
+
+        #[test]
+        fn host_addresses_come_from_the_kernel_tables() {
+            let trie = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n\
+                Local:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 127.0.0.0\n        /8 host LOCAL\n\
+                \x20    |-- 127.0.0.1\n        /32 host LOCAL\n     |-- 192.0.2.10\n        /32 host LOCAL\n\
+                \x20    |-- 192.0.2.255\n        /32 link BROADCAST\n";
+            let v4: Vec<IpAddr> = ["127.0.0.1", "192.0.2.10"].map(|a| a.parse().unwrap()).into();
+            assert_eq!(local_ipv4(trie), Some(v4.clone()));
+            let table = "00000000000000000000000000000001 01 80 10 80       lo\n\
+                20010db8000000000000000000000010 02 40 00 80     eth0\n\
+                00000000000000000000ffffc000020a 02 40 00 80     eth1\n";
+            let v6: Vec<IpAddr> = ["::1", "2001:db8::10", "192.0.2.10"].map(|a| a.parse().unwrap()).into();
+            assert_eq!(local_ipv6(table), Some(v6));
+            // Our own address is never a remote server, whichever table names it.
+            assert!(!is_remote("192.0.2.10".parse().unwrap(), v4.iter().copied()));
+            assert!(is_remote("192.0.2.20".parse().unwrap(), v4.iter().copied()));
+            assert!(!is_remote("192.0.2.255".parse().unwrap(), std::iter::empty()));
+            // A table this reader does not understand must not look like a host without addresses.
+            assert_eq!(local_ipv4("|-- not-an-address\n/32 host LOCAL\n"), None);
+            assert_eq!(local_ipv4("/32 host LOCAL\n"), None);
+            assert_eq!(local_ipv6("0001 01 80 10 80 lo\n"), None);
+            assert_eq!(local_ipv6("zz010db8000000000000000000000010 02 40 00 80 eth0\n"), None);
+            assert_eq!(local_ipv6(""), Some(Vec::new()));
+        }
+
+        #[test]
+        fn this_host_lists_its_loopback_address() {
+            let trie = fs::read_to_string("/proc/self/net/fib_trie").unwrap();
+            let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+            assert!(local_ipv4(&trie).unwrap().contains(&loopback));
         }
     }
 }
