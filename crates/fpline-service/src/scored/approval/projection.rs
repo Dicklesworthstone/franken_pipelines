@@ -168,7 +168,7 @@ mod tests {
         if released {
             let action =
                 fpline_envelope::SimAct::from_value(decoded.data()["sim_act"].clone()).unwrap();
-            assert_eq!(action.to_value().unwrap(), data["sim_act"]);
+            assert_eq!(action.to_value(), data["sim_act"]);
             assert!(
                 Envelope::result("effect.status", anchor.clone(), Mode::Shadow, data.clone())
                     .is_err()

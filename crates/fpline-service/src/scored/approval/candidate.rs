@@ -1,5 +1,4 @@
 use super::*;
-use fpline_authz::effect::Phase;
 
 /// Private state of the synthetic counterparty. There is no actor codec,
 /// Debug implementation or conversion to a BeliefWorld. Only the applied
