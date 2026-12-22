@@ -1,0 +1,5 @@
+Pipeline CID,Quarter As Of,Shipper Name,Shipper ID,Affiliate,Rate Schedule,Contract Number,Effective Date,Expiration Date,MDQ,MDQ Unit,MSQ,MSQ Unit,Negotiated,Agent Name,Receipt Points,Delivery Points,Footnote
+C000516,2026-10-01,"[DESIGN] Basin, One",000000001,N,FT,000427,2024-01-01,2029-10-31,0001250.50,Dth,,,Y,"Test ""A""",North,East,[DESIGN] synthetic mirror only
+C000516,2026-10-01,"[DESIGN] Basin, One",000000001,N,FT,000427,2024-01-01,2029-10-31,0001250.50,Dth,,,Y,"Test ""A""",North,West,Separate path
+C000516,2026-10-01,[DESIGN] South,000000002,,FT,000428,2026-04-01,,0,Dth,,,,,,,No expiry reported
+C000516,2026-10-01,[DESIGN] East,,Y,FS,ST-001,2025-04-01,2028-03-31,,,00420,Mcf,N,,,,No transport quantity

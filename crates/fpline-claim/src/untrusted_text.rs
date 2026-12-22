@@ -134,6 +134,42 @@ impl fmt::Debug for UntrustedText {
         f.debug_struct("UntrustedText").finish_non_exhaustive()
     }
 }
+/// Borrow one immutable capture across many independently admitted source
+/// spans. In particular, a customer index can have thousands of free-text
+/// rows. Bind SHA-256 once without accepting a caller-supplied hash as proof.
+pub struct TextCapture<'a> {
+    bytes: &'a [u8],
+    sha256: [u8; 32],
+}
+impl<'a> TextCapture<'a> {
+    pub fn new(bytes: &'a [u8]) -> Result<Self, UntrustedTextError> {
+        if bytes.len() > MAX_UNTRUSTED_CAPTURE_BYTES {
+            return Err(UntrustedTextError::Invalid("capture or text span bound"));
+        }
+        Ok(Self { bytes, sha256: sha256_bytes(bytes) })
+    }
+
+    pub fn admit(
+        &self, admission: UntrustedTextAdmission, span: Range<usize>,
+        patterns: &InjectionPatterns, sender: &Label,
+    ) -> Result<UntrustedText, UntrustedTextError> {
+        if span.start > span.end {
+            return Err(UntrustedTextError::Invalid("capture or text span bound"));
+        }
+        if self.sha256 != *admission.capture_sha256.as_bytes() {
+            return Err(UntrustedTextError::CaptureMismatch);
+        }
+        let text = self.bytes.get(span.clone()).and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .ok_or(UntrustedTextError::Invalid("UTF-8 source span"))?;
+        check_admission(&admission)?;
+        let restrictions = SourceRestrictions {
+            label: admission.admission.restrictions.label.join(sender)?,
+            rights: admission.admission.restrictions.rights.clone(),
+        };
+        UntrustedText::finish(Origin::Utf8 { admission: Box::new(admission), span: TextSpan { start: span.start, end: span.end } },
+            text.to_owned(), restrictions, patterns)
+    }
+}
 impl UntrustedText {
     /// Carry an exact UTF-8 slice of actual captured bytes. Hashing proves byte
     /// consistency, not publisher identity, legal authority or source truth.
@@ -141,21 +177,7 @@ impl UntrustedText {
         admission: UntrustedTextAdmission, captured: &[u8], span: Range<usize>,
         patterns: &InjectionPatterns, sender: &Label,
     ) -> Result<Self, UntrustedTextError> {
-        if captured.len() > MAX_UNTRUSTED_CAPTURE_BYTES || span.start > span.end {
-            return Err(UntrustedTextError::Invalid("capture or text span bound"));
-        }
-        if sha256_bytes(captured) != *admission.capture_sha256.as_bytes() {
-            return Err(UntrustedTextError::CaptureMismatch);
-        }
-        let text = captured.get(span.clone()).and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .ok_or(UntrustedTextError::Invalid("UTF-8 source span"))?;
-        check_admission(&admission)?;
-        let restrictions = SourceRestrictions {
-            label: admission.admission.restrictions.label.join(sender)?,
-            rights: admission.admission.restrictions.rights.clone(),
-        };
-        Self::finish(Origin::Utf8 { admission: Box::new(admission), span: TextSpan { start: span.start, end: span.end } },
-            text.to_owned(), restrictions, patterns)
+        TextCapture::new(captured)?.admit(admission, span, patterns, sender)
     }
     fn finish(origin: Origin, text: String, restrictions: SourceRestrictions, patterns: &InjectionPatterns)
         -> Result<Self, UntrustedTextError> {

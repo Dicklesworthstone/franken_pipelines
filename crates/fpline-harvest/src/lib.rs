@@ -14,6 +14,7 @@ mod catalog;
 pub mod cer;
 pub mod data_api;
 pub mod ebb_html;
+pub mod ebb_ioc;
 pub mod ecollection;
 pub mod eia;
 pub mod governor;

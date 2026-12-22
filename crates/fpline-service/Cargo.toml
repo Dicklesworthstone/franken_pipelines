@@ -38,6 +38,11 @@ path = "tests/e2e_bd_149_worlds.rs"
 required-features = ["role-scorer"]
 
 [[test]]
+name = "e2e_bd_326"
+path = "tests/e2e_bd_326.rs"
+required-features = ["m0", "m1"]
+
+[[test]]
 name = "e2e_bd_477"
 path = "tests/e2e_bd_477.rs"
 required-features = ["role-scorer", "m2"]

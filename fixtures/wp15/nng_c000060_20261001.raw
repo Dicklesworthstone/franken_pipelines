@@ -1,0 +1,11 @@
+H	[DESIGN] Synthetic layout only	C000060	10/01/2026	O	10/01/2026	T	F	Synthetic contact	x1
+D	[DESIGN] Example One	000000003	N	TF	000007	10/01/2025	09/30/2028			000900		x1
+P	M2	Inlet	95	00001	Up	900		x1
+P	MQ	Outlet East	95	00002	Down	500		x1
+P	MQ	Outlet West	95	00003	Down	400		x1
+D	[DESIGN] Example One	000000003	N	TF-B	000007	10/01/2026	09/30/2029		Y	000900		x1
+A	[DESIGN] Agent	N	x1
+P	S9	Segment	95	00004	Area	900		x1
+D	[DESIGN] Example Two	000000004	Y	FS	S-09	01/01/2024	01/01/2026	365	N		0000750	x1
+P	SB	Pool			Store		750	x1
+F	1	[DESIGN] Synthetic schema mirror. No publisher capture or real contracts.

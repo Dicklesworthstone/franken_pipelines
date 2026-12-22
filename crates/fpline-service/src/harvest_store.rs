@@ -9,6 +9,9 @@
 mod codec;
 #[path = "harvest_feed.rs"]
 mod feed;
+#[cfg(feature = "m1")]
+#[path = "harvest_ioc.rs"]
+mod ioc;
 pub use feed::{CaptureCut, CapturedFilingDocument, CapturedSourceEvidence, DocumentWork, DocumentWorkState};
 pub(crate) use feed::{material_binding_bytes, material_binding_reference, verify_capture_evidence, verify_material_binding};
 #[path = "harvest_input.rs"]
@@ -727,7 +730,27 @@ impl<'a> GovernedCaptureStore<'a> {
             let Some(view) = visible(candidate.project(catalog, policy, context)?)? else { return Err(CaptureError::Integrity("accepted candidate lost its admission")); };
             let Some((admission, label)) = visible(request.prepared.project_admission_for_storage(catalog, policy, context)?)?
                 else { return Err(CaptureError::Integrity("accepted candidate lost its retained label")); };
-            let root = self.put(view.bytes())?;
+            let root = if admission.data.source_key == fpline_harvest::ebb_ioc::SOURCE {
+                let provenance = fpline_object::RawProvenance {
+                    source_key: admission.data.source_key.clone(),
+                    parser_id: fpline_harvest::ebb_ioc::PARSER.into(),
+                    parser_version: fpline_harvest::ebb_ioc::VERSION.into(),
+                    locator: view.metadata().endpoint.clone(),
+                    retrieved_at_utc: format!("unix:{}", view.metadata().retrieved_at.unix_seconds()),
+                };
+                let placed = self.cas.put_raw_object(view.bytes(), provenance).map_err(|err| {
+                    self.stopped = true;
+                    CaptureError::Cas(err)
+                })?;
+                if placed.raw_sha256 != *view.metadata().source_sha256.as_bytes()
+                    || placed.total_bytes != view.metadata().size {
+                    self.stopped = true;
+                    return Err(CaptureError::Integrity("customer-index CAS identity mismatch"));
+                }
+                Checkpoint { root: placed.root, digest: hash(view.bytes()) }
+            } else {
+                self.put(view.bytes())?
+            };
             raw = Some(RawRecord { handle: RawHandle { request_id: request.request_id(), source_sha256: view.metadata().source_sha256,
                 cas_root: root.root, content_digest: root.digest }, metadata: view.metadata().clone(), admission: AdmissionRecord::new(&admission, label) });
         }

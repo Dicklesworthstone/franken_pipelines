@@ -250,6 +250,7 @@ pub enum HarvestAttemptResult {
 
 #[derive(Debug)]
 pub enum TransportError {
+    CustomerIndex(fpline_harvest::ebb_ioc::Error),
     Authorization(AuthError), Capture(CaptureError), Claim(ClaimError), Harvest(HarvestError),
     Invalid(&'static str), Integrity(&'static str), Conflict(&'static str),
     ClientPin, UnsupportedClient, SpawnFailed, TerminationUncertain, Clock(String), Runtime(String),
@@ -257,6 +258,7 @@ pub enum TransportError {
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CustomerIndex(e) => fmt::Display::fmt(e, f),
             Self::Authorization(e) => e.fmt(f), Self::Capture(e) => e.fmt(f), Self::Claim(e) => e.fmt(f), Self::Harvest(e) => e.fmt(f),
             Self::Invalid(s) | Self::Integrity(s) | Self::Conflict(s) => f.write_str(s),
             Self::ClientPin => f.write_str("native HTTPS executable differs from its exact approved pin"),
@@ -502,6 +504,12 @@ fn transport_context(session: &VerifiedSession, context: &ViewContext<'_>, time:
 fn admitted_keyless(attempt: &HarvestAttempt<'_>, client: &PinnedHttpsClient, catalog: &SourceCatalog,
     policy: &SourcePolicy, context: &ViewContext<'_>,
 ) -> Result<bool,TransportError> {
+    if attempt.request.primary().source_key() == fpline_harvest::ebb_ioc::SOURCE {
+        use fpline_harvest::ebb_ioc::{Access, Error};
+        let posting = attempt.plan.index().ok_or(TransportError::CustomerIndex(Error::Unavailable))?;
+        posting.check(attempt.request, &Access { catalog, policy, context })
+            .map_err(TransportError::CustomerIndex)?;
+    }
     let admission=match catalog.admit(attempt.request,policy,context) {
         Ok(Projected::Visible(value))=>value?, _=>return Ok(false),
     };

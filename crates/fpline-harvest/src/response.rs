@@ -232,7 +232,21 @@ impl PreparedRequest {
         let (disposition, candidate, representation) =
             match current_admission(&self.dispatch, &self.label, catalog, policy, context) {
                 Some(disposition) => (disposition, None, None),
-                None => self.classify(&response, &parsed)?,
+                None => {
+                    let gate = match (self.dispatch.source_key(), &self.dispatch.index) {
+                        (crate::ebb_ioc::SOURCE, Some(posting)) => {
+                            let access = crate::ebb_ioc::Access { catalog, policy, context };
+                            posting.check(self.dispatch.source_request(), &access)
+                                .and_then(|_| posting.inspect(&response))
+                        }
+                        (crate::ebb_ioc::SOURCE, _) | (_, Some(_)) => Err(crate::ebb_ioc::Error::Unavailable),
+                        (_, None) => Ok(()),
+                    };
+                    match gate {
+                        Ok(()) => self.classify(&response, &parsed)?,
+                        Err(e) => (ResponseDisposition::AdmissionRefused { code: Some(e.code()) }, None, None),
+                    }
+                }
             };
         let outcome = if response.transfer_complete {
             TransportOutcome::Http(response.status)
@@ -838,6 +852,7 @@ fn redirect_location(endpoint: &str, value: &str) -> Option<String> {
 fn media_types(format: &str) -> Option<&'static [&'static str]> {
     match format.to_ascii_lowercase().as_str() {
         "csv" => Some(&["text/csv", "application/csv"]),
+        "tsv" => Some(&["text/tab-separated-values", "text/tsv"]),
         "json" => Some(&["application/json"]),
         "xml" => Some(&["application/xml", "text/xml"]),
         "rss" | "atom" => Some(&[

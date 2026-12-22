@@ -66,6 +66,7 @@ struct PlannedRequest {
 #[derive(Clone)]
 pub struct HarvestPlan {
     spec: HarvestPlanSpec,
+    index: Option<crate::ebb_ioc::Posting>,
     requests: BTreeMap<Digest, PlannedRequest>,
     initial: Digest,
     fingerprint: Digest,
@@ -92,6 +93,18 @@ impl HarvestPlan {
         policy: &SourcePolicy,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<Self, HarvestError>>, ClaimError> {
+        Self::prepare_scoped(spec, catalog, policy, context, None)
+    }
+
+    /// Only the D-11 adapter binds a posting. Its layout, operator,
+    /// quarter and endpoint set are committed by the plan coordinate.
+    pub(crate) fn prepare_scoped(
+        spec: HarvestPlanSpec,
+        catalog: &SourceCatalog,
+        policy: &SourcePolicy,
+        context: &ViewContext<'_>,
+        index: Option<crate::ebb_ioc::Posting>,
+    ) -> Result<Projected<Result<Self, HarvestError>>, ClaimError> {
         let Some(first) = spec.requests.first() else {
             return Ok(Projected::Visible(Err(invalid(
                 "a plan needs a concrete initial request",
@@ -116,6 +129,9 @@ impl HarvestPlan {
         }
         let (slots, initial, source_format) =
             match catalog.guard_request(first, policy, context, None, |_| {
+                if (first.primary().source_key() == crate::ebb_ioc::SOURCE) != index.is_some() {
+                    return Err(SourceRefusal::TermsUnresolved.into());
+                }
                 validate_spec(&spec, catalog, policy)
             })? {
                 Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
@@ -169,6 +185,7 @@ impl HarvestPlan {
         };
         Ok(Projected::Visible(Ok(Self {
             spec,
+            index,
             requests,
             initial,
             fingerprint,
@@ -182,6 +199,10 @@ impl HarvestPlan {
             source_format,
             slots,
         })))
+    }
+
+    pub fn index(&self) -> Option<&crate::ebb_ioc::Posting> {
+        self.index.as_ref()
     }
 
     pub fn fingerprint(&self) -> Digest {
@@ -287,6 +308,13 @@ impl HarvestPlan {
                     .requests
                     .get(&request.fingerprint())
                     .ok_or_else(|| invalid("request is absent from the exact plan allowlist"))?;
+                if let Some(posting) = &self.index {
+                    if pipeline_day.as_ref().map(|d| d.pipeline.as_str()) != Some(posting.operator().as_str()) {
+                        return Err(SourceRefusal::GrantConditionsExceeded.into());
+                    }
+                    posting.check(request, &crate::ebb_ioc::Access { catalog, policy, context })
+                        .map_err(crate::ebb_ioc::Error::acquisition)?;
+                }
                 let action = selected
                     .request
                     .spec
@@ -341,6 +369,7 @@ impl HarvestPlan {
         };
         Ok(Projected::Visible(Ok(PlannedDispatch {
             governed,
+            index: self.index.clone(),
             request: selected.request.clone(),
             retained_label: self.label.clone(),
             plan_fingerprint: self.fingerprint,
@@ -366,6 +395,7 @@ impl HarvestPlan {
 #[derive(Clone)]
 pub struct PlannedDispatch {
     governed: GovernedDispatch,
+    pub(crate) index: Option<crate::ebb_ioc::Posting>,
     request: SourceRequest,
     retained_label: Label,
     plan_fingerprint: Digest,
