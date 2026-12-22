@@ -66,6 +66,9 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["prover", "ppa", "prepare" | "check", ..]
         | ["tariff", "bill" | "true-up", "prepare" | "check", ..]
         | ["effect", "list" | "status" | "withdraw", ..]
+        | ["gym", "agent", "register" | "check", ..]
+        | ["gym", "budget", "check", ..]
+        | ["gym", "receipt", "show", ..]
         | ["prover", "lauf-posterior", "run", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
@@ -112,6 +115,10 @@ fn parse_daemon_command_opt(
     catalog: Option<&fpline_verbs::SurfaceCatalog<crate::catalog::Handler>>,
 ) -> Result<Option<DaemonInvocation>, &'static str> {
     let (verb, rest): (&'static str, &[&str]) = match words {
+        ["gym", "agent", "register", rest @ ..] => ("gym.agent.register", rest),
+        ["gym", "agent", "check", rest @ ..] => ("gym.agent.check", rest),
+        ["gym", "budget", "check", rest @ ..] => ("gym.budget.check", rest),
+        ["gym", "receipt", "show", rest @ ..] => ("gym.receipt.show", rest),
         ["doctor", "run", rest @ ..] | ["doctor", rest @ ..] => ("doctor.run", rest),
         ["log", "show", rest @ ..] => ("log.show", rest),
         ["log", "verify", rest @ ..] => ("log.verify", rest),
@@ -233,6 +240,7 @@ fn parse_daemon_command_opt(
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || (verb == "survey.source.show" && retention_options(rest))
+        || verb.starts_with("gym.")
         || verb.starts_with("books.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
@@ -2252,6 +2260,10 @@ fn catalog_read_arguments(
     verb: &str, words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
+        "gym.agent.register" => &["fpline", "gym", "agent", "register"],
+        "gym.agent.check" => &["fpline", "gym", "agent", "check"],
+        "gym.budget.check" => &["fpline", "gym", "budget", "check"],
+        "gym.receipt.show" => &["fpline", "gym", "receipt", "show"],
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
         "tariff.bill.prepare" => &["fpline", "tariff", "bill", "prepare"],
         "effect.list" => &["fpline", "effect", "list"],
@@ -2314,7 +2326,10 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
-        if (verb.ends_with(".prepare") || verb == "effect.withdraw") && name == "--idempotency-key" {
+        if matches!(verb, "gym.budget.check" | "gym.agent.check" | "gym.receipt.show") && name == "--idempotency-key" {
+            return Err("gym checks and receipt reads take no idempotency key");
+        }
+        if (verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "gym.agent.register")) && name == "--idempotency-key" {
             domain.push(format!("--key={value}"));
             transport.push(name.to_owned());
             transport.push(value.to_owned());
@@ -2387,7 +2402,7 @@ fn catalog_read_arguments(
             return Err("--outbox-digest requires a nonzero 64-digit lowercase hex digest");
         }
     }
-    if verb.ends_with(".prepare") || verb == "effect.withdraw" { args.remove("key"); }
+    if verb.ends_with(".prepare") || matches!(verb, "effect.withdraw" | "gym.agent.register") { args.remove("key"); }
     if verb == "survey.coverage.show" {
         if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
             return Err("coverage requires a canonical --as-of anchor");
@@ -2557,6 +2572,7 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
     matches!(
         verb,
         "repair.prepare"
+            | "gym.agent.register"
             | "repair.run"
             | "open.resolve"
             | "packet.prepare"
@@ -2993,6 +3009,40 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn gym_custody_routes_require_catalog_and_keep_transport_out_of_commitment() {
+        let key = "fpline1:sim.wabcdef.1234abcd:gym:operator-local:agent:NT:g0";
+        let words = ["gym", "agent", "register", "--agent", "blake3:867d3aa7e5e175d46f104c1e64fb7f8a5859315e44f3bdbd4d7d8a2f5b38ab03",
+            "--committed-at", "1767225600", "--time-receipt", "3000", "--key", key];
+        assert!(needs_catalog_for_parse(&words));
+        assert!(parse_daemon_command_fast(&words).unwrap().is_none());
+        let call = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(call.verb, "gym.agent.register");
+        assert!(requires_idempotency_key(call.verb));
+        assert_eq!(call.idempotency_key.as_deref(), Some(key));
+        assert_eq!(call.args.len(), 3);
+        assert_eq!(call.args["committed_at"], JsonValue::unsigned(1767225600));
+        assert!(!call.args.contains_key("key"));
+        assert!(parse_daemon_command(&words[..9]).is_err());
+        let mut dry = words;
+        dry[2] = "check";
+        let preview = parse_daemon_command(&dry[..9]).unwrap().unwrap();
+        assert_eq!(preview.verb, "gym.agent.check");
+        assert_eq!(preview.args, call.args);
+        assert!(preview.idempotency_key.is_none() && !requires_idempotency_key(preview.verb));
+        assert!(parse_daemon_command(&dry).is_err());
+        for (action, word, arg, id) in [
+            ("budget", "check", "task", "TASK-T1"),
+            ("receipt", "show", "episode", "ep_0123456789abcdef0123456789abcdef"),
+        ] {
+            let args = ["gym", action, word, id];
+            let parsed = parse_daemon_command(&args).unwrap().unwrap();
+            assert_eq!(parsed.args, BTreeMap::from([(arg.into(), JsonValue::string(id))]));
+            assert!(parse_daemon_command(&["gym", action, word, id, "--key", key]).is_err());
+            assert!(parse_daemon_command(&["gym", action, word, id, "--principal", "someone"]).is_err());
+        }
     }
 
     #[test]

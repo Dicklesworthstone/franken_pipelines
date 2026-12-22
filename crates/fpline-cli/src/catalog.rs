@@ -213,7 +213,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
                 JsonValue::Object(fields)
             }
             "repair.check" | "stamp.draft.check" | "replay.bundle.check" | "effect.check"
-            | "tariff.bill.check" | "tariff.true-up.check" | "prover.ppa.check" => {
+            | "tariff.bill.check" | "tariff.true-up.check" | "prover.ppa.check" | "gym.agent.check" => {
                 let JsonValue::Object(mut fields) = twin.clone() else {
                     return Err(SurfaceError::InvalidBinding.into());
                 };
@@ -221,7 +221,11 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
                     return Err(SurfaceError::InvalidBinding.into());
                 };
                 let wire = verb.replace('-', "_");
-                let owner = format!("{}.prepare", wire.trim_end_matches(".check"));
+                let owner = if verb == "gym.agent.check" {
+                    "gym.agent.register".to_owned()
+                } else {
+                    format!("{}.prepare", wire.trim_end_matches(".check"))
+                };
                 let constant = |value| JsonValue::Object(BTreeMap::from([
                     ("const".into(), JsonValue::string(value)),
                 ]));
@@ -303,6 +307,39 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         handlers.insert(handler_id.into(), Handler::Daemon);
     };
 
+    add_daemon(
+        "gym.budget.check",
+        "gym_budget_check",
+        "Record the dry-run estimate for a registered gym task before enrollment.",
+        vec![Argument { position: Some(0), ..str_arg("task", "Registered task.", true) }],
+        None,
+    );
+    let enrollment_arguments = || vec![
+            str_arg("agent", "Agent build digest with the blake3 prefix.", true),
+            Argument { required: true, ..number_arg("committed_at", "Commitment time in Unix seconds.") },
+            str_arg("time_receipt", "Lowercase hex of the signed RFC 3161 proof for the agent commitment.", true),
+    ];
+    add_daemon(
+        "gym.agent.check",
+        "gym_agent_check",
+        "Check enrollment against the visible budget snapshot on this gateway without contacting the scorer.",
+        enrollment_arguments(),
+        None,
+    );
+    add_daemon(
+        "gym.agent.register",
+        "gym_agent_register",
+        "Freeze the registered build and configuration using an external timestamp.",
+        enrollment_arguments(),
+        Some("register"),
+    );
+    add_daemon(
+        "gym.receipt.show",
+        "gym_receipt_show",
+        "Read the signed seal receipt and timestamp proofs for your closed episode.",
+        vec![Argument { position: Some(0), ..str_arg("episode", "Your opaque ep_ handle.", true) }],
+        None,
+    );
     add_daemon(
         "doctor.run",
         "doctor_run",

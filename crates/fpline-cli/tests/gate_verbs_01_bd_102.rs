@@ -155,6 +155,7 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
             "forecast.receipt.record" => "fpline forecast show".to_owned(),
             "ratebase.screen.register" => "fpline ratebase screen run".to_owned(),
             "obligation.register" => "fpline obligation list".to_owned(),
+            "gym.agent.check" => "fpline gym agent register".to_owned(),
             "packet.check" => "fpline packet prepare".to_owned(),
             "repair.check" => "fpline repair prepare".to_owned(),
             "replay.bundle.check" => "fpline replay bundle prepare".to_owned(),
@@ -309,7 +310,7 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
         .filter(|row| row.class == fpline_verbs::VerbClass::Prepare)
         .map(|row| row.id.as_str()).collect();
     assert_eq!(prepares, BTreeSet::from([
-        "effect.withdraw", "packet.prepare", "prover.ppa.prepare", "repair.prepare",
+        "effect.withdraw", "gym.agent.register", "packet.prepare", "prover.ppa.prepare", "repair.prepare",
         "replay.bundle.prepare", "stamp.draft.prepare",
         "tariff.bill.prepare", "tariff.true-up.prepare",
     ]));

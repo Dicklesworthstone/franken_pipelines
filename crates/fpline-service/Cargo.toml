@@ -13,6 +13,11 @@ name = "fplined"
 path = "src/main.rs"
 
 [[bin]]
+name = "fpline-scored"
+path = "src/bin/fpline-scored.rs"
+required-features = ["role-scorer"]
+
+[[bin]]
 name = "fpline-fuel-manifest"
 path = "src/bin/fpline-fuel-manifest.rs"
 required-features = ["m0", "m1"]
@@ -23,14 +28,19 @@ path = "tests/e2e_bd_147.rs"
 required-features = ["role-scorer"]
 
 [[test]]
+name = "e2e_bd_148"
+path = "tests/e2e_bd_148.rs"
+required-features = ["role-scorer"]
+
+[[test]]
 name = "e2e_bd_477"
 path = "tests/e2e_bd_477.rs"
 required-features = ["role-scorer", "m2"]
 
 [features]
-role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "dep:fpline-gym-world"]
+role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "fpline-gym-scored/custody", "dep:fpline-gym-world", "dep:fpline-forecast"]
 m2 = ["fpline-gym-scored?/m2"]
-m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz"]
+m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",

@@ -319,6 +319,71 @@ mcp_cluster = "ops"
 tui_view = "anchor"
 
 [[verbs]]
+id = "gym.budget.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:gym.budget.check:input:1"
+output_schema = "urn:fpline:gym.budget.check:output:1"
+refusals = [305, 306, 505, 542, 602, 604, 606]
+idempotency = "none"
+examples = [
+  { description = "Check the registered T1 budget before enrollment.", argv = ["fpline", "gym", "budget", "check", "TASK-T1"] },
+  { description = "Check the registered continuation budget.", argv = ["fpline", "gym", "budget", "check", "TASK-CONTINUATION"] },
+]
+mcp_cluster = "gym_enrolment"
+tui_view = "gym"
+
+[[verbs]]
+id = "gym.agent.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:gym.agent.check:input:1"
+output_schema = "urn:fpline:gym.agent.check:output:1"
+refusals = [305, 306, 307, 602, 609, 612]
+idempotency = "none"
+examples = [
+  { description = "Check a registration before budget enrollment. Missing evidence stays indeterminate.", argv = ["fpline", "gym", "agent", "check", "--agent", "blake3:867d3aa7e5e175d46f104c1e64fb7f8a5859315e44f3bdbd4d7d8a2f5b38ab03", "--committed-at", "1767225600", "--time-receipt", "3000"] },
+  { description = "Inspect a malformed time proof without reserving the registration slot.", argv = ["fpline", "gym", "agent", "check", "--agent", "blake3:867d3aa7e5e175d46f104c1e64fb7f8a5859315e44f3bdbd4d7d8a2f5b38ab03", "--committed-at", "1767225601", "--time-receipt", "00"] },
+]
+mcp_cluster = "gym_enrolment"
+tui_view = "gym"
+
+[[verbs]]
+id = "gym.agent.register"
+class = "prepare"
+effect = "record"
+key_family = "gym"
+modes = ["G"]
+input_schema = "urn:fpline:gym.agent.register:input:1"
+output_schema = "urn:fpline:gym.agent.register:output:1"
+refusals = [305, 306, 505, 542, 560, 602, 609, 612]
+idempotency = "required"
+examples = [
+  { description = "After budget check, demonstrate refusal 612 with an empty timestamp sequence. Supply the signed proof for actual enrollment.", argv = ["fpline", "gym", "agent", "register", "--agent", "blake3:867d3aa7e5e175d46f104c1e64fb7f8a5859315e44f3bdbd4d7d8a2f5b38ab03", "--committed-at", "1767225600", "--time-receipt", "3000", "--key", "fpline1:sim.wabcdef.1234abcd:gym:operator-local:agent:NT:g0"] },
+  { description = "Using the same gateway, demonstrate refusal 305 with a key for a different simulation.", argv = ["fpline", "gym", "agent", "register", "--agent", "blake3:867d3aa7e5e175d46f104c1e64fb7f8a5859315e44f3bdbd4d7d8a2f5b38ab03", "--committed-at", "1767225600", "--time-receipt", "3000", "--key", "fpline1:sim.wghijkl.01234567:gym:operator-local:agent:NT:g0"] },
+]
+mcp_cluster = "gym_enrolment"
+tui_view = "gym"
+
+[[verbs]]
+id = "gym.receipt.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:gym.receipt.show:input:1"
+output_schema = "urn:fpline:gym.receipt.show:output:1"
+refusals = [305, 306, 505, 542, 601, 602, 604]
+idempotency = "none"
+examples = [
+  { description = "Fetch the signed receipt of a closed simulation.", argv = ["fpline", "gym", "receipt", "show", "ep_0123456789abcdef0123456789abcdef"] },
+  { description = "Fetch the agent and seed timestamps for another closed episode.", argv = ["fpline", "gym", "receipt", "show", "ep_57ae75c096964d28cc5cb9047dc9fea1"] },
+]
+mcp_cluster = "gym_audit"
+tui_view = "gym"
+
+[[verbs]]
 id = "repair.prepare"
 class = "prepare"
 effect = "record"

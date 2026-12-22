@@ -1,8 +1,8 @@
-//! `fplined` binary entry point (roles `daemon` and `harvester`, BD-046).
+//! `fplined` binary entry point (daemon, harvester and M1 gym gateway).
 //!
 //! Opens ONLY a local Unix domain socket (never a TCP listener, `OPEN-SUB-12`),
-//! issues an operator session credential to stderr on startup when requested,
-//! and dispatches requests through `ServiceNode`.
+//! writes operator credentials to a private file and dispatches through
+//! either the restricted gateway or the normal service node.
 #![forbid(unsafe_code)]
 
 mod credential_file;
@@ -29,6 +29,10 @@ fn load_session_secret() -> Result<[u8; 32], String> {
             .map_err(|_| "FPLINE_SESSION_SECRET must be 64 lowercase hex characters".to_owned())?;
         return Ok(*parsed.as_bytes());
     }
+    fresh_session_secret()
+}
+
+fn fresh_session_secret() -> Result<[u8; 32], String> {
     let mut file = File::open("/dev/urandom")
         .map_err(|e| format!("failed opening /dev/urandom for per-boot session secret: {e}"))?;
     let mut secret = [0u8; 32];
@@ -93,6 +97,13 @@ fn books_signer_is_local_stable_and_does_not_replace_a_lost_key() {
 fn main() -> process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut role = ProcessRole::Daemon;
+    let mut explicit_role = false;
+    #[cfg(feature = "m1")]
+    let mut gateway = false;
+    #[cfg(feature = "m1")]
+    let mut custody_socket = None;
+    #[cfg(feature = "m1")]
+    let mut scorer_uid = None;
     let mut data_dir = PathBuf::from("./fplined-data");
     let mut socket_path = PathBuf::from("./fplined-data/fplined.sock");
     let mut credential_out: Option<PathBuf> = None;
@@ -118,6 +129,8 @@ fn main() -> process::ExitCode {
     let mut meter_plan = None;
     #[cfg(feature = "m1")]
     let mut simulation_world = None;
+    #[cfg(feature = "m1")]
+    let mut receipt_world = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -126,6 +139,17 @@ fn main() -> process::ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--role" if i + 1 < args.len() => {
+                if explicit_role {
+                    eprintln!("select only one --role");
+                    return process::ExitCode::from(2);
+                }
+                explicit_role = true;
+                #[cfg(feature = "m1")]
+                if args[i + 1] == "gateway" {
+                    gateway = true;
+                    i += 2;
+                    continue;
+                }
                 match ProcessRole::parse(&args[i + 1]) {
                     Some(r) => role = r,
                     None => {
@@ -133,6 +157,20 @@ fn main() -> process::ExitCode {
                         return process::ExitCode::from(2);
                     }
                 }
+                i += 2;
+            }
+            #[cfg(feature = "m1")]
+            "--custody-socket" if i + 1 < args.len() && custody_socket.is_none() => {
+                custody_socket = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            #[cfg(feature = "m1")]
+            "--scorer-uid" if i + 1 < args.len() && scorer_uid.is_none() => {
+                let Ok(uid) = args[i + 1].parse::<u32>() else {
+                    eprintln!("--scorer-uid requires a distinct nonzero UID");
+                    return process::ExitCode::from(2);
+                };
+                scorer_uid = Some(uid);
                 i += 2;
             }
             "--data-dir" if i + 1 < args.len() => {
@@ -180,6 +218,16 @@ fn main() -> process::ExitCode {
                     eprintln!("select exactly one simulation world");
                     return process::ExitCode::from(2);
                 }
+                i += 2;
+            }
+            #[cfg(feature = "m1")]
+            "--receipt-world" if i + 1 < args.len() && receipt_world.is_none() => {
+                let Ok(id @ (WorldId::ShadowOperator { .. } | WorldId::Live { .. })) =
+                    WorldId::parse(&args[i + 1]) else {
+                    eprintln!("--receipt-world requires an operator shadow or live-advisory world");
+                    return process::ExitCode::from(2);
+                };
+                receipt_world = Some(id);
                 i += 2;
             }
             #[cfg(feature = "m1")]
@@ -299,6 +347,8 @@ fn main() -> process::ExitCode {
                 eprintln!(
                     "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
+                #[cfg(feature = "m1")]
+                println!("fplined --role gateway (--simulation-world <sim alias> | --receipt-world <sho or live world>) --custody-socket <path> --scorer-uid <uid> --data-dir <dir> --socket <path> [--credential-out <0600-json>] [--max-requests N]");
                 return process::ExitCode::from(0);
             }
             other => {
@@ -308,6 +358,21 @@ fn main() -> process::ExitCode {
         }
     }
 
+    #[cfg(feature = "m1")]
+    if gateway != custody_socket.is_some() || gateway != scorer_uid.is_some()
+        || (!gateway && receipt_world.is_some())
+        || gateway && (cfg!(feature = "role-scorer") || simulation_world.is_some() == receipt_world.is_some()
+            || owner_credential_out.is_some() || ci_credential_out.is_some()
+            || plan_path.is_some() || once || allow_loopback || outbox_mode || check_robots
+            || max_bytes.is_some() || curl_bin.is_some() || now_unix.is_some()
+            || receipt_trust_anchors.is_some() || filing_config_path.is_some()
+            || !ratebase_issues.is_empty() || archive_monitor.is_some() || archive_history.is_some()
+            || books_replay.is_some() || meter_plan.is_some() || log_config_path.is_some()
+            || print_log_policies || print_filing_forecast_policies)
+    {
+        eprintln!("gateway requires exactly one simulation or receipt world, a custody socket, a scorer UID and local transport options");
+        return process::ExitCode::from(2);
+    }
     if (archive_monitor.is_some() || archive_history.is_some()) && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
         eprintln!("--archive-monitor and --archive-history require an m0 daemon");
         return process::ExitCode::from(2);
@@ -415,19 +480,25 @@ fn main() -> process::ExitCode {
     #[cfg(feature = "m1")]
     let simulated = simulation_world.is_some();
     #[cfg(feature = "m1")]
-    let world = if let Some(id) = simulation_world {
+    let world = if let Some(reader) = receipt_world {
+        reader
+    } else if let Some(id) = simulation_world {
         #[cfg(feature = "m0")]
         if filing_config.is_some() {
             eprintln!("cannot mix simulated meters and a filing deployment");
             return process::ExitCode::from(2);
         }
-        if meter_plan.is_none() || role != ProcessRole::Daemon {
-            eprintln!("--simulation-world requires a daemon with --meter-plan");
+        if (!gateway && meter_plan.is_none()) || role != ProcessRole::Daemon {
+            eprintln!("--simulation-world requires a gateway or a daemon with --meter-plan");
             return process::ExitCode::from(2);
         }
         id
     } else { world };
-    let secret = match load_session_secret() {
+    #[cfg(feature = "m1")]
+    let session_key = if gateway { fresh_session_secret() } else { load_session_secret() };
+    #[cfg(not(feature = "m1"))]
+    let session_key = load_session_secret();
+    let secret = match session_key {
         Ok(s) => s,
         Err(e) => {
             eprintln!("fplined session secret error: {e}");
@@ -441,6 +512,32 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(fpline_envelope::ExitCode::FoundationIo as u8);
         }
     };
+    #[cfg(feature = "m1")]
+    if let (Some(path), Some(uid)) = (custody_socket, scorer_uid) {
+        // The gateway has no ledger, projection, publisher or write role.
+        // Its active world was fixed before any credential was issued.
+        let (endpoint, credential) = match fpline_service::gym_gateway::Gateway::open(
+            world, secret, path, uid,
+        ) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                eprintln!("{reason}");
+                return process::ExitCode::from(2);
+            }
+        };
+        let output = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
+        if let Err(e) = write_gateway_credential(&output, &credential, effective_uid, &socket_path) {
+            eprintln!("gateway could not issue its local credential: {e}");
+            return process::ExitCode::from(5);
+        }
+        return match endpoint.serve(&socket_path, max_requests) {
+            Ok(()) => process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("gateway listener failed: {e}");
+                process::ExitCode::from(5)
+            }
+        };
+    }
     let mut node = match ServiceNode::open(
         role,
         &data_dir,
@@ -594,6 +691,96 @@ fn main() -> process::ExitCode {
     }
 }
 
+fn credential_bytes(
+    id: &str,
+    token: &str,
+    peer_uid: u32,
+    socket: &Path,
+    role_tag: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut map = BTreeMap::from([
+        ("credential_id".into(), JsonValue::string(id)),
+        ("token".into(), JsonValue::string(token)),
+        ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))),
+        ("socket".into(), JsonValue::string(socket.display().to_string())),
+    ]);
+    if let Some(r) = role_tag {
+        map.insert("role".into(), JsonValue::string(r));
+    }
+    json::encode(&JsonValue::Object(map)).map_err(|e| e.to_string())
+}
+
+/// Ephemeral gateway sessions never replace an operator's credential.
+/// Exclusive creation also rejects an existing link or another gateway.
+#[cfg(feature = "m1")]
+fn write_gateway_credential(
+    path: &Path,
+    credential: &fpline_service::SessionCredential,
+    user: u32,
+    socket: &Path,
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let parent = path.parent().filter(|dir| dir.is_absolute() && path.file_name().is_some())
+        .ok_or(ErrorKind::InvalidInput)?;
+    if !socket.is_absolute() || path == socket || path.components().any(|p| p == std::path::Component::ParentDir) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    let info = parent.symlink_metadata()?;
+    if !info.is_dir() || info.uid() != user || info.mode() & 0o777 != 0o700
+        || parent.canonicalize()? != parent
+    {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let data = credential_bytes(&credential.credential_id, &credential.token, user, socket, None)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    let mut file = File::options().create_new(true).write(true).mode(0o600).open(path)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(all(test, feature = "m1"))]
+#[test]
+fn gateway_credential_is_private_and_never_replaces_an_existing_session() {
+    use fpline_core::hash::hash;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    let base = std::env::var_os("BIG_SCRATCH").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let nonce = hash(&fresh_session_secret().unwrap());
+    let dir = base.canonicalize().unwrap().join(format!("bd148-gateway-{nonce}"));
+    let user = fpline_runtime::current_euid().unwrap();
+    let mut sessions = fpline_service::SessionAuthority::new(
+        WorldId::parse("sim.wabcdef.1234abcd").unwrap(),
+        fresh_session_secret().unwrap(),
+        1,
+    );
+    let mut issue = || sessions.issue(
+        "operator-local",
+        [ServiceRoleCap::OperatorRead].into(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        user,
+    );
+    let path = dir.join("operator.cred.json");
+    let socket = dir.join("api.sock");
+    let first = issue();
+    write_gateway_credential(&path, &first, user, &socket).unwrap();
+    assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+    let before = fs::metadata(&path).unwrap();
+    assert_eq!((before.uid(), before.mode() & 0o777), (user, 0o600));
+    let saved = hash(&fs::read(&path).unwrap());
+    let second = issue();
+    assert!(!hash(first.token.as_bytes()).matches_tag(hash(second.token.as_bytes()).as_bytes()));
+    let err = write_gateway_credential(&path, &second, user, &socket).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());
+    assert!(saved.matches_tag(hash(&fs::read(&path).unwrap()).as_bytes()));
+    let expected = credential_bytes(&first.credential_id, &first.token, user, &socket, None).unwrap();
+    assert!(saved.matches_tag(hash(&expected).as_bytes()));
+}
+
 fn write_0600_credential(
     path: &std::path::Path,
     credential_id: &str,
@@ -621,11 +808,7 @@ fn write_0600_credential(
             return Err(format!("refusing symlink or non-directory credential parent `{}`", parent.display()));
         }
     }
-    let mut map = BTreeMap::from([("credential_id".into(), JsonValue::string(credential_id)), ("token".into(), JsonValue::string(token)), ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))), ("socket".into(), JsonValue::string(socket_path.display().to_string())),]);
-    if let Some(r) = role_tag {
-        map.insert("role".into(), JsonValue::string(r));
-    }
-    let bytes = json::encode(&JsonValue::Object(map)).map_err(|e| e.to_string())?;
+    let bytes = credential_bytes(credential_id, token, peer_uid, socket_path, role_tag)?;
     credential_file::write(path, &bytes).map_err(|e| e.to_string())
 }
 

@@ -18,6 +18,13 @@ impl Digest {
     pub const fn into_bytes(self) -> [u8; 32] {
         self.0
     }
+    /// Check a 32-byte authentication tag using BLAKE3's fixed-size
+    /// constant-time comparison. Ordinary Digest equality remains suitable
+    /// for public content addresses and ordering.
+    #[must_use]
+    pub fn matches_tag(&self, supplied: &[u8; 32]) -> bool {
+        blake3::Hash::from(self.0).eq(supplied)
+    }
     pub fn to_hex(self) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut text = String::with_capacity(64);
@@ -152,6 +159,16 @@ impl Default for Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyed_tag_requires_every_byte() {
+        let mac = keyed_hash(&[7; 32], b"journal record");
+        assert!(mac.matches_tag(mac.as_bytes()));
+        for i in 0..32 {
+            let mut altered = mac.into_bytes();
+            altered[i] ^= 1;
+            assert!(!mac.matches_tag(&altered));
+        }
+    }
     #[test]
     fn digest_canonical_hex() {
         let value = hash(b"");

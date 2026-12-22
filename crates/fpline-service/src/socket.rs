@@ -107,8 +107,29 @@ fn wire_refusal(
 /// executing an admitted operation is independent of peer I/O.
 pub fn handle_connection_with_timeout(
     node: &mut ServiceNode,
+    stream: UnixStream,
+    io_timeout: Duration,
+) -> Result<(), String> {
+    handle_frame(stream, io_timeout, |req| {
+        // The ordinary daemon must never forward gym commands. Preserve
+        // its authentication and protected-flag refusals ahead of 305.
+        if matches!(req.verb.as_str(), "gym.agent.register" | "gym.agent.check" | "gym.budget.check" | "gym.receipt.show")
+            && let Ok(session) = node.sessions().authenticate(&req.credential, req.peer_uid, &req.audience)
+            && !fpline_envelope::wire_args::args_contain_protected_flag_key(&req.args)
+        {
+            return Ok(node.reply_refusal_for(Some(session), None, &req.verb, 305, "WorldMismatch",
+                "Gym custody requires a dedicated gateway.", ExitCode::Authorization, vec![]));
+        }
+        Ok(node.dispatch(req))
+    })
+}
+
+/// The actor-only gateway and the daemon share one bounded framing
+/// protocol and kernel peer authentication. Only the daemon owns a ledger.
+pub(crate) fn handle_frame(
     mut stream: UnixStream,
     io_timeout: Duration,
+    dispatch: impl FnOnce(ServiceRequest) -> Result<crate::ServiceReply, String>,
 ) -> Result<(), String> {
     let deadline = frame_deadline(io_timeout)?;
     let peer_uid = match blocking_peer_uid(&mut stream) {
@@ -138,7 +159,7 @@ pub fn handle_connection_with_timeout(
     } else {
         match decode_wire_request(line.as_bytes(), peer_uid) {
             Ok(req) => {
-                let reply = node.dispatch(req);
+                let reply = dispatch(req)?;
                 let ev = reply.envelope.to_value().map_err(|e| format!("encode reply envelope: {e}"))?;
                 (reply.exit, reply.human, ev)
             }

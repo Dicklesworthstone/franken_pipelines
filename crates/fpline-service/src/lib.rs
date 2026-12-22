@@ -6,6 +6,10 @@
 pub mod clock;
 #[cfg(feature = "role-scorer")]
 pub mod gym_storage;
+#[cfg(feature = "role-scorer")]
+pub mod scored;
+#[cfg(feature = "m1")]
+pub mod gym_gateway;
 #[cfg(feature = "m1")]
 mod books;
 #[cfg(feature = "m1")]

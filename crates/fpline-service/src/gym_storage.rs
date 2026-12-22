@@ -1,6 +1,7 @@
 //! Persistence for the scorer host. A journal directory belongs to a
 //! single episode in scorer custody. It is never an actor-facing bundle.
 use fpline_core::{Digest, hash::hash};
+use fpline_gym_scored::custody;
 use fpline_gym_world::{
     BoundPublication, Caller, Checkpoint, Domain, Error, Head, Journal, MAX_JOURNAL_BYTES,
     Registration, Result, Session,
@@ -241,6 +242,23 @@ pub struct EpisodeFiles<'a> {
     pub cas: &'a mut CasStore,
 }
 
+/// Keep the custody refusal (including 609) distinct from a subsequent
+/// world rejection or storage failure. Neither carries secret data.
+#[derive(Debug)]
+pub enum StartError {
+    Custody(custody::Error),
+    World(Error),
+}
+
+impl StartError {
+    pub fn code(&self) -> Option<u16> {
+        match self {
+            Self::Custody(e) => e.refusal(),
+            Self::World(e) => e.code(),
+        }
+    }
+}
+
 impl EpisodeFiles<'_> {
     fn locator(&self, handle: &str) -> Result<Option<CheckpointLocation>> {
         if !handle.strip_prefix("ckpt_").is_some_and(|v| {
@@ -268,6 +286,32 @@ impl EpisodeFiles<'_> {
             root: Digest::from_bytes(bytes[..32].try_into().map_err(|_| Error::Checkpoint)?),
             digest: Digest::from_bytes(bytes[32..64].try_into().map_err(|_| Error::Checkpoint)?),
         }))
+    }
+
+    /// Production admission. Check the live custody record for both a
+    /// fresh start and a resume before opening an episode or loading a CAS
+    /// object. A caller cannot substitute its own estimate or seed.
+    pub fn start_admitted<D: Domain, J: custody::Journal>(
+        &self,
+        scorer: &custody::Custody<J>,
+        run: u32,
+        caller: Caller<'_>,
+        reg: Registration,
+        domain: D,
+        resume: Option<&str>,
+    ) -> std::result::Result<Session<D, EpisodeJournal>, StartError> {
+        let permit = scorer
+            .start_permit(caller.principal, run)
+            .map_err(StartError::Custody)?;
+        permit
+            .authorize(
+                caller.principal,
+                caller.world,
+                &reg.spec,
+                reg.seed_commitment,
+            )
+            .map_err(StartError::Custody)?;
+        self.start(caller, reg, domain, resume).map_err(StartError::World)
     }
 
     /// Server side of gym start [--resume HANDLE]. The host looks up the

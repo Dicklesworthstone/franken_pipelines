@@ -532,6 +532,37 @@ pub fn split_tst_info_and_signature(proof_bytes: &[u8]) -> Result<(&[u8], &[u8])
     Ok((proof_bytes, &[]))
 }
 
+/// Verify the signed TSTInfo octet-pair profile against caller-pinned
+/// public policy and the exact 32-byte imprint. No network, private key,
+/// local clock or caller-provided timestamp participates in this check.
+/// Uncertainty and ordering relative to other events belong to the caller.
+pub fn verify_pinned_tst_info(
+    proof: &[u8],
+    issuer: &[u8; 32],
+    policy_oid: &[u8],
+    algorithm_oid: &[u8],
+    imprint: &[u8; 32],
+) -> Result<ParsedTstInfo, LedgerForecastError> {
+    let (der, bytes) = split_tst_info_and_signature(proof)?;
+    let signature = <&[u8; 64]>::try_from(bytes)
+        .map_err(|_| LedgerForecastError::InvalidReceipt("expected signed TSTInfo"))?;
+    if !crate::is_valid_strong_ed25519_pubkey(issuer)
+        || !crate::verify_ed25519(issuer, der, signature)
+    {
+        return Err(LedgerForecastError::InvalidReceipt("unverified TSTInfo issuer"));
+    }
+    let info = parse_rfc3161_tst_info(der)?;
+    if info.version != 1
+        || info.hashed_message.as_slice() != imprint
+        || info.policy_oid_der != policy_oid
+        || info.hash_algorithm_oid_der != algorithm_oid
+        || info.earliest_defensible_unix_secs <= 0
+    {
+        return Err(LedgerForecastError::InvalidReceipt("TSTInfo does not match the registered imprint or policy"));
+    }
+    Ok(info)
+}
+
 /// Compute RFC 6962 §2.1 domain-separated leaf hash (`BLAKE3(0x00 || leaf_bytes)`).
 #[must_use]
 pub fn merkle_leaf_hash_blake3(leaf_bytes: &[u8]) -> [u8; 32] {

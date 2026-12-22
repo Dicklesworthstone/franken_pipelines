@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use fpline_verbs::{Registry, Rows, VerbClass};
 
 const DAEMON_RS: &str = include_str!("../../fpline-service/src/daemon.rs");
+const GATEWAY_RS: &str = include_str!("../../fpline-service/src/gym_gateway.rs");
 const CLIENT_RS: &str = include_str!("../../fpline-cli/src/client.rs");
 const CATALOG_TOML: &str = include_str!("../catalog/verbs.toml");
 
@@ -70,7 +71,18 @@ fn client_daemon_and_catalog_surfaces_do_not_drift() {
         .nth(1)
         .and_then(|s| s.split("fn inspect_context_segment(").next())
         .expect("locate ServiceDaemon::dispatch");
-    let daemon_verbs = extract_quoted_verbs(dispatch_body, false);
+    let mut daemon_verbs = extract_quoted_verbs(dispatch_body, false);
+    // The dedicated gateway never calls the ledger-backed daemon. Count
+    // its concrete request arms, with no wildcard or helper exemptions.
+    let gateway = GATEWAY_RS.split("fn validate(").nth(1)
+        .and_then(|s| s.split("fn relay(").next()).expect("locate gateway request validation");
+    let gateway_verbs = extract_quoted_verbs(gateway, false);
+    assert_eq!(gateway_verbs, BTreeSet::from([
+        "gym.agent.check".to_owned(), "gym.agent.register".to_owned(),
+        "gym.budget.check".to_owned(), "gym.receipt.show".to_owned(),
+    ]));
+    assert!(gateway_verbs.is_disjoint(&daemon_verbs));
+    daemon_verbs.extend(gateway_verbs);
 
     let parse_body = CLIENT_RS
         .split("pub fn parse_daemon_command(")

@@ -1531,6 +1531,195 @@
       }
     ]
   },
+  "gym.agent.register": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gym.agent.register:output:1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "agent_commitment",
+      "committed_at_anchor"
+    ],
+    "properties": {
+      "agent_commitment": {
+        "type": "string",
+        "pattern": "^blake3:[0-9a-f]{64}$"
+      },
+      "committed_at_anchor": {
+        "type": "string",
+        "pattern": "^anc_[0-9a-f]{16}$"
+      }
+    }
+  },
+  "gym.budget.check": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gym.budget.check:output:1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "task",
+      "estimate"
+    ],
+    "properties": {
+      "task": {
+        "type": "string",
+        "minLength": 1
+      },
+      "estimate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "max_steps",
+          "max_tokens",
+          "max_tool_calls",
+          "max_wall_secs"
+        ],
+        "properties": {
+          "max_steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_tool_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_wall_secs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "gym.receipt.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:gym.receipt.show:output:1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "agent_timestamp",
+      "seed_timestamp",
+      "receipt"
+    ],
+    "properties": {
+      "agent_timestamp": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{2})+$"
+      },
+      "seed_timestamp": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{2})+$"
+      },
+      "receipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "schema_version",
+          "episode",
+          "receipt",
+          "campaign",
+          "adv_budgets",
+          "agent_commitment",
+          "assurance_contracts",
+          "battery_identity",
+          "committed_at_anchor",
+          "drawn_at_anchor",
+          "ensemble_commitment",
+          "log_root",
+          "member_commitment",
+          "score_digest",
+          "scorer_build",
+          "seed_commitment",
+          "signature",
+          "truth_commitment"
+        ],
+        "properties": {
+          "schema": {
+            "const": "franken.gym.seal_receipt.v0"
+          },
+          "schema_version": {
+            "const": 0
+          },
+          "episode": {
+            "type": "string",
+            "pattern": "^ep_[0-9a-f]{32}$"
+          },
+          "receipt": {
+            "type": "string",
+            "pattern": "^rcpt_[0-9a-f]{64}$"
+          },
+          "campaign": {
+            "type": "string",
+            "pattern": "^cmp_[a-zA-Z0-9._-]+$"
+          },
+          "adv_budgets": {
+            "type": "null"
+          },
+          "agent_commitment": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "assurance_contracts": {
+            "type": "array",
+            "items": {
+              "const": "process_custody_v0"
+            },
+            "minItems": 1,
+            "maxItems": 1
+          },
+          "battery_identity": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "committed_at_anchor": {
+            "type": "string",
+            "pattern": "^anc_[0-9a-f]{16}$"
+          },
+          "drawn_at_anchor": {
+            "type": "string",
+            "pattern": "^anc_[0-9a-f]{16}$"
+          },
+          "ensemble_commitment": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "log_root": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "member_commitment": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "score_digest": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "scorer_build": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "seed_commitment": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^ed25519:[0-9a-f]{128}$"
+          },
+          "truth_commitment": {
+            "type": "string",
+            "pattern": "^blake3:[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  },
   "lane.show": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:lane.show:output:1",

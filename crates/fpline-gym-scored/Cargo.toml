@@ -6,14 +6,17 @@ publish.workspace = true
 license-file = "../../LICENSE"
 repository.workspace = true
 autobins = false
-description = "Hydrotest scorer-side valuation of registered management decisions"
+description = "Hydrotest scorer custody and valuation of registered management decisions"
 
 [features]
+custody = ["dep:fpline-core", "dep:fpline-formats", "dep:fpline-gym-contract", "dep:fpline-forecast"]
 m2 = ["dep:fpline-core", "dep:fpline-formats", "dep:fpline-time", "dep:fpline-units"]
 
 [dependencies]
 fpline-core = { path = "../fpline-core", optional = true }
+fpline-forecast = { path = "../fpline-forecast", optional = true }
 fpline-formats = { path = "../fpline-formats", optional = true }
+fpline-gym-contract = { path = "../fpline-gym-contract", optional = true }
 fpline-time = { path = "../fpline-time", optional = true }
 fpline-units = { path = "../fpline-units", optional = true }
 

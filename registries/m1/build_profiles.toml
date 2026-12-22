@@ -1,0 +1,37 @@
+# BD-148, §40.2. Candidate M1 processes, independent of the pinned M0 cut.
+# xtask check-layers --profiles registries/m1/build_profiles.toml
+schema = 1
+
+# D-20. Resolve each of these profiles separately. At L0 the actor and
+# its local gateway share a UID. Neither can open the scorer's journal.
+[[profile]]
+id = "m1-gateway"
+binaries = ["fplined", "fpline"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M1"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-service = ["m0", "m1", "projection-fsqlite"]
+fpline-projection = ["fsqlite"]
+fpline-runtime = ["m0"]
+fpline-cli = ["m0"]
+
+[profile.process]
+fplined = { os_user = "fpline-entrant", role = "gateway", package = "fpline-service", uses_runtime = true }
+fpline = { os_user = "fpline-entrant", role = "cli", package = "fpline-cli", uses_runtime = true }
+
+[[profile]]
+id = "m1-scorer"
+binaries = ["fpline-scored"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M1"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-service = ["role-scorer"]
+
+[profile.process]
+fpline-scored = { os_user = "fpline-scored", role = "scorer", package = "fpline-service", uses_runtime = true }
