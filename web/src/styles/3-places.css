@@ -105,8 +105,8 @@
   .opener-copy {
     max-width: 54%;
   }
-  /* The copy lies over it. */
-  .place .pin[data-tail="near"] {
+  /* The copy lies over the one, and the other's label would leave the screen. */
+  .place .pin:is([data-tail="near"], [data-tail="edge"]) {
     display: none;
   }
 }
@@ -116,9 +116,6 @@
   }
 }
 @media (min-width: 560px) and (max-width: 899px) {
-  .place .pin[data-tail="edge"] {
-    display: none;
-  }
   .place .pin > i {
     top: auto;
     bottom: 0;
