@@ -37,6 +37,22 @@ def parse_json(raw: str) -> dict:
         return {}
 
 
+def clip(text: str) -> str:
+    """A failure reason within the log's 512-byte limit."""
+    return text.encode("utf-8")[:512].decode("utf-8", "ignore")
+
+
+# The planted faults, in trial order: (step, seed, owning object the refusal must name).
+SEEDS = [
+    ("seeded_regression.c01", "C-01", "LegalProposition:negotiated_rate_legality"),
+    ("seeded_regression.p03_reg", "P-03-reg", "EquationSet:LAW-HYD-FRICTION"),
+    ("seeded_regression.p03_re2000", "P-03-re2000", "EquationSet:LAW-HYD-FRICTION"),
+    ("seeded_regression.a04", "A-04", "BuildProfile:optional_feature_admission"),
+]
+REBIND = ("transcript.capture.verify", "unreviewed_transcript_rebind", "transcript.capture.verify")
+MUTATION_LIBRARY = tl.blake3_bytes(tl.canonical_json([*SEEDS, REBIND]).encode("utf-8"))
+
+
 bin_digest = tl.blake3_file(XTASK_BIN)
 stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 plan_digest = tl.blake3_file(fpath("COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"))
@@ -56,6 +72,7 @@ writer = tl.TestlogWriter(
         "b7_final": b7_digest,
         "commit": commit_dig,
         "fixtures": am43_digest,
+        "mutation_library": MUTATION_LIBRARY,
         "open_registry": open_digest,
         "plan": plan_digest,
         "registry": open_digest,
@@ -135,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         cmp_op="eq",
         verdict="PASS" if resolve_ok else "FAIL",
         decision="accepted" if resolve_ok else "refused",
-        reason=None if resolve_ok else f"rc={ver_proc.returncode} failures={ver_json.get('failures')}",
+        reason=None if resolve_ok else clip(f"rc={ver_proc.returncode} failures={ver_json.get('failures')}"),
         refusal=None,
         fault=None,
         exec_rec=ver_exec,
@@ -143,13 +160,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
     )
 
     # 3. Three GATE-SPEC-02 seeded semantic regressions, one at a time (including both P-03 variants).
-    seeds = [
-        ("seeded_regression.c01", "C-01", "LegalProposition:negotiated_rate_legality", 1),
-        ("seeded_regression.p03_reg", "P-03-reg", "EquationSet:LAW-HYD-FRICTION", 2),
-        ("seeded_regression.p03_re2000", "P-03-re2000", "EquationSet:LAW-HYD-FRICTION", 3),
-        ("seeded_regression.a04", "A-04", "BuildProfile:optional_feature_admission", 4),
-    ]
-    for step_name, seed_id, expected_owner, trial_idx in seeds:
+    for trial_idx, (step_name, seed_id, expected_owner) in enumerate(SEEDS, 1):
         sp, sexec, sdt = tl.run_binary(
             "xtask",
             XTASK_BIN,
@@ -174,7 +185,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
             refusal=None,
             fault={
                 "class": "seeded_semantic_regression",
-                "library": bundle_digest,
+                "library": MUTATION_LIBRARY,
                 "trial": trial_idx,
                 "control": expected_owner if caught else "missed",
             },
@@ -301,7 +312,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         cmp_op="eq",
         verdict="PASS" if orig_ok else "FAIL",
         decision="accepted" if orig_ok else "refused",
-        reason=None if orig_ok else f"details={tdetails}",
+        reason=None if orig_ok else clip(f"details={tdetails}"),
         refusal=None,
         fault=None,
         exec_rec=None,
@@ -318,7 +329,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         cmp_op="eq",
         verdict="PASS" if ann_ok else "FAIL",
         decision="accepted" if ann_ok else "refused",
-        reason=None if ann_ok else f"details={tdetails}",
+        reason=None if ann_ok else clip(f"details={tdetails}"),
         refusal=None,
         fault=None,
         exec_rec=None,
@@ -358,10 +369,10 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         reason=None if rebind_refused else "unreviewed P-03 rebind was not refused",
         refusal=None,
         fault={
-            "class": "unreviewed_transcript_rebind",
-            "library": bundle_digest,
+            "class": REBIND[1],
+            "library": MUTATION_LIBRARY,
             "trial": 5,
-            "control": "transcript.capture.verify" if rebind_refused else "missed",
+            "control": REBIND[2] if rebind_refused else "missed",
         },
         exec_rec=cap_exec,
         elapsed_ms=cap_dt,

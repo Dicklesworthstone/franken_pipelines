@@ -28,6 +28,26 @@ def parse_json(raw: str) -> dict:
         return {}
 
 
+def clip(text: str) -> str:
+    """A failure reason within the log's 512-byte limit."""
+    return text.encode("utf-8")[:512].decode("utf-8", "ignore")
+
+
+# Every planted fault, in trial order. The run registers this list before the first trial.
+FAULTS = [
+    "duplicate_asupersync_id",
+    "asupersync_checksum_mismatch",
+    "forbidden_smol_build_dep",
+    "accidental_asupersync_executor",
+    "fsqlite_on_kill_fsql",
+    "fnx_before_m3_admission",
+    "workspace_union_evidence",
+    "swapped_profile_row_digest",
+    "cx_outside_confined_crate",
+]
+MUTATION_LIBRARY = tl.blake3_bytes(tl.canonical_json(FAULTS).encode("utf-8"))
+
+
 def make_fixture_meta(extra_pkgs=None, extra_svc_deps=None, extra_nodes=None):
     pkgs = [
         {
@@ -119,6 +139,7 @@ writer = tl.TestlogWriter(
         "cargo_lock": cargo_lock_digest,
         "commit": commit_dig,
         "fixtures": fuzz_digest,
+        "mutation_library": MUTATION_LIBRARY,
         "registry": profiles_digest,
         "stack_lock": stack_lock_digest,
     },
@@ -180,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
         cmp_op="eq",
         verdict="PASS" if m0_ok else "FAIL",
         decision="accepted" if w_m0.get("verdict") == "PASS" else "refused",
-        reason=None if m0_ok else f"rc={p_m0.returncode} state={m0_obs_state} err={j_m0.get('error') or m0_failures}",
+        reason=None if m0_ok else clip(f"rc={p_m0.returncode} state={m0_obs_state} err={j_m0.get('error') or m0_failures}"),
         refusal=None,
         fault=None,
         exec_rec=e_m0,
@@ -233,7 +254,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
         cmp_op="eq",
         verdict="PASS" if fb_ok else "FAIL",
         decision="accepted" if w_fb.get("verdict") == "PASS" else "refused",
-        reason=None if fb_ok else f"rc={p_fb.returncode} err={j_fb.get('error') or fb_failures}",
+        reason=None if fb_ok else clip(f"rc={p_fb.returncode} err={j_fb.get('error') or fb_failures}"),
         refusal=None,
         fault=None,
         exec_rec=e_fb,
@@ -314,7 +335,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
             cmp_op="eq",
             verdict="PASS" if cok else "FAIL",
             decision="accepted" if cok else "refused",
-            reason=None if cok else f"rc={cp.returncode} failures={cw.get('failures')}",
+            reason=None if cok else clip(f"rc={cp.returncode} failures={cw.get('failures')}"),
             refusal=None,
             fault=None,
             exec_rec=cex,
@@ -335,6 +356,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
         fh.write("use asupersync::Cx;\npub fn leaked(_cx: &Cx) {}\n")
 
     def run_fault(step_name, trial, fault_class, meta_obj, profile_arg, extra_args, expect_refusal=None, lock_file=clean_lock_path):
+        if FAULTS[trial - 1] != fault_class:
+            raise AssertionError(f"{step_name}: trial {trial} is not registered as {fault_class}")
         fix_file = os.path.join(tmpdir, f"{step_name}.json")
         with open(fix_file, "w", encoding="utf-8") as fh:
             json.dump(meta_obj, fh)
@@ -384,11 +407,11 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd238-int-as-") as tmpdir:
             cmp_op="eq",
             verdict="PASS" if caught else "FAIL",
             decision="refused" if caught else "missed",
-            reason=None if caught else f"rc={proc.returncode} ref_codes={ref_codes}",
+            reason=None if caught else clip(f"rc={proc.returncode} ref_codes={ref_codes}"),
             refusal=ref_obj,
             fault={
                 "class": fault_class,
-                "library": fix_dig,
+                "library": MUTATION_LIBRARY,
                 "trial": trial,
                 "control": f"INT-AS-001:{fault_class}" if caught else "missed",
             },
