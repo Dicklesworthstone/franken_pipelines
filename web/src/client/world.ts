@@ -31,7 +31,7 @@ export const SHOTS: Record<Place, Shot> = {
   model: OVER,
   meter: { eye: [1.9, 1.95, 2.35], look: [-0.05, 1.15, 0.1], fov: 40, wide: 1.7 },
   station: { eye: [-6.5, 3.6, -6.4], look: [-0.6, 1.9, 0.4], fov: 46, wide: 1.7 },
-  trench: { eye: [23.5, 4.4, -0.4], look: [12.5, -1.1, -8], fov: 46, wide: 1.7 },
+  trench: { eye: [27, 6.8, 1.5], look: [8.5, 0.2, -5], fov: 42, wide: 1.7 },
   power: { eye: [22, 14, 92], look: [30, 15, -20], fov: 46, wide: 1.7 },
   control: { eye: [2.9, 2.05, 4.75], look: [-0.35, 1.35, -3.4], fov: 44, wide: 1.6 },
   office: { eye: [101, 11.2, 50.5], look: [140, 10.6, 27.5], fov: 42, wide: 1.7 },
@@ -76,6 +76,11 @@ export class World {
   private now: Ready | undefined;
   private shot: { at: Shot; right: number; up: number } | undefined;
   private box: [w: number, h: number, ratio: number] = [16, 9, 1];
+  /** Share of the full detail a slow graphics card is asked for; a small picture needs less by itself. */
+  detail = 1;
+  private get spared() {
+    return this.o.fine ? 1 : this.detail * Math.min(1, Math.max(0.6, (this.box[1] * this.box[2]) / 860));
+  }
 
   private constructor(
     canvas: HTMLCanvasElement | OffscreenCanvas | undefined,
@@ -104,7 +109,7 @@ export class World {
   /** The daylight and the country, which every place out of doors shares. */
   private outside() {
     return (this.outdoors ??= (async () => {
-      const stage = new Stage({ place: "day", clouds: await clouds(), detail: this.o.fine ? 8192 : 4096, haze: 0.00007 }, this.renderer);
+      const stage = new Stage({ place: "day", clouds: await clouds(), detail: this.o.fine ? 8192 : this.box[1] * this.box[2] < 640 ? 2048 : 4096, haze: 0.00007 }, this.renderer);
       stage.camera.far = 60_000;
       const country = new Country(this.renderer, this.land, { wind: this.wind });
       stage.scene.add(country.group);
@@ -133,7 +138,10 @@ export class World {
         country.group.position.set(-at[0], -place.level, -at[1]);
         stage.shade(place.shadow);
       },
-      before: () => country.update(stage.camera, time, stage.towards, place.shadow),
+      before: () => {
+        country.spare(this.spared);
+        country.update(stage.camera, time, stage.towards, place.shadow);
+      },
     };
   }
   private async indoor(): Promise<Ready> {

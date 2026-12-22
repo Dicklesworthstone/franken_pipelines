@@ -599,6 +599,13 @@ export class Forest {
     return { wood, shade, leaves };
   }
 
+  private detail = 1;
+  /** Draws trees in full only up to `share` of the usual distances, for small pictures and slow graphics cards. */
+  spare(share: number) {
+    if (share === this.detail) return;
+    this.detail = share;
+    this.seen.set(1e9, 0, 0);
+  }
   /**
    * Picks what to draw for a camera in the forest's own frame: whole trees near it whose crown or shadow falls in the
    * picture, and photographs of the rest. `towards` points at the sun.
@@ -610,7 +617,7 @@ export class Forest {
     if (!always && eye.distanceTo(this.seen) < 1.5 && facing.dot(this.facing) > 0.9994) return;
     this.seen.copy(eye);
     this.facing.copy(facing);
-    const zoom = Math.tan(THREE.MathUtils.degToRad(17.5)) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const zoom = (this.detail * Math.tan(THREE.MathUtils.degToRad(17.5))) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const last = LEVELS[LEVELS.length - 1]!.far * zoom;
     this.distant?.from(eye, last);
     const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.group.matrixWorld));

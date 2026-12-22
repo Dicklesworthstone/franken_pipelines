@@ -219,7 +219,8 @@ void main() {
 
 /**
  * For a ground shader. Noise sorts the ground into bands; each band reads the tile from its own corner, every other one
- * turned, and neighbours melt into each other. So no two stretches of ground show the same stones in the same order.
+ * turned, and neighbours melt into each other. So no two stretches of ground show the same stones in the same order. Far
+ * off, where a whole tile is a few pixels wide and its repeat would show, only its average is left.
  */
 export const GRAINS = `
 uniform sampler2D uStone;
@@ -234,6 +235,10 @@ Grain grainOf(sampler2D tile, vec2 metres, float side, float patch_) {
   vec2 uv = metres / side, dx = dFdx(uv), dy = dFdy(uv);
   vec4 a = textureGrad(tile, uv + fract(sin(vec2(3.1, 7.7) * even) * 43.7), dx, dy);
   vec4 b = textureGrad(tile, T * uv + fract(sin(vec2(3.1, 7.7) * other) * 43.7), T * dx, T * dy);
+  vec4 all_ = textureLod(tile, vec2(0.5), 12.0);
+  float gone = smoothstep(0.012, 0.075, max(length(dx), length(dy)));
+  a = mix(a, all_, gone);
+  b = mix(b, all_, gone);
   float turned = k - i;
   float w = smoothstep(0.34, 0.66, mix(turned, 1.0 - turned, odd) + 0.2 * (b.b - a.b));
   vec2 sa = (a.rg - 0.5) * 4.0, sb = (b.rg - 0.5) * 4.0 * T;

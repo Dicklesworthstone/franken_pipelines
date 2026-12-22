@@ -167,7 +167,11 @@ for (int i = 0; i < CUTS; i++) {
   if (abs(own.x) < uCut[i].z && abs(own.y) < uCut[i].w) discard;
 }
 #endif
-vec4 n1 = at_(3.1), n2 = at_(23.0), n3 = at_(170.0);
+vec4 n2 = at_(23.0), n3 = at_(170.0);
+// The finest noise repeats every three metres: laid over a turned and wider copy of itself it shows no grid, and it
+// fades out where it would be a few pixels wide.
+vec4 n1 = clamp((at_(3.1) + texture2D(uNoise, mat2(0.7986, 0.6018, -0.6018, 0.7986) * vAt.xz / 7.7) - 1.0) * 0.72 + 0.5, 0.0, 1.0);
+n1 = mix(n1, vec4(0.5), smoothstep(0.1, 0.5, length(fwidth(vAt.xz))));
 Ground mGround = groundAt(vAt.xz, n2, n3);
 float mWood = mGround.wood, mCrop = mGround.crop, mBuilt = mGround.built;
 bool mCorn = mGround.kind == ${FIELD.corn}.0, mSoy = mGround.kind == ${FIELD.soy}.0, mSown = mGround.kind == ${FIELD.sown}.0, mBare = mGround.kind == ${FIELD.bare}.0;
@@ -555,6 +559,10 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
     this.enter(place);
     const at = SITES[site].at;
     return { height: (x: number, z: number) => this.land.height(at[0] + x, at[1] + z), trees: place.far.length };
+  }
+  /** Keeps to `share` of the usual detail in the woods. */
+  spare(share: number) {
+    this.forest.spare(share);
   }
   /** Once a frame, before drawing. `shadow` is the middle and half side of the square with true shadows, from the place. */
   update(camera: THREE.PerspectiveCamera, seconds: number, towards: THREE.Vector3, shadow: { reach: number; at: readonly [number, number, number] }) {

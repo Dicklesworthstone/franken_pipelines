@@ -85,7 +85,10 @@ function draw(w: World, dt: number) {
     });
 }
 
-/** Watches how long frames take and draws fewer pixels where the card falls behind. */
+/**
+ * Watches how long frames take. Where the card falls behind it is given fewer pixels, then less detail in the woods; one
+ * that still cannot show motion gets the whole picture, held still.
+ */
 const pace = { n: 0, sum: 0 };
 function keepUp(w: World, dt: number) {
   // The first second of a view compiles its shaders and says nothing about the rest.
@@ -93,9 +96,15 @@ function keepUp(w: World, dt: number) {
   pace.n++;
   pace.sum += dt;
   if (pace.n < 45) return;
-  if (pace.sum / pace.n > 0.027 && share > 0.5) {
+  const each = pace.sum / pace.n;
+  if (each > 0.027 && (share > 0.7 || (share > 0.5 && w.detail < 0.7))) {
     share *= 0.82;
     w.size(box[0], box[1], box[2] * share);
+  } else if (each > 0.027 && w.detail > 0.7) w.detail -= 0.2;
+  else if (each > 0.066) {
+    still = true;
+    share = w.detail = 1;
+    w.size(box[0], box[1], box[2]);
   }
   Object.assign(pace, { n: 0, sum: 0 });
 }
@@ -110,7 +119,7 @@ function wake(w: World) {
     last = now;
     keepUp(w, dt);
     draw(w, dt);
-    frame = requestAnimationFrame(tick);
+    if (!still) frame = requestAnimationFrame(tick);
   };
   frame = requestAnimationFrame(tick);
 }
