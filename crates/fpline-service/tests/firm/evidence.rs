@@ -51,6 +51,10 @@ const FILES: &[(&str, &str, &[u8])] = &[
     pin!("tranche", "crates/fpline-firm/src/tranche.rs"),
     pin!("calendar", "crates/fpline-firm/src/calendar.rs"),
     pin!("events", "crates/fpline-ratebase/src/position_event.rs"),
+    pin!(
+        "bound_dates",
+        "crates/fpline-ratebase/src/position_event/firm.rs"
+    ),
     pin!("service", "crates/fpline-service/src/firm.rs"),
     pin!("store", "crates/fpline-service/src/firm/store.rs"),
     pin!("startup", "crates/fpline-service/src/main.rs"),

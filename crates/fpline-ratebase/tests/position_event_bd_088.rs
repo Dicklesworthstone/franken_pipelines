@@ -45,6 +45,7 @@ fn firm_dates_require_the_bound_legal_projection() {
     let rights = BTreeSet::from([proposal.right_id.clone()]);
     assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 222);
     proposal.legal_status = LegalStatusKind::Final;
+    assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 201);
     proposal.event_key = format!("firm/{}/expiry", proposal.right_id);
     assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 201);
     proposal.event_key = "general/notice".into();
@@ -53,8 +54,15 @@ fn firm_dates_require_the_bound_legal_projection() {
         closes_exclusive: d(2028, 9, 1),
     };
     proposal.event_date = Some(d(2028, 6, 1));
-    assert_eq!(calendar.append_event(proposal).unwrap_err().refusal_code(), 201);
+    assert_eq!(calendar.append_event(proposal.clone()).unwrap_err().refusal_code(), 201);
     assert!(calendar.latest_events_as_of(at).is_empty());
+    assert_eq!(calendar.check_inv_trf_04(&rights, at).unwrap_err().refusal_code(), 151);
+
+    // The tariff event is admissible on its own. Its coincident right id
+    // cannot fulfill the separate obligation to prove the last service day.
+    proposal.kind = PositionEventKind::SettlementComeback { elibrary_accession: "DESIGN-01".into() };
+    calendar.append_event(proposal).unwrap();
+    assert_eq!(calendar.latest_events_as_of(at).len(), 1);
     assert_eq!(calendar.check_inv_trf_04(&rights, at).unwrap_err().refusal_code(), 151);
 }
 

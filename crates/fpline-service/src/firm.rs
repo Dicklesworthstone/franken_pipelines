@@ -63,55 +63,42 @@ fn dates(
     cal: &mut PositionEventCalendar,
     seen: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let mut expiry = false;
-    let mut notice = false;
-    for event in row.events() {
-        let window = match &event.date {
-            DecisionDate::Expiry { .. } => {
-                if expiry {
-                    return Err(Error::Orphan);
-                }
-                expiry = true;
-                None
-            }
-            DecisionDate::Rofr {
-                opens,
-                closes_exclusive,
-                clause,
-            } => {
-                if notice {
-                    return Err(Error::Orphan);
-                }
-                notice = true;
-                Some((
-                    row.notice_authority().ok_or(Error::Orphan)?,
+    use fpline_ratebase::position_event::PositionEventKind;
+    let dates = cal
+        .append_firm_right(row.legal(), row.body(), row.notice_authority())
+        .map_err(event_error)?;
+    if dates.len() != row.events().len() || dates.is_empty() {
+        return Err(Error::Orphan);
+    }
+    for (actual, event) in dates.iter().zip(row.events()) {
+        let kind_matches = match (&actual.kind, &event.date) {
+            (PositionEventKind::ContractExpiry { .. }, DecisionDate::Expiry { .. }) => true,
+            (
+                PositionEventKind::RofrWindow {
                     clause,
-                    *opens,
-                    *closes_exclusive,
-                ))
-            }
+                    closes_exclusive,
+                },
+                DecisionDate::Rofr {
+                    clause: expected,
+                    closes_exclusive: end,
+                    ..
+                },
+            ) => clause == expected.as_str() && closes_exclusive.iso() == end.to_string(),
+            _ => false,
         };
-        let actual = cal
-            .append_firm_date(
-                row.legal(),
-                event.system.as_str(),
-                event.available_at,
-                window,
-            )
-            .map_err(event_error)?;
-        if actual
-            .event_date
-            .is_none_or(|d| d.iso() != event.starts().to_string())
+        if !kind_matches
+            || actual
+                .event_date
+                .is_none_or(|d| d.iso() != event.starts().to_string())
             || actual.legal_fact_digest != event.legal.digest()
+            || actual.system_key != event.system.as_str()
+            || actual.available_at_unix_secs != event.available_at.unix_seconds()
             || actual.right_id != row.id().as_str()
             || event.right != *row.id()
             || !seen.insert(actual.event_id.clone())
         {
             return Err(Error::Orphan);
         }
-    }
-    if !expiry || notice != row.notice_authority().is_some() {
-        return Err(Error::Orphan);
     }
     Ok(())
 }

@@ -388,5 +388,66 @@ pub fn joins(
         joined.values().filter(|j| j.agreement.is_some()).count(),
         usize::from(code == "TF")
     );
+    verify_calendar(edition, &joined, &view, code == "TF");
     joined
+}
+
+// Present independently valid records from the same issuer to the calendar.
+// Neither an unrelated body nor a missing notice authority may leave a partial
+// expiry behind, even when the next complete submission is valid.
+fn verify_calendar(
+    edition: &IndexEdition,
+    joins: &BTreeMap<FilingFactId, Joins>,
+    view: &ViewContext<'_>,
+    expect_notice: bool,
+) {
+    use fpline_ratebase::position_event::PositionEventCalendar;
+    let mut book = fpline_firm::Book::new();
+    book.append(edition.rows(), joins, view).unwrap();
+    let rights = book.snapshot(edition.cut(), None, view).unwrap();
+    assert_eq!(rights.len(), 3);
+    let at = edition.cut().at().unix_seconds();
+    let mut cal = PositionEventCalendar::new();
+    let mut ids = BTreeSet::new();
+    for (i, right) in rights.iter().enumerate() {
+        let other = &rights[(i + 1) % rights.len()];
+        let authority = right.notice_authority();
+        let before = cal.latest_events_as_of(at).len();
+        let switch = cal
+            .append_firm_right(right.legal(), other.body(), authority)
+            .unwrap_err();
+        assert_eq!(switch.refusal_code(), 201);
+        if authority.is_some() {
+            let orphan = cal
+                .append_firm_right(right.legal(), right.body(), None)
+                .unwrap_err();
+            assert_eq!(orphan.refusal_code(), 151);
+            let extra = cal
+                .append_firm_right(other.legal(), other.body(), authority)
+                .unwrap_err();
+            assert_eq!(extra.refusal_code(), 151);
+        }
+        assert_eq!(cal.latest_events_as_of(at).len(), before);
+        let projected = cal
+            .append_firm_right(right.legal(), right.body(), authority)
+            .unwrap();
+        assert_eq!(projected.len(), 1 + usize::from(authority.is_some()));
+        let duplicate = cal
+            .append_firm_right(right.legal(), right.body(), authority)
+            .unwrap_err();
+        assert_eq!(duplicate.refusal_code(), 108);
+        assert_eq!(cal.latest_events_as_of(at).len(), before + projected.len());
+        assert!(ids.insert(right.id().as_str().to_owned()));
+    }
+    assert_eq!(
+        cal.latest_events_as_of(at).len(),
+        3 + usize::from(expect_notice)
+    );
+    assert_eq!(
+        cal.check_inv_trf_04(&ids, at - 1)
+            .unwrap_err()
+            .refusal_code(),
+        151
+    );
+    cal.check_inv_trf_04(&ids, at).unwrap();
 }

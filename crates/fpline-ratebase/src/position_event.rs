@@ -18,6 +18,8 @@ use fpline_core::hash::Hasher;
 use fpline_claim::{LegalKind, LegalPayloadView, LegalStatus, LegalView};
 use fpline_time::{CivilDate, Instant};
 
+mod firm;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CalendarDate {
     pub year: u16,
@@ -263,7 +265,7 @@ impl PositionEventCalendar {
     /// Project the BD-138 read model. Derive the expiry from the exclusive
     /// legal end, never from a status asserted in a wire payload. A notice
     /// window must cite the final agreement referenced by this very right.
-    pub fn append_firm_date(
+    fn append_firm_date(
         &mut self, right: &LegalView, system: &str, available: Instant,
         notice: Option<(&LegalView, &fpline_core::ClauseId, CivilDate, CivilDate)>,
     ) -> Result<PositionEvent, PositionEventError> {
@@ -344,6 +346,12 @@ impl PositionEventCalendar {
                 legal_fact_id: ev.legal_fact_id,
                 status: ev.legal_status,
             });
+        }
+        // Only append_firm_right may bind an expiry to a versioned
+        // capacity right. A generic Final status or a different key must
+        // not promote a caller's proposed date to a filed event.
+        if !firm && ev.right_id.starts_with("cr_") && matches!(ev.kind, PositionEventKind::ContractExpiry { .. }) {
+            return Err(PositionEventError::InvalidEvent("capacity expiry requires its bound right"));
         }
         let is_settlement = matches!(
             ev.kind,
@@ -500,9 +508,13 @@ impl PositionEventCalendar {
         cut_unix_secs: i64,
     ) -> Result<(), PositionEventError> {
         let visible = self.latest_events_as_of(cut_unix_secs);
-        // A notice window alone cannot satisfy the expiry requirement.
+        // An unrelated tariff event, even on the same right, cannot
+        // satisfy the expiry requirement for a versioned capacity right.
         let covered: BTreeSet<&str> = visible.iter()
-            .filter(|e| !matches!(e.kind, PositionEventKind::RofrWindow { .. }))
+            .filter(|e| !e.right_id.starts_with("cr_") ||
+                (matches!(e.kind, PositionEventKind::ContractExpiry { .. })
+                    && e.event_date.is_some() && e.legal_status == LegalStatusKind::Filed
+                    && e.event_key == format!("firm/{}/expiry", e.right_id)))
             .map(|e| e.right_id.as_str()).collect();
         for rid in required_right_ids {
             if !covered.contains(rid.as_str()) {
