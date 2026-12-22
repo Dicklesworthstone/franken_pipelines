@@ -3,11 +3,26 @@ name = "fpline-fa-conformance"
 version = "0.0.1"
 edition = "2024"
 publish = false
+autobins = false
 license-file = "../../LICENSE"
 
 # No edge from the main workspace into the FA qualification process.
 [workspace]
 resolver = "3"
+
+# Share the exact compiler with the offline preflight without installing a
+# sixth product binary or having a test spawn Cargo.
+[lib]
+path = "src/main.rs"
+
+[[example]]
+name = "fpline-fa-conformance"
+path = "examples/fpline-fa-conformance.rs"
+
+[[test]]
+name = "e2e_bd_196"
+path = "tests/e2e_bd_196.rs"
+harness = false
 
 [dependencies]
 fpline-books = { path = "../../crates/fpline-books" }

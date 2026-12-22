@@ -787,9 +787,35 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
     Ok(BudgetRegistry { schema, targets, crates: rows })
 }
 
-fn workspace_members(repo_root: &Path) -> Result<LockedWorkspaceMetadata, Vec<BudgetError>> {
-    load_locked_workspace_metadata(repo_root)
-        .map_err(|error| vec![BudgetError::new("Cargo.toml", error)])
+/// §42.4 counts a satellite once, in its own workspace. Include even a
+/// planned row with a manifest so premature admission still fails.
+pub(crate) fn satellite_members(repo_root: &Path, registry: &BudgetRegistry) -> Result<BTreeMap<String, Json>, String> {
+    let mut found = BTreeMap::new();
+    for row in registry.crates.iter().filter(|r| r.layer == Layer::Satellite) {
+        let name = &row.crate_name;
+        if !name.starts_with("fpline-") || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(format!("invalid satellite crate name `{name}`"));
+        }
+        let manifest = repo_root.join("satellites").join(name).join("Cargo.toml");
+        if manifest.try_exists().map_err(|e| e.to_string())? {
+            found.insert(name.clone(), crate::profile_activation::locked_satellite(repo_root, name)?);
+        }
+    }
+    Ok(found)
+}
+
+fn workspace_members(repo_root: &Path, registry: &BudgetRegistry) -> Result<LockedWorkspaceMetadata, Vec<BudgetError>> {
+    let fail = |error| vec![BudgetError::new("Cargo.toml", error)];
+    let mut members = load_locked_workspace_metadata(repo_root).map_err(fail)?;
+    for name in members.package_names() {
+        if registry.by_name(name).is_some_and(|r| r.layer == Layer::Satellite) {
+            return Err(fail(format!("satellite `{name}` belongs to the main workspace")));
+        }
+    }
+    for (name, package) in satellite_members(repo_root, registry).map_err(fail)? {
+        members.include_satellite(&name, package).map_err(fail)?;
+    }
+    Ok(members)
 }
 
 fn active_contract_path(
@@ -842,18 +868,18 @@ fn active_contract_errors(
 /// Checks each active row's filled contract at the directory of its locked Cargo workspace member.
 pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
     if registry.active_crates().next().is_none() { return Ok(()); }
-    let errors = active_contract_errors(registry, repo_root, &workspace_members(repo_root)?);
+    let errors = active_contract_errors(registry, repo_root, &workspace_members(repo_root, registry)?);
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 #[cfg(test)]
-fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
-    Ok(workspace_members(repo_root)?.package_names().cloned().collect())
+fn load_workspace_member_names(repo_root: &Path, registry: &BudgetRegistry) -> Result<BTreeSet<String>, Vec<BudgetError>> {
+    Ok(workspace_members(repo_root, registry)?.package_names().cloned().collect())
 }
 
 /// Enforces the three-part BD-002 active-set invariant (§42.3, §42.4, L-5):
 /// 1. `active + planned == 75`;
-/// 2. the `status = "active"` set equals `[workspace].members` exactly (no extras, none missing);
+/// 2. active rows equal the disjoint union of locked workspace members, including satellites;
 /// 3. every active crate has a filled ten-section `CONTRACT.md` on disk (L-5).
 pub fn verify_active_set_invariant(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
     let mut errors = Vec::new();
@@ -865,7 +891,7 @@ pub fn verify_active_set_invariant(registry: &BudgetRegistry, repo_root: &Path) 
             format!("active ({active_count}) + planned ({planned_count}) = {}, expected 75", active_count + planned_count),
         ));
     }
-    match workspace_members(repo_root) {
+    match workspace_members(repo_root, registry) {
         Ok(workspace) => {
             let active_set: BTreeSet<String> = registry.active_crates().map(|row| row.crate_name.clone()).collect();
             for missing in workspace.package_names().filter(|name| !active_set.contains(*name)) {
@@ -1261,7 +1287,7 @@ pub fn resolve_default_contract_targets(
     let mut list = vec![(template_path.to_path_buf(), require_filled)];
     if reg.active_crates().next().is_some() {
         let root = Path::new(".");
-        let workspace = workspace_members(root)
+        let workspace = workspace_members(root, &reg)
             .map_err(|errors| errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>())?;
         for row in reg.active_crates() {
             let contract = active_contract_path(row, root, &workspace)
@@ -1808,7 +1834,7 @@ mod tests {
         let active_set: BTreeSet<String> = reg.active_crates().map(|r| r.crate_name.clone()).collect();
         let planned_count = reg.planned_crates().count();
         assert_eq!(active_set.len() + planned_count, 75, "active + planned must equal 75");
-        let ws_members = load_workspace_member_names(&root).expect("load Cargo.toml [workspace].members");
+        let ws_members = load_workspace_member_names(&root, &reg).expect("load locked Cargo workspace members");
         assert_eq!(
             active_set, ws_members,
             "budgets.toml status=\"active\" set must equal Cargo.toml [workspace].members exactly"
@@ -1819,7 +1845,9 @@ mod tests {
 
     fn make_active_ws(base: &Path, members: &[(&str, &str, Option<&str>)]) {
         fs::create_dir_all(base).expect("mkdir ws");
-        let mem_list: Vec<String> = members.iter().map(|(rel, _, _)| format!("\"{rel}\"")).collect();
+        let mem_list: Vec<String> = members.iter()
+            .filter(|(rel, _, _)| !rel.starts_with("satellites/"))
+            .map(|(rel, _, _)| format!("\"{rel}\"")).collect();
         fs::write(
             base.join("Cargo.toml"),
             format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", mem_list.join(", ")),
@@ -1833,7 +1861,15 @@ mod tests {
                 format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n"),
             ).expect("write member Cargo.toml");
             fs::write(mdir.join("src/lib.rs"), "//! BD-002 workspace fixture.\n").expect("write library target");
-            lock.push_str(&format!("\n[[package]]\nname = \"{pkg}\"\nversion = \"0.0.1\"\n"));
+            let entry = format!("\n[[package]]\nname = \"{pkg}\"\nversion = \"0.0.1\"\n");
+            if rel.starts_with("satellites/") {
+                let manifest = mdir.join("Cargo.toml");
+                let text = fs::read_to_string(&manifest).unwrap();
+                fs::write(manifest, format!("{text}\n[workspace]\nresolver = \"3\"\n")).unwrap();
+                fs::write(mdir.join("Cargo.lock"), format!("version = 4\n{entry}")).unwrap();
+            } else {
+                lock.push_str(&entry);
+            }
             if let Some(contract_body) = contract_opt {
                 fs::write(mdir.join("CONTRACT.md"), contract_body).expect("write member CONTRACT.md");
             }

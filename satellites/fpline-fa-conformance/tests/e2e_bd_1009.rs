@@ -10,10 +10,8 @@ fn gross_fuel_activity_and_tracker_drilldown() {
     let output = Command::new("bash")
         .current_dir(&root)
         .arg("tests/e2e/bd_1009.sh")
-        .env(
-            "FPLINE_FA_COMPILER",
-            env!("CARGO_BIN_EXE_fpline-fa-conformance"),
-        )
+        // tracker_activity verifies the operator's FPLINE_FA_COMPILER
+        // example against FPLINE_FA_COMPILER_BLAKE3 before launching it.
         .output()
         .expect("fuel controls");
     assert!(

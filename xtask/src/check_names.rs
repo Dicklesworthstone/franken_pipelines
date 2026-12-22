@@ -674,7 +674,15 @@ pub fn check_workspace_names(
     }
 
     // 2. Discover active workspace manifests and validate every single one
-    let cargo_members = cargo_workspace_member_manifests(root).map_err(|message| {
+    let cargo_members = cargo_workspace_member_manifests(root).and_then(|mut members| {
+        if members.iter().any(|p| p.starts_with("satellites/")) {
+            return Err("satellite present in main workspace".to_owned());
+        }
+        for name in crate::check_budgets::satellite_members(root, budgets)?.keys() {
+            members.insert(format!("satellites/{name}/Cargo.toml"));
+        }
+        Ok(members)
+    }).map_err(|message| {
         diags.push(NameDiagnostic {
             code: "cargo_workspace_membership",
             subject: "Cargo.toml".to_owned(),
@@ -736,7 +744,17 @@ pub fn check_workspace_names(
         match crosswalk.canonicalize_crate_name(&m.pkg_name) {
             CanonicalNameResult::Canonical(cname) => {
                 if is_member {
-                    found_active_pkgs.insert(cname.clone());
+                    if !found_active_pkgs.insert(cname.clone())
+                        || budgets.by_name(&cname).is_some_and(|r| {
+                            (r.layer == crate::check_budgets::Layer::Satellite) != m.rel_path.starts_with("satellites/")
+                        })
+                    {
+                        diags.push(NameDiagnostic {
+                            code: "cargo_workspace_membership",
+                            subject: cname.clone(),
+                            message: format!("duplicate or misplaced Cargo member at {}", m.rel_path),
+                        });
+                    }
                 }
                 match budgets.by_name(&cname) {
                     Some(row) if row.status == CrateStatus::Planned => {

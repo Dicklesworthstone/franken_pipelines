@@ -791,7 +791,8 @@ main_deps = ["FA kit"]
 kloc_target = 3.0
 first_ship = "M2"
 first_ship_slices = ["M2"]
-status = "planned"
+status = "active"
+contract = "satellites/fpline-fa-conformance/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-simbridge"

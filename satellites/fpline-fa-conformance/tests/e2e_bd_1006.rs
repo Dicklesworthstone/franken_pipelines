@@ -10,10 +10,8 @@ fn signed_month_key_compatibility() {
     let output = Command::new("bash")
         .current_dir(&root)
         .arg("tests/e2e/bd_1006.sh")
-        .env(
-            "FPLINE_FA_COMPILER",
-            env!("CARGO_BIN_EXE_fpline-fa-conformance"),
-        )
+        // posting_keys requires the independently pinned compiler example
+        // (FPLINE_FA_COMPILER and FPLINE_FA_COMPILER_BLAKE3) before launch.
         .output()
         .expect("start isolated posting check");
     assert!(

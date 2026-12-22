@@ -24,6 +24,16 @@ impl LockedWorkspaceMetadata {
         self.packages.keys()
     }
 
+    /// Combine inventories only for the repository-wide name and contract
+    /// checks. Never use this union as a profile's resolution graph.
+    pub(crate) fn include_satellite(&mut self, name: &str, package: Json) -> Result<(), String> {
+        if self.packages.contains_key(name) {
+            return Err(format!("satellite `{name}` also belongs to the main workspace"));
+        }
+        self.packages.insert(name.into(), package);
+        Ok(())
+    }
+
     fn from_listing(listing: &Json) -> Result<Self, String> {
         let member_ids = listing
             .get("workspace_members")
@@ -84,6 +94,31 @@ impl LockedWorkspaceMetadata {
 pub(crate) fn load_locked_workspace_metadata(
     root: &Path,
 ) -> Result<LockedWorkspaceMetadata, String> {
+    locked_metadata(root, None)
+}
+
+/// A satellite must be a separately locked singleton at its canonical
+/// directory. A manifest discovered on disk is insufficient by itself.
+pub(crate) fn locked_satellite(root: &Path, name: &str) -> Result<Json, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let dir = root.join("satellites").join(name);
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        let path = dir.join(file);
+        if crate::rust_scan::resolve_contained_path(&root, &path)? != path || !path.is_file() {
+            return Err(format!("invalid satellite {file} for `{name}`"));
+        }
+    }
+    let mut metadata = locked_metadata(&dir, Some(&dir))?;
+    let package = metadata.packages.remove(name)
+        .ok_or_else(|| format!("satellite workspace lacks package `{name}`"))?;
+    let manifest = package.get("manifest_path").and_then(Json::as_str).map(Path::new);
+    if !metadata.packages.is_empty() || manifest != Some(dir.join("Cargo.toml").as_path()) {
+        return Err(format!("expected only `{name}` in its own satellite workspace"));
+    }
+    Ok(package)
+}
+
+fn locked_metadata(root: &Path, expected_root: Option<&Path>) -> Result<LockedWorkspaceMetadata, String> {
     let args = [
         "metadata",
         "--format-version",
@@ -118,6 +153,9 @@ pub(crate) fn load_locked_workspace_metadata(
         .map(Path::new)
         .filter(|path| path.is_absolute())
         .ok_or("Cargo metadata missing an absolute workspace_root")?;
+    if expected_root.is_some_and(|expected| workspace_root != expected) {
+        return Err(format!("Cargo resolved a different workspace for {}", root.display()));
+    }
     if !workspace_root.join("Cargo.lock").is_file() {
         return Err(format!(
             "Cargo workspace {} has no Cargo.lock",

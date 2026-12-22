@@ -394,7 +394,9 @@ fn destination(id: &str, book: &str, principal: &str) -> Result<Destination> {
         principal_vid: named_principal(principal)?,
     })
 }
-fn main() -> Result<()> {
+/// Run the isolated fixture compiler. The integration carrier and the
+/// operator example use identical argument, stdin and stdout handling.
+pub fn run_compiler() -> Result<()> {
     let result = run(
         &std::env::args().skip(1).collect::<Vec<_>>(),
         std::io::stdin().lock(),

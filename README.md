@@ -896,8 +896,11 @@ python3 -B satellites/fpline-fa-conformance/monthly.py \
 ```
 
 The reference calculation uses exact fractions and cents. For the **Rust shadow comparison**, replace
-`--reference` with `--compiler "$FPLINE_FA_COMPILER" --compiler-blake3 "$COMPILER_BLAKE3"`.
-The compiler is the satellite's `fpline-fa-conformance` binary. Use `--samples 50` for 50 varied books.
+`--reference` with `--compiler "$FPLINE_FA_COMPILER" --compiler-blake3 "$FPLINE_FA_COMPILER_BLAKE3"`.
+Use the satellite's `fpline-fa-conformance` Cargo example from the same candidate.
+The BD-1006 and BD-1009 checks take its absolute path and independently trusted digest
+from those two environment variables. BD-196 runs its own copy of the compiler for
+offline checks even without FA. Use `--samples 50` for 50 varied books.
 The driver generates a fresh ephemeral signing key for each synthetic episode and discards it after use.
 Each episode serializes, authenticates and reloads the signed outbox, compares each account, side, unit,
 entity and project, and checks the retained FA entry and report replay. To replay different amounts in

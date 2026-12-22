@@ -7,7 +7,20 @@ use std::process::Command;
 use fpline_formats::testlog::{self, Value};
 use fpline_registry::{canonical::CanonicalGates, gate_eval::OutcomeKind, hash};
 
-#[test]
+// Cargo does not provide CARGO_BIN_EXE for examples. The harness snapshots
+// this carrier as "compiler" in its private run directory and checks that
+// copy's digest before launching it, even on workers without FA installed.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let carrier = std::env::current_exe()?;
+    if carrier.file_name() == Some(std::ffi::OsStr::new("compiler")) {
+        return fpline_fa_conformance::run_compiler();
+    }
+    unavailable_accounting_can_be_logged_but_cannot_satisfy_a_gate();
+    unqualified_runs_stay_out_of_admission();
+    fa_subprocess_matrix(&carrier);
+    Ok(())
+}
+
 fn unqualified_runs_stay_out_of_admission() {
     let controls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/controls.py");
     let status = Command::new("python3")
@@ -18,16 +31,12 @@ fn unqualified_runs_stay_out_of_admission() {
     assert!(status.success());
 }
 
-#[test]
-fn fa_subprocess_matrix() {
+fn fa_subprocess_matrix(carrier: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new("bash")
         .arg("tests/e2e/fa_conformance_harness.sh")
         .current_dir(&root)
-        .env(
-            "FPLINE_FA_COMPILER",
-            env!("CARGO_BIN_EXE_fpline-fa-conformance"),
-        )
+        .env("FPLINE_FA_COMPILER", carrier)
         .output()
         .expect("execute FA harness");
     let out = String::from_utf8_lossy(&output.stdout);
@@ -65,6 +74,12 @@ fn check_testlog(root: &Path, report: &Value) {
     assert_eq!(end.get("step"), Some(&Value::string("run.end")));
     assert_eq!(end.get("verdict"), report.get("verdict"));
     let inputs = start.get("inputs").unwrap();
+    assert!(inputs.get("bin:compiler").is_some());
+    for phase in ["outbox.preflight", "recovery.preflight"] {
+        let mut rows = records.iter().filter(|r| r.get("step").and_then(Value::as_str) == Some(phase));
+        assert_eq!(rows.next().and_then(|r| r.get("verdict")).and_then(Value::as_str), Some("PASS"), "{phase}");
+        assert!(rows.next().is_none(), "duplicate compiler measurement {phase}");
+    }
     let source = std::fs::read(root.join("satellites/fpline-fa-conformance/recovery.py")).unwrap();
     let library = Value::string(format!("blake3:{}", hash(&source)));
     assert_eq!(inputs.get("mutation_library"), Some(&library));
@@ -122,7 +137,6 @@ fn check_testlog(root: &Path, report: &Value) {
     }
 }
 
-#[test]
 fn unavailable_accounting_can_be_logged_but_cannot_satisfy_a_gate() {
     let gates = CanonicalGates::embedded()
         .build_stage_catalogue(None)
