@@ -42,11 +42,12 @@ const ORDERS: Record<string, Order> = {
   "meter-run": { make: from(() => import("./meter"), "meterRun"), floor: -1.15, loose: 0.0008 },
   excavator: {
     async make() {
-      const [machines, { excavator }, { linkage }] = await Promise.all([solved(), spread(), import("./spread-plan")]);
+      const [machines, { excavator }, { linkage }] = await Promise.all([solved(), import("./excavator"), import("./spread-plan")]);
       return excavator(linkage(machines.shape("digger")));
     },
     floor: 0,
     loose: 0.001,
+    grain: 0.07,
   },
   pipelayer: { make: from(() => import("./pipelayer"), "pipelayer"), floor: 0, loose: 0.001 },
   timber: { make: from(spread, "timber"), floor: 0, loose: 0.001 },

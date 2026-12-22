@@ -3,9 +3,11 @@
  * (web/machines/src/digger.rs and lowering.rs) say it is, and the soil and the pipe in the shape they were solved to.
  */
 import * as THREE from "three";
-import { BESIDE, RIG, rolling, scoop, type Crew, type Linkage } from "../models/spread-plan";
+import { barrel, BESIDE, LINES, PORT, RIG, rolling, scoop, type Crew, type Linkage } from "../models/spread-plan";
 import { EXCAVATOR, path, PIPELAYER, type Track } from "../models/track";
 import type { Driver } from "./driver";
+import { ACROSS, clods, lumpy, Sheet, steady, trench, type Clod } from "./earth";
+import { Hose, type End, type Rest } from "./hose";
 import type { Machine } from "./machines";
 import { material, rng } from "./material";
 import type { Model } from "./model";
@@ -74,79 +76,10 @@ class Tracks {
   }
 }
 
-/** An even sheet of points that is bent to a new shape whenever the solver changes it. `edge` darkens hollows. */
-export class Sheet {
-  readonly mesh: THREE.Mesh;
-  private readonly place: Float32Array;
-  private readonly wear: Uint8Array;
-  constructor(
-    readonly along: number,
-    readonly across: number,
-    paint: THREE.Material,
-  ) {
-    const g = new THREE.BufferGeometry();
-    this.place = new Float32Array(along * across * 3);
-    this.wear = new Uint8Array(along * across * 4);
-    const index = new Uint32Array((along - 1) * (across - 1) * 6);
-    let at = 0;
-    for (let i = 0; i + 1 < along; i++)
-      for (let k = 0; k + 1 < across; k++) {
-        const a = i * across + k;
-        index.set([a, a + 1, a + across, a + 1, a + across + 1, a + across], at);
-        at += 6;
-      }
-    g.setAttribute("position", new THREE.BufferAttribute(this.place, 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(along * across * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    g.setAttribute("wear", new THREE.BufferAttribute(this.wear, 4, true).setUsage(THREE.DynamicDrawUsage));
-    g.setIndex(new THREE.BufferAttribute(index, 1));
-    this.mesh = new THREE.Mesh(g, paint);
-    this.mesh.castShadow = this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
-  }
-  put(i: number, k: number, x: number, y: number, z: number, shade = 0) {
-    const o = i * this.across + k;
-    this.place[o * 3] = x;
-    this.place[o * 3 + 1] = y;
-    this.place[o * 3 + 2] = z;
-    this.wear[o * 4 + 2] = Math.round(shade * 255);
-  }
-  done() {
-    const g = this.mesh.geometry;
-    g.attributes.position!.needsUpdate = g.attributes.wear!.needsUpdate = true;
-    g.computeVertexNormals();
-  }
-}
-
-/** Broken shale and clods: one lump, pressed and turned differently for each copy. */
-function clods(count: number, seed: number): THREE.InstancedMesh {
-  const next = rng(seed);
-  const g = new THREE.IcosahedronGeometry(1, 1);
-  const p = g.attributes.position!;
-  const bump = (x: number, y: number, z: number) => 1 + 0.22 * Math.sin(3.1 * x + 1.7 * y) + 0.18 * Math.sin(4.3 * z - 2.2 * x + 1);
-  for (let i = 0; i < p.count; i++) {
-    const v = new THREE.Vector3().fromBufferAttribute(p, i);
-    p.setXYZ(i, ...v.multiplyScalar(bump(v.x, v.y, v.z)).multiply(new THREE.Vector3(1, 0.62, 0.8)).toArray());
-  }
-  g.computeVertexNormals();
-  g.setAttribute("wear", new THREE.BufferAttribute(new Uint8Array(p.count * 4), 4, true));
-  g.deleteAttribute("uv");
-  const mesh = new THREE.InstancedMesh(g, material("soil"), count);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.castShadow = mesh.receiveShadow = true;
-  mesh.frustumCulled = false;
-  const tint = new THREE.Color();
-  for (let i = 0; i < count; i++) mesh.setColorAt(i, tint.setScalar(0.72 + 0.5 * next()));
-  return mesh;
-}
-export const steady = (i: number, k: number) => {
-  let h = Math.imul(i, 374761393) ^ Math.imul(k, 668265263);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-};
-
 /* ---------- Excavator ---------- */
 
-interface Clod { at: THREE.Vector3; size: number; turn: THREE.Quaternion }
+/** Rows of the trench to each of the solver's cells, and the metres between rows past them. */
+const [FINER, FAR] = [2, 0.2];
 export class Digger {
   /** Stands at the trench's own origin: x along the trench, y up from the ground, z towards the heap. */
   readonly group = new THREE.Group();
@@ -159,6 +92,9 @@ export class Digger {
   private readonly rams: { barrel: THREE.Mesh; rod: THREE.Mesh; foot: readonly [number, number]; long: number; lean: number }[] = [];
   private readonly side: THREE.Mesh;
   private readonly link: THREE.Mesh;
+  /** Hydraulic hoses, each with the fittings at its two ends in the frames of the parts that carry them. */
+  private readonly hoses: { hose: Hose; ends: { on: THREE.Object3D; at: THREE.Vector3; way: THREE.Vector3; now: End }[] }[] = [];
+  private hung = false;
   private readonly n: Record<string, number>;
   private readonly ground: number;
   private readonly heap: number;
@@ -168,6 +104,10 @@ export class Digger {
   private readonly inside: [number, number][];
   private readonly lumps: THREE.InstancedMesh;
   private readonly lying: Clod[] = [];
+  /** Crumbs along the trench: each keeps its distance from the lip, or from the foot of the wall inside. */
+  private readonly crumbs: (Clod & { off: number; side: 1 | -1; inside: boolean })[] = [];
+  /** The depth each row of the trench was last drawn at. */
+  private readonly cutTo: Float32Array;
   private readonly falling: (Clod & { speed: THREE.Vector3 })[] = [];
   private readonly next = rng(77);
   private readonly m = new THREE.Matrix4();
@@ -208,26 +148,52 @@ export class Digger {
     ram("boom", this.house, k.cylinderFoot, BESIDE);
     ram("arm", this.boom, k.armFoot, 0);
     ram("bucket", this.arm, k.bucketFoot, 0);
+    const hose = (long: number, thick: number, on: Rest, ...ends: [on: THREE.Object3D, at: readonly number[], way: readonly number[]][]) =>
+      this.hoses.push({
+        hose: new Hose(this.house, long, thick, on, 16),
+        // Each hose starts inside its fitting's sleeve.
+        ends: ends.map(([on, at, way]) => {
+          const to = new THREE.Vector3(...(way as [number, number, number])).normalize();
+          return { on, at: new THREE.Vector3(...(at as [number, number, number])).addScaledVector(to, 0.02), way: to, now: { at: new THREE.Vector3(), way: new THREE.Vector3() } };
+        }),
+      });
+    const port = (bored: number, z: number) => [PORT.x + 0.03, barrel(bored) + PORT.up, z];
+    for (const z of LINES.boom) hose(1.6, 0.018, { over: [...k.boomFoot, 0.29] }, [this.house, [...LINES.valve, z], [0, 1, 0]], [this.boom, [...LINES.foot, z], [-0.86, -0.51, 0]]);
+    for (const s of [-1, 1]) LINES.ram.forEach((z, i) => hose(0.88, 0.016, { ground: 1.2, between: s < 0 ? [-0.44, -0.32] : [0.32, 0.44] }, [this.house, [...LINES.deck, s * z], [1, 0, 0]], [this.rams[s < 0 ? 0 : 1]!.barrel, port(0.14, s * (i ? 1 : -1) * PORT.apart), [-1, 0, 0]]));
+    for (const s of [-1, 1]) {
+      hose(0.98, 0.016, {}, [this.boom, [...LINES.ends, s * 0.09], [1, 0, 0]], [this.rams[2]!.barrel, port(0.16, s * PORT.apart), [-1, 0, 0]]);
+      hose(2.7, 0.018, {}, [this.boom, [...LINES.elbow, s * LINES.wide], [0.943, -0.333, 0]], [this.arm, [LINES.plate[0] - 0.01, LINES.plate[1], s * LINES.wide], [-1, 0, 0]]);
+      hose(0.345, 0.016, {}, [this.arm, [LINES.plate[0] + 0.09, LINES.plate[1], s * LINES.port], [1, 0, 0]], [this.rams[3]!.barrel, port(0.14, s * PORT.apart), [-1, 0, 0]]);
+    }
     this.n = Object.fromEntries(["swing", "boom", "arm", "bucket", "side.lean", "link.x", "link.y", "link.lean", "tracks", "at", "load", "dug", "loads"].map((name) => [name, machine.index(name)]));
     this.ground = machine.index("ground0");
     this.heap = machine.index("heap0");
 
     // Across the trench: level ground, a shoulder that has crumbled, walls that lean out a little, and the floor.
-    this.trench = new Sheet(k.trench.cells + Math.round(beyond / 0.4), 41, material("soil"));
-    this.spoil = new Sheet(k.heap.long * 2 - 1 + Math.round(beyond / 0.25), k.heap.wide * 2 - 1, material("soil"));
-    this.soil = new Sheet(13, 11, material("soil"));
+    this.trench = new Sheet((k.trench.cells - 1) * FINER + 1 + Math.round(beyond / FAR), ACROSS);
+    this.cutTo = new Float32Array(this.trench.along).fill(-1);
+    this.spoil = new Sheet(k.heap.long * 2 - 1 + Math.round(beyond / 0.25), k.heap.wide * 2 - 1);
+    this.soil = new Sheet(13, 11);
     this.bucket.add(this.soil.mesh);
     this.group.add(this.body, this.trench.mesh, this.spoil.mesh);
     const curve = scoop(k.tip);
     this.inside = curve.map(([x, y], i) => {
       const [a, b] = [curve[Math.max(0, i - 1)]!, curve[Math.min(curve.length - 1, i + 1)]!];
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      return [x + ((b[1] - a[1]) / l) * 0.032, y - ((b[0] - a[0]) / l) * 0.032];
+      return [x - ((b[1] - a[1]) / l) * 0.032, y + ((b[0] - a[0]) / l) * 0.032];
     });
-    this.lumps = clods(900, 5);
+    // The side plates carry the mouth on to the bucket's own pin.
+    this.inside.push([0.02, 0.3], [0.08, 0.02]);
+    this.lumps = clods(560 + 620 + 340, 5);
     this.group.add(this.lumps);
     const { from, long, wide, grain } = k.heap;
     for (let i = 0; i < 560; i++) this.lying.push({ at: new THREE.Vector3(from[0] + this.next() * long * grain, 0, from[1] + this.next() * wide * grain), size: 0.02 + 0.075 * this.next() ** 3, turn: new THREE.Quaternion().setFromEuler(new THREE.Euler(this.next() * 6, this.next() * 6, this.next() * 6)) });
+    const { cells, pitch, from: start } = k.trench;
+    for (let i = 0; i < 620; i++) {
+      const inside = i % 5 === 0;
+      const x = start + this.next() * (cells * pitch + 14);
+      this.crumbs.push({ at: new THREE.Vector3(x, -9, 0), size: 0.012 + 0.06 * this.next() ** 3, turn: new THREE.Quaternion().setFromEuler(new THREE.Euler(this.next() * 6, this.next() * 6, this.next() * 6)), off: inside ? this.next() ** 2 * 0.4 : 0.04 + this.next() ** 2.4 * 0.95, side: this.next() < 0.5 ? -1 : 1, inside });
+    }
     this.pose(0);
   }
 
@@ -250,6 +216,17 @@ export class Digger {
       r.rod.position.y = r.foot[1] + long * Math.sin(lean);
     }
     this.group.updateMatrixWorld();
+    this.m.copy(this.house.matrixWorld).invert();
+    for (const { hose, ends } of this.hoses) {
+      for (const { on, at, way, now } of ends) {
+        now.way.copy(way).add(now.at.copy(at)).applyMatrix4(on.matrixWorld).applyMatrix4(this.m);
+        now.at.applyMatrix4(on.matrixWorld).applyMatrix4(this.m);
+        now.way.sub(now.at);
+      }
+      if (this.hung) hose.step(dt, ends[0]!.now, ends[1]!.now);
+      else hose.lay(ends[0]!.now, ends[1]!.now);
+    }
+    this.hung = true;
     const [load, dug, loads] = [v("load"), v("dug"), v("loads")];
     this.fill(load, v("boom") + v("arm") + v("bucket"));
     if (dug !== this.was.dug || loads !== this.was.loads) this.cut();
@@ -276,36 +253,39 @@ export class Digger {
     driver.step(dt);
   }
 
-  /** The trench as it has been cut. */
+  /** How deep the trench is at `x`. Past what the solver works it goes on as deep, and stops at a plug of soil left in place. */
+  private deep(x: number): number {
+    const { cells, pitch, from } = this.k.trench;
+    const at = Math.max(0, (x - from) / pitch);
+    const i = Math.min(cells - 1, Math.floor(at));
+    const [a, b] = [i, Math.min(cells - 1, i + 1)].map((n) => -this.machine.value(this.ground + n)) as [number, number];
+    const end = from + (cells - 1) * pitch + this.beyond;
+    return Math.max(0, a + (b - a) * Math.min(1, at - i)) * Math.min(1, Math.max(0, (end - 0.4 - x) / 2.2));
+  }
+  /** The trench as it has been cut. Only the rows whose depth has changed are shaped again. */
   private cut() {
     const { cells, pitch, from } = this.k.trench;
-    const half = this.k.width / 2;
-    const { across } = this.trench;
-    const mid = (across - 1) / 2;
+    const near = (cells - 1) * FINER;
+    let [first, last] = [Infinity, -1];
     for (let i = 0; i < this.trench.along; i++) {
-      const last = Math.min(i, cells - 1);
-      const x = from + last * pitch + (i - last) * 0.4;
-      const deep = Math.max(0, -this.machine.value(this.ground + last));
-      for (let k = 0; k < across; k++) {
-        const s = Math.sign(k - mid);
-        const n = Math.abs(k - mid);
-        const rough = (steady(i, k) - 0.5) * 2;
-        let [y, z] = [0, 0];
-        if (n <= 6) [y, z] = [-deep + rough * 0.03 * Math.min(1, deep * 3), (n / 6) * (half - 0.03)];
-        else if (n <= 14) {
-          const up = (n - 6) / 8;
-          [y, z] = [-deep * (1 - up), half - 0.03 + 0.09 * deep * up + rough * 0.035 * Math.min(1, deep)];
-          if (n === 14) y -= 0.05 * Math.min(1, deep) * (1 + rough);
-        } else {
-          const out = (n - 14) / 6;
-          // Crumbs along the shoulder die away to the level ground, under which the sheet ends.
-          [y, z] = [Math.min(1, deep * 2) * 0.045 * (1 - out) * (1 + rough) - 0.05 * out, half + 0.06 + 0.09 * deep + out * 0.75];
-        }
-        const shade = n <= 14 && deep > 0.05 ? Math.min(0.72, (-y / (half * 2 + 0.3)) * 0.62) : 0;
-        this.trench.put(i, k, x + (steady(k, i) - 0.5) * 0.05, y, s * z, shade);
+      const x = from + (Math.min(i, near) * pitch) / FINER + Math.max(0, i - near) * FAR;
+      const deep = this.deep(x);
+      if (Math.abs(deep - this.cutTo[i]!) < 1e-4) continue;
+      this.cutTo[i] = deep;
+      [first, last] = [Math.min(first, i), i];
+      for (let k = 0; k < ACROSS; k++) {
+        const p = trench(x, k, { deep, half: this.k.width / 2, lean: 0.09 });
+        this.trench.put(i, k, x, p.y, p.z, p.shade, p.cut, -p.y);
       }
     }
-    this.trench.done();
+    if (last < 0) return;
+    this.trench.done(first, last);
+    for (const c of this.crumbs) {
+      const deep = this.deep(c.at.x);
+      const wall = this.k.width / 2;
+      c.at.z = c.side * (c.inside ? wall - 0.03 - c.off : wall + 0.09 * deep + 0.05 + c.off);
+      c.at.y = deep < 0.25 ? -9 : (c.inside ? 0.05 * (1 - c.off / 0.4) - deep : 0.05 * (1 - c.off)) + c.size * 0.3;
+    }
   }
 
   private height(x: number, z: number): number {
@@ -324,8 +304,8 @@ export class Digger {
       for (let k = 0; k < this.spoil.across; k++) {
         const [x, z] = [from[0] + ((i + 1) / 2) * grain, from[1] + ((k + 1) / 2) * grain];
         const h = this.height(x, z);
-        const rough = steady(i, k) - 0.5;
-        this.spoil.put(i, k, x + (steady(k, i + 9) - 0.5) * 0.08, h > 0.015 ? h + rough * Math.min(0.09, h * 0.4) : -0.06, z + rough * 0.08);
+        const rough = lumpy(x, z);
+        this.spoil.put(i, k, x, h > 0.015 ? h + rough * Math.min(0.075, h * 0.3) : -0.06, z + rough * 0.03, h > 0.015 ? 0.12 * Math.max(0, -rough) : 0);
       }
     this.spoil.done();
     for (const c of this.lying) {
@@ -390,7 +370,7 @@ export class Digger {
     for (let i = 0; i < 13; i++)
       for (let k = 0; k < 11; k++) {
         const [u, w] = [i / 12, k / 10];
-        const crown = Math.min(0.2 * long, 0.3) * (1 - (2 * u - 1) ** 2) * (1 - (2 * w - 1) ** 2 * 0.85) + (steady(i, k) - 0.5) * 0.05;
+        const crown = Math.min(0.2 * long, 0.3) * (1 - (2 * u - 1) ** 2) * (1 - (2 * w - 1) ** 2 * 0.85) + lumpy(u * long, w * 2) * 0.035;
         this.soil.put(i, k, a[0] + (b[0] - a[0]) * u + nx * crown, a[1] + (b[1] - a[1]) * u + ny * crown, (1 - 2 * w) * half, 0.12);
       }
     this.soil.done();
@@ -419,6 +399,7 @@ export class Digger {
     let n = 0;
     const put = (c: Clod) => this.lumps.setMatrixAt(n++, this.m.compose(c.at, c.turn, this.v.setScalar(c.size)));
     for (const c of this.lying) if (c.at.y > -0.5) put(c);
+    for (const c of this.crumbs) if (c.at.y > -8) put(c);
     for (const c of this.falling) put(c);
     this.lumps.count = n;
     this.lumps.instanceMatrix.needsUpdate = true;

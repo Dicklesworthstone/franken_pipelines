@@ -1,15 +1,16 @@
 /**
- * What the ground is made of, close to: crushed limestone, clods with crop residue lying on them, and fallen leaves. Each
- * is a square tile worked out once on the graphics card, piece by piece: every stone, clod and leaf has its own outline,
+ * What the ground is made of, close to: crushed limestone, clods with crop residue lying on them, bare soil, and fallen
+ * leaves. Each is a square tile worked out once on the graphics card, piece by piece: every stone, clod and leaf has its own outline,
  * tilt and colour, and whichever lies on top hides the rest.
  *
  * Red and green hold the slope of the surface along x and z, blue how light the piece is with the shade between pieces
- * taken off. Alpha is the height of a stone, whether a bit of clod is really straw, or which colour a leaf turned.
+ * taken off. Alpha is the height of a stone or a crumb of soil, whether a bit of clod is really straw, or which colour a
+ * leaf turned.
  */
 import * as THREE from "three";
 
 /** Metres along the side of each tile. */
-export const TILE = { stone: 1.3, clod: 2.4, leaf: 1.7 } as const;
+export const TILE = { stone: 1.3, clod: 2.4, leaf: 1.7, dirt: 1.9 } as const;
 export type Grain = keyof typeof TILE;
 
 const COMMON = `
@@ -30,6 +31,26 @@ vec3 three_(ivec2 c, int n, int k) {
 }
 mat2 spin(float a) { return mat2(cos(a), sin(a), -sin(a), cos(a)); }`;
 
+/** Rounded lumps, one to a cell of `n` along the tile, each `high` times half as tall as it is wide. */
+const LUMPS = `
+void lay(vec2 uv, int n, int seed, float base, float high, inout vec3 top) {
+  vec2 g = uv * float(n);
+  ivec2 cell = ivec2(floor(g));
+  float unit_ = TILE / float(n);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    ivec2 c = cell + ivec2(i, j);
+    vec3 r = three_(c, n, seed), q = three_(c, n, seed + 1);
+    vec2 d = spin(q.x * 6.2832) * (g - vec2(c) - 0.1 - 0.8 * r.xy);
+    d.y *= 1.0 + 0.5 * q.y;
+    float a = atan(d.y, d.x);
+    float wide = (0.24 + 0.42 * r.z) * (1.0 + 0.16 * sin(a * 3.0 + q.z * 40.0) + 0.09 * sin(a * 7.0 + q.y * 50.0));
+    float e = length(d) / wide;
+    if (e >= 1.0) continue;
+    float y = base + unit_ * wide * high * sqrt(1.0 - e * e);
+    if (y > top.x) top = vec3(y, q.z * 0.8, 0.0);
+  }
+}
+`;
 const SURFACE: Record<Grain, string> = {
   // Quarried stone is broken, not worn: flat faces, sharp corners, a few long slivers, small pieces down between the big.
   stone: `
@@ -65,24 +86,7 @@ vec2 told(vec3 s) {
   return vec2((0.22 + 0.6 * s.y + 0.18 * smoothstep(0.7, 0.98, s.y)) * mix(0.3, 1.0, deep), deep);
 }`,
   // Tilled earth: rounded lumps of every size, with chopped stalks and leaves of last season's crop on top.
-  clod: `
-void lay(vec2 uv, int n, int seed, float base, float high, inout vec3 top) {
-  vec2 g = uv * float(n);
-  ivec2 cell = ivec2(floor(g));
-  float unit_ = TILE / float(n);
-  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-    ivec2 c = cell + ivec2(i, j);
-    vec3 r = three_(c, n, seed), q = three_(c, n, seed + 1);
-    vec2 d = spin(q.x * 6.2832) * (g - vec2(c) - 0.1 - 0.8 * r.xy);
-    d.y *= 1.0 + 0.5 * q.y;
-    float a = atan(d.y, d.x);
-    float wide = (0.24 + 0.42 * r.z) * (1.0 + 0.16 * sin(a * 3.0 + q.z * 40.0) + 0.09 * sin(a * 7.0 + q.y * 50.0));
-    float e = length(d) / wide;
-    if (e >= 1.0) continue;
-    float y = base + unit_ * wide * high * sqrt(1.0 - e * e);
-    if (y > top.x) top = vec3(y, q.z * 0.8, 0.0);
-  }
-}
+  clod: `${LUMPS}
 void straw(vec2 uv, int n, int seed, inout vec3 top) {
   vec2 g = uv * float(n);
   ivec2 cell = ivec2(floor(g));
@@ -111,6 +115,34 @@ vec3 surface(vec2 uv) {
 }
 vec2 told(vec3 s) {
   return vec2((0.35 + 0.65 * s.y) * mix(0.35, 1.0, smoothstep(-0.014, 0.02, s.x)), s.z);
+}`,
+  // Bare silty clay: crumbs from a grain of rice to a fist on a fine, crusted bed, most of them small and half sunk in it.
+  dirt: `${LUMPS}
+float bed(vec2 uv) {
+  float y = 0.0;
+  for (int o = 0; o < 4; o++) {
+    int n = 9 << o;
+    vec2 g = uv * float(n), f = fract(g);
+    ivec2 c = ivec2(floor(g));
+    f = f * f * (3.0 - 2.0 * f);
+    float a = three_(c, n, 91 + o).x, b = three_(c + ivec2(1, 0), n, 91 + o).x, d = three_(c + ivec2(0, 1), n, 91 + o).x, e = three_(c + ivec2(1, 1), n, 91 + o).x;
+    y += (mix(mix(a, b, f.x), mix(d, e, f.x), f.y) - 0.5) * 0.017 / float(o + 1);
+  }
+  return y;
+}
+vec3 surface(vec2 uv) {
+  float y = bed(uv);
+  vec3 top = vec3(y, 0.42, 0.0);
+  lay(uv, 230, 95, y - 0.0022, 0.8, top);
+  lay(uv, 128, 97, y - 0.0032, 0.8, top);
+  lay(uv, 61, 99, y - 0.0065, 0.75, top);
+  lay(uv, 27, 101, y - 0.0165, 0.72, top);
+  lay(uv, 11, 103, y - 0.044, 0.62, top);
+  return top;
+}
+vec2 told(vec3 s) {
+  float up = smoothstep(-0.014, 0.022, s.x);
+  return vec2((0.45 + 0.42 * s.y) * mix(0.45, 1.0, up), up);
 }`,
   // Leaves of oak, maple and birch, a hand long, lying five deep and curled as they dry.
   leaf: `
@@ -146,7 +178,7 @@ vec2 told(vec3 s) {
 };
 
 const kept = new WeakMap<THREE.WebGLRenderer, Record<Grain, THREE.Texture>>();
-/** The three tiles, drawn the first time they are asked for. */
+/** The tiles, drawn the first time they are asked for. */
 export function grains(renderer: THREE.WebGLRenderer, size = 1024): Record<Grain, THREE.Texture> {
   const had = kept.get(renderer);
   if (had) return had;
@@ -178,7 +210,7 @@ void main() {
     m.dispose();
     return target.texture;
   };
-  const made = { stone: draw("stone"), clod: draw("clod"), leaf: draw("leaf") };
+  const made = { stone: draw("stone"), clod: draw("clod"), leaf: draw("leaf"), dirt: draw("dirt") };
   renderer.setRenderTarget(before);
   sheet.geometry.dispose();
   kept.set(renderer, made);
@@ -193,6 +225,7 @@ export const GRAINS = `
 uniform sampler2D uStone;
 uniform sampler2D uClod;
 uniform sampler2D uLeaf;
+uniform sampler2D uDirt;
 struct Grain { vec2 slope; float light; float mark; };
 Grain grainOf(sampler2D tile, vec2 metres, float side, float patch_) {
   const mat2 T = mat2(0.7986, 0.6018, -0.6018, 0.7986);
@@ -207,6 +240,6 @@ Grain grainOf(sampler2D tile, vec2 metres, float side, float patch_) {
   return Grain(mix(sa, sb, w), mix(a.b, b.b, w), mix(a.a, b.a, w));
 }`;
 export const grainUniforms = (renderer: THREE.WebGLRenderer) => {
-  const { stone, clod, leaf } = grains(renderer);
-  return { uStone: { value: stone }, uClod: { value: clod }, uLeaf: { value: leaf } };
+  const { stone, clod, leaf, dirt } = grains(renderer);
+  return { uStone: { value: stone }, uClod: { value: clod }, uLeaf: { value: leaf }, uDirt: { value: dirt } };
 };

@@ -21,9 +21,23 @@ export function linkage(n: number[]): Linkage {
 /** Boom cylinders stand this far either side of the boom. */
 export const BESIDE = 0.41;
 
+/** Where a cylinder's two hoses screw on, about its foot's pin: how far along, how far out from the barrel's skin, and how far to each side. */
+export const PORT = { x: 0.11, up: 0.05, apart: 0.028 } as const;
+/** Radius of a cylinder's barrel for its bore. */
+export const barrel = (bored: number) => bored / 2 + 0.016;
+/**
+ * The ends of the excavator's hydraulic pipes, where hoses join them. In the house: the valve block's outlets and the
+ * boom cylinders' on the deck. On the boom: the pipes' feet, the inner pair's far ends and the outer pair's at the elbow.
+ * On the arm: the plate behind the bucket cylinder's lugs, and how far out its two forward fittings stand.
+ */
+export const LINES = {
+  boom: [-0.17, -0.09, 0.09, 0.17], valve: [-0.36, 1.51], deck: [0.15, 1.33], ram: [0.366, 0.412],
+  foot: [0.33, 0.47], ends: [2.7, 1.585], elbow: [5.62, 0.585], wide: 0.235, plate: [-0.08, 0.835], port: 0.05,
+} as const;
+
 /** The bucket's floor from its lip round to its back, about its pin with +x to the points of the teeth. */
 export function scoop(tip: number): Vec2[] {
-  const curve: Vec2[] = [[tip - 0.26, 0], [tip - 0.55, -0.17], [tip - 0.95, -0.44], [0.62, -0.66], [0.3, -0.68], [0.02, -0.56], [-0.18, -0.34], [-0.24, -0.1]];
+  const curve: Vec2[] = [[tip - 0.33, 0.24], [tip - 0.48, 0.46], [tip - 0.63, 0.67], [0.91, 0.84], [0.76, 0.945], [0.58, 0.96], [0.38, 0.885], [0.21, 0.75], [0.06, 0.65], [-0.02, 0.615]];
   const out: Vec2[] = [];
   for (let i = 0; i + 1 < curve.length; i++) {
     const [p0, p1, p2, p3] = [curve[Math.max(0, i - 1)]!, curve[i]!, curve[i + 1]!, curve[Math.min(curve.length - 1, i + 2)]!];
@@ -56,7 +70,7 @@ export const RIG = {
 /** An operator's sticks, from the middle of the seat's cushion: their pivots (z to either hand) and how far up each is held. */
 export const SEAT = { stick: [0.34, 0.19, 0.3], grip: 0.115 } as const;
 /** Each machine's seat, in the frame that carries it, and the floor under it. */
-export const DRIVER = { pipelayer: { at: [-1.3, 2.18, 0], floor: 1.732 }, excavator: { at: [0.5, 1.82, -1.03], floor: 1.35 } } as const;
+export const DRIVER = { pipelayer: { at: [-1.3, 2.18, 0], floor: 1.732 }, excavator: { at: [0.03, 1.82, -1.03], floor: 1.35 } } as const;
 
 /** What the lowering-in solver says of its layout. */
 export interface Crew {

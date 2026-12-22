@@ -5,9 +5,9 @@
 import * as THREE from "three";
 import { SITES } from "../../land/land";
 import { DRIVER, HOLE, linkage } from "../../models/spread-plan";
-import { material } from "../material";
 import { crewOf, lie, many, set, V, type Kit, type Place } from "../set";
-import { Digger, Sheet, steady } from "../spread";
+import { crumb, lumpy, scatter, Sheet } from "../earth";
+import { Digger } from "../spread";
 
 export async function dig(kit: Kit): Promise<Place> {
   const plan = linkage(kit.machines.shape("digger"));
@@ -65,30 +65,59 @@ export async function dig(kit: Kit): Promise<Place> {
 function hole(): THREE.Group {
   const out = new THREE.Group();
   const { at, half, deep, back } = HOLE;
-  const [n, m] = [65, 45];
-  const pit = new Sheet(n, m, material("soil"));
-  const edge = [half[0] + deep * back + 0.6, half[1] + deep * back + 0.6];
+  const top = half.map((h) => h + deep * back) as [number, number];
+  const edge = top.map((t) => t + 0.7) as [number, number];
+  const pitch = 0.1;
+  const [n, m] = edge.map((e) => Math.round((e * 2) / pitch) + 1) as [number, number];
+  const pit = new Sheet(n, m);
+  /** Height of the dug ground at a place measured from the hole's middle, and how far outside its floor that is. */
+  const dug = (x: number, z: number) => {
+    // Corners are swept round by the bucket, and the walls were not cut dead straight.
+    const [a, b] = [Math.max(0, Math.abs(x) - half[0]), Math.max(0, Math.abs(z) - half[1])];
+    const off = Math.hypot(a, b) + (a + b > 0 ? 0.16 * (crumb(x / 1.4 + 3, z / 1.4) - 0.5) : 0);
+    return { off, y: Math.min(0, -deep + off / back) };
+  };
   for (let i = 0; i < n; i++)
     for (let k = 0; k < m; k++) {
-      const [x, z] = [((i / (n - 1)) * 2 - 1) * edge[0]!, ((k / (m - 1)) * 2 - 1) * edge[1]!];
-      const off = Math.max(0, Math.abs(x) - half[0], Math.abs(z) - half[1]);
-      const y = Math.min(0, -deep + off / back);
-      const rough = steady(i, k) - 0.5;
+      const [x, z] = [((i / (n - 1)) * 2 - 1) * edge[0], ((k / (m - 1)) * 2 - 1) * edge[1]];
+      const { off, y } = dug(x, z);
+      const rough = lumpy(x, z);
       // Its lip lies a finger's width over the ground, and its outermost edge turns down into it, so no daylight shows.
       const rim = i === 0 || k === 0 || i === n - 1 || k === m - 1;
-      const lip = y >= -0.001 ? (rim ? -0.4 : 0.02 + rough * 0.02) : off > 0 && y < -0.02 ? rough * 0.16 : rough * 0.05;
-      pit.put(i, k, at[0] + x + rough * 0.1, y + lip, at[1] + z + (steady(k, i) - 0.5) * 0.1, Math.min(0.45, (-y / deep) * 0.45));
+      const wall = off > 0 && y < -0.02;
+      const lip = y >= -0.001 ? (rim ? -0.4 : 0.03 + 0.03 * rough) : wall ? 0.055 * rough + 0.035 * Math.sin((off * 5.2 + 0.3 * crumb(x / 2, z / 2)) * Math.PI * 2 * 0.55) : 0.02 * rough;
+      pit.put(i, k, at[0] + x, y + lip, at[1] + z, Math.min(0.45, (-y / deep) * 0.45), y < -0.05 ? Math.min(1, -y * 2) * 0.8 : 0, -y);
     }
   pit.done();
-  const heap = new Sheet(41, 31, material("soil"));
-  for (let i = 0; i < 41; i++)
-    for (let k = 0; k < 31; k++) {
-      const [x, z] = [((i / 40) * 2 - 1) * 6.4, ((k / 30) * 2 - 1) * 3.1];
-      const rough = steady(i + 7, k) - 0.5;
-      const y = 1.75 - 0.67 * Math.hypot(Math.max(0, Math.abs(x) - 3.2), z);
-      heap.put(i, k, at[0] + x + rough * 0.15, y > 0.03 ? Math.min(y, 1.6 + 0.12 * Math.sin(x)) + rough * 0.14 : -0.1, at[1] - 7.7 + z, 0);
+  const [long, wide] = [6.4, 3.2];
+  const [p, q] = [Math.round((long * 2) / 0.12) + 1, Math.round((wide * 2) / 0.12) + 1];
+  const heap = new Sheet(p, q);
+  /** The heap: two truckloads side by side at their slope of rest. */
+  const piled = (x: number, z: number) => {
+    const slope = 1.72 + 0.2 * (crumb(x / 1.6, 4) - 0.5) - 0.67 * Math.hypot(Math.max(0, Math.abs(x) - 3.2), z * (1 + 0.1 * (crumb(x / 1.1, 9) - 0.5)));
+    return Math.min(slope, 1.52 + 0.1 * Math.sin(x) - 0.04 * z * z);
+  };
+  for (let i = 0; i < p; i++)
+    for (let k = 0; k < q; k++) {
+      const [x, z] = [((i / (p - 1)) * 2 - 1) * long, ((k / (q - 1)) * 2 - 1) * wide];
+      const y = piled(x, z);
+      const rough = lumpy(x + 20, z);
+      heap.put(i, k, at[0] + x, y > 0.02 ? y + 0.06 * rough : -0.1, at[1] - 7.7 + z, y > 0.02 ? 0.12 * Math.max(0, -rough) : 0);
     }
   heap.done();
-  out.add(pit.mesh, heap.mesh);
+  // Clods that rolled down to the heap's foot, lie on it, or fell back into the hole.
+  const loose = scatter(520, 31, (next, size) => {
+    const pick = next();
+    if (pick < 0.7) {
+      const [x, z] = [(next() * 2 - 1) * (long + 0.9), (next() * 2 - 1) * (wide + 0.6)];
+      return new THREE.Vector3(at[0] + x, Math.max(0, piled(x, z)) + 0.04 + size * 0.25, at[1] - 7.7 + z);
+    }
+    const [x, z] = [(next() * 2 - 1) * edge[0], (next() * 2 - 1) * edge[1]];
+    const { off, y } = dug(x, z);
+    // Few stay on the slope; most reach its foot.
+    if (off > 0.5 && y < -0.05 && next() < 0.75) return undefined;
+    return new THREE.Vector3(at[0] + x, y + 0.03 + size * 0.25, at[1] + z);
+  });
+  out.add(pit.mesh, heap.mesh, loose);
   return out;
 }

@@ -220,9 +220,12 @@ float mGloss = 0.0;
   float bare = smoothstep(0.3, 0.7, f.g + ragged);
   // The valley's subsoil is a silty clay, redder than its topsoil.
   float earth = bare * step(f.a, 0.5);
-  vec3 clay = mix(vec3(0.125, 0.072, 0.040), vec3(0.36, 0.225, 0.135), clod.light) * (0.8 + 0.4 * n1.g);
-  soil = mix(soil, mix(clay, chaff, clod.mark * 0.12), earth);
-  mSlope = mix(mSlope, clod.slope, earth);
+  // Tracks and tires have pressed it, more in some places than in others, and stalks of the crop lie trodden into it.
+  Grain dirt = grainOf(uDirt, vAt.xz, ${TILE.dirt.toFixed(2)}, n1.b);
+  float pressed = smoothstep(0.38, 0.62, n2.g * 0.6 + n1.r * 0.4);
+  vec3 clay = mix(vec3(0.125, 0.072, 0.040), vec3(0.36, 0.225, 0.135), mix(dirt.light, 0.55 + 0.25 * dirt.light, pressed * 0.5)) * (0.8 + 0.4 * n1.g);
+  soil = mix(soil, mix(clay, chaff, clod.mark * 0.55 * smoothstep(0.62, 0.7, n1.r * 0.5 + n2.b * 0.5)), earth);
+  mSlope = mix(mSlope, dirt.slope * mix(1.0, 0.45, pressed), earth);
   // Crushed limestone, with fines worked up to the top where wheels run.
   Grain stone = grainOf(uStone, vAt.xz, ${TILE.stone.toFixed(2)}, n1.b);
   float gravel = bare * step(0.5, f.a);

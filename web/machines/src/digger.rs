@@ -1,9 +1,11 @@
 //! A 36-tonne hydraulic excavator opening a trench.
 //!
 //! Sizes are a Komatsu PC360LC-11's: boom 6.50 m, arm 3.185 m, cylinders 140 x 1480 (two), 160 x 1825 and 140 x 1285 mm,
-//! pump flow 535 L/min, relief at 37.3 MPa, swing 9.5 rpm and 111.7 kN m. The maker prints no linkage drawing, so the pin
-//! positions are estimates; with them the published strokes give the published reach (11.1 m) and depth (7.28 m) to
-//! within 15 cm, which a test checks.
+//! pump flow 535 L/min, relief at 37.3 MPa, swing 9.5 rpm and 111.7 kN m. The pins are measured from the scale drawing of
+//! the working range in the maker's brochure (EN-PC360LC-LCi-11-BR01), whose three poses they match to 7 mm (root mean
+//! square) together with its table: reach 11.10 m, 10.92 m at the ground, depth 7.28 m (7.38 m in the Australian issue),
+//! digging height 10.21 m and dumping height 7.11 m. The linkage then gives the published SAE digging forces, 200 kN at
+//! the bucket and 165 kN at the arm, which had no part in the fit. Tests check all of it.
 //!
 //! The operator below only moves four levers. fs-mbd's recursive dynamics say what torque each joint needs to hold and
 //! speed up the arm and the soil in the bucket; the linkage turns that into the load on each cylinder; and fs-flux's
@@ -22,26 +24,26 @@ use crate::{Board, Machine, Refused};
 type P = [f64; 2];
 
 /// In the plane of the arm: forward from the swing axis, and up from the ground.
-pub const BOOM_FOOT: P = [0.1, 2.4];
-pub const CYLINDER_FOOT: P = [0.8, 1.9];
+pub const BOOM_FOOT: P = [0.1357, 2.0131];
+pub const CYLINDER_FOOT: P = [0.8511, 1.3681];
 pub const BOOM: f64 = 6.5;
 pub const ARM: f64 = 3.185;
 /// Bucket pin to the points of the teeth.
-pub const TIP: f64 = 1.75;
-/// Boom cylinder's pin on the boom, 15 degrees over the line between the boom's own pins.
-pub const BOOM_PIN: P = [2.849_481, 0.763_516];
+pub const TIP: f64 = 1.6815;
+/// Boom cylinder's pin on the boom, about the boom's foot and the line between the boom's own pins.
+pub const BOOM_PIN: P = [2.7366, 1.0172];
 /// Arm cylinder: its foot on the boom, and its pin behind the arm's hinge.
-pub const ARM_FOOT: P = [3.2, 0.82];
-pub const ARM_PIN: P = [-0.965_112, 0.170_175];
+pub const ARM_FOOT: P = [3.4891, 1.4028];
+pub const ARM_PIN: P = [-1.0086, 0.2839];
 /// Bucket cylinder's foot and the side link's pin, both on the arm.
-pub const BUCKET_FOOT: P = [0.196, 0.8];
-pub const SIDE_PIN: P = [2.778, -0.025];
+pub const BUCKET_FOOT: P = [0.2408, 0.6717];
+pub const SIDE_PIN: P = [2.7073, 0.0570];
 /// Side link, H-link, and bucket pin to the H-link's pin.
-pub const LINKS: [f64; 3] = [0.794, 0.715, 0.505];
+pub const LINKS: [f64; 3] = [0.7301, 0.7275, 0.5193];
 /// From the teeth's direction round to the H-link's pin, about the bucket pin.
-pub const EAR: f64 = 112.0 * PI / 180.0;
+pub const EAR: f64 = 1.7518;
 /// Shortest and longest between pins: boom, arm, bucket.
-pub const STROKES: [[f64; 2]; 3] = [[2.09, 3.57], [2.55, 4.375], [1.95, 3.235]];
+pub const STROKES: [[f64; 2]; 3] = [[2.032, 3.512], [2.427, 4.252], [1.867, 3.152]];
 
 /// Piston areas (extending, retracting), m2.
 fn areas() -> [[f64; 2]; 3] {
@@ -160,7 +162,7 @@ fn pose(l: [f64; 3]) -> Pose {
     [boom, arm, 0.5 * (low + high)]
 }
 /// Where the bucket can turn, fully curled to fully open, from the arm's line.
-const BUCKET_TURN: (f64, f64) = (-2.42, 0.44);
+const BUCKET_TURN: (f64, f64) = (-2.49, 0.59);
 
 /// Arm hinge, bucket pin and teeth, in the plane of the arm.
 pub fn points(q: Pose) -> [P; 3] {
@@ -260,8 +262,8 @@ fn bucket_inertia(load: f64) -> Result<SpatialInertia, Refused> {
     let (iron, soil) = (1_554.0, load * LOOSE);
     let whole = iron + soil;
     let com = [
-        (iron * 0.62 + soil * 0.85) / whole,
-        (iron * 0.30 + soil * 0.28) / whole,
+        (iron * 0.62 + soil * 0.72) / whole,
+        (iron * 0.52 + soil * 0.42) / whole,
     ];
     slab(whole, com, 1.5, 1.1)
 }
@@ -884,22 +886,77 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strokes_give_the_published_reach_and_depth() {
-        let (mut far, mut deep) = (0.0_f64, 0.0_f64);
+    /// Everywhere the strokes can put the bucket's pin, with the bucket as open as it goes.
+    fn everywhere(mut see: impl FnMut(Pose, P)) {
+        let at = |s: [f64; 2], n: i32| s[0] + (s[1] - s[0]) * f64::from(n) / 120.0;
         for i in 0..=120 {
             for k in 0..=120 {
-                let at = |s: [f64; 2], n: i32| s[0] + (s[1] - s[0]) * f64::from(n) / 120.0;
-                let q = pose([at(STROKES[0], i), at(STROKES[1], k), 2.4]);
-                let [_, pin, _] = points(q);
-                if pin[1].abs() < TIP {
-                    far = far.max(pin[0] + (TIP * TIP - pin[1] * pin[1]).sqrt());
-                }
-                deep = deep.max(TIP - pin[1]);
+                let q = pose([at(STROKES[0], i), at(STROKES[1], k), STROKES[2][0]]);
+                see(q, points(q)[1]);
             }
         }
-        assert!((far - 11.10).abs() < 0.2, "reach {far} m");
-        assert!((deep - 7.28).abs() < 0.2, "depth {deep} m");
+    }
+
+    #[test]
+    fn strokes_give_the_published_working_ranges() {
+        let (mut far, mut ground, mut deep) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut cut, mut dump) = (0.0_f64, 0.0_f64);
+        everywhere(|q, pin| {
+            let out = |level: f64| {
+                let up: f64 = pin[1] - level;
+                pin[0] + (TIP * TIP - up * up).max(0.0).sqrt()
+            };
+            far = far.max(pin[0] + TIP);
+            if pin[1].abs() < TIP {
+                ground = ground.max(out(0.0));
+            }
+            deep = deep.max(TIP - pin[1]);
+            cut = cut.max(pin[1] + TIP * (q[0] + q[1] + q[2]).sin());
+            dump = dump.max(pin[1] - TIP);
+        });
+        for (name, got, published) in [
+            ("reach", far, 11.10),
+            ("reach at the ground", ground, 10.92),
+            ("digging height", cut, 10.21),
+            ("dumping height", dump, 7.11),
+        ] {
+            assert!(
+                (got - published).abs() < 0.06,
+                "{name} {got} m, published {published} m"
+            );
+        }
+        // Two issues of the brochure print 7.28 and 7.38 m.
+        assert!((7.25..7.41).contains(&deep), "depth {deep} m");
+    }
+
+    #[test]
+    fn pins_give_the_published_digging_forces() {
+        // SAE J1179: relief pressure on one cylinder's full bore, at the pose where its turning moment is greatest.
+        let force = |i: usize| RELIEF * areas()[i][0];
+        let moment = |i: usize, q: Pose| {
+            let step = 1.0e-5;
+            let (mut a, mut b) = (q, q);
+            a[i] -= step;
+            b[i] += step;
+            force(i) * (lengths(a)[i] - lengths(b)[i]) / (2.0 * step)
+        };
+        let (mut bucket, mut curl) = (0.0_f64, 0.0_f64);
+        for n in 1..400 {
+            let angle = BUCKET_TURN.0 + (BUCKET_TURN.1 - BUCKET_TURN.0) * f64::from(n) / 400.0;
+            let push = moment(2, [0.0, -1.5, angle]) / TIP;
+            if push > bucket {
+                (bucket, curl) = (push, angle);
+            }
+        }
+        let teeth = between([ARM, 0.0], [-TIP * curl.cos(), -TIP * curl.sin()]);
+        let arm = (1..400)
+            .map(|n| moment(1, [0.0, -2.75 + 2.12 * f64::from(n) / 400.0, 0.0]) / teeth)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            (bucket - 200.0e3).abs() < 6.0e3,
+            "bucket digs with {bucket} N"
+        );
+        assert!((arm - 165.0e3).abs() < 6.0e3, "arm crowds with {arm} N");
     }
 
     #[test]
