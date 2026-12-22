@@ -379,6 +379,13 @@ fn stamp(node: &ServiceNode, index: Digest) -> Digest {
         .as_bytes(),
     )
 }
+fn seal(node: &ServiceNode, index: Digest) -> Result<Vec<u8>> {
+    let envelope = a::object([
+        ("index", a::text(index)),
+        ("receipt", a::text(stamp(node, index))),
+    ]);
+    json::encode(&envelope).map_err(|_| Error::Replay)
+}
 impl ServiceNode {
     /// Allow an owner to ask for an exact internal artifact grant before
     /// storage. No inferred rights and no writes to the data directory.
@@ -424,22 +431,18 @@ impl ServiceNode {
             }
         }
         let root = put(&mut self.cas, &index)?;
-        let envelope = a::object([
-            ("index", a::text(root)),
-            ("receipt", a::text(stamp(self, root))),
-        ]);
-        put(
-            &mut self.cas,
-            &json::encode(&envelope).map_err(|_| Error::Replay)?,
-        )
+        let envelope = seal(self, root)?;
+        put(&mut self.cas, &envelope)
     }
 
     /// Startup only. Parse the private metadata after verifying the local
     /// receipt. Protected bodies stay closed until a current authorized read.
     pub fn install_firm_replay(&mut self, root: Digest) -> Result<()> {
-        let envelope = parse(&read(&self.cas, root, 512)?)?;
-        let index = digest(&envelope, "index")?;
-        if digest(&envelope, "receipt")? != stamp(self, index) {
+        let envelope = read(&self.cas, root, 512)?;
+        let index = digest(&parse(&envelope)?, "index")?;
+        // Only the canonical envelope this service issued can identify a
+        // deployment. Extra fields and alternative encodings change that root.
+        if envelope != seal(self, index)? {
             return Err(Error::Replay);
         }
         let bytes = read(&self.cas, index, MAX_INDEX)?;

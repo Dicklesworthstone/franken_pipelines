@@ -318,15 +318,36 @@ impl Host {
         };
         let replay = node.save_firm_replay(&store_view).unwrap();
         assert_eq!(node.save_firm_replay(&store_view).unwrap(), replay);
+        let (_, mut envelope) = node.cas().get_verified(replay).unwrap();
         drop(node);
+        // Both objects have a valid CAS manifest and reference the actual
+        // retained index. Only the service's original envelope may open it.
+        let (wrong_receipt, alternate_encoding) = {
+            let mut cas = CasStore::open(dir.join("state/cas")).unwrap();
+            let original = json(&envelope).unwrap();
+            let replacement = V::Object(vec![
+                ("index".into(), original.get("index").unwrap().clone()),
+                ("receipt".into(), V::string(digest("unissued").to_hex())),
+            ]);
+            let wrong = cas
+                .put_bytes(&encode_sorted(&replacement).unwrap())
+                .unwrap()
+                .0
+                .root;
+            envelope.push(b'\n');
+            let alias = cas.put_bytes(&envelope).unwrap().0.root;
+            assert_ne!(wrong, replay);
+            assert_ne!(alias, replay);
+            (wrong, alias)
+        };
         let mut node = open(ProcessRole::Daemon);
         node.configure_filing_reads(reader(&source.proof, false))
             .unwrap();
-        assert_eq!(
-            node.install_firm_replay(digest("missing root")),
-            Err(Error::Replay)
-        );
+        for root in [digest("missing root"), wrong_receipt, alternate_encoding] {
+            assert_eq!(node.install_firm_replay(root), Err(Error::Replay));
+        }
         node.install_firm_replay(replay).unwrap();
+        assert_eq!(node.install_firm_replay(wrong_receipt), Err(Error::Replay));
         trace.observe("restart", pins.len(), began);
         let uid = dir.metadata().unwrap().uid();
         let session = node.sessions_mut().issue(

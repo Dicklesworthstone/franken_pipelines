@@ -323,6 +323,12 @@ fn grant_exceeded_refuses_344() {
     let revoked = Reader::new(&[&f]);
     refuses(Book::new().append(&[row], &joins, &revoked.view()), 344);
     refuses(book.snapshot(&cut(1), None, &revoked.view()), 344);
+    let alias = QueryCut::new(RuntimeId::parse("anc_other").unwrap(), 1, cut(1).at()).unwrap();
+    for (query, expected) in [(cut(0), 208), (alias, 614)] {
+        refuses(book.snapshot(&query, None, &r.view()), expected);
+        refuses(book.snapshot(&query, None, &revoked.view()), 344);
+        refuses(book.right(right.id(), &query, &revoked.view()), 344);
+    }
     let err = book
         .right(right.id(), &cut(1), &revoked.view())
         .err()
@@ -567,6 +573,13 @@ fn route_identity_and_vintage_cut_are_explicit() {
             .contains(&old.legal().id())
     );
     refuses(book.right(newer.id(), &cut(1), &r.view()), 208);
+    // A future source carries no information at the first cut. Its
+    // absence from the old reader's grant cannot invalidate that cut.
+    let original_only = Reader::new(&[&f]);
+    let at_first = book.snapshot(&cut(1), None, &original_only.view()).unwrap();
+    assert_eq!(at_first.len(), 1);
+    assert_eq!(at_first[0].id(), old.id());
+    refuses(book.snapshot(&cut(2), None, &original_only.view()), 344);
     let alias = QueryCut::new(RuntimeId::parse("anc_other").unwrap(), 1, cut(1).at()).unwrap();
     refuses(book.right(old.id(), &alias, &r.view()), 614);
     assert_eq!(

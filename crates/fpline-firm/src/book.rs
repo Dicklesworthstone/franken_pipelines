@@ -411,7 +411,18 @@ impl Book {
         }
         let mut selected = None;
         let mut count = 0;
-        let mut later = false;
+        let mut later = None;
+        let authorize = |e: &Edition| -> Result<()> {
+            for right in e.rights.values() {
+                access(
+                    &right.scope.world,
+                    &right.restrictions,
+                    right.legal.id().digest(),
+                    view,
+                )?;
+            }
+            Ok(())
+        };
         for e in &self.editions {
             if let Some(Vintage::Quarter(q)) = vintage
                 && q != e.scope.quarter
@@ -424,29 +435,28 @@ impl Book {
                 continue;
             }
             if e.known.at() > cut.at() || e.known.sequence() > cut.sequence() {
-                later = true;
+                later.get_or_insert(e);
                 continue;
             }
+            // Anchor mismatches and ambiguous vintages disclose existence.
+            authorize(e)?;
             check_cut(&e.known, cut)?;
-            for right in e.rights.values() {
-                access(
-                    &right.scope.world,
-                    &right.restrictions,
-                    right.legal.id().digest(),
-                    view,
-                )?;
-            }
             count += 1;
             selected = Some(&e.rights);
         }
         if count > 1 && vintage.is_none() {
             return Err(Error::Vintage);
         }
-        selected.ok_or(if later {
-            Error::Future
-        } else {
-            Error::Unavailable
-        })
+        // A future edition must not influence a successful historical
+        // read. Only consult its grant when it would explain an empty result.
+        if let Some(rows) = selected {
+            return Ok(rows);
+        }
+        if let Some(future) = later {
+            authorize(future)?;
+            return Err(Error::Future);
+        }
+        Err(Error::Unavailable)
     }
 
     pub fn snapshot(
