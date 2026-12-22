@@ -307,6 +307,8 @@ pub struct ServiceNode {
     pub(crate) books_replay: Option<crate::books::Replay>,
     #[cfg(feature = "m1")]
     pub(crate) meter_plan: Option<crate::meters::Plan>,
+    #[cfg(feature = "m1")]
+    pub(crate) liquids_plan: Option<crate::liquids::Plan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     log_pages: Continuations<LogPosition>,
@@ -531,6 +533,8 @@ impl ServiceNode {
             books_replay: None,
             #[cfg(feature = "m1")]
             meter_plan: None,
+            #[cfg(feature = "m1")]
+            liquids_plan: None,
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             log_pages: Continuations::new(),
@@ -1198,6 +1202,9 @@ impl ServiceNode {
             "prover.ppa.check" => self.check_ppa(&session, &req.verb, &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m1")]
             "prover.lauf_posterior.run" => self.run_meters(&session, &req.verb, &req.args),
+            #[cfg(feature = "m1")]
+            "batch.apportionment.show" | "batch.position.show" | "batch.qbank.show" | "batch.linefill.show" =>
+                self.show_liquids(&session, &req.verb, &req.args),
             #[cfg(feature = "m1")]
             "prover.fuel.show" if req.args.get("system").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("sys_")) =>
                 self.run_meters(&session, &req.verb, &req.args),

@@ -31,12 +31,12 @@ pub(crate) struct Plan {
     pub(super) billing: billing::Book,
 }
 
-pub(super) fn fields<'a>(j: &'a J, names: &[&str]) -> Option<&'a Map> {
+pub(crate) fn fields<'a>(j: &'a J, names: &[&str]) -> Option<&'a Map> {
     let J::Object(m) = j else { return None };
     (m.len() == names.len() && names.iter().all(|n| m.contains_key(*n))).then_some(m)
 }
 
-pub(super) fn token(j: &J) -> Option<&str> {
+pub(crate) fn token(j: &J) -> Option<&str> {
     j.as_str().filter(|s| {
         !s.is_empty()
             && s.len() <= 96
@@ -45,7 +45,7 @@ pub(super) fn token(j: &J) -> Option<&str> {
     })
 }
 
-pub(super) fn amount(j: &J) -> Option<Q> {
+pub(crate) fn amount(j: &J) -> Option<Q> {
     let s = j.as_str()?;
     let q = parse_rational_str(s).ok()?;
     (format_rational(q) == s).then_some(q)

@@ -1,0 +1,483 @@
+{
+ "schema": "fpline.synthetic-liquids/1",
+ "world": "sim.wabcdef.0123abcd",
+ "clock_unix_secs": 1803902400,
+ "segments": [
+  {
+   "id": "SEG-1",
+   "system": "SYS-LIQ-1",
+   "inside_diameter_inches": "93/4",
+   "length_miles": "100",
+   "flow_bbl_per_hour": "10000"
+  },
+  {
+   "id": "SEG-2",
+   "system": "SYS-LIQ-1",
+   "inside_diameter_inches": "47/2",
+   "length_miles": "80",
+   "flow_bbl_per_hour": "9000"
+  }
+ ],
+ "prorations": [
+  {
+   "segment": "SEG-1",
+   "month": "2027-03",
+   "capacity_bbl": "3000000",
+   "rule": {
+    "id": "rule_history_and_new_pool",
+    "tariff": "SYNTH-OIL-1",
+    "clause": "ITEM-14",
+    "jurisdiction": "ICA-oil",
+    "new_shipper_pool_share": "1/10",
+    "new_shipper_cap_share": "1/40",
+    "unused_new_to_regular": true,
+    "unused_regular_to_new": false,
+    "history_accrues_from": "shipments"
+   },
+   "histories": [
+    {
+     "id": "hst_ash",
+     "shipper": "ship_ash",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "18000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    },
+    {
+     "id": "hst_birch",
+     "shipper": "ship_birch",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "9000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    },
+    {
+     "id": "hst_cedar",
+     "shipper": "ship_cedar",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "3000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    }
+   ],
+   "nominations": [
+    {
+     "id": "lnm_0301",
+     "shipper": "ship_ash",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "2000000",
+     "verified_bbl": "2000000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0302",
+     "shipper": "ship_birch",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "700000",
+     "verified_bbl": "700000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0303",
+     "shipper": "ship_cedar",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "600000",
+     "verified_bbl": null,
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0304",
+     "shipper": "ship_dogwood",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "100000",
+     "verified_bbl": "100000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0305",
+     "shipper": "ship_elm",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "50000",
+     "verified_bbl": "50000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0306",
+     "shipper": "ship_fir",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "400000",
+     "verified_bbl": "0",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    }
+   ]
+  },
+  {
+   "segment": "SEG-1",
+   "month": "2027-04",
+   "capacity_bbl": "3000000",
+   "rule": {
+    "id": "rule_history_and_new_pool",
+    "tariff": "SYNTH-OIL-1",
+    "clause": "ITEM-14",
+    "jurisdiction": "ICA-oil",
+    "new_shipper_pool_share": "1/10",
+    "new_shipper_cap_share": "1/40",
+    "unused_new_to_regular": true,
+    "unused_regular_to_new": false,
+    "history_accrues_from": "shipments"
+   },
+   "histories": [
+    {
+     "id": "hst_ash",
+     "shipper": "ship_ash",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "18000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    },
+    {
+     "id": "hst_birch",
+     "shipper": "ship_birch",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "9000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    },
+    {
+     "id": "hst_cedar",
+     "shipper": "ship_cedar",
+     "base_period": "2026-02..2027-01",
+     "shipments_bbl": "3000000",
+     "status": "regular",
+     "transferred_from": null,
+     "transfer_restricted": true,
+     "transfer_approved": false
+    }
+   ],
+   "nominations": [
+    {
+     "id": "lnm_0401",
+     "shipper": "ship_ash",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "1700000",
+     "verified_bbl": "1700000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0402",
+     "shipper": "ship_birch",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "700000",
+     "verified_bbl": "700000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    },
+    {
+     "id": "lnm_0403",
+     "shipper": "ship_cedar",
+     "origin": "HARDISTY",
+     "destination": "CUSHING",
+     "grade": "WCS",
+     "submitted_bbl": "250000",
+     "verified_bbl": "250000",
+     "committed": false,
+     "agreement": null,
+     "jurisdiction": "ICA-oil",
+     "clause": "ITEM-14",
+     "rate_on_file": true,
+     "received_unix_secs": 1802649600
+    }
+   ]
+  }
+ ],
+ "batches": [
+  {
+   "id": "btch_m1_001",
+   "segment": "SEG-1",
+   "shipper": "ship_ash",
+   "grade": "WCS",
+   "volume_bbl": "27720",
+   "origin": "HARDISTY",
+   "destination": "CUSHING",
+   "tendered_unix_secs": 1803859200,
+   "delivery_ticket": null
+  },
+  {
+   "id": "btch_m1_002",
+   "segment": "SEG-2",
+   "shipper": "ship_birch",
+   "grade": "MSW",
+   "volume_bbl": "18000",
+   "origin": "HARDISTY",
+   "destination": "CUSHING",
+   "tendered_unix_secs": 1803945600,
+   "delivery_ticket": null
+  }
+ ],
+ "quality_banks": [
+  {
+   "system": "SYS-LIQ-1",
+   "month": "2027-03",
+   "schedule": {
+    "kind": "linear_sulfur",
+    "clause": "ITEM-20",
+    "currency": "USD",
+    "per": "barrel",
+    "per_sulfur_pct": "-1/2"
+   },
+   "zero_sum": {
+    "kind": "residual_key",
+    "key": "RES-QB-1",
+    "clause": "ITEM-20-D"
+   },
+   "tenders": [
+    {
+     "shipper": "ship_ash",
+     "assay": "asy_0301",
+     "supersedes_assay": null,
+     "volume_bbl": "1000",
+     "density_kg_m3": "800",
+     "sulfur_mass_fraction": "0"
+    },
+    {
+     "shipper": "ship_birch",
+     "assay": "asy_0302",
+     "supersedes_assay": null,
+     "volume_bbl": "1000",
+     "density_kg_m3": "1000",
+     "sulfur_mass_fraction": "1/50"
+    }
+   ]
+  },
+  {
+   "system": "SYS-LIQ-1",
+   "month": "2027-04",
+   "schedule": {
+    "kind": "linear_sulfur",
+    "clause": "ITEM-20",
+    "currency": "USD",
+    "per": "barrel",
+    "per_sulfur_pct": "-1/2"
+   },
+   "zero_sum": {
+    "kind": "pool_balancing"
+   },
+   "tenders": [
+    {
+     "shipper": "ship_ash",
+     "assay": "asy_0402",
+     "supersedes_assay": "asy_0401",
+     "volume_bbl": "1000",
+     "density_kg_m3": "900",
+     "sulfur_mass_fraction": "1/100"
+    },
+    {
+     "shipper": "ship_birch",
+     "assay": "asy_0403",
+     "supersedes_assay": null,
+     "volume_bbl": "3000",
+     "density_kg_m3": "900",
+     "sulfur_mass_fraction": "1/50"
+    }
+   ]
+  }
+ ],
+ "linefill": [
+  {
+   "segment": "SEG-1",
+   "tank_heel_bbl": "0",
+   "valuation_basis": "AVERAGE-COST",
+   "lots": [
+    {
+     "id": "lot_ash",
+     "owner": {
+      "class": "shipper",
+      "holders": [
+       "ship_ash"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "110905",
+     "grade": "WCS",
+     "funded_by": "ship_ash",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    },
+    {
+     "id": "lot_carrier",
+     "owner": {
+      "class": "carrier",
+      "holders": [
+       "car_prairie"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "124768",
+     "grade": "WCS",
+     "funded_by": "car_prairie",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    },
+    {
+     "id": "lot_jv",
+     "owner": {
+      "class": "joint_venture",
+      "holders": [
+       "jv_hardisty"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "41589",
+     "grade": "WCS",
+     "funded_by": "jv_hardisty",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    }
+   ],
+   "exits": [
+    {
+     "shipper": "ship_ash",
+     "date": "2027-09-30",
+     "clause": "ITEM-22-C"
+    }
+   ]
+  },
+  {
+   "segment": "SEG-2",
+   "tank_heel_bbl": "5000",
+   "valuation_basis": "AVERAGE-COST",
+   "lots": [
+    {
+     "id": "lot_birch",
+     "owner": {
+      "class": "shipper",
+      "holders": [
+       "ship_birch"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "90000",
+     "grade": "WCS",
+     "funded_by": "ship_birch",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    },
+    {
+     "id": "lot_shared",
+     "owner": {
+      "class": "shared",
+      "holders": [
+       "ship_ash",
+       "ship_cedar"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "60000",
+     "grade": "WCS",
+     "funded_by": "ship_ash",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    },
+    {
+     "id": "lot_carrier_2",
+     "owner": {
+      "class": "carrier",
+      "holders": [
+       "car_prairie"
+      ]
+     },
+     "custodian": "car_prairie",
+     "quantity_bbl": "81605",
+     "grade": "WCS",
+     "funded_by": "car_prairie",
+     "accounting_policy": "POLICY-LF-1",
+     "clause": "ITEM-22",
+     "tariff_cap_bbl": null,
+     "rate_base_treatment": false,
+     "booked_as_carrier_revenue": false
+    }
+   ],
+   "exits": []
+  }
+ ]
+}

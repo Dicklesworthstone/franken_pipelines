@@ -750,6 +750,70 @@ mcp_cluster = "prover"
 tui_view = "prover"
 
 [[verbs]]
+id = "batch.apportionment.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:batch.apportionment.show:input:1"
+output_schema = "urn:fpline:batch.apportionment.show:output:1"
+refusals = [158, 201, 305, 306, 767]
+idempotency = "none"
+examples = [
+  { description = "Apportion a month that is over capacity.", argv = ["fpline", "batch", "apportionment", "show", "--seg", "SEG-1", "--month", "2027-03"] },
+  { description = "Show a month in which every tender fits.", argv = ["fpline", "batch", "apportionment", "show", "--seg", "SEG-1", "--month", "2027-04"] },
+]
+mcp_cluster = "batch"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.position.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:batch.position.show:input:1"
+output_schema = "urn:fpline:batch.position.show:output:1"
+refusals = [201, 305, 306]
+idempotency = "none"
+examples = [
+  { description = "Locate a batch at the plan's clock.", argv = ["fpline", "batch", "position", "show", "btch_m1_001"] },
+  { description = "Locate the same batch three hours after its head arrives.", argv = ["fpline", "batch", "position", "show", "btch_m1_001", "--at-unix-secs", "1803969814"] },
+]
+mcp_cluster = "batch"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.qbank.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:batch.qbank.show:input:1"
+output_schema = "urn:fpline:batch.qbank.show:output:1"
+refusals = [155, 182, 201, 305, 306, 765]
+idempotency = "none"
+examples = [
+  { description = "Settle a month whose residual has a named key.", argv = ["fpline", "batch", "qbank", "show", "--month", "2027-03"] },
+  { description = "Settle a month that nets to zero.", argv = ["fpline", "batch", "qbank", "show", "--month", "2027-04"] },
+]
+mcp_cluster = "batch"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.linefill.show"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:batch.linefill.show:input:1"
+output_schema = "urn:fpline:batch.linefill.show:output:1"
+refusals = [102, 201, 305, 306, 764]
+idempotency = "none"
+examples = [
+  { description = "Show one shipper's title lots and return obligation.", argv = ["fpline", "batch", "linefill", "show", "--shipper", "ship_ash"] },
+  { description = "Show every title lot on a segment.", argv = ["fpline", "batch", "linefill", "show", "--seg", "SEG-2"] },
+]
+mcp_cluster = "batch"
+tui_view = "batch"
+
+[[verbs]]
 id = "books.book.list"
 class = "read"
 effect = "none"

@@ -64,7 +64,8 @@ SURFACES = [
     ("m1", "OperatorRead", """
         books.book.list books.slot.show books.slot.check books.trial-balance.show
         books.trial-balance.explain books.close.status books.metric-bridge.run
-        books.metric.run prover.lauf-posterior.run"""),
+        books.metric.run prover.lauf-posterior.run
+        batch.apportionment.show batch.position.show batch.qbank.show batch.linefill.show"""),
     ("m1", "OperatorRead and family issuer", "effect.list effect.status effect.withdraw"),
     ("m1", "BillingIssuer", "tariff.bill.prepare tariff.bill.check"),
     ("m1", "TrackerFiler", "tariff.true-up.prepare tariff.true-up.check"),

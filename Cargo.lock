@@ -977,6 +977,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-authz",
  "fpline-automata",
+ "fpline-batch",
  "fpline-books",
  "fpline-claim",
  "fpline-core",

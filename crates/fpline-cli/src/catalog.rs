@@ -994,6 +994,43 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "batch.apportionment.show",
+        "batch_apportionment_show",
+        "Apportion one oil segment for a month under the plan's filed rule. Shows every award and the shipper swap check without preparing an effect.",
+        vec![
+            str_arg("seg", "Installed synthetic SEG- identifier.", true),
+            str_arg("month", "Nomination month, YYYY-MM.", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "batch.position.show",
+        "batch_position_show",
+        "Locate a batch along its segment at constant flow, with its computed arrival.",
+        vec![
+            Argument { position: Some(0), ..str_arg("batch_id", "Installed synthetic btch_ identifier.", true) },
+            number_arg("at_unix_secs", "Time to evaluate, in Unix seconds. Defaults to the plan's clock."),
+        ],
+        None,
+    );
+    add_daemon(
+        "batch.qbank.show",
+        "batch_qbank_show",
+        "Settle a month's quality bank. The blend comes from conserved volume, mass and sulfur, and any residual names its holder.",
+        vec![str_arg("month", "Quality-bank month, YYYY-MM.", true)],
+        None,
+    );
+    add_daemon(
+        "batch.linefill.show",
+        "batch_linefill_show",
+        "Show who holds title to the oil that fills the line, by lot, with return obligations. Custody alone never gives title.",
+        vec![
+            str_arg("shipper", "Show only this shipper's lots.", false),
+            str_arg("seg", "Show only this SEG- segment.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "books.book.list",
         "books_book_list",
         "List synthetic FERC books on the M1 daemon.",
@@ -1963,6 +2000,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for row in rows.iter().filter(|v| v.id.starts_with("prover.") || v.id.starts_with("books.")
             || v.id.starts_with("tariff.bill.") || v.id.starts_with("tariff.true-up.")
+            || v.id.starts_with("batch.")
             || matches!(v.id.as_str(), "survey.coverage.show" | "tariff.capture.show")) {
             let mut distinct = BTreeSet::new();
             for example in &row.examples {
@@ -1981,7 +2019,8 @@ mod tests {
         }
         for id in ["prover.ppa.prepare", "prover.ppa.check", "prover.lauf-posterior.run",
                    "tariff.bill.prepare", "tariff.bill.check", "tariff.true-up.prepare", "tariff.true-up.check",
-                   "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show"] {
+                   "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show",
+                   "batch.apportionment.show", "batch.position.show", "batch.qbank.show", "batch.linefill.show"] {
             assert!(seen.contains(id), "missing {id}");
         }
     }

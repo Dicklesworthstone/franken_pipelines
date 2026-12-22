@@ -20,6 +20,8 @@ pub mod decision_evidence;
 pub mod station_capture;
 #[cfg(feature = "m1")]
 mod meters;
+#[cfg(feature = "m1")]
+mod liquids;
 mod check_twins;
 #[cfg(feature = "m0")]
 pub mod cos_store;

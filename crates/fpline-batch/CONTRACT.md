@@ -177,9 +177,31 @@ seeds recorded in `FMT-TESTLOG-1`.
   deferred to `BD-200` (M2).
 - Keystone L1 hydraulics, Linepack coupling, `Interface` (`ifc_`), `Transmix` (`tmx_`), dispersion
   `σ_x² ≈ 2Kt`, and `GATE-LIQ-02` are deferred to `BD-212` (M3).
-- CLI/MCP/TUI verb registry wiring for the §18.5 verbs is deferred to `BD-178`.
+- `batch apportionment show`, `batch position show`, `batch qbank show` and `batch linefill show`
+  are installed in the CLI and served by `fplined` (below). `batch apportionment prepare` and
+  `batch cycle prepare` are not. Each needs its release role, `apr` or `cyc` effect record and check
+  twin, which stay with `BD-178`.
 - Full M2 identity-swap audit verdict (`FPLINE-REF-762`) belongs to `BD-188`; this crate provides
   the M1 §18.5 self-check and `BD-179` integration export.
 - Durable `OB-` registry clocks for exit return obligations remain lot-level state pending a
   post-M1 obligation proposal.
 - `OPEN-LIQ-1..4` remain at their unasserted defaults.
+
+### Serving the reads
+
+Start the M1 daemon with `--liquids-plan FILE BLAKE3_HEX`. Add `--simulation-world` when the plan
+names a `sim.` world. The digest covers the exact JSON bytes, and the plan's `world` must match.
+[`liquids_plan_v1.json`](../../fixtures/batch/liquids_plan_v1.json) answers every catalog example:
+
+```sh
+PLAN=fixtures/batch/liquids_plan_v1.json
+fplined --role daemon --simulation-world sim.wabcdef.0123abcd --data-dir node --socket s \
+  --liquids-plan "$PLAN" "$(b3sum --no-names "$PLAN")"
+fpline batch apportionment show --seg SEG-1 --month 2027-03 --socket s --credential-file node/operator.cred.json
+```
+
+A plan holds inputs only: line geometry and flow, the proration rule with its nominations and
+shipper histories, batches, assays and title lots. Pipe volume comes from the geometry. List only
+tenders the carrier accepted, because this kernel does not screen credit or quality when it awards
+capacity. Quantities are exact fractions with a rounded decimal beside them. Every reply is marked
+synthetic and nonbinding.

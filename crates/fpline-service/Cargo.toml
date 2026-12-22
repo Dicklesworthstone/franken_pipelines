@@ -51,7 +51,7 @@ required-features = ["role-scorer", "m2"]
 [features]
 role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "fpline-gym-scored/custody", "dep:fpline-gym-world", "dep:fpline-forecast", "dep:fpline-authz", "dep:fpline-claim"]
 m2 = ["fpline-gym-scored?/m2"]
-m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast", "dep:fpline-firm"]
+m1 = ["dep:fpline-batch", "dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast", "dep:fpline-firm"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",
@@ -73,6 +73,7 @@ projection-segments = ["fpline-projection/segments-only"]
 fpline-gym-contract = { path = "../fpline-gym-contract", optional = true }
 fpline-gym-scored = { path = "../fpline-gym-scored", optional = true }
 fpline-gym-world = { path = "../fpline-gym-world", optional = true }
+fpline-batch = { path = "../fpline-batch", optional = true }
 fpline-books = { path = "../fpline-books", optional = true }
 fpline-fa-bridge = { path = "../fpline-fa-bridge", optional = true }
 fpline-core = { path = "../fpline-core" }

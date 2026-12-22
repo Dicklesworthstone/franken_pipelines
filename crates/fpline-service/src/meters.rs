@@ -25,7 +25,7 @@ mod billing;
 mod neutral;
 mod plan;
 mod ppa;
-pub(crate) use plan::Plan;
+pub(crate) use plan::{Plan, amount, fields, token};
 
 impl Plan {
     pub(crate) fn digest(&self) -> Digest {

@@ -73,6 +73,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["gym", "budget", "check", ..]
         | ["gym", "receipt", "show", ..]
         | ["prover", "lauf-posterior", "run", ..]
+        | ["batch", "apportionment" | "position" | "qbank" | "linefill", "show", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
@@ -190,6 +191,10 @@ fn parse_daemon_command_opt(
         ["prover", "ppa", "check", rest @ ..] => ("prover.ppa.check", rest),
         ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf_posterior.run", rest),
         ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
+        ["batch", "apportionment", "show", rest @ ..] => ("batch.apportionment.show", rest),
+        ["batch", "position", "show", rest @ ..] => ("batch.position.show", rest),
+        ["batch", "qbank", "show", rest @ ..] => ("batch.qbank.show", rest),
+        ["batch", "linefill", "show", rest @ ..] => ("batch.linefill.show", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
         ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
@@ -250,6 +255,7 @@ fn parse_daemon_command_opt(
         || (verb == "survey.source.show" && retention_options(rest))
         || verb.starts_with("gym.")
         || verb.starts_with("books.")
+        || verb.starts_with("batch.")
         || verb.starts_with("firm.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
@@ -2287,6 +2293,10 @@ fn catalog_read_arguments(
         "prover.ppa.check" => &["fpline", "prover", "ppa", "check"],
         "prover.lauf_posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
         "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
+        "batch.apportionment.show" => &["fpline", "batch", "apportionment", "show"],
+        "batch.position.show" => &["fpline", "batch", "position", "show"],
+        "batch.qbank.show" => &["fpline", "batch", "qbank", "show"],
+        "batch.linefill.show" => &["fpline", "batch", "linefill", "show"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
         "books.slot.check" => &["fpline", "books", "slot", "check"],

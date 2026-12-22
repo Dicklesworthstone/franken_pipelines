@@ -183,6 +183,201 @@
       "cut_earliest_unix_secs": {"type":"integer"}
     }
   },
+  "batch.apportionment.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.apportionment.show:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
+    },
+    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","prepared","shippers","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "properties": {
+      "apportionment": {"type":"string","pattern":"^apr_[0-9a-f]{16}$"},
+      "segment": {"type":"string","minLength":1},
+      "system": {"type":"string","minLength":1},
+      "month": {"type":"string","minLength":1},
+      "rule": {"type":"string","minLength":1},
+      "tariff": {"type":"string","minLength":1},
+      "clause": {"type":"string","minLength":1},
+      "jurisdiction": {"enum":["ICA-oil","CER-oil"]},
+      "capacity_bbl": {"$ref":"#/$defs/number"},
+      "tendered_bbl": {"$ref":"#/$defs/number"},
+      "awarded_bbl": {"$ref":"#/$defs/number"},
+      "new_shipper_pool_bbl": {"$ref":"#/$defs/number"},
+      "regular_pool_bbl": {"$ref":"#/$defs/number"},
+      "cut_fraction": {"$ref":"#/$defs/number"},
+      "identity_swap_passed": {"type":"boolean"},
+      "prepared": {"const":false},
+      "shippers": {"type":"array","minItems":0,"items":{
+          "type": "object",
+          "required": ["shipper","nomination","status","submitted_bbl","verified","tendered_bbl","awarded_bbl","limited_by","clause"],
+          "properties": {
+            "shipper": {"type":"string","minLength":1},
+            "nomination": {"type":"string","minLength":1},
+            "status": {"enum":["regular","new"]},
+            "submitted_bbl": {"$ref":"#/$defs/number"},
+            "verified": {"type":"boolean"},
+            "tendered_bbl": {"$ref":"#/$defs/number"},
+            "awarded_bbl": {"$ref":"#/$defs/number"},
+            "limited_by": {"type":["string","null"]},
+            "clause": {"type":"string","minLength":1}
+          }
+        }},
+      "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "world": {"type":"string","minLength":1},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "knowledge_state": {"const":"derived"},
+      "binding": {"const":false}
+    }
+  },
+  "batch.position.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.position.show:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
+    },
+    "required": ["batch","segment","system","shipper","grade","volume_bbl","segment_miles","flow_bbl_per_hour","tendered_unix_secs","at_unix_secs","state","head_mile","tail_mile","transit_hours","eta_unix_secs","eta_utc","model","delivery_ticket","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "properties": {
+      "batch": {"type":"string","minLength":1},
+      "segment": {"type":"string","minLength":1},
+      "system": {"type":"string","minLength":1},
+      "shipper": {"type":"string","minLength":1},
+      "grade": {"type":"string","minLength":1},
+      "volume_bbl": {"$ref":"#/$defs/number"},
+      "segment_miles": {"$ref":"#/$defs/number"},
+      "flow_bbl_per_hour": {"$ref":"#/$defs/number"},
+      "tendered_unix_secs": {"type":"integer","minimum":0},
+      "at_unix_secs": {"type":"integer","minimum":0},
+      "state": {"enum":["not_tendered","in_transit","arriving","arrived"]},
+      "head_mile": {"$ref":"#/$defs/number"},
+      "tail_mile": {"$ref":"#/$defs/number"},
+      "transit_hours": {"$ref":"#/$defs/number"},
+      "eta_unix_secs": {"type":"integer","minimum":0},
+      "eta_utc": {"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+      "model": {"const":"constant_flow"},
+      "delivery_ticket": {"type":["string","null"]},
+      "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "world": {"type":"string","minLength":1},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "knowledge_state": {"const":"derived"},
+      "binding": {"const":false}
+    }
+  },
+  "batch.qbank.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.qbank.show:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
+    },
+    "required": ["system","month","clause","blend","entries","currency","net","net_minor","entries_net_minor","residual","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "properties": {
+      "system": {"type":"string","minLength":1},
+      "month": {"type":"string","minLength":1},
+      "clause": {"type":"string","minLength":1},
+      "blend": {
+          "type": "object",
+          "required": ["volume_bbl","mass_kg","sulfur_mass_kg","density_kg_m3","api_gravity","sulfur_mass_fraction"],
+          "properties": {
+            "volume_bbl": {"$ref":"#/$defs/number"},
+            "mass_kg": {"$ref":"#/$defs/number"},
+            "sulfur_mass_kg": {"$ref":"#/$defs/number"},
+            "density_kg_m3": {"$ref":"#/$defs/number"},
+            "api_gravity": {"$ref":"#/$defs/number"},
+            "sulfur_mass_fraction": {"$ref":"#/$defs/number"}
+          }
+        },
+      "entries": {"type":"array","minItems":1,"items":{
+          "type": "object",
+          "required": ["entry","shipper","assay","supersedes_assay","volume_bbl","density_kg_m3","api_gravity","sulfur_mass_fraction","billed_by","value_against_blend","adjustment_minor"],
+          "properties": {
+            "entry": {"type":"string","minLength":1},
+            "shipper": {"type":"string","minLength":1},
+            "assay": {"type":"string","minLength":1},
+            "supersedes_assay": {"type":["string","null"]},
+            "volume_bbl": {"$ref":"#/$defs/number"},
+            "density_kg_m3": {"$ref":"#/$defs/number"},
+            "api_gravity": {"$ref":"#/$defs/number"},
+            "sulfur_mass_fraction": {"$ref":"#/$defs/number"},
+            "billed_by": {"enum":["liq_volume","mass"]},
+            "value_against_blend": {"$ref":"#/$defs/number"},
+            "adjustment_minor": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"}
+          }
+        }},
+      "currency": {"enum":["USD","CAD"]},
+      "net": {"$ref":"#/$defs/number"},
+      "net_minor": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},
+      "entries_net_minor": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},
+      "residual": {
+          "type": "object",
+          "required": ["kind","holder","clause"],
+          "properties": {
+            "kind": {"enum":["pool_balancing","residual_key","named_bearer","undeclared"]},
+            "holder": {"type":["string","null"]},
+            "clause": {"type":["string","null"]}
+          }
+        },
+      "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "world": {"type":"string","minLength":1},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "knowledge_state": {"const":"derived"},
+      "binding": {"const":false}
+    }
+  },
+  "batch.linefill.show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.linefill.show:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}},
+      "return": {"type":"object","required":["obligation","exit_date","return_bbl","replacement_bbl","clause"],"properties":{"obligation":{"type":"string","pattern":"^rtob_[0-9a-f]{16}$"},"exit_date":{"type":"string"},"return_bbl":{"$ref":"#/$defs/number"},"replacement_bbl":{"$ref":"#/$defs/number"},"clause":{"type":"string"}}}
+    },
+    "required": ["shipper","matching_bbl","segments","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "properties": {
+      "shipper": {"type":["string","null"]},
+      "matching_bbl": {"$ref":"#/$defs/number"},
+      "segments": {"type":"array","minItems":1,"items":{
+          "type": "object",
+          "required": ["linefill","segment","system","pipe_bbl","tank_heel_bbl","required_bbl","title_bbl","lots","rate_base_treatment_asserted","result_digest"],
+          "properties": {
+            "linefill": {"type":"string","pattern":"^lfl_[0-9a-f]{16}$"},
+            "segment": {"type":"string","minLength":1},
+            "system": {"type":"string","minLength":1},
+            "pipe_bbl": {"$ref":"#/$defs/number"},
+            "tank_heel_bbl": {"$ref":"#/$defs/number"},
+            "required_bbl": {"$ref":"#/$defs/number"},
+            "title_bbl": {"type":"object","additionalProperties":{"$ref":"#/$defs/number"}},
+            "lots": {"type":"array","minItems":1,"items":{
+              "type": "object",
+              "required": ["lot","owner_class","holders","custodian","quantity_bbl","grade","funded_by","accounting_policy","clause","return_obligation"],
+              "properties": {
+                "lot": {"type":"string","minLength":1},
+                "owner_class": {"enum":["shipper","carrier","affiliate","joint_venture","shared"]},
+                "holders": {"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+                "custodian": {"type":"string","minLength":1},
+                "quantity_bbl": {"$ref":"#/$defs/number"},
+                "grade": {"type":"string","minLength":1},
+                "funded_by": {"type":"string","minLength":1},
+                "accounting_policy": {"type":"string","minLength":1},
+                "clause": {"type":"string","minLength":1},
+                "return_obligation": {"anyOf":[{"type":"null"},{"$ref":"#/$defs/return"}]}
+              }
+            }},
+            "rate_base_treatment_asserted": {"const":false},
+            "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+          }
+        }},
+      "world": {"type":"string","minLength":1},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "knowledge_state": {"const":"derived"},
+      "binding": {"const":false}
+    }
+  },
   "books.book.list": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:books.book.list:output:1",
