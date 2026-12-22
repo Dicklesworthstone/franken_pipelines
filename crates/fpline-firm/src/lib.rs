@@ -24,6 +24,7 @@ mod book;
 mod calendar;
 mod evidence;
 mod joins;
+pub mod ladder;
 mod screen;
 mod terms;
 #[cfg(test)]

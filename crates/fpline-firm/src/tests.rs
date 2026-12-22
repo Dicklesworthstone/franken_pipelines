@@ -1,5 +1,5 @@
 use super::*;
-mod fixture;
+pub(super) mod fixture;
 use fixture::*;
 use fpline_claim::FilingValue;
 use fpline_money::{Ccy, Money};

@@ -246,6 +246,29 @@ pub struct Book {
     editions: Vec<Edition>,
 }
 
+// Always use instrument-key order, both at publication and on replay.
+pub(crate) fn snapshot_digest<'a>(
+    scope: &FilingScope,
+    cut: &QueryCut,
+    rights: impl Iterator<Item = (&'a RuntimeId, LegalFactId)>,
+) -> Result<Digest> {
+    pin(&object([
+        ("schema", text("fpline.firm-snapshot/1")),
+        ("scope", scope.value()),
+        ("known", cut_value(cut)),
+        (
+            "rights",
+            V::Array(
+                rights
+                    .map(|(right, legal)| {
+                        object([("right", text(right.as_str())), ("legal", text(legal))])
+                    })
+                    .collect(),
+            ),
+        ),
+    ]))
+}
+
 impl Book {
     pub fn new() -> Self {
         Self::default()
@@ -344,25 +367,7 @@ impl Book {
         for right in rights.values() {
             validate(&right.project(cut, view)?)?;
         }
-        let digest = pin(&object([
-            ("schema", text("fpline.firm-snapshot/1")),
-            ("scope", scope.value()),
-            ("known", cut_value(cut)),
-            (
-                "rights",
-                V::Array(
-                    rights
-                        .values()
-                        .map(|r| {
-                            object([
-                                ("right", text(r.id.as_str())),
-                                ("legal", text(r.legal.id())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-        ]))?;
+        let digest = snapshot_digest(scope, cut, rights.values().map(|r| (&r.id, r.legal.id())))?;
         if let Some(i) = repeat {
             return if self.editions[i].digest == digest {
                 Ok(digest)

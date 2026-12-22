@@ -15,6 +15,9 @@ Keep versioned public-index contract rights, their original evidence and dates. 
 the BD-088 calendar and an exact directed-segment oversubscription check. Keep CER reported monthly
 committed volumes in a separate liquids tranche.
 
+`ladder` (BD-141) measures the expiry of contracted path MDQ, the basis of each reported
+rate and the negotiated and affiliate shares. It compares remaining term with a reviewed filing.
+
 `algebra` (BD-139) holds the capacity-right operations: `issue`, `segment`, `flex`, `release`,
 `rerelease`, `recall`, `permanent`, `expire`, `rofr` and a contract's own continuation. It also holds
 the 284.8 release automaton and the operations between time bases.
@@ -26,6 +29,9 @@ source restrictions, authenticated viewer and query cut. The service maps the po
 contract day and units. It verifies the approved route, exact bytes, material custody and mapping.
 An optional agreement must commit to the exact contract and schedule before any terms can bind.
 
+A ladder consumes one entire index edition and its rejected rows. A parent reference requires a
+separately admitted keyless document, a retrieval receipt and the owner's byte-range and scope review.
+
 The algebra takes a system (directed segments with design capacity, declared deliverability
 envelopes, tariff parameters), filed maximum rates, resolved gas days and nomination cycles, and the
 legal facts each operation needs. A missing fact is a refusal, never a default.
@@ -36,6 +42,11 @@ A book of immutable `LegalKind::CapacityRight` records with BLAKE3-addressed `cr
 canonical sorted JSON. Each authorized projection includes a last service date and every supported
 ROFR window. The service materializes and verifies `pev_` events. A screen returns the contributing
 and unresolved rights, the cited design limit and a three-valued finding.
+
+Each ladder subtotal cites the underlying filing rows by index into the ordered evidence array.
+Remaining years use actual days from quarter start to the reported last service date divided by
+365.25, floored at zero per row. A missing end date is counted separately. Unknown flags retain
+their MDQ and prevent a point estimate of the affected share.
 
 Each algebra operation returns a new state, with the right, notice or priority class it produced.
 
@@ -49,6 +60,10 @@ Each algebra operation returns a new state, with the right, notice or priority c
   field (`firm.right` for private rights and dates, `cer.oil.series` for liquids), including on replay.
   Both typed-value and free-text disclosure must be authorized.
 - A monthly service-labelled CER throughput observation cannot create a dated contract or a delivery envelope.
+- Only transport detail rows on a single unit and contract day enter the ladder. Multiple paths
+  on one right stay separate. Segment design checks use root entitlements through `Book::screen`.
+- A comparison needs a complete ladder and matching entity set, system, period end, measurement
+  date and MDQ weighting. Undecidable observations contribute zero to its denominator.
 - `INV-CAP-01`, `INV-CAP-02`: on every segment, direction and instant, a right's entitlement less its
   children's is never negative, and each derived right has one parent. A refused operation returns no state.
 - `INV-CAP-04`, `INV-CAP-09`: a new root fits the unsold design capacity of each directed segment.
@@ -83,6 +98,9 @@ Reported values cite the original `ff_` rows. The right is filed. Only verified 
 support a notice window. An unpriced negotiated flag has an assumed, unknown value. Unavailable
 evidence never creates a zero.
 
+The parent comparison records the absolute difference and threshold flags. It awards no gate
+receipt. GATE-CAP-01 first applies at M4.
+
 ## Validity domain
 
 Private operator views of the keyless quarterly 284.13(c) index in a ShadowPublic world.
@@ -93,6 +111,10 @@ The algebra covers Part 284 firm transportation on one pipeline system and one g
 
 BD-326 schema mirrors, typed filing and legal records, ledger cut checks, exact rational comparisons,
 randomized input permutations, and the BD-138 socket and CAS integration test.
+
+KA-CAP-02 uses only the historical 2025Q2 T-1 export. The original bytes can be verified locally
+with `tests/e2e/bd141_nbpl.py`. The checked-in aggregate cells exercise the exact arithmetic without
+redistributing customer rows. The historical 51.6% expiry estimate has no replicated oracle.
 
 `tests/ka_cap_bd_139.rs` holds KA-CAP-01, one hand-worked case per numbered provision, and KA-CAP-03,
 the 23-, 24- and 25-hour days. Random release trees check conservation and the elapsed past.
