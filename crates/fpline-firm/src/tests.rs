@@ -320,6 +320,22 @@ fn grant_exceeded_refuses_344() {
         .unwrap()
         .pop()
         .unwrap();
+    for source in [f.source, t.source] {
+        for allowed in [BTreeSet::new(), BTreeSet::from([key("inventory")])] {
+            let mut narrow = r.view().usage.clone();
+            narrow.sources.get_mut(&source).unwrap().fields = allowed;
+            let view = ViewContext {
+                usage: &narrow,
+                ..r.view()
+            };
+            refuses(
+                Book::new().append(std::slice::from_ref(&row), &joins, &view),
+                344,
+            );
+            refuses(book.snapshot(&cut(1), None, &view), 344);
+            refuses(book.right(right.id(), &cut(1), &view), 344);
+        }
+    }
     let revoked = Reader::new(&[&f]);
     refuses(Book::new().append(&[row], &joins, &revoked.view()), 344);
     refuses(book.snapshot(&cut(1), None, &revoked.view()), 344);

@@ -138,6 +138,7 @@ impl Sources {
                 .bind_source(&key, source.artifact_scope(), sha)
                 .unwrap();
             usage.byte_objects = BTreeSet::from([sha, hash(bytes)]);
+            usage.fields.insert(id(fpline_firm::FIRM_RIGHT_FIELD));
             let state = f
                 .spec
                 .states
@@ -175,6 +176,7 @@ impl Sources {
                 perm.source = source.clone();
                 perm.rights.source = source.rights();
                 perm.rights.byte_objects = usage.byte_objects.clone();
+                perm.rights.fields = usage.fields.clone();
                 if !perm.endpoints.is_empty() {
                     perm.endpoints = BTreeSet::from([endpoint.clone()]);
                     if key == SOURCE {

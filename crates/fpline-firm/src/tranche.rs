@@ -12,21 +12,7 @@ fn oil_access(
     key: Digest,
     view: &ViewContext<'_>,
 ) -> Result<()> {
-    access(world, restrictions, key, view)?;
-    // A caller can narrow its requested field set after admission. The
-    // generic disclosure guard only checks that the *requested* fields
-    // are a subset of the grant, so insist on the material series as well.
-    let field = id(CER_OIL_FIELD)?;
-    if restrictions.rights.sources().iter().all(|source| {
-        view.usage
-            .sources
-            .get(source)
-            .is_some_and(|u| u.fields.contains(&field))
-    }) {
-        Ok(())
-    } else {
-        Err(Error::Grant)
-    }
+    access_field(world, restrictions, key, view, CER_OIL_FIELD)
 }
 
 /// The source owner pins the complete series dimensions except service.

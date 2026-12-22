@@ -129,14 +129,51 @@ impl Trace {
     }
 }
 
-fn reader(proof: &Proof, revoke: bool) -> FilingReadConfig {
+enum ReadGrant {
+    Full,
+    ValueOnly,
+    Revoked,
+}
+fn reader(proof: &Proof, access: ReadGrant) -> FilingReadConfig {
     let mut f = proof.owner.clone();
-    if revoke {
+    let mut usage = proof.typed.clone();
+    if matches!(access, ReadGrant::ValueOnly) {
+        // The p.313 source still permits the original scalar. Both the
+        // new grant and the declared use omit just the derived right.
+        let source = f
+            .spec
+            .permissions
+            .iter()
+            .find(|p| p.source.source_key() == captures::FORM)
+            .unwrap()
+            .source
+            .rights();
+        let field = id(fpline_firm::FIRM_RIGHT_FIELD);
+        let fields = &mut usage.sources.get_mut(&source).unwrap().fields;
+        assert!(fields.remove(&field));
+        assert_eq!(fields, &BTreeSet::from([id("value")]));
+        let mut changed = 0;
+        for grant in f.current_rights.iter_mut().filter(|g| g.source == source) {
+            assert!(grant.fields.remove(&field));
+            changed += 1;
+        }
+        assert!(changed > 0);
+        f.refresh_disclosure(3);
+    } else if matches!(access, ReadGrant::Revoked) {
+        // This independent change removes the crosswalk grant and use.
+        // An unrelated stale request must not cause the refusal.
+        let revoked = f
+            .current_rights
+            .iter()
+            .find(|r| r.id.as_str() == "tariff-export")
+            .unwrap()
+            .source;
+        assert!(usage.sources.remove(&revoked).is_some());
         let before = f.current_rights.len();
         f.current_rights
             .retain(|r| r.id.as_str() != "tariff-export");
         assert_eq!(before, f.current_rights.len() + 1);
-        f.refresh_disclosure(3);
+        f.refresh_disclosure(4);
     }
     let config = FilingReader {
         scope: FilingDecisionScope {
@@ -144,7 +181,7 @@ fn reader(proof: &Proof, revoke: bool) -> FilingReadConfig {
             ..proof.decision.clone()
         },
         purpose: id("analysis"),
-        usage: proof.typed.clone(),
+        usage,
     };
     FilingReadConfig::new(
         fpline_units::Registry::new([], []).unwrap(),
@@ -157,6 +194,8 @@ fn reader(proof: &Proof, revoke: bool) -> FilingReadConfig {
 struct Host {
     node: ServiceNode,
     listener: UnixListener,
+    narrow: UnixListener,
+    value_only: Option<FilingReadConfig>,
     revoke: UnixListener,
     policy: Option<FilingReadConfig>,
     early: String,
@@ -295,7 +334,7 @@ impl Host {
         }
         assert_eq!(book.gap(&cid, Route::PostedIndex), None);
         let mut node = open(ProcessRole::Daemon);
-        node.configure_filing_reads(reader(&source.proof, false))
+        node.configure_filing_reads(reader(&source.proof, ReadGrant::Full))
             .unwrap();
         node.configure_firm(book).unwrap();
         let began = Timer::now();
@@ -341,7 +380,7 @@ impl Host {
             (wrong, alias)
         };
         let mut node = open(ProcessRole::Daemon);
-        node.configure_filing_reads(reader(&source.proof, false))
+        node.configure_filing_reads(reader(&source.proof, ReadGrant::Full))
             .unwrap();
         for root in [digest("missing root"), wrong_receipt, alternate_encoding] {
             assert_eq!(node.install_firm_replay(root), Err(Error::Replay));
@@ -377,20 +416,26 @@ impl Host {
         Self {
             node,
             listener: socket("service"),
+            narrow: socket("narrow"),
+            value_only: Some(reader(&source.proof, ReadGrant::ValueOnly)),
             revoke: socket("revoke"),
-            policy: Some(reader(&source.proof, true)),
+            policy: Some(reader(&source.proof, ReadGrant::Revoked)),
             early,
             anchor,
             trace,
         }
     }
     fn serve(&mut self) -> Check {
-        for (listener, revoke) in [(&self.listener, false), (&self.revoke, true)] {
+        for (listener, change) in [
+            (&self.listener, None),
+            (&self.narrow, Some(&mut self.value_only)),
+            (&self.revoke, Some(&mut self.policy)),
+        ] {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if revoke {
+                    if let Some(state) = change {
                         self.node.configure_filing_reads(
-                            self.policy.take().ok_or("repeated revocation")?,
+                            state.take().ok_or("repeated policy change")?,
                         )?;
                     }
                     stream.set_nonblocking(false)?;

@@ -42,7 +42,8 @@ CANARIES = frozenset((*CID.values(), "west.invalid", "north.invalid", "Basin, On
 FAULTS = {
     "key": (342, "keyless"), "archive": (340, "route"), "expiry": (151, "expiry"),
     "substitution": (614, "receipt"), "field": (344, "series"), "unknown": (340, "terms"),
-    "missing": (201, "coverage"), "future": (208, "anchor"), "revoked": (344, "disclosure"),
+    "missing": (201, "coverage"), "future": (208, "anchor"), "narrow": (344, "value_only"),
+    "revoked": (344, "disclosure"),
     "revoked_future": (344, "cut_disclosure"), "revoked_right": (344, "right_disclosure"),
 }
 INGEST = {
@@ -185,13 +186,13 @@ class Evidence:
             step = f"fault.{slot}_{name}" if fault else f"ingest.{slot}.{name}"
             self.emit(step, expected, observed, us / 1000, code=observed if fault else None)
 
-    def run(self, program, args, slot=None, revoke=False):
+    def run(self, program, args, slot=None, socket="service"):
         env = {k: os.environ[k] for k in ("PATH", "LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "TMPDIR")
                if k in os.environ}
         env.update(CLEAN)
         if slot:
             work = Path(os.environ["FPLINE_BD138_DIR"]) / slot
-            env.update(FPLINE_SOCKET=str(work / ("revoke" if revoke else "service")),
+            env.update(FPLINE_SOCKET=str(work / socket),
                        FPLINE_CREDENTIAL_FILE=str(work / "auth"))
         start = time.monotonic_ns()
         p = subprocess.run([self.programs[program], *args], cwd=ROOT, env=env,
@@ -215,7 +216,8 @@ class Evidence:
 
     def cli(self, slot, step, args, fault=None):
         argv = ["--json", "firm", *args]
-        p, envelope, run, ms = self.run("fpline", argv, slot, fault == "revoked")
+        socket = {"narrow": "narrow", "revoked": "revoke"}.get(fault, "service")
+        p, envelope, run, ms = self.run("fpline", argv, slot, socket)
         require(envelope["v"] == 1 and envelope["mode"] == "shadow"
                 and envelope["verb"] == "firm." + ".".join(args[:2]))
         data = envelope["data"]
@@ -253,7 +255,7 @@ class Evidence:
         if report["verdict"] != "PASS":
             os.link(tl.crash_pack_path(stage, self.writer.run_id), tl.crash_pack_path(path, self.writer.run_id))
         else:
-            require(len(self.execs) == 29 and len(self.steps) == 52 and len(self.faults) == 20, "V-05")
+            require(len(self.execs) == 31 and len(self.steps) == 54 and len(self.faults) == 22, "V-05")
             require(self.faults == {"fault." + k for k in self.library["classes"]}, "V-10")
         os.link(stage, path)
         print(tl.canonical_json(dict(report, log_path=str(path), eligible=False)))
@@ -355,6 +357,7 @@ def exercise(log, slot, row):
     for fault, other in (("unknown", "C900998"), ("missing", "C900999")):
         log.cli(slot, None, ["event", "list", "--cid", other, "--horizon", "36m"], fault)
     log.cli(slot, None, [*listing, "--as-of", row["before"]], "future")
+    log.cli(slot, None, [*listing, "--as-of", anchor], "narrow")
     log.cli(slot, None, [*listing, "--as-of", anchor], "revoked")
     # The same query which previously revealed a later cut now requires
     # permission. The exact content address also conveys no authority.

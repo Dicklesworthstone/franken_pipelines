@@ -84,6 +84,7 @@ const FAULTS: &[(&str, &str, u16)] = &[
     ("unknown", "terms", 340),
     ("missing", "coverage", 201),
     ("future", "anchor", 208),
+    ("narrow", "value_only", 344),
     ("revoked", "disclosure", 344),
     ("revoked_future", "cut_disclosure", 344),
     ("revoked_right", "right_disclosure", 344),
@@ -127,6 +128,7 @@ fn cli_steps(slot: &str, n: usize) -> Vec<String> {
         "unknown",
         "missing",
         "future",
+        "narrow",
         "revoked",
         "revoked_future",
         "revoked_right",
@@ -424,7 +426,11 @@ fn frozen_capacity_rights_across_the_cli() -> Check {
         "BD-138 driver failed in {}",
         work.display()
     );
-    assert!(hosts.iter().all(|h| h.policy.is_none()));
+    assert!(
+        hosts
+            .iter()
+            .all(|h| h.policy.is_none() && h.value_only.is_none())
+    );
     assert_eq!(
         ctx.expected_bin_digests["fpline"],
         format!("blake3:{}", fingerprint(&cli)?)

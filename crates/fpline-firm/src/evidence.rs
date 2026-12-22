@@ -164,6 +164,10 @@ pub(crate) fn authorized<T>(
         _ => Err(Error::Grant),
     }
 }
+/// A full capacity-right projection, including its evidence and calendar.
+/// This is distinct from access to a source inventory or individual field.
+pub const FIRM_RIGHT_FIELD: &str = "firm.right";
+
 /// Authorize a projection against the current disclosure policy and both
 /// delivery forms. Callers restore the complete authenticated restrictions.
 pub fn access(
@@ -172,6 +176,16 @@ pub fn access(
     key: Digest,
     view: &ViewContext<'_>,
 ) -> Result<()> {
+    access_field(world, restrictions, key, view, FIRM_RIGHT_FIELD)
+}
+
+pub(crate) fn access_field(
+    world: &WorldId,
+    restrictions: &SourceRestrictions,
+    key: Digest,
+    view: &ViewContext<'_>,
+    field: &str,
+) -> Result<()> {
     if view.viewer.world() != world {
         return Err(Error::World);
     }
@@ -179,6 +193,18 @@ pub fn access(
         || !matches!(view.usage.venue, DisclosureVenue::Internal(_))
         || view.usage.form != DisclosureForm::TypedValue
     {
+        return Err(Error::Grant);
+    }
+    // The generic guard checks requested fields against the grant. This
+    // projection always emits the whole material field. An empty request
+    // (or one for a different field) cannot narrow the actual disclosure.
+    let material = id(field)?;
+    if restrictions.rights.sources().iter().any(|source| {
+        view.usage
+            .sources
+            .get(source)
+            .is_none_or(|used| !used.fields.contains(&material))
+    }) {
         return Err(Error::Grant);
     }
     // The canonical record can include shipper, point or agreement text.
@@ -278,7 +304,12 @@ impl Filed {
                 })
             })
             .map_err(|_| Error::Grant)?;
-        access(&scope.world, &restrictions, fact.digest(), view)?;
+        let field = if route == Route::CerOil {
+            CER_OIL_FIELD
+        } else {
+            FIRM_RIGHT_FIELD
+        };
+        access_field(&scope.world, &restrictions, fact.digest(), view, field)?;
         let FilingPeriod::Duration(span) = cell.period else {
             return Err(Error::Support);
         };

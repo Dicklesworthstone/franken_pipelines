@@ -103,11 +103,12 @@ impl Reader {
         let mut grants = Vec::new();
         for (i, f) in files.iter().enumerate() {
             let source = f.source;
-            let fields = if f.route == Route::CerOil {
-                BTreeSet::from([key(CER_OIL_FIELD)])
+            let field = if f.route == Route::CerOil {
+                CER_OIL_FIELD
             } else {
-                BTreeSet::new()
+                FIRM_RIGHT_FIELD
             };
+            let fields = BTreeSet::from([key(field), key("inventory")]);
             usage.sources.insert(
                 source,
                 SourceUse {

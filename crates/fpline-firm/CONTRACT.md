@@ -35,7 +35,9 @@ and unresolved rights, the cited design limit and a three-valued finding.
 - An inclusive reported last service day becomes the next day's exclusive end. Refuse missing dates.
 - A posted rate flag alone never prices the right. Page 313 shares stay at respondent-period grain.
 - The delivered service, physical flow, capacity, renewal, recall and next holder require separate evidence.
-- Corrections retain the issuer and history. Reads recheck the transitive disclosure restrictions.
+- Corrections retain the issuer and history. Every contributing source must allow the material
+  field (`firm.right` for private rights and dates, `cer.oil.series` for liquids), including on replay.
+  Both typed-value and free-text disclosure must be authorized.
 - A monthly service-labelled CER throughput observation cannot create a dated contract or a delivery envelope.
 
 ## Refusals
