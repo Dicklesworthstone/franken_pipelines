@@ -16,6 +16,76 @@ fn change_binding(case: &mut Case, term: ReturnTerm, position: CellPosition,
         .find(|binding| binding.term == term && binding.position == position).unwrap()));
 }
 
+// Vary ADIT, working capital and the synthetic C3 worksheet independently,
+// preserving one income and one filing vintage per filer across C1/C2/C3.
+fn stability_case(size: usize, tops: [&[usize]; 3], income: i128) -> Case {
+    scenario_with(&vec![income; size], |i, term, _, fact, _| {
+        let base = |k: usize| if tops[k].contains(&i) { 8_000_000_000i128 } else { 12_000_000_000i128 };
+        let value = match term {
+            ReturnTerm::NetUtilityPlant => 2 * base(2),
+            ReturnTerm::AdIt => 2 * base(2) - base(0),
+            ReturnTerm::WorkingCapital => base(1) - base(0),
+            _ => return,
+        };
+        fact.value = FilingValue::money(Money::new(Ccy::Usd, value));
+        fact.raw_token = value.to_string();
+    })
+}
+
+#[test]
+fn t4_exact_half_is_inclusive_and_reports_pairwise_and_three_way_denominators() {
+    let tops: [&[usize]; 3] = [&[0, 1, 2, 3], &[0, 1, 2, 4], &[0, 1, 2, 5]];
+    let mut case = stability_case(40, tops, 900_000_000);
+    let report = case.view().stability().unwrap();
+    assert_eq!(report.population, 40);
+    assert_eq!(report.top_counts, [4, 4, 4]);
+    assert_eq!(report.all, stability::MembershipChange { intersection: 3, union: 6 });
+    assert!(!report.all.exceeds_half());
+    assert_eq!(report.pairs, [stability::MembershipChange { intersection: 3, union: 5 }; 3]);
+    case.inputs.reverse();
+    case.remap(|spec| {
+        spec.members.reverse();
+        spec.cards.push(card(Construction::C4));
+    });
+    assert_eq!(case.view().stability().unwrap(), report);
+    assert_eq!(stability_case(40, tops, 1_800_000_000).view().stability().unwrap(), report);
+}
+
+#[test]
+fn t4_boundary_ties_and_replacements_keep_actual_union_sizes() {
+    let report = stability_case(20, [&[0, 1], &[0, 2], &[0, 1]], 1).view().stability().unwrap();
+    assert_eq!(report.top_counts, [2, 2, 2]);
+    assert_eq!(report.all, stability::MembershipChange { intersection: 1, union: 3 });
+    assert!(report.all.exceeds_half());
+    assert_eq!(report.pairs[1], stability::MembershipChange { intersection: 2, union: 2 });
+    assert!(!report.pairs[1].exceeds_half());
+    let tied = stability_case(20, [&[0, 1, 2], &[1, 2, 3], &[0, 2, 3]], 1).view().stability().unwrap();
+    assert_eq!(tied.top_counts, [3, 3, 3]);
+    assert!(tied.pairs.iter().all(|pair| !pair.exceeds_half()));
+    assert_eq!(tied.all, stability::MembershipChange { intersection: 1, union: 4 });
+    assert!(tied.all.exceeds_half());
+    assert_eq!(tied.deciles[&scope("C000003")], stability::DecileRange { best: 1, worst: 2 });
+    let single = scenario(&[1]).view().stability().unwrap();
+    assert_eq!(single.deciles[&scope("C000001")], stability::DecileRange { best: 1, worst: 10 });
+}
+
+#[test]
+fn t4_refuses_population_drift_and_different_income_definitions() {
+    use stability::StabilityGap;
+    let mut case = scenario(&[1, 2, 3]);
+    let mut view = case.view();
+    view.rows.pop();
+    assert_eq!(view.stability(), Err(StabilityGap::CohortMismatch));
+    case.remap(|spec| spec.cards[2].noi_definition = scope("different-income-definition"));
+    assert_eq!(case.view().stability(), Err(StabilityGap::DifferentNumerator));
+
+    let mut missing = scenario(&[1, 2, 3]);
+    missing.inputs[1].selections.remove(&scope("WorkingCapital-Closing"));
+    missing.remap(|spec| spec.cards.push(card(Construction::C4)));
+    assert_eq!(missing.view().eligible_population, 3);
+    assert_eq!(missing.view().stability(), Err(StabilityGap::IncompleteConstructions));
+}
+
 #[test]
 fn three_constructions_emit_an_exact_labelled_total_capital_interval_and_input_ids() {
     let case = scenario(&[900_000_000]);

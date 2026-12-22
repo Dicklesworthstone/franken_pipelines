@@ -29,7 +29,8 @@ pub(super) fn refused(reply: &ServiceReply, code: u16) {
 fn hidden(reply: &ServiceReply) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
     for key in ["legal_inputs", "clauses", "filing_inputs", "basis_rows", "coverage", "ratio_exact",
-        "calculation_digest", "outcome_json", "cas_blake3", "screen_cas_blake3", "found_live"] {
+        "calculation_digest", "outcome_json", "cas_blake3", "screen_cas_blake3", "found_live",
+        "classification_coverage", "cohort", "cohort_digest", "carriers", "revenue_partitions", "partition_digest"] {
         assert!(!reply.envelope.data().contains_key(key), "hidden revenue/COS archive exposed {key}");
     }
     if let Some(untrusted) = reply.envelope.data().get("untrusted") { assert_eq!(untrusted, &JsonValue::Array(vec![])); }
@@ -95,6 +96,171 @@ fn reopen_with_wording(mut setup: Setup) -> Setup {
     let credential = node.sessions_mut().issue("reader", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead,
         ServiceRoleCap::FilingWrite, ServiceRoleCap::Harvester].into_iter().collect(), CallerSurface::Service, "fplined", 501);
     setup.rig = Rig { dir, node, credential, fixture, plan, scope, clock }; setup
+}
+
+fn cohort_args(setup: &Setup) -> Args {
+    let mut request = args(setup);
+    request.remove("company_id");
+    request.insert("recipe".into(), JsonValue::string("basis_coverage"));
+    request
+}
+
+#[test]
+fn coverage_replays_annual_totals_even_when_movement_evidence_is_incomplete() {
+    // Same endpoints. Two successive tariff periods on item A together
+    // contribute exactly 80% of the annual revenue. The third movement's
+    // prose is ambiguous and the remaining revenue has no determinant.
+    let mut first = planned("committed-clause", RateBasisKind::Negotiated, Some("30"), 2025);
+    first.item = "item-a";
+    first.period = TimeInterval::new(date(2025, 1, 1), date(2025, 7, 1)).unwrap();
+    let mut second = planned("indexed-clause", RateBasisKind::Index, Some("50"), 2025);
+    second.item = "item-a";
+    second.period = TimeInterval::new(date(2025, 7, 1), date(2026, 1, 1)).unwrap();
+    let mut setup = setup(2025, "100", Some("80"), vec![
+        second, planned("unrecognized", RateBasisKind::Index, Some("10"), 2025), first,
+    ]);
+    configure(&mut setup, true);
+    let heads = setup.rig.node.ledger().all_heads();
+    let roots = setup.rig.node.cas().published_roots().clone();
+    let request = cohort_args(&setup);
+    let reply = call(&mut setup, "ratebase.screen", request.clone(), None);
+    ok(&reply);
+    let data = reply.envelope.data();
+    assert_eq!(data["carrier_count"], JsonValue::unsigned(1));
+    assert_eq!(data["missing_revenue_count"], JsonValue::unsigned(0));
+    assert_eq!(data["input_anchor"], JsonValue::string(&setup.anchor));
+    assert_eq!(data["stage"], JsonValue::string("GATE-RB-06/M1/t3"));
+    for flag in ["assured", "classifier_qualified", "known_answer_qualified", "slot_promoted", "population_receipted"] {
+        assert_eq!(data[flag], JsonValue::Bool(false));
+    }
+    let coverage = &data["classification_coverage"];
+    assert_eq!(coverage.get("confirmed_share_exact"), Some(&JsonValue::string("4/5")));
+    assert_eq!(coverage.get("unresolved_share_exact"), Some(&JsonValue::string("1/10")));
+    assert_eq!(coverage.get("other_unknown_share_exact"), Some(&JsonValue::string("1/10")));
+    assert_eq!(coverage.get("meets_80_percent_diagnostic"), Some(&JsonValue::Bool(true)));
+    assert_eq!(coverage.get("qualified"), Some(&JsonValue::Bool(false)));
+    let JsonValue::Array(cohort) = &data["cohort"] else { panic!() };
+    let JsonValue::Array(members) = &data["carriers"] else { panic!() };
+    assert_eq!(cohort.len(), 1);
+    assert_eq!(members.len(), 1);
+    assert_eq!(cohort[0].get("company_id"), Some(&JsonValue::string("C001060")));
+    let fact = cohort[0].get("revenue_fact").unwrap();
+    let selected = setup.selected();
+    let revenue = selected.view.inputs().revenue.as_ref().unwrap().fact();
+    assert_eq!(fact.get("fact_id"), Some(&JsonValue::string(revenue.id().as_str())));
+    assert_eq!(fact.get("source_sha256"), Some(&JsonValue::string(revenue.source_sha256().to_hex())));
+    let mut detail = args(&setup);
+    detail.insert("recipe".into(), JsonValue::string("basis_review"));
+    let review = call(&mut setup, "ratebase.screen", detail, None); ok(&review);
+    let single = review.envelope.data();
+    assert_eq!(members[0].get("partition_digest"), Some(&single["partition_digest"]));
+    assert_eq!(members[0].get("classification_coverage"), Some(coverage));
+    assert_eq!(coverage, &single["classification_coverage"]);
+    let JsonValue::Array(parts) = &single["revenue_partitions"] else { panic!() };
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|row| row.get("determinant_fact").unwrap().as_str().is_some()));
+    assert_eq!(call(&mut setup, "ratebase.screen", request.clone(), None).envelope.data(), data);
+    for key in ["company_id", "denominator", "classification_coverage"] {
+        let mut forged = request.clone();
+        forged.insert(key.into(), JsonValue::string("C001060"));
+        refused(&call(&mut setup, "ratebase.screen", forged, None), 201);
+    }
+    let mut unversioned = request.clone(); unversioned.remove("vintage");
+    refused(&call(&mut setup, "ratebase.screen", unversioned, None), 221);
+    let mut missing = request; missing.insert("year".into(), JsonValue::unsigned(2024));
+    let denied = call(&mut setup, "ratebase.screen", missing, None);
+    hidden(&denied);
+    assert_eq!(setup.rig.node.ledger().all_heads(), heads);
+    assert_eq!(setup.rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn nil_filed_revenue_preserves_the_unscored_member_and_refuses_full_coverage() {
+    let mut setup = setup_with_variant(2025, "0", Some("100"), vec![
+        planned("committed-clause", RateBasisKind::Negotiated, Some("75"), 2025),
+    ], Variation::NilRevenue);
+    configure(&mut setup, true);
+    let request = cohort_args(&setup);
+    let reply = call(&mut setup, "ratebase.screen", request, None);
+    refused(&reply, 270);
+    let data = reply.envelope.data();
+    assert_eq!(data["missing_revenue_count"], JsonValue::unsigned(1));
+    let JsonValue::Array(members) = &data["cohort"] else { panic!() };
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].get("revenue_minor"), Some(&JsonValue::Null));
+    assert!(members[0].get("revenue_fact").unwrap().get("fact_id").is_some());
+    let coverage = &data["classification_coverage"];
+    assert_eq!(coverage.get("confirmed_share_exact"), Some(&JsonValue::Null));
+    assert_eq!(coverage.get("meets_80_percent_diagnostic"), Some(&JsonValue::Null));
+    assert_eq!(coverage.get("disposition"), Some(&JsonValue::string("not_run")));
+}
+
+#[test]
+fn cited_but_unallocated_revenue_and_owner_disagreements_never_count_as_confirmed() {
+    for (amount, kind, share) in [
+        (None, RateBasisKind::Negotiated, "other_unknown_share_exact"),
+        (Some("100"), RateBasisKind::Index, "conflicted_share_exact"),
+    ] {
+        let mut setup = setup(2025, "100", Some("90"), vec![planned("committed-clause", kind, amount, 2025)]);
+        configure(&mut setup, true);
+        let request = cohort_args(&setup);
+        let reply = call(&mut setup, "ratebase.screen", request, None);
+        ok(&reply);
+        let coverage = &reply.envelope.data()["classification_coverage"];
+        assert_eq!(coverage.get("documented_total_minor"), Some(&JsonValue::string("10000")));
+        assert_eq!(coverage.get("confirmed_share_exact"), Some(&JsonValue::string("0/1")));
+        assert_eq!(coverage.get(share), Some(&JsonValue::string("1/1")));
+        assert_eq!(coverage.get("impossible_share_exact"), Some(&JsonValue::string("0/1")));
+        assert_eq!(coverage.get("kill_fired"), Some(&JsonValue::Bool(false)));
+    }
+}
+
+#[test]
+fn clause_review_checks_retained_text_without_changing_owner_results_or_registration() {
+    for (name, method, agreement) in [
+        ("committed-clause", RateBasisKind::Negotiated, JsonValue::Bool(true)),
+        ("committed-clause", RateBasisKind::Index, JsonValue::Bool(false)),
+        ("ambiguous", RateBasisKind::Index, JsonValue::Null),
+    ] {
+        let mut setup = setup(2025, "84", Some("100"), vec![planned(name, method, Some("84"), 2025)]);
+        configure(&mut setup, true);
+        let mut request = args(&setup);
+        let heads = setup.rig.node.ledger().all_heads();
+        let source = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&source);
+        assert!(!source.envelope.data().contains_key("basis_reviews"));
+        request.insert("recipe".into(), JsonValue::string("basis_review"));
+        let reply = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&reply);
+        assert_untrusted_clauses(&setup, &reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["source_recipe"], JsonValue::string("rev_cos"));
+        assert_eq!(data["classifier_qualified"], JsonValue::Bool(false));
+        for key in ["basis_rows", "coverage", "ratio_exact", "state", "source_calculation_digest", "input_anchor_digest"] {
+            assert_eq!(data[key], source.envelope.data()[key]);
+        }
+        assert_ne!(data["calculation_digest"], source.envelope.data()["calculation_digest"]);
+        let JsonValue::Array(rows) = &data["basis_reviews"] else { panic!() };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("agrees_with_owner"), Some(&agreement));
+        let disposition = rows[0].get("disposition").unwrap();
+        let JsonValue::Array(findings) = rows[0].get("findings").unwrap() else { panic!() };
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].get("text").is_none());
+        assert_eq!(findings[0].get("fact_id"), Some(&JsonValue::string(setup.facts[0].to_string())));
+        if name == "ambiguous" {
+            assert_eq!(disposition.get("state"), Some(&JsonValue::string("unresolved")));
+            assert_eq!(findings[0].get("kind"), Some(&JsonValue::Null));
+        } else {
+            assert_eq!(disposition.get("kind"), Some(&JsonValue::string("negotiated")));
+            assert_eq!(findings[0].get("text_sha256"), Some(&JsonValue::string(sha(b"Committed rate.").to_hex())));
+        }
+        let replay = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&replay);
+        assert_eq!(replay.envelope.data(), data);
+        refused(&call(&mut setup, "ratebase.screen.register", request.clone(),
+            Some("fpline1:sho.local.1:rsc:C001060:basis_review:FY2025:g0")), 201);
+        request.insert("basis_reviews".into(), data["basis_reviews"].clone());
+        refused(&call(&mut setup, "ratebase.screen", request, None), 201);
+        assert_eq!(setup.rig.node.ledger().all_heads(), heads);
+    }
 }
 
 #[test]

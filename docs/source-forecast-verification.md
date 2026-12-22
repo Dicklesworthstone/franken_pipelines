@@ -168,6 +168,27 @@ receipt strictly before both target start and first disclosure. Check the
 other applicable release channels, including eLibrary and public mirrors,
 before claiming precedence. An annual forecast can remain pending until 2028.
 
+## Freeze a weekly gas storage target
+
+Use `fpline.filing-deployment/17`. Keep every version 16 field and add a
+`forecast_wngsr_sources` array, which may be empty. Each row selects one weekly
+net change, in Bcf, from EIA's Weekly Natural Gas Storage Report.
+
+| Fields | Owner input |
+|---|---|
+| `reader`, `question_id`, `source_locator` | Configured reader, the forecast question's ID and the report's source locator |
+| `region` | `east`, `midwest`, `mountain`, `pacific`, `south_central`, `south_central_salt`, `south_central_nonsalt` or `lower48` |
+| `previous_week_ending`, `week_ending` | The two printed week boundaries as ISO dates, exactly seven days apart |
+| `target_start_unix_secs`, `target_end_unix_secs` | UTC target boundaries from the reviewed calendar. A week label is never read as midnight in an assumed time zone |
+| `parser` | Fingerprint of a WNGSR parser this build retains |
+| `calendar_policy`, `disclosure_policy` | Nonzero digests of the reviewed calendar rule and first-disclosure search |
+
+When weekly rows are present, the first command prints
+`fpline.forecast-source-policies/1`, or `/2` when scheduled filing rows are present
+too. Filing-only deployments keep the manifest names above. Scoring needs a
+retained original-publication witness for the week. The CSV header and the fetch
+time cannot stand in for it.
+
 ## Compare a 2026 T-1 nowcast
 
 Preview one card without submitting a forecast. The preview is read-only.

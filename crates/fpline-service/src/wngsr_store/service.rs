@@ -13,6 +13,19 @@ impl ServiceNode {
         &mut self, credential: &SessionCredential, peer_uid: u32,
         scope: &FilingDecisionScope, write: &WngsrWrite<'_>, context: &ViewContext<'_>,
     ) -> Result<Projected<WngsrCommit>, WngsrStoreError> {
+        self.admit_wngsr_with_parser(credential, peer_uid, scope, write,
+            EiaParserVersion::CURRENT, context)
+    }
+
+    /// Admit using an explicitly supported compiled parser implementation.
+    /// This supports parser-pinned source-owner imports without accepting an
+    /// arbitrary identity or backdating a fresh authority record. Retrying an
+    /// existing key always preserves its originally committed parser and intent.
+    pub fn admit_wngsr_with_parser(
+        &mut self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, write: &WngsrWrite<'_>,
+        parser: EiaParserVersion, context: &ViewContext<'_>,
+    ) -> Result<Projected<WngsrCommit>, WngsrStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?.clone();
         self.sessions.require_role(&session, ServiceRoleCap::Harvester)?;
         self.sessions.require_role(&session, ServiceRoleCap::FilingWrite)?;
@@ -29,7 +42,7 @@ impl ServiceNode {
         if self.ledger.is_degraded(ContextId::CellFil).is_some() || self.ledger.is_degraded(ContextId::CellSrc).is_some() {
             return Err(WngsrStoreError::Integrity("WNGSR source or observation authority is degraded"));
         }
-        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, context)?
+        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, parser, context)?
             else { return Ok(Projected::NotFound); };
         let (receipt, already_prepared) = match prepared {
             Prepared::Replay(receipt) => (receipt, true),
@@ -64,6 +77,29 @@ impl ServiceNode {
         &self, credential: &SessionCredential, peer_uid: u32,
         scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<WngsrSeriesView, WngsrHistoryError>>, WngsrStoreError> {
+        let Projected::Visible((history, cut)) = self.wngsr_history_at(
+            credential, peer_uid, scope, read, context,
+        )? else { return Ok(Projected::NotFound); };
+        history.project_region(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+    }
+
+    /// Read the publisher's explicit weekly net changes from the same durable
+    /// captures and causal cut as stock reads. A later previous-week stock does
+    /// not replace a retained change, and no difference or implied flow is used.
+    pub fn read_wngsr_changes_at(
+        &self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<WngsrChangeSeriesView, WngsrHistoryError>>, WngsrStoreError> {
+        let Projected::Visible((history, cut)) = self.wngsr_history_at(
+            credential, peer_uid, scope, read, context,
+        )? else { return Ok(Projected::NotFound); };
+        history.project_region_changes(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+    }
+
+    fn wngsr_history_at(
+        &self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
+    ) -> Result<Projected<(WngsrHistory, QueryCut)>, WngsrStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?;
         self.sessions.require_role(session, ServiceRoleCap::OperatorRead)?;
         self.wngsr_context(session, scope, context)?;
@@ -79,7 +115,7 @@ impl ServiceNode {
         let history = WngsrHistory::new(state.snapshots)?;
         let cut = QueryCut::new(RuntimeId::parse(&read.anchor)
             .map_err(|_| WngsrStoreError::Invalid("invalid retained WNGSR anchor identity"))?, cap, read.decided_at)?;
-        history.project_region(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+        Ok(Projected::Visible((history, cut)))
     }
 
     fn wngsr_context(

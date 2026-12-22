@@ -2,7 +2,7 @@
 
 use crate::StampError;
 
-/// Edition-dated rule specification required by `G-FILE-3` before rendering any Page 700 draft.
+/// Edition-dated rule specification required by `G-FILE-3` before rendering a draft.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilingSpec {
     pub id: String,
@@ -23,8 +23,8 @@ impl FilingSpec {
         if !crate::guard::is_valid_prefixed_id(&self.id, "fsp_") {
             return Err(StampError::MissingRuleCitation("FilingSpec id must be canonical ASCII starting with `fsp_`"));
         }
-        if self.form != "6" {
-            return Err(StampError::MissingRuleCitation("M0 Stamp supports FERC Form `6` only"));
+        if !matches!(self.form.as_str(), "2" | "6") {
+            return Err(StampError::MissingRuleCitation("Stamp supports FERC Forms `2` and `6`"));
         }
         if self.rule_citation.trim().is_empty() {
             return Err(StampError::MissingRuleCitation("G-FILE-3 requires non-empty rule_citation"));

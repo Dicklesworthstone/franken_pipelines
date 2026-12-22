@@ -117,7 +117,7 @@ impl ServiceNode {
         }
         // Only after the receipt's independent signature/window checks do we
         // read the source, under the current disclosure policy and frozen cut.
-        let source = self.discover_filing_forecast(session, anchor, &stored.commitment.registration_id, &rule)
+        let source = self.discover_native_forecast(session, anchor, &stored.commitment.registration_id, &rule)
             .map_err(refused)?;
         if window.latest_unix_secs >= source.earliest_disclosure_unix_secs
             || source.earliest_disclosure_unix_secs > cut {

@@ -61,6 +61,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["survey", "vintage", "get", rest @ ..] => retained_vintage_options(rest),
         ["survey", "source", "show", rest @ ..] => retention_options(rest),
         ["filing", "query", ..]
+        | ["legal", "show", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
         | ["prover", "ppa", "prepare" | "check", ..]
@@ -133,6 +134,7 @@ fn parse_daemon_command_opt(
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
         ["tariff", "cos", "run", rest @ ..] => ("tariff.cos", rest),
         ["tariff", "hazard", "run", rest @ ..] => ("tariff.hazard.run", rest),
+        ["legal", "show", rest @ ..] => ("legal.show", rest),
         ["legal", "exposure", "show", rest @ ..] => ("legal.exposure.show", rest),
         ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
@@ -236,7 +238,7 @@ fn parse_daemon_command_opt(
     let mut closure_forbidden_from_json = false;
     let recovery = verb.starts_with("replay.bundle.") || verb == "replay.restore.run";
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
+    let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "legal.show" | "ratebase.known_answer" | "forecast.show"
         | "question.list" | "question.show" | "question.run" | "survey.coverage.show")
         || (verb == "survey.vintage.get" && retained_vintage_options(rest))
         || (verb == "survey.source.show" && retention_options(rest))
@@ -2285,6 +2287,7 @@ fn catalog_read_arguments(
         "books.metric.run" => &["fpline", "books", "metric", "run"],
         "books.metric_bridge.run" => &["fpline", "books", "metric-bridge", "run"],
         "filing.query" => &["fpline", "filing", "query"],
+        "legal.show" => &["fpline", "legal", "show"],
         "oracle.verify" => &["fpline", "oracle", "verify"],
         "question.list" => &["fpline", "question", "list"],
         "question.show" => &["fpline", "question", "show"],
@@ -2320,7 +2323,7 @@ fn catalog_read_arguments(
             "--cut" if verb == "survey.vintage.get" => "--anchor",
             name => name,
         };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage" | "--awaiting-release" | "--station-detail") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage" | "--awaiting-release" | "--station-detail" | "--history") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
@@ -2442,9 +2445,10 @@ fn catalog_read_arguments(
     for (name, value) in &args {
         match value {
             JsonValue::Number(token) if name == "decided_at_unix_secs"
+                || (verb == "legal.show" && matches!(name.as_str(), "as_effective" | "as_known"))
                 || (matches!(verb, "question.run" | "survey.vintage.get") && matches!(name.as_str(), "cut_unix_secs" | "valid_at_unix_secs")) => {
                 if token.parse::<i64>().ok().is_none_or(|at| at.to_string() != *token) {
-                    return Err("decision cutoff must be a canonical signed Unix timestamp");
+                    return Err("time selector must be a canonical signed Unix timestamp");
                 }
             }
             JsonValue::Number(token) if token.parse::<u64>().is_err() => {
@@ -2452,6 +2456,28 @@ fn catalog_read_arguments(
             }
             JsonValue::String(text) if text.is_empty() => return Err("empty read selector"),
             _ => {}
+        }
+    }
+    if verb == "legal.show" {
+        let valid_id = args.get("legal_fact_id").and_then(JsonValue::as_str)
+            .and_then(|id| id.strip_prefix("lf_"))
+            .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        if !valid_id { return Err("legal show requires an lf_ ID with 64 lowercase hexadecimal digits"); }
+        if (args.contains_key("limit") || args.contains_key("row_offset"))
+            && args.get("history") != Some(&JsonValue::Bool(true))
+        {
+            return Err("legal show page options require --history");
+        }
+        if let Some(JsonValue::Number(token)) = args.get("limit")
+            && !matches!(token.parse::<u64>(), Ok(1..=128))
+        {
+            return Err("legal show --limit must be an integer from 1 through 128");
+        }
+        if let Some(JsonValue::Number(token)) = args.get("row_offset") {
+            let offset = token.parse::<i64>().map_err(|_| "legal show --row-offset is too large")?;
+            if offset != 0 && !args.contains_key("as_of") {
+                return Err("legal show continuation requires --as-of");
+            }
         }
     }
     Ok((args, transport))
@@ -4025,6 +4051,58 @@ mod tests {
         for operand in ["--versions=[]", "--expected-multiplier=1.014290", "--monthly-values=[]"] {
             assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
                 "--stage=historical", operand], &catalog).is_err());
+        }
+    }
+
+    #[test]
+    fn legal_show_round_trips_the_pinned_history_page_and_signed_time_selectors() {
+        let fact = format!("lf_{}", "ab".repeat(32));
+        let anchor = "anc_0000000000000042";
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let words = ["legal", "show", fact.as_str(), "--history", "--as-of", anchor,
+            "--as-known=-120", "--as-effective", "-900", "--limit=128", "--row-offset", "64"];
+        assert!(super::needs_catalog_for_parse(&words));
+        assert!(super::parse_daemon_command_fast(&words).unwrap().is_none());
+        let call = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+        assert_eq!(call.verb, "legal.show");
+        assert_eq!(call.args["legal_fact_id"], JsonValue::string(&fact));
+        assert_eq!(call.args["history"], JsonValue::Bool(true));
+        assert_eq!(call.args["as_of"], JsonValue::string(anchor));
+        assert_eq!(call.args["as_known"], JsonValue::Number("-120".into()));
+        assert_eq!(call.args["as_effective"], JsonValue::Number("-900".into()));
+        assert_eq!(call.args["limit"], JsonValue::unsigned(128));
+        assert_eq!(call.args["row_offset"], JsonValue::unsigned(64));
+        let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&parsed).unwrap();
+        let replay = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(replay.args, parsed.into_arguments());
+        assert_eq!(replay.args, call.args);
+        let direct = super::parse_daemon_command(&["legal", "show", &fact, "--peer-uid=501"], &catalog)
+            .unwrap().unwrap();
+        assert_eq!(direct.peer_uid, 501);
+        assert_eq!(direct.args, BTreeMap::from([("legal_fact_id".into(), JsonValue::string(fact))]));
+    }
+
+    #[test]
+    fn legal_show_rejects_ambiguous_cuts_and_caller_supplied_exposure_data() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let fact = format!("lf_{}", "cd".repeat(32));
+        let invalid: &[&[&str]] = &[
+            &[], &["RC-1"], &["lf_short"], &[&fact, &fact],
+            &[&fact, "--calendar-json={}"], &[&fact, "--status=final"],
+            &[&fact, "--limit=1"], &[&fact, "--history", "--limit=0"],
+            &[&fact, "--history", "--limit=129"], &[&fact, "--history", "--limit=1.5"],
+            &[&fact, "--as-known=-1", "--as-known=2"], &[&fact, "--as-effective=1.25"],
+            &[&fact, "--as-known=9223372036854775808"], &[&fact, "--row-offset=-1"],
+            &[&fact, "--history", "--row-offset=1"], &[&fact, "--as-of=anc_0000000000000001", "--row-offset=1"],
+        ];
+        for suffix in invalid {
+            let mut words = vec!["legal", "show"];
+            words.extend_from_slice(suffix);
+            assert!(super::parse_daemon_command(&words, &catalog).is_err(), "{words:?}");
         }
     }
 

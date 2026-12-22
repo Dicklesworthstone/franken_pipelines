@@ -18,12 +18,19 @@
     "cut_anchor_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "cell_fil_seq": {"type": "integer", "minimum": 0},
     "fact_count": {"type": "integer", "minimum": 0},
+    "result_schema": {"const": "fpline.packet.ror/1"},
+    "state": {"enum": ["refused", "undecidable"]},
+    "cause": {"type": "object"},
+    "metric": {"type": "string"},
+    "screen_only": {"const": true},
+    "reporting": {"type": ["string", "object"]},
     "decision_header_id": {"type": "string", "minLength": 1},
     "decision_header_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "status_ref": {"type": "string", "pattern": "^pkt_[0-9a-f]{16}$"},
     "outcome_json": {"type": "string", "minLength": 2, "contentMediaType": "application/json"}
   },
   "dependentRequired": {
+    "result_schema": ["state", "cause", "metric", "screen_only", "reporting"],
     "decision_header_id": ["decision_header_digest"],
     "decision_header_digest": ["decision_header_id"]
   },

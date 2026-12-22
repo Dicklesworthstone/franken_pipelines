@@ -71,6 +71,7 @@ pub struct FilingReadConfig {
     index_known_answers: Vec<crate::index_capture::IndexKnownAnswer>,
     notice_history_known_answers: Vec<crate::notice_history_capture::NoticeHistoryKnownAnswer>,
     forecast_filing_sources: Vec<crate::forecast_filing::FilingForecastSource>,
+    forecast_wngsr_sources: Vec<crate::forecast_wngsr::WngsrForecastSource>,
 }
 
 impl FilingReadConfig {
@@ -100,7 +101,7 @@ impl FilingReadConfig {
             #[cfg(feature = "m1")]
             tariff_captures: BTreeMap::new(),
             index_known_answers: Vec::new(), notice_history_known_answers: Vec::new(),
-            forecast_filing_sources: Vec::new() })
+            forecast_filing_sources: Vec::new(), forecast_wngsr_sources: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -309,6 +310,22 @@ impl FilingReadConfig {
 
     pub(crate) fn forecast_filing_sources(&self) -> &[crate::forecast_filing::FilingForecastSource] {
         &self.forecast_filing_sources
+    }
+
+    /// Freeze WNGSR weekly net-change selectors. Original-release evidence is
+    /// obtained from admitted source captures at resolution, never from these
+    /// selectors or an outcome supplied by a forecast caller.
+    pub fn with_forecast_wngsr_sources(
+        mut self,
+        sources: Vec<crate::forecast_wngsr::WngsrForecastSource>,
+    ) -> Result<Self, &'static str> {
+        crate::forecast_wngsr::validate_sources(&sources, &self.readers)?;
+        self.forecast_wngsr_sources = sources;
+        Ok(self)
+    }
+
+    pub(crate) fn forecast_wngsr_sources(&self) -> &[crate::forecast_wngsr::WngsrForecastSource] {
+        &self.forecast_wngsr_sources
     }
 
     /// Only bind a registration to the current principal's own declarations.

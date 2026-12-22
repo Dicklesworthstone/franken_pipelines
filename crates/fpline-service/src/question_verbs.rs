@@ -1425,6 +1425,76 @@ impl ServiceNode {
         reply
     }
 
+    /// An admitted rate is read from its legal history at the pinned cut. A
+    /// scenario calendar cannot establish a refund amount or a claim.
+    #[cfg(feature = "m0")]
+    pub(crate) fn admitted_rate_exposure(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_claim::{FilingDecisionScope, LegalFactId, LegalPayloadView, LegalStatus, LegalUse, Projected, ScopeId};
+        use crate::pct_wire::{interval, legal_source, price, retroactivity, status};
+        const VERB: &str = "legal.exposure.show";
+        let unavailable = || self.reply_refusal_for(Some(session), Some("CELL-REG"), VERB, 222,
+            "LegalStatusInsufficient", "An authorized, complete rate history is unavailable at this cut.",
+            ExitCode::DomainLaw, vec![]);
+        let Some(anchor) = args.get("as_of").and_then(JsonValue::as_str).and_then(|id| self.anchor_at(id))
+            else { return unavailable(); };
+        let result = self.with_filing_read_context(session, VERB, |registry, reader, context, _, _| {
+            let id = LegalFactId::parse(args.get("legal_fact_id")?.as_str()?).ok()?;
+            let scope = FilingDecisionScope {
+                context: ScopeId::parse(ContextId::CellReg.as_str()).ok()?, ..reader.scope.clone()
+            };
+            let Projected::Visible(Ok(stored)) = crate::legal_store::read_rate_history(
+                &self.ledger, &self.cas, &scope, id, registry, context, anchor,
+            ).ok()? else { return None; };
+            let segments = stored.selection.segments().iter().map(|segment| {
+                let view = segment.view();
+                let LegalPayloadView::Rate { schedule, component, value, minimum, maximum } = view.payload() else { return None; };
+                let witness = view.status_witness().ok()?;
+                Some(JsonValue::Object(BTreeMap::from([
+                    ("interval".into(), interval(segment.interval())),
+                    ("legal_fact_id".into(), JsonValue::string(view.id().to_string())),
+                    ("instrument".into(), JsonValue::string(view.instrument().identity.as_str())),
+                    ("schedule".into(), JsonValue::string(schedule.as_str())),
+                    ("component".into(), JsonValue::string(component.as_str())),
+                    ("rate".into(), price(value)),
+                    ("minimum".into(), minimum.as_ref().map_or(JsonValue::Null, price)),
+                    ("maximum".into(), maximum.as_ref().map_or(JsonValue::Null, price)),
+                    ("status".into(), status(view.status())),
+                    ("status_witness".into(), JsonValue::string(witness.receipt.to_hex())),
+                    ("effective_subject_to_refund".into(), JsonValue::Bool(view.status() == LegalStatus::EffectiveSubjectToRefund)),
+                    ("retroactivity".into(), retroactivity(view.retroactivity())),
+                    ("refund_conditions".into(), JsonValue::Array(view.refund_conditions().iter()
+                        .map(|condition| JsonValue::string(condition.as_str())).collect())),
+                    ("resolutions".into(), JsonValue::Array(view.resolutions().iter().map(|resolution|
+                        JsonValue::Object(BTreeMap::from([
+                            ("condition".into(), JsonValue::string(resolution.condition.as_str())),
+                            ("order".into(), JsonValue::string(resolution.order.to_string())),
+                        ]))).collect())),
+                    ("history".into(), JsonValue::Array(view.history().iter()
+                        .map(|fact| JsonValue::string(fact.to_string())).collect())),
+                    ("legal_status_sufficient_without_exposure".into(),
+                        JsonValue::Bool(view.require_use(LegalUse::RecognizeRevenue, None).is_ok())),
+                ])))
+            }).collect::<Option<Vec<_>>>()?;
+            Some(BTreeMap::from([
+                ("legal_fact_id".into(), JsonValue::string(id.to_string())),
+                ("sequence".into(), JsonValue::unsigned(stored.selection.cut().sequence())),
+                ("segments".into(), JsonValue::Array(segments)),
+                ("selection_digest".into(), JsonValue::string(stored.selection.fingerprint().to_hex())),
+                ("sources".into(), JsonValue::Array(stored.sources.iter().map(legal_source).collect())),
+                ("amount_status".into(), JsonValue::string("requires_admitted_exposure_claim")),
+                ("claim_id".into(), JsonValue::Null),
+                ("exposure_low_cents".into(), JsonValue::Null),
+                ("exposure_high_cents".into(), JsonValue::Null),
+            ]))
+        });
+        match result {
+            Err(reply) => *reply,
+            Ok(None) => unavailable(),
+            Ok(Some(data)) => self.reply_ok(VERB, Some(anchor.anchor_id.clone()), data,
+                "Rate history and refund conditions. A monetary estimate requires an admitted exposure claim.".into()),
+        }
+    }
+
     fn dispatch_read_or_compute_step(&mut self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         match verb {
             #[cfg(feature = "m1")]

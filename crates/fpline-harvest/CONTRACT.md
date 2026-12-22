@@ -710,6 +710,26 @@ Private immutable views retain selected source tokens and byte locations, the fi
 
 `tests/eia_history.rs` adds fifteen synthetic regression cases for rolling releases, revisions, immutable earlier cuts, ingest permutations, all availability coordinates, conflicting issuer evidence, missing/annotated values, exact raw locators, repeated receipts, current-grant revocation, per-capture provenance rights, hidden diagnostics and scope mismatches. No network request, durable EIA admission, original-publication certification or executed Rust/gate result is claimed by this layer.
 
+`WngsrHistory::project_region_changes` supplies the publisher-reported weekly
+net-change series needed by BD-324. Each selected row comes from the explicit
+`net_change` field of a report's current week and preserves both printed week
+boundaries. A later report's previous-week stock cannot revise an earlier
+change, and neither stock subtraction nor implied flow supplies missing values.
+Corrections to the same current-week report follow the declared issuer-vintage
+policy. Latest unavailable and annotated changes remain selected.
+
+`WngsrSelectedChange` and `WngsrChangeSeriesView` are separate sealed types with
+a separate quantity fingerprint. They retain the original decimal field,
+annotations, byte locator, capture, selected and first-retained publication
+evidence, cut, joined rights, sources, witnesses and all material clocks. Stock
+and change selection share the same bounded history, provenance coverage,
+revision-conflict and current disclosure checks. Retained change views require
+reprojection before further disclosure. Nine synthetic change-history tests
+cover cross-vintage stock differences, explicit corrections, old cuts, missing
+and annotated releases, source field identity, revision order, repeated receipts,
+clock uncertainty, regional quantities and disclosure denial. This source
+handoff produces no forecast, prospective commitment or first-publication proof.
+
 BD-052's `FeedSnapshot::prepare_document` turns a selected RSS record and file
 ordinal into an admitted one-shot plan with fetch and retry requests for the
 durable capture owner. It retains the RSS snapshot, descriptor locator, source

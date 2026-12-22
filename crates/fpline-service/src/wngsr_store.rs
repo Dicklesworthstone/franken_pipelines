@@ -6,6 +6,8 @@
 //! the CSV's civil Eastern clock nor a service clock proves first disclosure.
 mod codec;
 mod service;
+mod forecast;
+pub(crate) use forecast::forecast_change_at;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt, io::Read};
 use fpline_claim::{
@@ -14,8 +16,8 @@ use fpline_claim::{
 };
 use fpline_core::{Digest, hash::hash};
 use fpline_harvest::eia::{
-    self, MAX_EIA_BYTES, MAX_WNGSR_CAPTURES, MAX_WNGSR_HISTORY_BYTES,
-    WngsrCapture, WngsrHistory, WngsrHistoryError, WngsrRegion, WngsrReport,
+    self, EiaParserVersion, MAX_EIA_BYTES, MAX_WNGSR_CAPTURES, MAX_WNGSR_HISTORY_BYTES,
+    WngsrCapture, WngsrChangeSeriesView, WngsrHistory, WngsrHistoryError, WngsrRegion, WngsrReport,
     WngsrSeriesView, WngsrSnapshot, WngsrVintagePolicy,
 };
 use fpline_ledger::{Anchor, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError, LedgerStore};
@@ -142,6 +144,8 @@ impl Event {
 struct State {
     snapshots: Vec<WngsrSnapshot>,
     receipts: BTreeMap<String, WngsrAdmissionReceipt>,
+    parsers: BTreeMap<String, EiaParserVersion>,
+    inputs: BTreeMap<Digest, [RetainedSourceInput; 4]>,
     raw_bytes: usize,
     rights: usize,
 }
@@ -238,7 +242,9 @@ fn maximum_time(left: SupportedTime, right: SupportedTime) -> Result<SupportedTi
 fn snapshot(
     ledger: &LedgerStore, event: &Event, seq: u64, record: TimeEvidence, bytes: &[u8],
 ) -> Result<WngsrSnapshot, WngsrStoreError> {
-    Ok(WngsrSnapshot::parse(bytes, WngsrCapture {
+    let parser = EiaParserVersion::from_fingerprint(event.parser)
+        .ok_or(WngsrStoreError::ParserUnavailable)?;
+    Ok(WngsrSnapshot::parse_with_parser(bytes, WngsrCapture {
         source_sha256: event.inputs[0].raw.source_sha256,
         revision: event.revision, revision_source: event.inputs[2].raw.source_sha256,
         publication: event.publication, publication_source: event.inputs[1].raw.source_sha256,
@@ -246,7 +252,7 @@ fn snapshot(
         admission: FilingAdmission { sequence: seq, ordinal: 0,
             available_to_decider: admission_time(ledger, event, record)?,
             witness: event.inputs[3].raw.content_digest, restrictions: event.restrictions()? },
-    })?)
+    }, parser)?)
 }
 fn bounded_append(state: &mut State, event: &Event) -> Result<(), WngsrStoreError> {
     let bytes = usize::try_from(event.source_bytes).map_err(|_| WngsrStoreError::Invalid("WNGSR size overflow"))?;
@@ -264,7 +270,8 @@ fn recover(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     context: &ViewContext<'_>, cap: u64, anchor: Option<&Anchor>, operational_at: Option<Instant>,
 ) -> Result<Projected<State>, WngsrStoreError> {
-    let mut state = State { snapshots: vec![], receipts: BTreeMap::new(), raw_bytes: 0, rights: 0 };
+    let mut state = State { snapshots: vec![], receipts: BTreeMap::new(),
+        parsers: BTreeMap::new(), inputs: BTreeMap::new(), raw_bytes: 0, rights: 0 };
     let mut prefix = 0_u64;
     let mut ready = BTreeMap::new();
     for batch in ledger.batches_for(ContextId::CellFil).iter().take_while(|batch| batch.seq <= cap) {
@@ -301,7 +308,8 @@ fn recover(
                 return Err(WngsrStoreError::Integrity("WNGSR admission is outside its served causal anchor"));
             }
         }
-        if event.parser != eia::parser_fingerprint() { return Err(WngsrStoreError::ParserUnavailable); }
+        let parser = EiaParserVersion::from_fingerprint(event.parser)
+            .ok_or(WngsrStoreError::ParserUnavailable)?;
         bounded_append(&mut state, &event)?;
         let parsed = snapshot(ledger, &event, batch.seq, batch.record_time, &source_bytes(cas, &event.inputs[0])?)?;
         if parsed.fingerprint() != event.snapshot { return Err(WngsrStoreError::Integrity("247 ReparseMismatch: retained WNGSR snapshot differs")); }
@@ -310,6 +318,8 @@ fn recover(
         if state.receipts.insert(event.key.clone(), receipt).is_some() {
             return Err(WngsrStoreError::Integrity("reused WNGSR admission idempotency key"));
         }
+        state.parsers.insert(event.key.clone(), parser);
+        state.inputs.insert(parsed.fingerprint(), event.inputs.clone());
         state.snapshots.push(parsed);
     }
     if prefix != cap { return Err(WngsrStoreError::Integrity("WNGSR authority cut is not retained")); }
@@ -318,7 +328,7 @@ fn recover(
 
 fn prepare(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
-    write: &WngsrWrite<'_>, context: &ViewContext<'_>,
+    write: &WngsrWrite<'_>, parser: EiaParserVersion, context: &ViewContext<'_>,
 ) -> Result<Projected<Prepared>, WngsrStoreError> {
     if write.key.is_empty() || write.key.len() > 1024 || write.evidence.revision == 0 {
         return Err(WngsrStoreError::Invalid("WNGSR admission requires a bounded key and explicit positive issuer order"));
@@ -328,23 +338,29 @@ fn prepare(
             retain_source_input(write.evidence.revision_witness)?, retain_source_input(write.evidence.delivery_witness)?],
         publication: write.evidence.publication, revision: write.evidence.revision,
         available_to_decider: write.evidence.available_to_decider, retrieved_at: write.source.metadata().retrieved_at,
-        source_bytes: write.source.metadata().size, parser: eia::parser_fingerprint(),
+        source_bytes: write.source.metadata().size, parser: parser.fingerprint(),
         snapshot: Digest::from_bytes([0; 32]), refs: vec![] };
     if !permitted(&event, context)? { return Ok(Projected::NotFound); }
     let Projected::Visible(refs) = verified_inputs(ledger, cas, &event, context)?
         else { return Ok(Projected::NotFound); };
     event.refs = refs;
-    WngsrReport::parse(write.source.bytes(), event.inputs[0].raw.source_sha256)
-        .map_err(WngsrHistoryError::from)?;
     let head = ledger.head(ContextId::CellFil);
     let Projected::Visible(mut state) = recover(ledger, cas, scope, context, head.seq, None, None)?
         else { return Ok(Projected::NotFound); };
     if let Some(receipt) = state.receipts.get(write.key) {
+        // A retry keeps the original recorded parser and exact intent. A new
+        // binary's default cannot manufacture a conflict or rewrite old pins.
+        // recover has already rerun that implementation over its original CAS
+        // bytes and compared the complete snapshot before exposing the receipt.
+        event.parser = state.parsers.get(write.key)
+            .ok_or(WngsrStoreError::Integrity("WNGSR replay lost its retained parser"))?.fingerprint();
         if receipt.input_digest != event.input_digest()? {
             return Err(WngsrStoreError::Conflict("WNGSR idempotency key names a different source or evidence handoff"));
         }
         return Ok(Projected::Visible(Prepared::Replay(receipt.clone())));
     }
+    WngsrReport::parse_with_parser(write.source.bytes(), event.inputs[0].raw.source_sha256, parser)
+        .map_err(WngsrHistoryError::from)?;
     bounded_append(&mut state, &event)?;
     head.seq.checked_add(1).ok_or(WngsrStoreError::Invalid("WNGSR authority sequence exhausted"))?;
     // All variable metadata must round-trip before the first durable write.

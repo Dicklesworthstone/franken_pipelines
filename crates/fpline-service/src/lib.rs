@@ -48,6 +48,8 @@ pub mod forecast_verify;
 #[cfg(feature = "m0")]
 pub mod forecast_filing;
 #[cfg(feature = "m0")]
+pub mod forecast_wngsr;
+#[cfg(feature = "m0")]
 pub mod forecast_skill;
 #[cfg(feature = "m0")]
 pub mod forecast_log;
@@ -73,6 +75,8 @@ mod retention;
 pub mod tariff_capture;
 #[cfg(all(feature = "m0", feature = "m1"))]
 pub mod fuel_manifest;
+#[cfg(feature = "m0")]
+pub mod stamp_xbrl;
 #[cfg(feature = "m0")]
 pub mod workpaper_capture;
 #[cfg(feature = "m0")]

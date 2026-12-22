@@ -167,6 +167,12 @@ fn notice(value: &ResolvedNotice, evidence: &mut BTreeSet<Digest>) -> Option<Jso
 pub(crate) fn ceiling_data(input: &CeilingInput, resolved: &ResolvedCeiling, context: &ViewContext<'_>)
     -> Option<BTreeMap<String, JsonValue>>
 {
+    ceiling_screen_data(input, resolved, context, false)
+}
+
+pub(crate) fn ceiling_screen_data(input: &CeilingInput, resolved: &ResolvedCeiling, context: &ViewContext<'_>, review: bool)
+    -> Option<BTreeMap<String, JsonValue>>
+{
     let view = &resolved.view;
     let declaration = input.fingerprint().ok()?;
     let mut evidence = BTreeSet::from([declaration, view.fingerprint, input.spec.admission.witness]);
@@ -277,6 +283,10 @@ pub(crate) fn ceiling_data(input: &CeilingInput, resolved: &ResolvedCeiling, con
         ("evidence_digests".into(), JsonValue::Array(evidence.into_iter().map(text).collect())),
         ("untrusted".into(), JsonValue::Array(untrusted)),
     ]);
+    if review {
+        crate::rev_cos_wire::add_basis_review(&mut data, resolved.bases.iter()
+            .map(|(id, row)| (id, &row.handoff)), &resolved.clauses)?;
+    }
     let digest = hash(&json::encode_object(&data).ok()?);
     data.insert("calculation_digest".into(), text(digest));
     data.insert("disclosure_policy_epoch".into(), number(context.policy.epoch()));

@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:legal.show:output:1",
+  "title": "Admitted legal fact, applicable version and bounded history",
+  "description": "The requested fact stays separate from the version selected at as_effective. History pages repeat the complete segment timeline and never truncate it.",
+  "type": "object",
+  "required": ["fact", "as_known", "sequence"],
+  "properties": {
+    "fact": {"$ref": "#/$defs/record"},
+    "as_known": {"type": "integer"},
+    "sequence": {"type": "integer", "minimum": 0},
+    "selected": {"$ref": "#/$defs/record"},
+    "as_effective": {"type": "integer"},
+    "status_witness": {"$ref": "#/$defs/hash"},
+    "selection_digest": {"$ref": "#/$defs/hash"},
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["interval", "legal_fact_id", "status", "status_witness"],
+        "properties": {
+          "interval": {"$ref": "#/$defs/interval"},
+          "legal_fact_id": {"$ref": "#/$defs/fact"},
+          "status": {"$ref": "#/$defs/status"},
+          "status_witness": {"$ref": "#/$defs/hash"}
+        }
+      }
+    },
+    "version_count": {"type": "integer", "minimum": 1},
+    "row_offset": {"type": "integer", "minimum": 0},
+    "next_offset": {"type": ["integer", "null"], "minimum": 1},
+    "versions": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/record"}}
+  },
+  "dependentRequired": {
+    "selected": ["as_effective", "status_witness"],
+    "versions": ["selection_digest", "segments", "version_count", "row_offset", "next_offset"]
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "fact": {"type": "string", "pattern": "^lf_[0-9a-f]{64}$"},
+    "interval": {
+      "type": "object",
+      "required": ["start_unix_seconds", "end_unix_seconds", "end_exclusive"],
+      "properties": {"start_unix_seconds": {"type": "integer"}, "end_unix_seconds": {"type": "integer"}, "end_exclusive": {"const": true}}
+    },
+    "time": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["earliest_unix_seconds", "latest_unix_seconds"],
+          "properties": {"earliest_unix_seconds": {"type": "integer"}, "latest_unix_seconds": {"type": "integer"}}
+        }
+      ]
+    },
+    "status": {
+      "type": "object",
+      "required": ["kind", "judicial_review_pending", "vacatur"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "filed",
+            "suspended",
+            "effective_subject_to_refund",
+            "final",
+            "vacated_or_remanded",
+            "rejected",
+            "withdrawn",
+            "superseded",
+            "expired"
+          ]
+        },
+        "judicial_review_pending": {"type": ["boolean", "null"]},
+        "vacatur": {"type": ["boolean", "null"]}
+      }
+    },
+    "commit": {
+      "type": "object",
+      "required": ["context", "seq", "digest"],
+      "properties": {"context": {"type": "string"}, "seq": {"type": "integer", "minimum": 0}, "digest": {"$ref": "#/$defs/hash"}}
+    },
+    "price": {
+      "type": "object",
+      "required": ["currency", "mantissa", "scale", "denominator_kind", "basis_id"],
+      "properties": {
+        "currency": {"type": "string"},
+        "mantissa": {"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"},
+        "scale": {"type": "integer", "minimum": 0},
+        "denominator_kind": {"type": "string"},
+        "basis_id": {"type": "string"}
+      }
+    },
+    "retroactivity": {
+      "type": "object",
+      "required": ["kind", "reference"],
+      "properties": {
+        "kind": {"enum": ["refund_with_interest", "prospective_only", "ppa_to_production_month", "true_up", "none"]},
+        "reference": {"type": ["string", "null"]}
+      }
+    },
+    "resolution": {"type": "object", "required": ["condition", "order"], "properties": {"condition": {"type": "string"}, "order": {"type": "string"}}},
+    "source": {
+      "type": "object",
+      "required": [
+        "fact_id",
+        "source_sha256",
+        "cas_root",
+        "content_digest",
+        "committed",
+        "source_key",
+        "endpoint",
+        "retrieved_at_unix_seconds",
+        "authority_witness",
+        "evidence_refs"
+      ],
+      "properties": {
+        "fact_id": {"$ref": "#/$defs/fact"},
+        "source_sha256": {"$ref": "#/$defs/hash"},
+        "cas_root": {"$ref": "#/$defs/hash"},
+        "content_digest": {"$ref": "#/$defs/hash"},
+        "committed": {"$ref": "#/$defs/commit"},
+        "source_key": {"type": "string"},
+        "endpoint": {"type": "string"},
+        "retrieved_at_unix_seconds": {"type": "integer"},
+        "authority_witness": {"type": "boolean"},
+        "evidence_refs": {"type": "array", "items": {"$ref": "#/$defs/commit"}}
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": [
+        "legal_fact_id",
+        "kind",
+        "issuer",
+        "instrument",
+        "version",
+        "payload",
+        "effective",
+        "act_time",
+        "publication",
+        "available_to_decider",
+        "status",
+        "jurisdiction",
+        "retroactivity",
+        "conditions",
+        "refund_conditions",
+        "resolutions",
+        "supersedes",
+        "committed",
+        "sources"
+      ],
+      "properties": {
+        "legal_fact_id": {"$ref": "#/$defs/fact"},
+        "kind": {"type": "string"},
+        "issuer": {
+          "type": "object",
+          "required": ["kind", "ids"],
+          "properties": {"kind": {"type": "string"}, "ids": {"type": "array", "items": {"type": "string"}}}
+        },
+        "instrument": {"type": "string"},
+        "version": {"type": "string"},
+        "payload": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"enum": ["rate", "money", "quantity", "clause", "right", "designation"]},
+            "rate": {"$ref": "#/$defs/price"},
+            "minimum": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/price"}]},
+            "maximum": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/price"}]},
+            "text_sha256": {"$ref": "#/$defs/hash"}
+          }
+        },
+        "effective": {"$ref": "#/$defs/interval"},
+        "act_time": {"$ref": "#/$defs/time"},
+        "publication": {"$ref": "#/$defs/time"},
+        "available_to_decider": {"$ref": "#/$defs/time"},
+        "status": {"$ref": "#/$defs/status"},
+        "jurisdiction": {
+          "type": "object",
+          "required": ["kind", "state"],
+          "properties": {"kind": {"type": "string"}, "state": {"type": ["string", "null"]}}
+        },
+        "retroactivity": {"$ref": "#/$defs/retroactivity"},
+        "conditions": {"type": "array", "items": {"type": "string"}},
+        "refund_conditions": {"type": "array", "items": {"type": "string"}},
+        "resolutions": {"type": "array", "items": {"$ref": "#/$defs/resolution"}},
+        "supersedes": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/fact"}]},
+        "committed": {"$ref": "#/$defs/commit"},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/source"}}
+      }
+    }
+  }
+}
