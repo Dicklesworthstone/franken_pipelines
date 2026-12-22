@@ -115,6 +115,15 @@ fn pin_is_independent_of_row_and_set_order_but_binds_every_field() {
 fn old_epoch_or_same_epoch_changed_policy_cannot_reuse_authority() {
     let source = fixture_text();
     let old = RoleRegistry::load(&source).unwrap();
+    // One axis at a time. A check of the digest alone would accept the first pin.
+    let pin = old.pin();
+    let other = RoleRegistry::load(&source.replacen("fixture:operator-appointment", "fixture:changed", 1)).unwrap();
+    assert_eq!(other.pin().epoch(), pin.epoch());
+    for stale in [PolicyPin::new(pin.epoch() + 1, pin.digest()).unwrap(),
+        PolicyPin::new(pin.epoch(), other.pin().digest()).unwrap()] {
+        assert_eq!(scheduler(&old).require_scope(stale, &scope("SYS-A")), Err(AuthzError::PolicyMismatch));
+    }
+    assert_eq!(scheduler(&old).require_scope(pin, &scope("SYS-A")), Ok(()));
     for new_source in [source.replacen("epoch = 1", "epoch = 2", 1),
         source.replacen("fixture:operator-appointment", "fixture:changed", 1)] {
         let current = RoleRegistry::load(&new_source).unwrap();

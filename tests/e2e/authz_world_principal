@@ -17,3 +17,16 @@ if [[ -e "$FPLINE_TESTLOG_OUT" || -L "$FPLINE_TESTLOG_OUT" ]]; then
 fi
 "$authz_test_bin" --exact authz_world_principal_scenario --nocapture
 test -s "$FPLINE_TESTLOG_OUT"
+# The shared validator recounts the steps, so a skipped step cannot end in PASS.
+python3 -B - "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" "$FPLINE_TESTLOG_OUT" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import testlog_v1 as tl
+
+with open(sys.argv[2], "rb") as log:
+    raw = log.read()
+log_digest, trace_digest = tl.validate_log_bytes(
+    raw, expected_bead="BD-034", expected_bin_digests={}, log_path=sys.argv[2])
+print(f"log_digest={log_digest} trace_digest={trace_digest}")
+PY

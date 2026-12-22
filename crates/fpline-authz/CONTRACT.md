@@ -107,11 +107,13 @@ minters and preservation of taint. Tests are authored, not claimed executed.
 through `FPLINE_AUTHZ_TEST_BIN` (or `XTASK_BIN` for the script smoke check).
 `FPLINE_TESTLOG_OUT` selects its FMT-TESTLOG-1 output. The scenario constructs
 records from actual results, includes source and fixture digests, leaves `gate`
-null, and marks qualification unclaimed. The script's false-executable smoke
-was checked without generating a scenario log; native execution remains open.
+null, and marks qualification unclaimed. Its first step compares the sources
+compiled into the executable with the checkout, so a stale binary fails instead
+of taking the newer revision's label. The script then runs the shared
+FMT-TESTLOG-1 validator over the log and prints its digest.
 The manifest independence checker returns NOT-RUN while any physical owner is
-missing. Its current output lists fpline-hydro, fpline-prover and
-fpline-gym-shadow, and is not an authority/physics replay proof.
+missing, and that makes the whole run NOT-RUN. Its current output lists
+fpline-hydro and fpline-gym-shadow, and is not an authority/physics replay proof.
 
 ## Known gaps
 

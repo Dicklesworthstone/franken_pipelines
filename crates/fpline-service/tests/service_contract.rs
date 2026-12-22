@@ -501,6 +501,14 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert_eq!(third.exit, ExitCode::Ok);
 
     assert_ne!(third.envelope.anchor(), Some(page_cut));
+    // BD-034: three commits moved the anchor. The deployment is still the same world.
+    let oriented = node.dispatch(ServiceRequest {
+        credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "world.show".into(), idempotency_key: None, args: BTreeMap::new(),
+    });
+    assert_eq!(oriented.exit, ExitCode::Ok);
+    assert_ne!(oriented.envelope.anchor(), Some(anchor_before.as_str()));
+    assert_eq!(oriented.envelope.data()["world"], JsonValue::string(shadow_world().to_string()));
     let replay = node.dispatch(ServiceRequest {
         credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
         verb: "log.show".into(), idempotency_key: None,

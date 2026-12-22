@@ -184,7 +184,7 @@ fn taint_is_monotone_and_preserved_by_self_views_and_outbound_material() {
 }
 
 #[test]
-fn all_worlds_use_one_core_corpus_and_deployment_identity_ignores_anchors() {
+fn all_worlds_use_one_core_corpus_and_deployments_stay_distinct() {
     let corpus = world_id_cases::load().unwrap();
     let fixture = fixture_text();
     let load_one_world = |token: &str| {
@@ -207,12 +207,6 @@ fn all_worlds_use_one_core_corpus_and_deployment_identity_ignores_anchors() {
         assert!(matches!(
             error, AuthzError::InvalidRegistry { field, .. } if field == "world"
         ), "{token:?} must be refused at the registry's world field");
-    }
-    for token in [SIM, SHADOW, "sho.fixture.12345", LIVE] {
-        let w = world(token);
-        for _anchor_sequence in [1_u64, 2, 1_000, u64::MAX] {
-            assert_eq!(w.to_canonical_bytes(), token.as_bytes());
-        }
     }
     for suffix in ["a", "b", "c", "z", "2", "7"] {
         let a = world(&format!("shp.deploy{suffix}"));
