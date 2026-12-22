@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+#[cfg(feature = "role-scorer")]
+pub mod gym_storage;
 #[cfg(feature = "m1")]
 mod books;
 #[cfg(feature = "m1")]

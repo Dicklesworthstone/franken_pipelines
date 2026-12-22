@@ -30,6 +30,12 @@ pub fn registered(bead: &str) -> Option<Registration> {
             ("leaked_truth", "sec35_5_clairvoyant_zero_loss_detector"),
             ("always_refuse", "e_refuse_denominator_gate"),
         ]),
+        "BD-147" => (hash(b"bd147.local_resume_library.v1"), 1_000, &[
+            ("before_release", "admitted_turn_replay"),
+            ("after_release", "discard_unpublished_release"),
+            ("after_dispatch", "single_durable_cut"),
+            ("after_cut", "committed_reply_replay"),
+        ]),
         _ => return None,
     };
     let controls = rows.iter().map(|&(class, control)| (class, [ControlId::new(control)])).collect();

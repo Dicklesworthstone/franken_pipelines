@@ -854,6 +854,7 @@ draft_remap = "girth unity P3c:354"
 
 [[verb]]
 canonical = "fpline gym advisory register"
+mcp_cluster = "none"
 class = "record"
 effect = "record → avt"
 modes = "G synthetic by default; authorized Shadow human trials wait for OPEN-GYM-10 and OPEN-GYM-15; L→305"
@@ -862,6 +863,7 @@ milestone = "M4"
 
 [[verb]]
 canonical = "fpline gym advisory run"
+mcp_cluster = "gym_audit"
 class = "compute"
 effect = "none"
 modes = "G synthetic by default; authorized Shadow human trial scope as above; L→305"
@@ -870,6 +872,7 @@ milestone = "M4"
 
 [[verb]]
 canonical = "fpline gym advisory show"
+mcp_cluster = "gym_audit"
 class = "read"
 effect = "none"
 modes = "G synthetic by default; authorized Shadow human trial scope as above; L→305"
@@ -878,6 +881,7 @@ milestone = "M4"
 
 [[verb]]
 canonical = "fpline gym agent register"
+mcp_cluster = "gym_enrolment"
 class = "prepare"
 effect = "record → gym"
 modes = "G; S, L→305"
@@ -886,6 +890,7 @@ draft_remap = "gym commit P4:382"
 
 [[verb]]
 canonical = "fpline gym budget check"
+mcp_cluster = "gym_enrolment"
 class = "compute"
 effect = "none"
 modes = "G; S, L→305"
@@ -894,6 +899,7 @@ draft_remap = "gym estimate P4:242, 381"
 
 [[verb]]
 canonical = "fpline gym checkpoint register"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "record → ep"
 modes = "G; S, L→305"
@@ -902,6 +908,7 @@ draft_remap = "gym checkpoint P4:386"
 
 [[verb]]
 canonical = "fpline gym close"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "record → ep"
 modes = "G; S, L→305"
@@ -910,6 +917,7 @@ draft_remap = "P4:386"
 
 [[verb]]
 canonical = "fpline gym debrief show"
+mcp_cluster = "gym_audit"
 class = "read"
 effect = "none"
 modes = "G; S, L→305"
@@ -918,6 +926,7 @@ milestone = "M1"
 
 [[verb]]
 canonical = "fpline gym delegation prepare"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "effect → ctl"
 modes = "G; S, L→305"
@@ -926,6 +935,7 @@ draft_remap = "gym delegate, takeover P4:385"
 
 [[verb]]
 canonical = "fpline gym receipt show"
+mcp_cluster = "gym_audit"
 class = "read"
 effect = "none"
 modes = "GSL"
@@ -934,6 +944,7 @@ draft_remap = "gym receipt P4:386"
 
 [[verb]]
 canonical = "fpline gym response show"
+mcp_cluster = "gym_audit"
 class = "read"
 effect = "none"
 modes = "G; S, L→305"
@@ -942,6 +953,7 @@ milestone = "M3"
 
 [[verb]]
 canonical = "fpline gym start"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "record → ep"
 modes = "G; S, L→305"
@@ -950,6 +962,7 @@ draft_remap = "P4:383; gym resume P4:386 → --resume"
 
 [[verb]]
 canonical = "fpline gym step"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "record → gym, episode scope, opaque <slot> or <slot>.<principal> for multi-principal OrgSpec, NT, g0"
 modes = "G; S, L→305"
@@ -958,6 +971,7 @@ milestone = "M1"
 
 [[verb]]
 canonical = "fpline gym takeover prepare"
+mcp_cluster = "gym_play"
 class = "prepare"
 effect = "effect → ctl"
 modes = "G; S, L→305"
@@ -966,14 +980,16 @@ draft_remap = "gym delegate, takeover P4:385"
 
 [[verb]]
 canonical = "fpline gym task list"
+mcp_cluster = "gym_enrolment"
 class = "read"
 effect = "none"
-modes = "GSL"
+modes = "G; S, L→305"
 owner = "Hydrotest §32"
 draft_remap = "gym tasks P4:380"
 
 [[verb]]
 canonical = "fpline gym verify"
+mcp_cluster = "gym_audit"
 class = "compute"
 effect = "none"
 modes = "GSL"

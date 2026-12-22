@@ -143,6 +143,9 @@ pub struct CanonicalVerbRow {
     pub owner: String,
     pub milestone: String,
     pub draft_remap: String,
+    /// An explicit "none" keeps a registrar verb off MCP. Earlier registry
+    /// snapshots have no routing metadata and cannot supply a gym tool set.
+    pub mcp_cluster: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -191,8 +194,29 @@ impl CanonicalVerbs {
                 owner,
                 milestone: opt_str(t, "milestone").unwrap_or_default(),
                 draft_remap: opt_str(t, "draft_remap").unwrap_or_default(),
+                mcp_cluster: t.get("mcp_cluster")
+                    .map(|_| req_str("verbs", &canonical, t, "mcp_cluster")).transpose()?,
                 canonical,
             });
+        }
+        let gym: Vec<_> = rows.iter().filter(|r| r.canonical.starts_with("fpline gym ")).collect();
+        if gym.iter().any(|r| r.mcp_cluster.is_some()) {
+            let mut sizes = BTreeMap::new();
+            for row in gym {
+                match row.mcp_cluster.as_deref() {
+                    Some("none") => (),
+                    Some(cluster @ ("gym_enrolment" | "gym_play" | "gym_audit")) => {
+                        let n = sizes.entry(cluster).or_insert(0);
+                        *n += 1;
+                        if *n > 7 {
+                            return Err(cerr("verbs", &row.canonical, "mcp_cluster", ErrorKind::InvalidValue,
+                                "gym MCP cluster exceeds seven tools"));
+                        }
+                    }
+                    _ => return Err(cerr("verbs", &row.canonical, "mcp_cluster", ErrorKind::InvalidValue,
+                        "expected one gym MCP cluster or explicit none")),
+                }
+            }
         }
         let mut retired = Vec::new();
         for t in table_rows("verbs", &doc, "retired_verb", false)? {

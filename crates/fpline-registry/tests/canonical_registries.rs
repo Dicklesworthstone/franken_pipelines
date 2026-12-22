@@ -633,3 +633,29 @@ fn canonical_verbs_rejects_hyphenated_underscore_nonascii_modes_and_pair_owners(
         assert!(CanonicalVerbs::load(&doc).is_ok(), "punctuation-only owner `{ok_owner}` must not be vacuously flagged as mode tokens");
     }
 }
+
+#[test]
+fn gym_session_clusters_are_complete_and_bounded_bd_147() {
+    let text = include_str!("../../../registries/verbs.toml");
+    let verbs = CanonicalVerbs::load(text).unwrap();
+    for (cluster, expected) in [
+        ("gym_enrolment", &["agent register", "budget check", "task list"][..]),
+        ("gym_play", &["checkpoint register", "close", "delegation prepare", "start", "step", "takeover prepare"]),
+        ("gym_audit", &["advisory run", "advisory show", "debrief show", "receipt show", "response show", "verify"]),
+        ("none", &["advisory register"]),
+    ] {
+        let tools = verbs.rows().iter().filter(|r| r.mcp_cluster.as_deref() == Some(cluster))
+            .filter_map(|r| r.canonical.strip_prefix("fpline gym ")).collect::<Vec<_>>();
+        assert_eq!(tools, expected);
+        assert!(tools.len() <= 7);
+    }
+    assert_eq!(verbs.lookup("fpline gym task list").unwrap().modes, "G; S, L→305");
+    let field = "mcp_cluster = \"gym_enrolment\"";
+    for invalid in [
+        text.replacen(field, "", 1),
+        text.replacen(field, "mcp_cluster = \"gym_unknown\"", 1),
+        text.replacen(field, "mcp_cluster = \"gym_play\"", 2),
+    ] {
+        assert_eq!(CanonicalVerbs::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue);
+    }
+}

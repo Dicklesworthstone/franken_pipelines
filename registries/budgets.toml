@@ -631,7 +631,8 @@ main_deps = ["gym-contract", "domain K/E"]
 kloc_target = 18.0
 first_ship = "M1"
 first_ship_slices = ["M1"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-gym-world/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-gym-shadow"

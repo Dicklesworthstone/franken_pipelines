@@ -17,7 +17,13 @@ name = "fpline-fuel-manifest"
 path = "src/bin/fpline-fuel-manifest.rs"
 required-features = ["m0", "m1"]
 
+[[test]]
+name = "e2e_bd_147"
+path = "tests/e2e_bd_147.rs"
+required-features = ["role-scorer"]
+
 [features]
+role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-world"]
 m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz"]
 m0 = [
     "dep:fpline-claim",
@@ -37,6 +43,8 @@ projection-fsqlite = ["fpline-projection/fsqlite"]
 projection-segments = ["fpline-projection/segments-only"]
 
 [dependencies]
+fpline-gym-contract = { path = "../fpline-gym-contract", optional = true }
+fpline-gym-world = { path = "../fpline-gym-world", optional = true }
 fpline-books = { path = "../fpline-books", optional = true }
 fpline-fa-bridge = { path = "../fpline-fa-bridge", optional = true }
 fpline-core = { path = "../fpline-core" }
@@ -68,6 +76,7 @@ fpline-stamp = { path = "../fpline-stamp", optional = true }
 
 [dev-dependencies]
 fpline-coupon = { path = "../fpline-coupon" }
+fpline-lab = { path = "../fpline-lab" }
 
 [lints]
 workspace = true
