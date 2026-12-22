@@ -789,6 +789,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-firm"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-formats",
+ "fpline-money",
+ "fpline-tariff",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-forecast"
 version = "0.0.1"
 dependencies = [
@@ -973,6 +986,7 @@ dependencies = [
  "fpline-envelope",
  "fpline-fa-bridge",
  "fpline-filing",
+ "fpline-firm",
  "fpline-forecast",
  "fpline-formats",
  "fpline-gym-contract",

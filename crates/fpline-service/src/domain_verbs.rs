@@ -4664,6 +4664,7 @@ fn decode_position_event_map(m: &BTreeMap<String, JsonValue>) -> Result<fpline_r
         PK::SettlementMoratoriumEnd(elibrary_accession) => PositionEventKind::SettlementMoratoriumEnd { elibrary_accession },
         PK::SettlementComeback(elibrary_accession) => PositionEventKind::SettlementComeback { elibrary_accession },
         PK::ContractExpiry(source_selection_rule) => PositionEventKind::ContractExpiry { source_selection_rule },
+        PK::RofrWindow { .. } => return Err("ROFR windows require the controlling agreement".into()),
     };
     let event_date = match p.event_date { None => None, Some(ymd) => Some(cd(ymd).ok_or("invalid event_date")?) };
     let legal_status = match p.legal_status.as_str() {
@@ -4676,13 +4677,14 @@ fn decode_position_event_map(m: &BTreeMap<String, JsonValue>) -> Result<fpline_r
 }
 
 #[cfg(feature = "m0")]
-fn encode_position_event_map(e: &fpline_ratebase::position_event::PositionEvent) -> BTreeMap<String, JsonValue> {
+pub(crate) fn encode_position_event_map(e: &fpline_ratebase::position_event::PositionEvent) -> BTreeMap<String, JsonValue> {
     use fpline_filing::vault_codec::{ParsedEffectiveDateRoute as PR, ParsedPositionEvent, ParsedPositionEventKind as PK};
     use fpline_ratebase::position_event::{EffectiveDateRoute, LegalStatusKind, PositionEventKind};
     let legal_status = match e.legal_status {
         LegalStatusKind::Effective => "effective", LegalStatusKind::EffectiveSubjectToRefund => "effective_subject_to_refund",
         LegalStatusKind::Final => "final", LegalStatusKind::Suspended => "suspended", LegalStatusKind::Proposed => "proposed",
         LegalStatusKind::Draft => "draft", LegalStatusKind::Withdrawn => "withdrawn", LegalStatusKind::Vacated => "vacated",
+        LegalStatusKind::Filed => "filed",
     }.to_owned();
     let kind = match &e.kind {
         PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => PK::OilIndexCeilingEffective {
@@ -4692,6 +4694,9 @@ fn encode_position_event_map(e: &fpline_ratebase::position_event::PositionEvent)
         PositionEventKind::SettlementMoratoriumEnd { elibrary_accession } => PK::SettlementMoratoriumEnd(elibrary_accession.clone()),
         PositionEventKind::SettlementComeback { elibrary_accession } => PK::SettlementComeback(elibrary_accession.clone()),
         PositionEventKind::ContractExpiry { source_selection_rule } => PK::ContractExpiry(source_selection_rule.clone()),
+        PositionEventKind::RofrWindow { clause, closes_exclusive: d } => PK::RofrWindow {
+            clause: clause.clone(), closes_exclusive: (d.year, d.month, d.day),
+        },
     };
     let wire = ParsedPositionEvent { event_key: e.event_key.clone(), version: e.version, supersedes: e.supersedes.clone(), right_id: e.right_id.clone(), system_key: e.system_key.clone(), kind, event_date: e.event_date.map(|d| (d.year, d.month, d.day)), legal_fact_id: e.legal_fact_id.clone(), legal_fact_digest: e.legal_fact_digest, legal_status, available_at_unix_secs: e.available_at_unix_secs };
     let bytes = fpline_filing::vault_codec::encode_position_event_json(&wire, &e.event_id, e.digest).unwrap_or_else(|_| b"{}".to_vec());

@@ -16,5 +16,8 @@ fpline-tariff = { path = "../fpline-tariff" }
 fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
 
+[dev-dependencies]
+fpline-money = { path = "../fpline-money" }
+
 [lints]
 workspace = true

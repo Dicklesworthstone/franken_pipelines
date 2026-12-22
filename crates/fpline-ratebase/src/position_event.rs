@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::Digest;
 use fpline_core::hash::Hasher;
+use fpline_claim::{LegalKind, LegalPayloadView, LegalStatus, LegalView};
+use fpline_time::{CivilDate, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CalendarDate {
@@ -67,6 +69,9 @@ pub enum LegalStatusKind {
     Draft,
     Withdrawn,
     Vacated,
+    /// A reported expiry can appear only via the issuer-bound read path.
+    /// It cannot support a binding order or a generic event write.
+    Filed,
 }
 
 impl LegalStatusKind {
@@ -90,6 +95,10 @@ pub enum PositionEventKind {
     },
     ContractExpiry {
         source_selection_rule: String,
+    },
+    RofrWindow {
+        clause: String,
+        closes_exclusive: CalendarDate,
     },
 }
 
@@ -164,6 +173,7 @@ fn legal_status_tag(s: LegalStatusKind) -> u8 {
         LegalStatusKind::Draft => 6,
         LegalStatusKind::Withdrawn => 7,
         LegalStatusKind::Vacated => 8,
+        LegalStatusKind::Filed => 9,
     }
 }
 
@@ -211,6 +221,11 @@ fn hash_event(ev: &PositionEvent) -> Digest {
             h.update(&[4]);
             hash_len_str(&mut h, source_selection_rule);
         }
+        PositionEventKind::RofrWindow { clause, closes_exclusive } => {
+            h.update(&[5]);
+            hash_len_str(&mut h, clause);
+            hash_len_str(&mut h, &closes_exclusive.iso());
+        }
     }
     if let Some(d) = ev.event_date {
         h.update(&[1]);
@@ -238,7 +253,72 @@ impl PositionEventCalendar {
         Self::default()
     }
 
-    pub fn append_event(&mut self, mut ev: PositionEvent) -> Result<PositionEvent, PositionEventError> {
+    pub fn append_event(&mut self, ev: PositionEvent) -> Result<PositionEvent, PositionEventError> {
+        if matches!(ev.kind, PositionEventKind::RofrWindow { .. }) || ev.event_key.starts_with("firm/") {
+            return Err(PositionEventError::InvalidEvent("Firm dates require the source LegalFact"));
+        }
+        self.append_checked(ev, false)
+    }
+
+    /// Project the BD-138 read model. Derive the expiry from the exclusive
+    /// legal end, never from a status asserted in a wire payload. A notice
+    /// window must cite the final agreement referenced by this very right.
+    pub fn append_firm_date(
+        &mut self, right: &LegalView, system: &str, available: Instant,
+        notice: Option<(&LegalView, &fpline_core::ClauseId, CivilDate, CivilDate)>,
+    ) -> Result<PositionEvent, PositionEventError> {
+        let invalid = || PositionEventError::InvalidEvent("unbound capacity date");
+        let LegalPayloadView::Right { subject, terms } = right.payload() else { return Err(invalid()) };
+        let rid = right.instrument().version.as_str();
+        if right.kind() != LegalKind::CapacityRight || right.status() != LegalStatus::Filed
+            || rid != format!("cr_{terms}") || !system.starts_with("SYS-")
+            || right.provenance().sources.is_empty() || right.provenance().legal_facts.is_empty()
+        {
+            return Err(invalid());
+        }
+        let calendar = |d: CivilDate| CalendarDate::new(d.year() as u16, d.month(), d.day()).ok_or_else(invalid);
+        let effective = right.time().effective();
+        let end = effective.end().to_utc().map_err(|_| invalid())?;
+        if end.time().seconds_since_midnight() != 0 { return Err(invalid()); }
+        let (role, kind, date, legal, status) = if let Some((agreement, clause, opens, closes)) = notice {
+            if agreement.world() != right.world() || agreement.kind() != LegalKind::ContractTerm
+                || !right.provenance().legal_facts.contains(&agreement.id())
+                || !matches!(agreement.payload(), LegalPayloadView::Right { subject: contract, .. } if contract == subject)
+                || !agreement.status().final_without_review() || !agreement.conditions().is_empty()
+                || !agreement.refund_conditions().is_empty() || !agreement.time().effective().contains_interval(effective)
+                || opens >= closes || closes > end.date()
+                || Instant::from_utc(opens, 0, 0, 0).map_err(|_| invalid())? < effective.start()
+            {
+                return Err(PositionEventError::OrphanRight { right_id: rid.to_owned() });
+            }
+            ("rofr", PositionEventKind::RofrWindow {
+                clause: clause.as_str().to_owned(), closes_exclusive: calendar(closes)?,
+            }, calendar(opens)?, agreement, LegalStatusKind::Final)
+        } else {
+            let expiry = end.date().checked_add_days(-1).map_err(|_| invalid())?;
+            ("expiry", PositionEventKind::ContractExpiry {
+                source_selection_rule: "ebb.ioc/284.13.c/last-service-date".to_owned(),
+            }, calendar(expiry)?, right, LegalStatusKind::Filed)
+        };
+        for fact in [right, legal] {
+            if !fact.time().publication_time().available_by(available)
+                || !fact.time().record_time().supported().available_by(available) {
+                return Err(PositionEventError::AvailabilityLookahead {
+                    event_id: fact.id().to_string(),
+                    available_at: fact.time().record_time().supported().latest().unix_seconds(),
+                    query_cut: available.unix_seconds(),
+                });
+            }
+        }
+        self.append_checked(PositionEvent {
+            event_id: String::new(), event_key: format!("firm/{rid}/{role}"), version: 1,
+            supersedes: None, right_id: rid.to_owned(), system_key: system.to_owned(), kind,
+            event_date: Some(date), legal_fact_id: legal.id().to_string(), legal_fact_digest: legal.id().digest(),
+            legal_status: status, available_at_unix_secs: available.unix_seconds(), digest: Digest::from_bytes([0; 32]),
+        }, true)
+    }
+
+    fn append_checked(&mut self, mut ev: PositionEvent, firm: bool) -> Result<PositionEvent, PositionEventError> {
         let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
         if !ok_tok(&ev.event_key)
             || !ok_tok(&ev.right_id)
@@ -257,7 +337,9 @@ impl PositionEventCalendar {
         {
             return Err(PositionEventError::InvalidEvent("invalid Gregorian event_date"));
         }
-        if !ev.legal_status.is_admissible_for_position_event() {
+        let reported = firm && ev.legal_status == LegalStatusKind::Filed
+            && matches!(ev.kind, PositionEventKind::ContractExpiry { .. }) && ev.event_date.is_some();
+        if !reported && !ev.legal_status.is_admissible_for_position_event() {
             return Err(PositionEventError::LegalStatusInsufficient {
                 legal_fact_id: ev.legal_fact_id,
                 status: ev.legal_status,
@@ -418,7 +500,10 @@ impl PositionEventCalendar {
         cut_unix_secs: i64,
     ) -> Result<(), PositionEventError> {
         let visible = self.latest_events_as_of(cut_unix_secs);
-        let covered: BTreeSet<&str> = visible.iter().map(|e| e.right_id.as_str()).collect();
+        // A notice window alone cannot satisfy the expiry requirement.
+        let covered: BTreeSet<&str> = visible.iter()
+            .filter(|e| !matches!(e.kind, PositionEventKind::RofrWindow { .. }))
+            .map(|e| e.right_id.as_str()).collect();
         for rid in required_right_ids {
             if !covered.contains(rid.as_str()) {
                 return Err(PositionEventError::OrphanRight { right_id: rid.clone() });

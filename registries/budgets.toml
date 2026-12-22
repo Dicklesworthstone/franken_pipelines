@@ -404,7 +404,8 @@ main_deps = ["claim", "tariff"]
 kloc_target = 12.0
 first_ship = "M1"
 first_ship_slices = ["M1 (algebra)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-firm/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cushion"

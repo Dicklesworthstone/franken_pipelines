@@ -347,6 +347,8 @@ pub enum ParsedPositionEventKind {
     SettlementMoratoriumEnd(String),
     SettlementComeback(String),
     ContractExpiry(String),
+    /// Projection only. Generic position.event writes cannot admit a window.
+    RofrWindow { clause: String, closes_exclusive: (u16, u8, u8) },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -542,6 +544,11 @@ pub fn encode_position_event_json(
         ParsedPositionEventKind::ContractExpiry(rule) => {
             fields.push(("kind".into(), Value::string("contract_expiry")));
             fields.push(("source_selection_rule".into(), Value::string(rule)));
+        }
+        ParsedPositionEventKind::RofrWindow { clause, closes_exclusive } => {
+            fields.push(("kind".into(), Value::string("rofr_window")));
+            fields.push(("clause".into(), Value::string(clause)));
+            fields.push(("closes_exclusive".into(), Value::string(iso(*closes_exclusive))));
         }
     }
     encode_sorted(&Value::Object(fields)).map_err(|err| format!("encode position event: {err}"))
