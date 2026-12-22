@@ -20,6 +20,8 @@ export interface Tree {
   stand: Stand;
   /** Chains of points from thick to thin: x, y, z, radius for each, longest-lived first. */
   strands: Float32Array[];
+  /** The radius of the wood each strand grows from, or 0 for the stem's own. */
+  joints: number[];
   /** {@link SPRAY} numbers for each: place, turn (x, y, z, w), size, light, the way its mass of leaves faces, chance. */
   sprays: Float32Array;
   /** Leaves on the whole tree. */
@@ -199,11 +201,11 @@ export function grow(name: Name, seed: number, where: "wood" | "open" = "wood"):
       for (let i = 0; i < here; i++) {
         turn += whorl ? (Math.PI * 2) / here + vary(-0.25, 0.25) : GOLDEN;
         // White pine's crown is ragged: some limbs of a whorl run far out and their neighbours stop short.
-        const a = slope(t) + vary(-0.08, 0.08);
+        const a = slope(t) + (name === "hemlock" ? vary(-0.2, 0.2) : vary(-0.08, 0.08));
         // The limb is as long as takes its tip, wherever up the crown that comes, to the crown's edge.
         let long = 0;
         for (let k = 0; k < 12; k++) long += ((envelope(s, Math.min(1, Math.max(0.03, t + (long * Math.cos(a)) / deep))) * reach) / Math.sin(a) - long) * 0.4;
-        long = Math.max(0.15, long * (whorl ? vary(0.55, 1.1) : vary(0.8, 1.06)));
+        long = Math.max(0.15, long * (whorl ? vary(0.55, 1.1) : vary(name === "hemlock" ? 0.66 : 0.8, 1.08)));
         const main = limb(stemAt(h), turn, a, long, sweep, grown, 0.03);
         bearing.push(...main.slice(Math.floor(main.length * bare)));
         main.forEach((node, k) => {
@@ -248,7 +250,7 @@ export function grow(name: Name, seed: number, where: "wood" | "open" = "wood"):
     const f = wood.from[i]!;
     if (heir[f]! < 0 || thick[i]! > thick[heir[f]!]!) heir[f] = i;
   }
-  const strands: Float32Array[] = [];
+  const grown: { flat: Float32Array; joint: number }[] = [];
   for (let i = 0; i < n; i++) {
     const f = wood.from[i]!;
     if (f >= 0 && heir[f] === i) continue;
@@ -260,9 +262,10 @@ export function grow(name: Name, seed: number, where: "wood" | "open" = "wood"):
       // A branch leaves its parent at its own thickness, from inside the parent's wood.
       flat.set([...wood.at[node]!, k === 0 && f >= 0 ? thick[i]! * 1.15 : thick[node]!], k * 4);
     });
-    strands.push(flat);
+    grown.push({ flat, joint: f >= 0 ? thick[f]! : 0 });
   }
-  strands.sort((a, b) => b[7]! - a[7]!);
+  grown.sort((a, b) => b.flat[7]! - a.flat[7]!);
+  const [strands, joints] = [grown.map((g) => g.flat), grown.map((g) => g.joint)];
 
   /* ---------- Foliage ---------- */
   const each = leafArea(s.leaf) * s.leaf.spray.leaves;
@@ -288,10 +291,10 @@ export function grow(name: Name, seed: number, where: "wood" | "open" = "wood"):
     if (conifer) {
       // Flat sprays, each turned out along its branch; hemlock's hang at the ends and pine's stand up.
       const a = Math.atan2(h[2], h[0]) + side;
-      const lift = name === "hemlock" ? vary(-0.5, 0.02) : name === "whitePine" ? vary(0.05, 0.75) : vary(0.5, 1.6);
+      const lift = name === "hemlock" ? vary(-0.75, 0.08) : name === "whitePine" ? vary(0.05, 0.75) : vary(0.5, 1.6);
       d = unit([Math.cos(a), lift, Math.sin(a)]);
       // Hemlock's lie flat, pine's tufts stand every way round their twig, redcedar's face outwards.
-      const loose = { hemlock: 0.25, whitePine: 1.3, redcedar: 0.7 }[name as "hemlock" | "whitePine" | "redcedar"];
+      const loose = { hemlock: 0.42, whitePine: 1.3, redcedar: 0.7 }[name as "hemlock" | "whitePine" | "redcedar"];
       up = unit([vary(-loose, loose) + (name === "redcedar" ? out[0] : 0), 1, vary(-loose, loose) + (name === "redcedar" ? out[2] : 0)]);
     } else {
       const a = next() * Math.PI * 2;
@@ -323,7 +326,7 @@ export function grow(name: Name, seed: number, where: "wood" | "open" = "wood"):
   light(made, each);
   const sprays = new Float32Array(want * SPRAY);
   made.forEach((m, i) => sprays.set(m, i * SPRAY));
-  return { name, stand, strands, sprays, leaves: want * s.leaf.spray.leaves };
+  return { name, stand, strands, joints, sprays, leaves: want * s.leaf.spray.leaves };
 }
 
 /** The quaternion that turns x, y and z to these three directions. */

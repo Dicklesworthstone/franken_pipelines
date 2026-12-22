@@ -5,7 +5,7 @@
  */
 import * as THREE from "three";
 import { bark, BARK } from "./bark";
-import { cellOf, sheet, SHEET, spanOf, type Sheet } from "./foliage";
+import { cellOf, closeOf, pieces, sheet, SHEET, spanOf, type Sheet } from "./foliage";
 import { noiseTexture } from "./material";
 import type { Machine } from "./machines";
 import { NAMES, SPECIES, type Name } from "./species";
@@ -55,7 +55,11 @@ vec3 swayed(vec3 p, vec3 foot, float size, float turn) {
   return vec3(p.x + lean.x, p.y - 0.5 * dot(lean, lean) / max(1.0, p.y), p.z + lean.y);
 }`;
 const PLACE = `
-#ifdef USE_INSTANCING
+#ifdef CLOSE
+  vec3 mFoot = treeAt.xyz;
+  float mSize = treeAt.w;
+  float mTurn = treeTurn;
+#elif defined(USE_INSTANCING)
   vec3 mFoot = instanceMatrix[3].xyz;
   float mSize = length(instanceMatrix[1].xyz);
   float mTurn = atan(-instanceMatrix[0].z, instanceMatrix[0].x);
@@ -67,7 +71,27 @@ const PLACE = `
 
 /* ---------- Wood ---------- */
 
-function woodOf(tree: Tree): { geometry: THREE.BufferGeometry; thick: number } {
+/** Runs a smooth curve through a strand's points (Catmull and Rom's), `parts` pieces to each step. */
+function smooth(s: Float32Array, parts: number): Float32Array {
+  const n = s.length / 4;
+  const out = new Float32Array(((n - 1) * parts + 1) * 4);
+  for (let i = 0; i < n - 1; i++)
+    for (let j = 0; j < parts; j++) {
+      const t = j / parts;
+      const [a, b, c, d] = [Math.max(0, i - 1) * 4, i * 4, (i + 1) * 4, Math.min(n - 1, i + 2) * 4];
+      const o = (i * parts + j) * 4;
+      for (let k = 0; k < 3; k++) {
+        const [p, q, r, w] = [s[a + k]!, s[b + k]!, s[c + k]!, s[d + k]!];
+        out[o + k] = 0.5 * (2 * q + (r - p) * t + (2 * p - 5 * q + 4 * r - w) * t * t + (3 * q - p - 3 * r + w) * t ** 3);
+      }
+      out[o + 3] = s[b + 3]! + (s[c + 3]! - s[b + 3]!) * t;
+    }
+  out.set(s.subarray((n - 1) * 4), (n - 1) * parts * 4);
+  return out;
+}
+
+/** `near` to, every twig is there, limbs bend smoothly and each swells into a collar where it leaves its parent. */
+function woodOf(tree: Tree, near = false): { geometry: THREE.BufferGeometry; thick: number } {
   const place: number[] = [];
   const facing: number[] = [];
   const uv: number[] = [];
@@ -75,17 +99,25 @@ function woodOf(tree: Tree): { geometry: THREE.BufferGeometry; thick: number } {
   const index: number[] = [];
   let thick = 0;
   const conifer = SPECIES[tree.name].masses[0] === 0;
-  for (const s of tree.strands) {
+  for (const [which, strand] of tree.strands.entries()) {
+    const start = strand[7]!;
+    if (!near && start < (conifer ? 0.0052 : 0.0045)) continue;
+    const s = near ? smooth(strand, start > 0.03 ? 4 : start > 0.006 ? 2 : 1) : strand;
     const n = s.length / 4;
-    const start = s[7]!;
-    if (start < (conifer ? 0.0052 : 0.0045)) continue;
+    const joint = tree.joints[which]!;
+    if (near && joint)
+      for (let i = 0, along = 0; i < n; i++) {
+        if (i) along += Math.hypot(s[i * 4]! - s[i * 4 - 4]!, s[i * 4 + 1]! - s[i * 4 - 3]!, s[i * 4 + 2]! - s[i * 4 - 2]!);
+        s[i * 4 + 3] = Math.min(joint * 0.92, s[i * 4 + 3]! * (1 + 0.6 * Math.exp(-Math.max(0, along - joint) / (0.7 * joint + s[i * 4 + 3]!))));
+      }
     // Points along the strand, leaving out those that thin, straight wood does not need.
     const keep: number[] = [];
-    for (let i = 0; i < n; i++) if (i === 0 || i === n - 1 || s[i * 4 + 3]! > 0.035 || i % 2 === 0) keep.push(i);
-    const sides = start > 0.14 ? 16 : start > 0.07 ? 10 : start > 0.03 ? 7 : start > 0.012 ? 5 : 3;
+    for (let i = 0; i < n; i++) if (near || i === 0 || i === n - 1 || s[i * 4 + 3]! > 0.035 || i % 2 === 0) keep.push(i);
+    const sides = start > 0.14 ? (near ? 28 : 16) : start > 0.07 ? 10 : start > 0.03 ? 7 : start > 0.012 ? 5 : 3;
     const round = Math.max(1, Math.round((2 * Math.PI * start) / BARK.wide));
     let [ux, uy, uz] = [0, 0, 0];
     let along = (place.length % 97) / 97;
+    const from = along;
     const first = place.length / 3;
     keep.forEach((i, k) => {
       const [a, b] = [keep[Math.max(0, k - 1)]! * 4, keep[Math.min(keep.length - 1, k + 1)]! * 4];
@@ -108,7 +140,8 @@ function woodOf(tree: Tree): { geometry: THREE.BufferGeometry; thick: number } {
         place.push(x + n[0] * rr, y + n[1] * rr - foot * 0.04, z + n[2] * rr);
         facing.push(...n);
         uv.push((q / sides) * round, along / BARK.tall);
-        girth.push(r);
+        // The bark of a limb takes on its parent's where the two join.
+        girth.push(near && joint ? Math.max(r, joint * Math.exp(-Math.max(0, along - from - joint) / (1.6 * joint))) : r);
       }
       if (k) {
         const [p, o] = [first + (k - 1) * (sides + 1), first + k * (sides + 1)];
@@ -225,6 +258,8 @@ function leavesOf(tree: Tree): THREE.BufferGeometry {
 interface Look {
   uniforms: Record<string, THREE.IUniform>;
   sheet: Sheet;
+  /** Single leaves, shoots and tufts, for trees near to. */
+  pieces: Sheet;
   bark: THREE.DataArrayTexture;
 }
 const LEAF_VERTEX = (coarse: number) => `#include <begin_vertex>
@@ -233,6 +268,29 @@ transformed = swayed(position + reach * ${coarse.toFixed(3)}, mFoot, mSize, mTur
 vMore = more;
 vLeaf = uv;
 vTurn = uTurn >= 0.0 ? uTurn : fract(sin(dot(mFoot.xz, vec2(12.9898, 78.233))) * 43758.5453);`;
+/** Near to, every piece of a spray is placed by the spray's own numbers, which the tree's grown list holds. */
+const CLOSE_COMMON = `
+attribute vec4 treeAt;
+attribute float treeTurn;
+attribute vec3 sprayAt;
+attribute vec4 sprayWay;
+attribute vec2 sprayWhat;
+attribute vec3 sprayFace;
+attribute float sprayChance;
+attribute float piece;
+varying vec4 vMore;
+varying vec2 vLeaf;
+varying float vTurn;
+varying float vPiece;`;
+const CLOSE_VERTEX = (tall: number) => `${PLACE}
+vec3 mReach = position * sprayWhat.x;
+if (sprayChance > 0.5) mReach.x = -mReach.x;
+mReach += 2.0 * cross(sprayWay.xyz, cross(sprayWay.xyz, mReach) + sprayWay.w * mReach);
+vec3 transformed = swayed(sprayAt + mReach, mFoot, mSize, mTurn);
+vMore = vec4(min(1.0, sprayWhat.y), sprayChance, min(1.0, sprayAt.y / ${tall.toFixed(2)}), 0.0);
+vLeaf = uv;
+vPiece = piece;
+vTurn = fract(sin(dot(mFoot.xz, vec2(12.9898, 78.233))) * 43758.5453);`;
 /**
  * Under SHOT, the shader writes what the pictures of far trees keep. Sheet 1: tone, how ready this part of the crown is to
  * turn, and wood or leaf. Sheet 2: the way it faces in the camera's frame, and how much sky it sees.
@@ -267,14 +325,14 @@ vec4 mTone = texture2D(uTone, vLeaf);
   if (mTone.a < 0.35) discard;
 }`;
 
-function leafMaterial(name: Name, look: Look, coarse: number): { drawn: THREE.MeshStandardMaterial; shadow: THREE.MeshDepthMaterial } {
+function leafMaterial(name: Name, look: Look, coarse: number, close = false): { drawn: THREE.MeshStandardMaterial; shadow: THREE.MeshDepthMaterial } {
   const s = SPECIES[name];
   const linear = (c: string) => new THREE.Color(c);
   const conifer = s.masses[0] === 0;
   const uniforms = {
     ...look.uniforms,
-    uTone: { value: look.sheet.tone },
-    uFacing: { value: look.sheet.facing },
+    uTone: { value: (close ? look.pieces : look.sheet).tone },
+    uFacing: { value: (close ? look.pieces : look.sheet).facing },
     uKind: { value: new THREE.Vector3(s.wood.height, s.sway, conifer ? 1 : 0) },
     uSummer: { value: linear(s.summer) },
     uTurned: { value: s.autumn.map(linear) },
@@ -282,9 +340,15 @@ function leafMaterial(name: Name, look: Look, coarse: number): { drawn: THREE.Me
     uEarly: { value: s.early },
   };
   const drawn = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: conifer ? 0.62 : 0.55, alphaToCoverage: true });
+  if (close) switches(drawn).defines.CLOSE = 1;
   drawn.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = shader.vertexShader
+    if (close)
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\n${CLOSE_COMMON}\n${SWAY}`)
+        .replace("#include <beginnormal_vertex>", "vec3 objectNormal = sprayFace;")
+        .replace("#include <begin_vertex>", CLOSE_VERTEX(s.wood.height));
+    else shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\nattribute vec3 reach;\nattribute vec4 more;\nvarying vec4 vMore;\nvarying vec2 vLeaf;\nvarying float vTurn;\nuniform float uTurn;\n${SWAY}`)
       .replace("#include <begin_vertex>", LEAF_VERTEX(coarse));
     const lights = THREE.ShaderChunk.lights_fragment_begin.replaceAll(
@@ -305,9 +369,16 @@ uniform float uEarly;
 ${TURNING}
 varying vec4 vMore;
 varying vec2 vLeaf;
-varying float vTurn;`)
+varying float vTurn;
+#ifdef CLOSE
+varying float vPiece;
+#endif`)
       .replace("#include <color_fragment>", `#include <color_fragment>
 ${COVER}
+#ifdef CLOSE
+mTone.g = vPiece;
+mTone.r *= 0.84 + 0.31 * vPiece;
+#endif
 diffuseColor.a = mTone.a;
 // Autumn starts at the top and the sunny side, and no two trees or leaves turn together.
 float mReady = (vMore.x - 0.4) * 0.9 + (mTone.g - 0.5) * 0.7 + (vMore.y - 0.5) * 0.5;
@@ -345,7 +416,7 @@ vec3 mSpray;
 }`)
       .replace("#include <opaque_fragment>", SHOT("sqrt(mTone.r * 0.5), clamp(0.5 + 0.5 * mReady, 0.0, 1.0), step(0.5, mTone.b)", "vMore.x"));
   };
-  drawn.customProgramCacheKey = () => `tree-leaf-${coarse}-${switches(drawn).defines.SHOT ?? 0}`;
+  drawn.customProgramCacheKey = () => `tree-leaf-${close ? `close-${s.wood.height}` : coarse}-${switches(drawn).defines.SHOT ?? 0}`;
   const shadow = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   shadow.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -370,6 +441,8 @@ export const LEVELS = [
   { far: 72, share: 1 },
   { far: 135, share: 1 / 1.8 },
 ] as const;
+/** The nearest few trees within this many metres are drawn leaf by leaf. */
+const CLOSE = { far: 25, most: 5 };
 /** Trees change to pictures one by one over this much more of the last distance. */
 const BAND = 0.18;
 const step01 = (a: number, b: number, x: number) => {
@@ -390,6 +463,22 @@ export interface Planted {
 interface Kind {
   tree: Tree;
   meshes: { wood: THREE.InstancedMesh; leaves: THREE.InstancedMesh }[];
+  /** What the tree is drawn with near to, made the first time one comes that near. */
+  close?: Close;
+}
+interface Standing {
+  kind: Kind;
+  matrix: THREE.Matrix4;
+  at: THREE.Vector3;
+  tall: number;
+  chance: number;
+}
+interface Close {
+  wood: THREE.InstancedMesh;
+  /** The sprays as cards, which cast the shadow. */
+  shade: THREE.InstancedMesh;
+  /** For each tree, a mesh for each of the two shapes of spray. */
+  leaves: { meshes: THREE.Mesh[]; at: THREE.InstancedBufferAttribute; turn: THREE.InstancedBufferAttribute }[];
 }
 
 export class Forest {
@@ -398,7 +487,7 @@ export class Forest {
   private readonly look: Look;
   private readonly season = { value: 0.55 };
   private readonly kinds = new Map<string, Kind>();
-  private planted: { kind: Kind; matrix: THREE.Matrix4; at: THREE.Vector3; tall: number; chance: number }[] = [];
+  private planted: Standing[] = [];
   private readonly seen = new THREE.Vector3(1e9, 0, 0);
   private readonly facing = new THREE.Vector3();
   private distant: Distant | undefined;
@@ -407,7 +496,7 @@ export class Forest {
   constructor(renderer: THREE.WebGLRenderer, o: { wind?: Machine; season?: number; cell?: number } = {}) {
     this.breeze = new Breeze(o.wind);
     if (o.season !== undefined) this.season.value = o.season;
-    this.look = { uniforms: { ...this.breeze.uniforms, uSeason: this.season, uTurn: { value: -1 } }, sheet: sheet(renderer, o.cell), bark: bark() };
+    this.look = { uniforms: { ...this.breeze.uniforms, uSeason: this.season, uTurn: { value: -1 } }, sheet: sheet(renderer, o.cell), pieces: pieces(renderer), bark: bark() };
     noiseTexture();
   }
 
@@ -464,6 +553,52 @@ export class Forest {
     return made;
   }
 
+  /** Makes a kind's near form: whole wood, and every spray drawn piece by piece from the tree's own list. */
+  private near(kind: Kind): Close {
+    const { tree } = kind;
+    const mesh = (g: THREE.BufferGeometry, m: THREE.Material) => {
+      const one = new THREE.InstancedMesh(g, m, CLOSE.most);
+      one.castShadow = true;
+      one.frustumCulled = false;
+      one.count = 0;
+      this.group.add(one);
+      return one;
+    };
+    const wood = mesh(woodOf(tree, true).geometry, woodMaterial(tree.name, this.look));
+    wood.receiveShadow = true;
+    const cards = kind.meshes[0]!.leaves;
+    const shade = mesh(cards.geometry, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    shade.customDepthMaterial = cards.customDepthMaterial!;
+    const { drawn } = leafMaterial(tree.name, this.look, 1, true);
+    const count = tree.sprays.length / SPRAY;
+    // Every other spray has the other shape, so each shape steps through the list two at a time.
+    const list = new Float32Array((count + 1) * SPRAY);
+    list.set(tree.sprays);
+    const both = new THREE.InstancedInterleavedBuffer(list.subarray(0, Math.ceil(count / 2) * 2 * SPRAY), SPRAY * 2);
+    const bases = [0, 1].map((which) => closeOf(tree.name, which));
+    const leaves = Array.from({ length: CLOSE.most }, () => {
+      const at = new THREE.InstancedBufferAttribute(new Float32Array(4), 4, false, 1e6);
+      const turn = new THREE.InstancedBufferAttribute(new Float32Array(1), 1, false, 1e6);
+      const meshes = bases.map((base, which) => {
+        const g = new THREE.InstancedBufferGeometry();
+        g.setAttribute("treeAt", at);
+        g.setAttribute("treeTurn", turn);
+        for (const [k, a] of Object.entries(base.attributes)) g.setAttribute(k, a);
+        for (const [k, size, from] of [["sprayAt", 3, 0], ["sprayWay", 4, 3], ["sprayWhat", 2, 7], ["sprayFace", 3, 9], ["sprayChance", 1, 12]] as const)
+          g.setAttribute(k, new THREE.InterleavedBufferAttribute(both, size, from + which * SPRAY));
+        g.setIndex(base.index);
+        g.instanceCount = Math.floor((count + 1 - which) / 2);
+        const one = new THREE.Mesh(g, drawn);
+        one.receiveShadow = true;
+        one.frustumCulled = one.matrixAutoUpdate = one.visible = false;
+        this.group.add(one);
+        return one;
+      });
+      return { meshes, at, turn };
+    });
+    return { wood, shade, leaves };
+  }
+
   /**
    * Picks what to draw for a camera in the forest's own frame: whole trees near it whose crown or shadow falls in the
    * picture, and photographs of the rest. `towards` points at the sun.
@@ -481,6 +616,17 @@ export class Forest {
     const view = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(this.group.matrixWorld));
     const ball = new THREE.Sphere();
     const counts = new Map<Kind, number[]>();
+    const close: { t: Standing; d: number }[] = [];
+    const put = (t: Standing, d: number) => {
+      const level = LEVELS.findIndex(({ far }) => d < far * zoom);
+      const at = level < 0 ? LEVELS.length - 1 : level;
+      let c = counts.get(t.kind);
+      if (!c) counts.set(t.kind, (c = LEVELS.map(() => 0)));
+      const m = t.kind.meshes[at]!;
+      m.wood.setMatrixAt(c[at]!, t.matrix);
+      m.leaves.setMatrixAt(c[at]!, t.matrix);
+      c[at]!++;
+    };
     for (const t of this.planted) {
       const d = t.at.distanceTo(eye);
       if (d > last * (1 + BAND) + 1 || (t.chance * 91.7) % 1 <= step01(last, last * (1 + BAND) + 1, d)) continue;
@@ -492,15 +638,39 @@ export class Forest {
         return view.intersectsSphere(ball);
       });
       if (!seen) continue;
-      const level = LEVELS.findIndex(({ far }) => d < far * zoom);
-      const at = level < 0 ? LEVELS.length - 1 : level;
-      let c = counts.get(t.kind);
-      if (!c) counts.set(t.kind, (c = LEVELS.map(() => 0)));
-      const m = t.kind.meshes[at]!;
-      m.wood.setMatrixAt(c[at]!, t.matrix);
-      m.leaves.setMatrixAt(c[at]!, t.matrix);
-      c[at]!++;
+      if (d < CLOSE.far * zoom) close.push({ t, d });
+      else put(t, d);
     }
+    close.sort((a, b) => a.d - b.d);
+    for (const { t, d } of close.slice(CLOSE.most)) put(t, d);
+    const nears = new Map<Kind, number>();
+    for (const { t } of close.slice(0, CLOSE.most)) {
+      const c = (t.kind.close ??= this.near(t.kind));
+      const n = nears.get(t.kind) ?? 0;
+      nears.set(t.kind, n + 1);
+      c.wood.setMatrixAt(n, t.matrix);
+      c.shade.setMatrixAt(n, t.matrix);
+      const { meshes, at, turn } = c.leaves[n]!;
+      const e = t.matrix.elements;
+      at.setXYZW(0, e[12], e[13], e[14], Math.hypot(e[4], e[5], e[6]));
+      turn.setX(0, Math.atan2(-e[2], e[0]));
+      at.needsUpdate = turn.needsUpdate = true;
+      for (const m of meshes) {
+        m.matrix.copy(t.matrix);
+        m.matrixWorldNeedsUpdate = true;
+      }
+    }
+    for (const kind of this.kinds.values())
+      if (kind.close) {
+        const { wood, shade, leaves } = kind.close;
+        const n = nears.get(kind) ?? 0;
+        for (const x of [wood, shade]) {
+          x.count = n;
+          x.visible = n > 0;
+          x.instanceMatrix.needsUpdate = true;
+        }
+        leaves.forEach(({ meshes }, i) => meshes.forEach((m) => (m.visible = i < n)));
+      }
     for (const kind of this.kinds.values())
       kind.meshes.forEach((m, i) => {
         const n = counts.get(kind)?.[i] ?? 0;

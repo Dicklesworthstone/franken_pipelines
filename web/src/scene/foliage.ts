@@ -3,6 +3,10 @@
  * on the twig as that species sets them; the sprays are then photographed from above into one sheet, which the trees'
  * foliage is drawn with. The sheet keeps tone, a number for each leaf, wood or leaf, cover and the way each leaf faces;
  * the colour is added per tree, so one sheet serves June and October.
+ *
+ * Near to, a flat picture of a spray will not do. There the same sprays are drawn piece by piece: each leaf on its stalk,
+ * each side shoot of a hemlock or redcedar and each tuft of pine needles is a folded blade of its own, set where the spray
+ * grew it and pictured alone on a second sheet.
  */
 import * as THREE from "three";
 import { rng } from "./material";
@@ -18,7 +22,19 @@ export const cellOf = (name: Name, which: number) => {
 export const spanOf = ({ spray }: Leaf) => Math.max(spray.long, spray.wide) * 1.06;
 
 type P3 = [number, number, number];
+/** One leaf, side shoot or tuft: where it springs from, its turn from straight up the spray, its tip and roll, its length over the pictured one's, and its number. */
+interface Piece {
+  at: P3;
+  turn: number;
+  tip: number;
+  roll: number;
+  size: number;
+  chance: number;
+}
 class Build {
+  readonly pieces: Piece[] = [];
+  /** The spray's own twigs, coarsely. */
+  readonly lines: { a: P3; b: P3; r0: number; r1: number }[] = [];
   readonly place: number[] = [];
   readonly facing: number[] = [];
   /** Way across and along the blade, a number for the leaf, and 1 for wood. */
@@ -61,7 +77,16 @@ class Build {
   }
 }
 
-function spray(leaf: Leaf, seed: number): Build {
+/** What one piece of a spray is, for the second sheet: how long it is pictured, and half its width. */
+const pieceOf = ({ long, stalk, outline, spray: { set, long: far, wide } }: Leaf): { long: number; half: number } => {
+  if (set === "flat") return { long: wide * 0.5, half: wide * 0.19 };
+  if (set === "scale") return { long: far * 0.42, half: far * 0.15 };
+  if (set === "tufted") return { long: long * 1.75, half: long * 0.85 };
+  return { long: stalk + long, half: long * 1.04 * Math.max(...outline.map(([x]) => x)) };
+};
+
+/** Grows a spray, or with `alone` a single piece of one, straight up from the middle of the sheet's edge. */
+function spray(leaf: Leaf, seed: number, alone = false): Build {
   const b = new Build();
   const next = rng(seed);
   const vary = (a: number, c: number) => a + (c - a) * next();
@@ -72,8 +97,16 @@ function spray(leaf: Leaf, seed: number): Build {
     const reach = leaf.stalk * size;
     const to: P3 = [at[0] + Math.sin(turn) * reach, at[1] + Math.cos(turn) * reach, at[2] + reach * 0.15];
     if (leaf.stalk > 0.01) b.twig(at, to, 0.0011, 0.0009);
-    b.leaf(outline, faces, leaf.long * size, to, turn + vary(-0.12, 0.12), { tip: o.tip ?? vary(-0.45, 0.25), roll: o.roll ?? vary(-0.5, 0.5), fold: vary(0.08, 0.3), curl: vary(0.02, 0.2), chance: next() });
+    const [way, tip, roll] = [turn + vary(-0.12, 0.12), o.tip ?? vary(-0.45, 0.25), o.roll ?? vary(-0.5, 0.5)];
+    const own = { tip, roll, fold: vary(0.08, 0.3), curl: vary(0.02, 0.2), chance: next() };
+    b.leaf(outline, faces, leaf.long * size, to, way, own);
+    b.pieces.push({ at, turn: way, tip, roll, size, chance: own.chance });
   };
+  if (alone && (set === "alternate" || set === "opposite")) {
+    b.twig([0, 0, 0], [0, leaf.stalk, 0], 0.0011, 0.0009);
+    b.leaf(outline, faces, leaf.long, [0, leaf.stalk, 0], 0, { tip: 0, roll: 0, fold: 0.16, curl: 0.08, chance: 0.5 });
+    return b;
+  }
   /** Runs a shoot out and says where along it each leaf sits. */
   const shoot = (at: P3, turn: number, length: number, r: number, bow = 0): ((t: number) => { p: P3; turn: number }) => {
     const n = 6;
@@ -85,6 +118,7 @@ function spray(leaf: Leaf, seed: number): Build {
       b.twig(p, pts[i + 1]!, r * (1 - (0.75 * i) / n), r * (1 - (0.75 * (i + 1)) / n));
       a += bow / n + vary(-0.05, 0.05);
     }
+    for (const i of [0, n / 2]) b.lines.push({ a: pts[i]!, b: pts[i + n / 2]!, r0: r * (1 - (0.75 * i) / n), r1: r * (1 - (0.75 * (i + n / 2)) / n) });
     return (t) => {
       const k = Math.min(n - 1, Math.floor(t * n));
       const f = t * n - k;
@@ -123,11 +157,20 @@ function spray(leaf: Leaf, seed: number): Build {
     });
   } else if (set === "tufted") {
     // Bundles of five soft needles, brushed forward round the last year or two of each shoot.
-    const shoots = [{ at: shoot([0, 0, 0], 0, long * 0.8, 0.0045), share: 0.4 }];
-    for (let i = 0; i < 5; i++) {
+    const shoots = alone ? [{ at: shoot([0, 0, 0], 0, leaf.long * 0.8, 0.003), share: 50 / leaves }] : [{ at: shoot([0, 0, 0], 0, long * 0.8, 0.0045), share: 0.4 }];
+    if (!alone) for (let i = 0; i < 5; i++) {
       const { p, turn } = shoots[0]!.at(0.12 + 0.16 * i);
       shoots.push({ at: shoot(p, turn + (i % 2 ? 1 : -1) * vary(0.5, 0.8), wide * vary(0.36, 0.5) * (1 - 0.1 * i), 0.003, (i % 2 ? -1 : 1) * 0.45), share: 0.12 });
     }
+    // Near to, each fifty needles are a tuft seen from two sides.
+    if (!alone)
+      shoots.forEach((s, k) => {
+        const n = k ? 1 : 4;
+        for (let i = 0; i < n; i++) {
+          const { p, turn } = s.at(k ? 0.45 : 0.14 + (0.72 * i) / (n - 1));
+          for (const side of [0, 1]) b.pieces.push({ at: p, turn: turn + vary(-0.12, 0.12), tip: vary(-0.1, 0.25), roll: side * 1.57 + vary(-0.3, 0.3), size: vary(0.88, 1.1), chance: next() });
+        }
+      });
     for (const s of shoots)
       for (let i = 0; i < Math.round((leaves * s.share) / 5); i++) {
         const { p, turn } = s.at(vary(0.06, 1) ** 0.8);
@@ -141,15 +184,21 @@ function spray(leaf: Leaf, seed: number): Build {
   } else if (set === "flat") {
     // Needles in two ranks along every twig, the twigs themselves in two ranks: hemlock's flat lace.
     const twigs: { at: ReturnType<typeof shoot>; long: number }[] = [];
-    const main = shoot([0, 0, 0], 0, long * 0.96, 0.0028, vary(-0.2, 0.2));
-    twigs.push({ at: main, long: long * 0.96 });
-    for (let i = 0; i < 17; i++) {
+    const piece = pieceOf(leaf).long;
+    const main = shoot([0, 0, 0], 0, alone ? piece : long * 0.96, alone ? 0.0014 : 0.0028, alone ? 0 : vary(-0.2, 0.2));
+    twigs.push({ at: main, long: alone ? piece : long * 0.96 });
+    if (!alone) b.pieces.push({ at: main(0.72).p, turn: main(0.72).turn, tip: 0, roll: 0, size: 0.75, chance: next() });
+    for (let i = 0; i < (alone ? 1 : 17); i++) {
       const t = 0.05 + 0.88 * (i / 17);
       const { p, turn } = main(t);
       const side = i % 2 ? 1 : -1;
-      const length = (wide / 2) * 1.18 * Math.sin(Math.PI * Math.min(0.98, t * 0.62 + 0.3)) * vary(0.8, 1.05);
-      const arm = shoot(p, turn + side * vary(0.8, 1.0), length, 0.0014, -side * 0.35);
-      twigs.push({ at: arm, long: length });
+      const length = alone ? piece : (wide / 2) * 1.18 * Math.sin(Math.PI * Math.min(0.98, t * 0.62 + 0.3)) * vary(0.8, 1.05);
+      const arm = alone ? main : shoot(p, turn + side * vary(0.8, 1.0), length, 0.0014, -side * 0.35);
+      if (!alone) {
+        twigs.push({ at: arm, long: length });
+        // The side shoots hang a little from the twig that carries them.
+        b.pieces.push({ at: p, turn: arm(0.5).turn, tip: vary(-0.42, -0.02), roll: side * vary(-0.1, 0.35), size: length / piece, chance: next() });
+      }
       for (let k = 0; k < Math.floor(length / 0.045); k++) {
         const q = arm(0.12 + (0.8 * k * 0.045) / length);
         const s = k % 2 ? 1 : -1;
@@ -159,7 +208,7 @@ function spray(leaf: Leaf, seed: number): Build {
     }
     const whole = twigs.reduce((a, t) => a + t.long, 0);
     for (const t of twigs) {
-      const n = Math.round((leaves * t.long) / whole);
+      const n = Math.round(alone ? t.long / 0.0019 : (leaves * t.long) / whole);
       for (let i = 0; i < n; i++) {
         const { p, turn } = t.at((i + 0.5) / n);
         const side = i % 2 ? 1 : -1;
@@ -176,13 +225,17 @@ function spray(leaf: Leaf, seed: number): Build {
       const n = depth ? 5 : 11;
       for (let i = 0; i < n; i++) {
         const q = at(0.1 + (0.86 * (i + vary(0, 0.5))) / n);
-        fork(q.p, q.turn + (i % 2 ? 1 : -1) * vary(0.45, 0.75), length * (depth ? 0.42 : 0.4 - 0.016 * i) * vary(0.8, 1.15), depth + 1);
+        const [way, far] = [q.turn + (i % 2 ? 1 : -1) * vary(0.45, 0.75), length * (depth ? 0.42 : 0.4 - 0.016 * i) * vary(0.8, 1.15)];
+        // Redcedar's cords stand out all round the twig, not in one plane.
+        if (!depth && !alone) for (const side of [0, 1]) b.pieces.push({ at: q.p, turn: way, tip: vary(-0.7, 0.7), roll: side * 1.57 + vary(-0.5, 0.5), size: (far / pieceOf(leaf).long) * 1.08, chance: next() });
+        fork(q.p, way, far, depth + 1);
       }
     };
-    fork([0, 0, 0], 0, long * 0.9, 0);
+    fork([0, 0, 0], 0, alone ? pieceOf(leaf).long * 0.92 : long * 0.9, alone ? 1 : 0);
+    if (!alone) b.pieces.push({ at: cords[0]!.at(0.7).p, turn: cords[0]!.at(0.7).turn, tip: 0, roll: 0.4, size: 0.8, chance: next() });
     const whole = cords.reduce((a, t) => a + t.long, 0);
     for (const c of cords) {
-      const n = Math.max(2, Math.round((leaves * c.long) / whole));
+      const n = Math.max(2, Math.round(alone ? c.long / 0.0012 : (leaves * c.long) / whole));
       for (let i = 0; i < n; i++) {
         const { p, turn } = c.at((i + 0.5) / n);
         b.leaf(outline, faces, leaf.long * 1.5, [p[0], p[1], p[2] + 0.001], turn + (i % 2 ? 1 : -1) * vary(0.2, 0.42), { tip: 0.1, roll: (i % 2 ? 1 : -1) * 0.5, fold: 0, curl: 0, chance: next() });
@@ -199,8 +252,105 @@ export interface Sheet {
   facing: THREE.Texture;
 }
 /** Photographs every species' sprays. `cell` is the side of one in pixels. */
-export function sheet(renderer: THREE.WebGLRenderer, cell = 512): Sheet {
-  const target = new THREE.WebGLRenderTarget(cell * SHEET.across, cell * SHEET.down, {
+export const sheet = (renderer: THREE.WebGLRenderer, cell = 512): Sheet =>
+  shoot(renderer, SHEET, cell, NAMES.flatMap((name) => [0, 1].map((which) => {
+    const { leaf } = SPECIES[name];
+    return { build: grown(name, which), span: spanOf(leaf), veins: VEINS[leaf.veins], cell: cellOf(name, which) };
+  })));
+
+const grown = (name: Name, which: number) => spray(SPECIES[name].leaf, NAMES.indexOf(name) * 31 + which * 977 + 5);
+
+/** The second sheet: one piece of each species, and a cell of plain wood for the twigs. */
+const PIECES = { across: 4, down: 3 };
+const pieceCell = (i: number) => ({ u: (i % PIECES.across) / PIECES.across, v: Math.floor(i / PIECES.across) / PIECES.down });
+/** A cell of the second sheet shows a square this many metres a side. */
+const pieceSpan = (leaf: Leaf) => {
+  const { long, half } = pieceOf(leaf);
+  return Math.max(long, half * 2) * 1.05;
+};
+export function pieces(renderer: THREE.WebGLRenderer, cell = 384): Sheet {
+  const wood = new Build();
+  wood.twig([0, -1, 0], [0, 2, 0], 3, 3);
+  return shoot(renderer, PIECES, cell, [
+    ...NAMES.map((name, i) => {
+      const { leaf } = SPECIES[name];
+      return { build: spray(leaf, i * 57 + 11, true), span: pieceSpan(leaf), veins: VEINS[leaf.veins], cell: pieceCell(i) };
+    }),
+    { build: wood, span: 1, veins: 0, cell: pieceCell(NAMES.length) },
+  ]);
+}
+
+/**
+ * A spray as it stands near to, in its own frame: along +y, facing +z, bent as the card that stands for it further off
+ * is bent. Each corner carries its place on the second sheet and its piece's number.
+ */
+export function closeOf(name: Name, which: number): THREE.BufferGeometry {
+  const { leaf } = SPECIES[name];
+  const b = grown(name, which);
+  const { long, half } = pieceOf(leaf);
+  const hard = leaf.spray.set === "alternate" || leaf.spray.set === "opposite";
+  const [span, cell] = [pieceSpan(leaf), pieceCell(NAMES.indexOf(name))];
+  const across = leaf.spray.wide * 0.62;
+  const place: number[] = [];
+  const uv: number[] = [];
+  const piece: number[] = [];
+  const index: number[] = [];
+  const bent = (x: number, y: number) => 0.1 * across - 0.3 * Math.abs(x) - 0.12 * y;
+  const put = (p: P3, u: number, v: number, chance: number) => {
+    place.push(p[0], p[1], p[2] + bent(p[0], p[1]));
+    uv.push(u, v);
+    piece.push(chance);
+    return piece.length - 1;
+  };
+  for (const { at, turn, tip, roll, size, chance } of b.pieces) {
+    // A leaf's blade hangs from the end of its stalk.
+    const [lift, hang] = hard ? [0.3, tip - 0.4] : [tip, tip - 0.12];
+    const neck = hard ? leaf.stalk / long : 0.45;
+    const [ct, st, cr, sr] = [Math.cos(turn), Math.sin(turn), Math.cos(roll), Math.sin(roll)];
+    const corner = (a: number, t: number) => {
+      // Along the stalk, then along the blade; each half of the blade rises from its midrib.
+      const [near, far] = [Math.min(t, neck) * long * size, Math.max(0, t - neck) * long * size];
+      const x = a * half * size;
+      const fold = Math.abs(x) * (hard ? 0.3 : -0.22);
+      const [x1, z1] = [x * cr + fold * sr, -x * sr + fold * cr];
+      const y = near * Math.cos(lift) + far * Math.cos(hang);
+      const z = near * Math.sin(lift) + far * Math.sin(hang) + z1;
+      return put([at[0] + x1 * ct + y * st, at[1] - x1 * st + y * ct, at[2] + z], cell.u + (0.5 + (a * half) / span) / PIECES.across, cell.v + Math.min(0.995, 0.015 + (t * long) / span) / PIECES.down, chance);
+    };
+    if (hard) {
+      const foot = corner(0, 0);
+      const [l0, m0, r0, l1, m1, r1] = [corner(-1, neck), corner(0, neck), corner(1, neck), corner(-1, 1), corner(0, 1), corner(1, 1)];
+      index.push(foot, m0, l0, foot, r0, m0, l0, m0, l1, m0, m1, l1, m0, r0, m1, r0, r1, m1);
+    } else {
+      const [l0, m0, r0, l1, m1, r1] = [corner(-1, 0), corner(0, 0), corner(1, 0), corner(-1, 1), corner(0, 1), corner(1, 1)];
+      index.push(l0, m0, l1, m0, m1, l1, m0, r0, m1, r0, r1, m1);
+    }
+  }
+  const bark = pieceCell(NAMES.length);
+  const [bu, bv] = [bark.u + 0.5 / PIECES.across, bark.v + 0.5 / PIECES.down];
+  // The picture of a hemlock's or redcedar's shoot has its own twig in it.
+  const lines = leaf.spray.set === "flat" || leaf.spray.set === "scale" ? b.lines.slice(0, 2) : b.lines;
+  for (const { a, b: e, r0, r1 } of lines) {
+    const way = new THREE.Vector3(e[0] - a[0], e[1] - a[1], 0).normalize();
+    const ends = [[a, r0], [e, r1]] as const;
+    const first = piece.length;
+    for (const [p, r] of ends)
+      for (let k = 0; k < 3; k++) {
+        const t = (k * Math.PI * 2) / 3;
+        put([p[0] - way.y * Math.cos(t) * r, p[1] + way.x * Math.cos(t) * r, p[2] + Math.sin(t) * r], bu + k * 1e-4, bv + (p === a ? 0 : 1e-4), 0.5);
+      }
+    for (let k = 0; k < 3; k++) index.push(first + k, first + ((k + 1) % 3), first + 3 + k, first + ((k + 1) % 3), first + 3 + ((k + 1) % 3), first + 3 + k);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(place, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute("piece", new THREE.Float32BufferAttribute(piece, 1));
+  g.setIndex(index);
+  return g;
+}
+
+function shoot(renderer: THREE.WebGLRenderer, { across, down }: { across: number; down: number }, cell: number, shots: { build: Build; span: number; veins: number; cell: { u: number; v: number } }[]): Sheet {
+  const target = new THREE.WebGLRenderTarget(cell * across, cell * down, {
     count: 2,
     samples: 4,
     generateMipmaps: true,
@@ -246,20 +396,16 @@ void main() {
   facing = vec4(normalize(vFace) * (vFace.z < 0.0 ? -1.0 : 1.0) * 0.5 + 0.5, 1.0);
 }`,
   });
-  const meshes = NAMES.flatMap((name) =>
-    [0, 1].map((which) => {
-      const leaf = SPECIES[name].leaf;
-      const b = spray(leaf, NAMES.indexOf(name) * 31 + which * 977 + 5);
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(b.place, 3));
-      g.setAttribute("normal", new THREE.Float32BufferAttribute(b.facing, 3));
-      g.setAttribute("what", new THREE.Float32BufferAttribute(b.what, 4));
-      g.setIndex(b.index);
-      const mesh = new THREE.Mesh(g, material);
-      mesh.frustumCulled = false;
-      return { mesh, span: spanOf(leaf), veins: VEINS[leaf.veins], cell: cellOf(name, which) };
-    }),
-  );
+  const meshes = shots.map(({ build: b, span, veins, cell: at }) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(b.place, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(b.facing, 3));
+    g.setAttribute("what", new THREE.Float32BufferAttribute(b.what, 4));
+    g.setIndex(b.index);
+    const mesh = new THREE.Mesh(g, material);
+    mesh.frustumCulled = false;
+    return { mesh, span, veins, cell: at };
+  });
   const before = { target: renderer.getRenderTarget(), clear: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), auto: renderer.autoClear, shadows: renderer.shadowMap.autoUpdate };
   renderer.setRenderTarget(target);
   renderer.setClearColor(new THREE.Color(0.5, 0.5, 0.5), 0);
