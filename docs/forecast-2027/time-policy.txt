@@ -1,0 +1,19 @@
+fpline calendar-2027 forecasts: accepted proof of time, version 1
+
+An RFC 3161 token counts when all of these hold:
+1. Its message imprint is the SHA-256 of commitments.txt, byte for byte.
+2. Its signature and certificate chain verify with `openssl ts -verify`, using only one of the roots below.
+3. Its time plus its stated accuracy (one second if none is stated) is before 2027-01-01T00:00:00Z.
+4. Its time minus its accuracy is not before the frozen information cutoff.
+
+Either authority is enough. A second token is a cross-check, and a failed one does not cancel a good one.
+
+DigiCert, http://timestamp.digicert.com
+root DigiCert Trusted Root G4
+sha256 552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988
+
+Sectigo, http://timestamp.sectigo.com
+root Sectigo Public Time Stamping Root R46
+sha256 4941b001b8a97e961b7817c9d9e960ec4b056bfc915a8c1aabf6ef6b3ac046a5
+
+A file date, a git commit date and a local clock never count.
