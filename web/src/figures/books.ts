@@ -1,4 +1,4 @@
-/** Chapter 06: one corrected invoice, followed through the accounts. Amounts are the synthetic March 2027 example in crates/fpline-books/CONTRACT.md. */
+/** Chapter 05: one corrected invoice, followed through the accounts. Amounts are the synthetic March 2027 example in crates/fpline-books/CONTRACT.md. */
 import { finding, fmt, seg, slot, usd } from "../client/lib";
 
 type Side = "debit" | "credit";

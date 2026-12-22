@@ -118,6 +118,7 @@ export function search(box: HTMLDialogElement) {
     if (!li || Number(li.dataset.i) === at) return;
     at = Number(li.dataset.i);
     for (const x of $$(list, "li")) x.setAttribute("aria-selected", String(x === li));
+    input.setAttribute("aria-activedescendant", li.id);
   });
   box.addEventListener("click", (e) => {
     if (e.target === box) box.close();

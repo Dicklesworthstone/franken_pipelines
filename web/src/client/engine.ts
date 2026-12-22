@@ -114,7 +114,7 @@ export interface Census {
   filed_arithmetic: [matched: number, of: number];
   complete_receipts: [matched: number, of: number];
   missing_line_32: number;
-  rows: [company: number, year: number, received: number | null, delivered: number | null, lost: number | null, adds: 1 | 0 | null, positive: 1 | 0][];
+  rows: [company: number, year: number, received: number | null, delivered: number | null, lost: number | null, adds: 1 | 0 | null, positive: 1 | 0, system: number][];
 }
 export interface Fact {
   concept: string;

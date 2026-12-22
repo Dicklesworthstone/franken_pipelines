@@ -1,4 +1,4 @@
-/** Chapter 05: the gas-day clock, splitting a meter reading, and lost gas. */
+/** Chapter 04: the gas-day clock and splitting a meter reading. */
 import type { At, GasDay, Refusal, Settlement } from "../client/engine";
 import { $, attempt, coalesce, crates, finding, fmt, onWidth, range, Refused, refusedCard, seg, signed, slot, toggle } from "../client/lib";
 
@@ -15,6 +15,7 @@ export async function clock(fig: HTMLElement) {
   const PRESETS: Record<string, string> = { spring: "2027-03-13", plain: "2027-01-15", fall: "2027-11-06" };
   let width = 0;
   let day: GasDay;
+  let shown = "";
   const draw = () => {
     if (!width || !day) return;
     const narrow = width < 620;
@@ -58,7 +59,7 @@ ${day.cycles
     const answer = attempt(() => engine.gasDay(date));
     if (answer instanceof Refused) return;
     day = answer;
-    picker.value = date;
+    picker.value = shown = date;
     draw();
   };
   const preset = seg(fig, "preset", (v) => pick(PRESETS[v]!));
@@ -67,6 +68,7 @@ ${day.cycles
     preset.set(Object.entries(PRESETS).find(([, d]) => d === picker.value)?.[0] ?? "");
     pick(picker.value);
   });
+  picker.addEventListener("blur", () => (picker.value = shown));
   pick(PRESETS.spring!);
   onWidth(plot, (w) => {
     width = w;
@@ -126,7 +128,7 @@ export async function allocate(fig: HTMLElement) {
           .join("");
         const missing = !values.length ? `<rect class="void" x="${l}" y="${y}" width="${x(a.first.measured) - l}" height="${bar}" rx="4"/><text class="hint" x="${l + 14}" y="${y + 26}">The first statement stands</text>` : "";
         const line = i && total ? `<path class="meter-line" d="M${x(total)} ${y - 7}v${bar + 14}"/>` : "";
-        return `<text class="label" x="0" y="${narrow ? y - 9 : y + 18}">${label}</text>${note ? `<text class="hint" x="${narrow ? width - 4 : 0}" y="${narrow ? y - 9 : y + 35}"${narrow ? ' text-anchor="end"' : ""}>${note}</text>` : ""}${boxes}${missing}${line}${narrow || !total ? "" : `<text class="total" x="${x(total) + 10}" y="${y + 26}">${fmt(total)}</text>`}`;
+        return `<text class="label" x="0" y="${narrow ? y - 9 : y + 18}">${label}</text>${note ? `<text class="hint" x="${narrow ? width - 4 : 0}" y="${narrow ? y - 9 : y + 35}"${narrow ? ' text-anchor="end"' : ""}>${note}</text>` : ""}${boxes}${missing}${line}${narrow || !total ? "" : `<text class="total" x="${x(Math.max(total, from)) + 10}" y="${y + 26}">${fmt(total)}</text>`}`;
       })
       .join("");
     plot.innerHTML = `<svg class="chart alloc" viewBox="0 0 ${width} ${h}" role="img" aria-label="Shippers’ shares stacked against the meter reading">${drawn}</svg><ul class="shares">${names

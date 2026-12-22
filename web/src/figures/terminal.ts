@@ -21,14 +21,16 @@ const words = (s: string) => esc(plain(unnamed(s)));
 const pre = (s: string) => `<pre>${s}</pre>`;
 const pairs = (rows: [string, string][]) => `<dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 const run = (line: string, text = line) => `<button type="button" data-run="${esc(line)}">${esc(text)}</button>`;
-const lit = (json: unknown) =>
-  words(JSON.stringify(json, null, 2)).replace(/&quot;([^&]*?)&quot;(:?)/g, (_, s: string, key: string) => (key ? `<i class="k">"${s}"</i>:` : `<i class="s">"${s}"</i>`));
+/** JSON, coloured. Each string is cleaned up by itself, so the quotes around it stay JSON's own. */
+export const lit = (json: unknown) =>
+  JSON.stringify(json, null, 2).replace(/("(?:[^"\\]|\\.)*")(:?)/g, (_, s: string, key: string) => `<i class="${key ? "k" : "s"}">${esc(JSON.stringify(plain(unnamed(JSON.parse(s)))))}</i>${key}`);
+const kindOf = (v: unknown) => (typeof v === "string" ? "text" : Array.isArray(v) ? "list" : typeof v);
 
 /** Lays out one answer. The words and numbers are the module's. */
 const PRINT: Record<string, (body: any) => string> = {
   commands({ verbs }: { verbs: Verb[] }) {
     const groups = Map.groupBy(verbs, (v) => v.id.split(".")[0]!);
-    return `<p>${verbs.length} commands. Pick one to read its help.</p><div class="verbs">${[...groups]
+    return `<p>${verbs.length === 1 ? "1 command" : `${verbs.length} commands`}. Pick one to read its help.</p><div class="verbs">${[...groups]
       .map(([noun, list]) => `<div><b>${noun}</b>${list.map((v) => run(`fpline ${v.id.replaceAll(".", " ")} --help`, v.id.split(".").slice(1).join(" "))).join("")}</div>`)
       .join("")}</div>`;
   },
@@ -42,6 +44,7 @@ const PRINT: Record<string, (body: any) => string> = {
       ["can be stopped by", q.refusals.map((c) => run(`fpline explain FPLINE-REF-${c}`, String(c))).join(" ")],
     ])}`,
   refusal: (r: { code: number; name: string; meaning: string }) => `<strong><span class="flag refused">${r.code}</span> ${esc(r.name.replace(/([a-z])([A-Z])/g, "$1 $2"))}</strong><p>${words(r.meaning)}</p>`,
+  retired: (r: { code: number; now: number[] }) => `<strong><span class="flag refused">${r.code}</span> Retired</strong><p>The number isn’t reused. Look up ${r.now.map((c) => run(`fpline explain FPLINE-REF-${c}`, String(c))).join(" or ")} instead.</p>`,
   gasday: (d: GasDay) =>
     `<strong>${d.hours} hours, ${central(d.start)} to ${central(d.end)} Central</strong><table><thead><tr><th>Cycle</th><th>Nominate by</th><th>Scheduled</th><th>Flows from</th></tr></thead><tbody>${d.cycles
       .map((c) => `<tr><td>${c.name}</td><td>${central(c.nominations)}</td><td>${central(c.scheduled)}</td><td>${central(c.flow_start)}</td></tr>`)
@@ -51,7 +54,7 @@ const PRINT: Record<string, (body: any) => string> = {
   accepted(body: { verb: string; arguments: Record<string, unknown>; docs: { verbs: Verb[] } }) {
     const given = Object.entries(body.arguments);
     return `<strong class="ok">Accepted: ${words(body.verb)}</strong>${pairs([
-      ...given.map(([k, v]): [string, string] => [esc(k), `${words(typeof v === "string" ? v : JSON.stringify(v))} <small>${typeof v === "string" ? "text" : typeof v}</small>`]),
+      ...given.map(([k, v]): [string, string] => [esc(k), `${words(typeof v === "string" ? v : JSON.stringify(v))} <small>${kindOf(v)}</small>`]),
       ["kind of command", esc(body.docs.verbs[0]?.class ?? "")],
     ])}<p>Parsed, typed and checked. Installed, it goes to your local fpline service.</p>`;
   },
@@ -63,6 +66,8 @@ const SAYS: Record<string, string> = {
   question: "A saved question *lists the fields* its answer will have",
   questions: "The questions a pipeline company asks, *saved and numbered*",
   refusal: "Every refusal has *a number and a meaning*",
+  retired: "A retired number still *points to its replacement*",
+  unknown: "Every refusal has *a number and a meaning*",
   stack: "Every outside dependency is *pinned to one version*",
   accepted: "Typed, checked and *accepted* by the real parser",
 };
@@ -77,7 +82,8 @@ export async function terminal(fig: HTMLElement) {
   let at = 0;
 
   function type(line: string, thinks = "") {
-    const full = /^fpline\b/.test(line) ? line : `fpline ${line}`.trim();
+    const typed = line.trim();
+    const full = /^fpline(\s|$)/.test(typed) ? typed : `fpline ${typed}`;
     const t = performance.now();
     const answer = engine.call<Printed>(full);
     const ms = performance.now() - t;
@@ -103,7 +109,7 @@ export async function terminal(fig: HTMLElement) {
     // A long answer opens at its command; a short one lands above the prompt, under what came before.
     const long = entry.offsetHeight > screen.clientHeight - 32;
     screen.scrollTo({ top: long ? entry.offsetTop - 14 : screen.scrollHeight, behavior: reduced ? "auto" : "smooth" });
-    finding(fig, answer.exit ? "A mistake comes back as *exit 2*, before anything runs" : answer.kind === "gasday" ? `That gas day has *${(answer.body as GasDay).hours} hours*` : (SAYS[answer.kind] ?? SAYS.commands!));
+    finding(fig, answer.exit === 2 ? "A mistake comes back as *exit 2*, before anything runs" : answer.exit ? `It can’t be answered, so it comes back as *exit ${answer.exit}*` : answer.kind === "gasday" ? `That gas day has *${(answer.body as GasDay).hours} hours*` : (SAYS[answer.kind] ?? SAYS.commands!));
     return answer;
   }
   const enter = (line: string) => {
@@ -134,6 +140,7 @@ export async function terminal(fig: HTMLElement) {
   /* An agent's session, typed at a readable pace. */
   let playing = 0;
   const stop = () => {
+    if (playing) input.value = "";
     playing = 0;
     agent.querySelector("span")!.textContent = "Watch an agent use it";
   };
@@ -159,7 +166,12 @@ export async function terminal(fig: HTMLElement) {
     stop();
     finding(fig, "One wrong flag, one look at the help, and *it’s through*");
   });
+  // Clicking into the prompt takes it back from the agent.
+  input.addEventListener("focus", () => playing && stop());
   type("fpline");
   screen.scrollTop = 0;
-  onPick(fig, (id) => type(`fpline question show ${id}`));
+  onPick(fig, (id) => {
+    stop();
+    type(`fpline question show ${id}`);
+  });
 }

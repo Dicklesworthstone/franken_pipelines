@@ -16,6 +16,8 @@ interface Review {
 const FASTER = "#ff9f5a";
 const SLOWER = "#3fd9c7";
 const log2 = Math.log2;
+/** Dollars to the precision the estimate deserves. */
+const about = (dollars: number) => (dollars >= 999_500 ? `$${fmt(dollars / 1e6, dollars < 9.95e6 ? 1 : 0)} million` : dollars >= 1000 ? `$${fmt(Math.round(dollars / 1000) * 1000)}` : "a few dollars");
 /** Ratios either side of "no change", with the crowded middle opened up. */
 const bend = (v: number) => Math.asinh(v * 1.15);
 const [LOW, HIGH] = [bend(-4.9), bend(5.35)];
@@ -29,6 +31,12 @@ export async function review(fig: HTMLElement) {
   const restated = data.proposal.rows.map((r): Pipe => [r[0], finals.get(r[0])?.[1] ?? r[1], r[2], r[3], r[4]]);
   const steps = { proposal: { rows: data.proposal.rows, target: data.proposal }, restated: { rows: restated, target: null }, final: { rows: data.final.rows, target: data.final } };
   type Step = keyof typeof steps;
+  /** What a step gives before the reader touches it. An edit is measured from here. */
+  const plain = new Map<Step, number>();
+  const before = (s: Step) => {
+    if (!plain.has(s)) plain.set(s, engine.oilIndex(data.proposal.ppi, steps[s].rows).differential);
+    return plain.get(s)!;
+  };
 
   const out = new Set<number>();
   const moved = new Map<number, string>();
@@ -119,7 +127,8 @@ export async function review(fig: HTMLElement) {
     },
     pick(id) {
       if (out.has(id)) out.delete(id);
-      else out.add(id);
+      // The review needs a middle 80%, so the last few pipelines stay in.
+      else if ([...pipes.keys()].filter((p) => !out.has(p)).length > 10) out.add(id);
       run();
     },
     drag(id, ratio, done) {
@@ -149,7 +158,7 @@ export async function review(fig: HTMLElement) {
         if (c !== want[i]) same = false;
         const digit = /\d/.test(c);
         const shown = digit && i >= settled ? String(Math.floor(Math.random() * 10)) : c;
-        return `<i${digit ? ` class="${i >= settled ? "spin" : !want || same ? "ok" : "off"}"` : ""}>${shown}</i>`;
+        return `<i${digit ? ` class="${i >= settled ? "spin" : !want ? "" : same ? "ok" : "off"}"` : ""}>${shown}</i>`;
       })
       .join("");
     ours.setAttribute("aria-label", have);
@@ -175,20 +184,23 @@ export async function review(fig: HTMLElement) {
     if (swarm.hot !== null) swarm.show(swarm.hot);
 
     const filedAs = target ? Number(target.filed) * 100 : null;
-    const edits = out.size + moved.size;
-    const off = filedAs === null ? 0 : answer.differential - filedAs;
-    theirs.textContent = filedAs === null ? "FERC published no figure for this step" : digits(filedAs);
+    // The three steps don't cover quite the same pipelines, so only edits to this step's own count here.
+    const edits = new Set([...out, ...moved.keys()].filter((id) => pipes.has(id))).size;
+    const off = edits ? answer.differential - before(step) : 0;
+    const restating = before("restated") - before("proposal");
+    theirs.textContent = filedAs === null ? "No figure published for this step" : digits(filedAs);
+    theirs.classList.toggle("none", filedAs === null);
     slot(fig, "cell").textContent = target ? `FERC’s workbook, cell ${target.cell}` : "FERC’s workbook";
     const exact = target && digits(filedAs!) === digits(answer.differential);
     match.className = exact ? "match ok" : "match";
-    match.textContent = exact ? "All 15 digits match" : edits ? `${off >= 0 ? "+" : "−"}${fmt(Math.abs(off), 4)} points from your ${edits === 1 ? "change" : `${edits} changes`}` : `${fmt(Math.abs(answer.differential - Number(data.proposal.filed) * 100), 2)} points above the proposal`;
+    match.textContent = exact ? "All 15 digits match" : edits ? `${off >= 0 ? "+" : "−"}${fmt(Math.abs(off), 4)} points from your ${edits === 1 ? "change" : `${edits} changes`}` : `${fmt(Math.abs(restating), 2)} points ${restating < 0 ? "below" : "above"} the proposal`;
     const phrase = `inflation ${answer.differential < 0 ? "minus" : "plus"} *${fmt(Math.abs(answer.differential), 2)}%* a year`;
-    finding(fig, edits && filedAs !== null ? `Your change is worth up to *${usd(Math.abs(off / 100) * worth * 100, 0).replace(/(\d+),\d{3},\d{3}$/, "$1 million")}* a year to shippers and pipelines` : step === "restated" && !edits ? "New 2019 costs alone moved the index *0.57 points*" : `${step === "final" ? "FERC’s final rule" : "FERC’s proposal"}: ${phrase}`);
+    finding(fig, edits ? `Your ${edits === 1 ? "change is" : `${edits} changes are`} worth up to *${about(Math.abs(off / 100) * worth)}* a year to shippers and pipelines` : step === "restated" ? `New 2019 costs alone moved the index *${fmt(Math.abs(restating), 2)} points*` : `${step === "final" ? "FERC’s final rule" : "FERC’s proposal"}: ${phrase}`);
     reads.kept(`${answer.retained}<small> of ${answer.eligible}</small>`, "pipelines in the middle 80%");
     reads.pipes(`+${fmt(answer.composite * 100, 2)}%<small> a year</small>`, "average of median, mean and weighted mean");
     reads.ppi(`+${fmt(answer.ppi * 100, 2)}%<small> a year</small>`, "producer prices, finished goods");
     reads.time(`${fmt(ms, 1)}<small> ms</small>`, "to run the whole review, on your device");
-    slot(fig, "reset").hidden = !edits;
+    slot(fig, "reset").hidden = !(out.size || moved.size);
     roll = quick || reduced ? 1 : roll >= 1 && edits ? 1 : 0;
     if (roll < 1) reel.running = true;
     paint();
@@ -278,11 +290,15 @@ export async function filing(fig: HTMLElement) {
   const print = slot(fig, "print");
   const wire = slot(fig, "wire");
   const token = $<HTMLInputElement>(fig, "[data-slot=token]");
+  /** Where the chosen value sits in `text`. It outlives a refusal, so a value can be typed back into shape. */
+  let span = { at: 0, length: 0 };
+  /** Every value as it was sent, by line and period. */
+  let sent: Map<string, string> | undefined;
 
   const factOf = (concept: string, year: string) => doc.facts.find((f) => f.concept === concept && f.period.endsWith(`${year}-12-31`));
   const written = (raw: string, kind: string) => {
     const v = Number(raw);
-    if (!raw || Number.isNaN(v)) return esc(raw || "blank");
+    if (!raw.trim() || Number.isNaN(v)) return esc(raw.trim() || "blank");
     return kind === "pct" ? fmt(v * 100, 2) + "%" : (kind === "usd" ? "$" : "") + fmt(Math.round(v));
   };
 
@@ -319,7 +335,9 @@ export async function filing(fig: HTMLElement) {
   }
 
   let first = "";
-  function render() {
+  /** `typing` says the reader broke the value by hand and can go on to mend it. */
+  function render(typing = false) {
+    slot(fig, "size").textContent = `${fmt(new TextEncoder().encode(text).length)} bytes`;
     const result = attempt(() => engine.filing(text));
     fig.toggleAttribute("data-refused", result instanceof Refused);
     if (result instanceof Refused) {
@@ -338,18 +356,21 @@ export async function filing(fig: HTMLElement) {
       where.innerHTML = `<b>${esc(kind.replace(/([a-z])([A-Z])/g, "$1 $2").replace("Xml", "XML"))}</b><span>${WHY[kind] ?? "The reader stops here and says where."}</span>`;
       sum.innerHTML = `<p class="gap"><b>No sum</b><span>until the file can be read</span></p>`;
       form.inert = true;
+      token.disabled = !typing;
       return;
     }
     form.inert = false;
+    token.disabled = false;
     doc = result;
     first ||= doc.sha256;
+    sent ??= new Map(doc.facts.map((f) => [f.concept + f.period, f.raw]));
     form.innerHTML = `<div class="form-head"><small>FERC Form 6, page 700</small><strong>Annual cost of service</strong><span>Name withheld</span></div><table><thead><tr><th>Line</th><th>Item</th><th>2025</th><th>2024</th></tr></thead><tbody>${LINES.map(
       ([line, label, concept, kind, strong]) =>
         `<tr${strong ? ' class="total"' : PARTS.has(line) ? ' class="part"' : ""}><td>${line}</td><th scope="row">${label}</th>${["2025", "2024"]
           .map((year) => {
             const f = factOf(concept, year);
             const on = picked.concept === concept && picked.year === year;
-            const now = f && !original.includes(`>${f.raw}</ferc:${concept}>`);
+            const now = f && sent!.get(f.concept + f.period) !== f.raw;
             return `<td>${f ? `<button type="button" data-concept="${concept}" data-year="${year}" aria-pressed="${on}"${now ? " data-new" : ""}>${written(f.raw, kind)}</button>` : ""}</td>`;
           })
           .join("")}</tr>`,
@@ -357,7 +378,8 @@ export async function filing(fig: HTMLElement) {
     const f = factOf(picked.concept, picked.year);
     if (f) {
       show(f.from, f.to, f.at, f.raw.length);
-      token.value = f.raw;
+      span = { at: f.at, length: f.raw.length };
+      if (token.value !== f.raw) token.value = f.raw;
       where.innerHTML = `<b>${esc(f.concept)}</b><span>bytes ${fmt(f.from)} to ${fmt(f.to)}</span><span>node ${esc(f.path)}</span><span>${f.period.length > 12 ? "for the year" : "at year end"} ${picked.year}</span>`;
     }
     squares(doc.sha256, first);
@@ -365,8 +387,11 @@ export async function filing(fig: HTMLElement) {
     if (check) {
       const total = factOf("CostOfService", picked.year)!;
       const fits = Math.abs(check.gap_cents) < 100;
-      sum.innerHTML = `<div class="adds"><p><small>Lines 1 to 8 add up to</small><b>${usd(check.sum_cents)}</b></p><p><small>Line 9 as filed</small><b>${written(total.raw, "usd")}</b></p></div><p class="gap ${fits ? "ok" : "bad"}"><b>${fits ? "It adds up" : usd(check.gap_cents, 0) + " apart"}</b><span>${fits ? "to the dollar" : `in ${picked.year}, found the moment it changed`}</span></p>`;
-      finding(fig, text === original ? `${doc.facts.length} facts, each one *traced to its bytes*` : fits ? "The file changed, so its *fingerprint changed*" : `One edited digit, and the total is *${usd(Math.abs(check.gap_cents), 0)} off*`);
+      sum.innerHTML = `<div class="adds"><p><small>Lines 1 to 8 add up to</small><b>${usd(check.sum_cents)}</b></p><p><small>Line 9 as filed</small><b>${written(total.raw, "usd")}</b></p></div><p class="gap ${fits ? "ok" : "bad"}"><b>${fits ? "It adds up" : usd(Math.abs(check.gap_cents), 0) + " apart"}</b><span>${fits ? "to the dollar" : `in ${picked.year}, found the moment it changed`}</span></p>`;
+      finding(fig, text === original ? `${doc.facts.length} facts, each one *traced to its bytes*` : fits ? "The file changed, so its *fingerprint changed*" : `After that edit the total is *${usd(Math.abs(check.gap_cents), 0)} off*`);
+    } else {
+      sum.innerHTML = `<p class="gap"><b>No sum</b><span>A line is blank or too long to add up</span></p>`;
+      finding(fig, "With that value the lines *can’t be added up*, so no total is checked");
     }
     connect();
   }
@@ -378,15 +403,16 @@ export async function filing(fig: HTMLElement) {
     render();
     $(form, "[aria-pressed=true]").focus({ preventScroll: true });
   });
-  const edit = (next: string) => {
+  const edit = (next: string, typing = false) => {
     text = next;
-    render();
+    render(typing);
   };
   token.addEventListener("input", () => {
-    const f = factOf(picked.concept, picked.year);
     const value = token.value.replace(/[<>&]/g, "");
-    if (f && !fig.hasAttribute("data-refused")) edit(text.slice(0, f.at) + value + text.slice(f.at + f.raw.length));
-    token.value = value;
+    if (value !== token.value) token.value = value;
+    const { at, length } = span;
+    span = { at, length: value.length };
+    edit(text.slice(0, at) + value + text.slice(at + length), true);
   });
   slot(fig, "tricks").addEventListener("click", (e) => {
     const trick = (e.target as Element).closest<HTMLElement>("[data-trick]")?.dataset.trick;
@@ -461,7 +487,7 @@ export async function accounts(fig: HTMLElement) {
       tip.hidden = !row;
       if (!row || id === null) return;
       const [, , received, delivered, lost, adds] = row;
-      tip.innerHTML = `<b>Gas pipeline ${id % 1000}</b><span>${fmt(received! / 1e6, 1)} million Dth in, ${fmt((delivered ?? 0) / 1e6, 1)} million out</span><strong style="color:${lost! < 0 ? "#7fe8da" : "#ffc46b"}">${lost! < 0 ? "−" : "+"}${fmt(Math.abs((lost! / received!) * 100), 2)}%</strong><small>${adds === 1 ? "its own total adds up" : "its own total doesn’t add up"}</small>`;
+      tip.innerHTML = `<b>Gas pipeline ${id % 1000}</b><span>${fmt(received! / 1e6, 1)} million Dth in, ${delivered === null ? "deliveries not reported" : `${fmt(delivered! / 1e6, 1)} million out`}</span><strong style="color:${lost! < 0 ? "#7fe8da" : "#ffc46b"}">${lost! < 0 ? "−" : "+"}${fmt(Math.abs((lost! / received!) * 100), 2)}%</strong><small>${adds === 1 ? "its own total adds up" : "its own total doesn’t add up"}</small>`;
       const box = slot(fig, "swarm").clientWidth;
       tip.style.left = clamp(at.x, 112, box - 112) + "px";
       tip.style.top = Math.max(at.y - 12, 104) + "px";
@@ -472,9 +498,8 @@ export async function accounts(fig: HTMLElement) {
     const cut = Math.round(asOf.value * DAY);
     census = engine.gasCensus(cut, hash, data.rows);
     const mine = census.rows.filter((r) => r[1] === year && r[6] && r[4] !== null);
-    // Two companies file two systems each, so a second row for a company gets an id of its own.
-    shown = new Map();
-    for (const r of mine) shown.set(shown.has(r[0]) ? r[0] + 1000 : r[0], r);
+    // Two companies file two systems each, so a dot is known by its system as well as its company.
+    shown = new Map(mine.map((r) => [r[0] + 1000 * r[7], r]));
     swarm.set([...shown].map(([id, r]): Dot => ({ id, at: (r[4]! / r[2]!) * 100, size: r[2]! / most, colour: r[4]! < 0 ? "#3fd9c7" : "#ffb547" })));
     const [received, net, gains] = [mine.reduce((n, r) => n + r[2]!, 0), mine.reduce((n, r) => n + r[4]!, 0), mine.filter((r) => r[4]! < 0).length];
     reads.count(String(mine.length), `systems on file for ${year}`);
@@ -513,7 +538,7 @@ export async function accounts(fig: HTMLElement) {
     label.textContent = "Pause";
     film.running = true;
   });
-  input.addEventListener("pointerdown", stop);
+  for (const touched of ["pointerdown", "input"]) input.addEventListener(touched, stop);
   seg(fig, "year", (v) => {
     year = Number(v);
     run();

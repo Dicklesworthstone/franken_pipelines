@@ -104,6 +104,11 @@
 .digits.filed {
   color: var(--soft);
 }
+.digits.none {
+  font: 500 1rem/1.4 var(--sans);
+  letter-spacing: 0;
+  white-space: normal;
+}
 .match {
   display: inline-flex;
   align-items: center;

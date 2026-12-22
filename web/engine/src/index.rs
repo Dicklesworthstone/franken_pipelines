@@ -99,8 +99,12 @@ pub fn gas_census(mut args: Args<'_>) -> Answer {
     let tally = |t: &CensusTally| format!("[{},{}]", t.matched.len(), t.denominator.len());
     let rows = result.rows.iter().map(|(key, row)| {
         let f = &row.filing;
+        let system = match &key.system {
+            FilingDimensionValue::Typed(name) => name.trim_start_matches("system "),
+            FilingDimensionValue::Explicit(_) => "0",
+        };
         format!(
-            "[{},{},{},{},{},{},{}]",
+            "[{},{},{},{},{},{},{},{system}]",
             plain(key.cid.as_str()), key.year, whole(f.receipts_16.amount()), whole(f.deliveries_30.amount()),
             whole(f.lauf_32.amount()), flag(row.filed_arithmetic), u8::from(row.receipts_state == ReceiptsState::Positive),
         )

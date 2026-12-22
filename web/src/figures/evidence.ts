@@ -12,7 +12,7 @@ function roving(host: HTMLElement, cells: HTMLElement[], columns: () => number) 
   host.addEventListener("keydown", (e) => {
     const at = cells.indexOf(document.activeElement as HTMLElement);
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns(), ArrowUp: -columns(), Home: -cells.length, End: cells.length }[e.key];
-    if (at < 0 || !step) return;
+    if (at < 0 || !step || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     const list = cells.filter((c) => !c.hidden);
     list[Math.max(0, Math.min(list.length - 1, list.indexOf(cells[at]!) + step))]?.focus();
@@ -106,7 +106,7 @@ export function refusals(fig: HTMLElement) {
     const [family, colour] = families[String(code)[0]!]!;
     for (const c of cells) c.classList.toggle("on", Number(c.dataset.code) === code);
     detail.style.setProperty("--c", colour);
-    detail.innerHTML = `<small>${family}</small><p class="code-number">${code}</p><strong>${esc(name)}</strong><p>${esc(meaning).replace(/`(.+?)`/g, "<code>$1</code>")}</p><dl><div><dt>Exit code</dt><dd>${esc(String(exit))}</dd></div><div><dt>Look it up</dt><dd><code>fpline explain ${code}</code></dd></div></dl>`;
+    detail.innerHTML = `<small>${family}</small><p class="code-number">${code}</p><strong>${esc(name)}</strong><p>${esc(meaning).replace(/`(.+?)`/g, "<code>$1</code>")}</p><dl><div><dt>Exit code</dt><dd>${esc(String(exit))}</dd></div><div><dt>Look it up</dt><dd><code>fpline explain FPLINE-REF-${code}</code></dd></div></dl>`;
   };
   const filter = () => {
     const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);

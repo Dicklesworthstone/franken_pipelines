@@ -1,5 +1,5 @@
 /** Chapter 07: the response envelope, and an approval bound to exact text. */
-import { $, $$, attempt, coalesce, crates, embedded, esc, finding, Refused, seg, slot } from "../client/lib";
+import { $, $$, attempt, coalesce, crates, embedded, esc, finding, reduced, Refused, seg, slot } from "../client/lib";
 
 /* ---------- Envelope ---------- */
 
@@ -43,11 +43,11 @@ export function envelope(fig: HTMLElement) {
     for (const el of $$(keys, "button")) el.setAttribute("aria-pressed", String(el.dataset.key === key));
     if (!scroll) return;
     const row = $(json, `[data-key="${key}"]`);
-    json.scrollTo({ top: row.offsetTop - 24, behavior: "smooth" });
+    json.scrollTo({ top: row.offsetTop - 24, behavior: reduced ? "auto" : "smooth" });
   };
   const show = (kind: string) => {
     const doc = all[kind]!;
-    json.innerHTML = `{${ORDER.filter((k) => k in doc)
+    json.innerHTML = `{${[...new Set([...ORDER, ...Object.keys(doc)])].filter((k) => k in doc)
       .map((k, i, list) => `<span data-key="${k}">  <i class="k">"${k}"</i>: ${paint(doc[k]!, 1)}${i < list.length - 1 ? "," : ""}</span>`)
       .join("")}}`;
     keys.innerHTML = Object.entries(KEYS)

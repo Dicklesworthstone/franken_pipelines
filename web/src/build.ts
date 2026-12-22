@@ -1,7 +1,7 @@
 /**
  * Builds the site into out/. Files are written in place and never removed: every address is fixed,
- * and its `?v=` carries the content hash. A file that a later version drops stays until someone
- * deletes it, so check.ts reports leftovers.
+ * and its `?v=` carries the content hash. A file that a later version drops stays on disk until
+ * someone deletes it, so leftovers are listed in out/.assetsignore and never uploaded.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

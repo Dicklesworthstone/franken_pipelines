@@ -214,6 +214,7 @@ export class Swarm {
       canvas.style.cursor = hit ? (this.o.drag ? "ew-resize" : "pointer") : "";
     });
     canvas.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
       const [x, y] = at(e);
       const hit = this.find(x, y, e.pointerType === "touch" ? 14 : 5);
       this.show(hit?.id ?? null);
@@ -233,6 +234,7 @@ export class Swarm {
     canvas.addEventListener("pointercancel", () => (this.held = null));
     canvas.addEventListener("pointerleave", () => !this.held && this.show(null));
     canvas.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       const order = [...this.dots].sort((a, b) => a.at - b.at);
       const i = order.findIndex((d) => d.id === this.hot);
       const go = { ArrowRight: 1, ArrowLeft: -1 }[e.key];

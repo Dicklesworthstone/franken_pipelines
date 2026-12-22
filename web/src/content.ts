@@ -60,7 +60,7 @@ ${field}<div class="reads four">${read("kept", "Kept after trimming")}${read("pi
         source: ["xbrl", "ferc"],
         room: [1686, 765],
         body: `<div class="row between"><div class="chips" data-slot="tricks"><button type="button" class="chip" data-trick="digit">Change one digit</button><button type="button" class="chip" data-trick="name">Rename a line</button><button type="button" class="chip" data-trick="tag">Break a tag</button><button type="button" class="chip" data-trick="back">Original filing</button></div><label class="field edit"><span>Edit the value</span><input data-slot="token" autocomplete="off" spellcheck="false" inputmode="decimal"></label></div>
-<div class="reading"><div class="paper" data-slot="form"></div><svg class="wire" data-slot="wire" aria-hidden="true"></svg><div class="bytes"><header><span>page-700.xml</span><span>${grouped(shown.bytes)} bytes</span></header><pre data-slot="code" tabindex="0" aria-label="The filing’s source"></pre><div class="where" data-slot="where"></div></div></div>
+<div class="reading"><div class="paper" data-slot="form"></div><svg class="wire" data-slot="wire" aria-hidden="true"></svg><div class="bytes"><header><span>page-700.xml</span><span data-slot="size">${grouped(shown.bytes)} bytes</span></header><pre data-slot="code" tabindex="0" aria-label="The filing’s source"></pre><div class="where" data-slot="where"></div></div></div>
 <div class="under"><div class="sum" data-slot="sum" aria-live="polite"></div><div class="finger"><small>SHA-256 of the file</small><div class="strip" data-slot="print" aria-hidden="true"></div><code data-slot="sha"></code></div></div>`,
         foot: "A real Form 6, page 700, with every number as filed. The company’s name and contacts are removed.",
         chips: ["FERC’s 2025 taxonomy", "exact decimals"],
@@ -133,7 +133,7 @@ const rates: Chapter = {
       kicker: "Four tests on each line, and a list for a person to review, largest amount first.",
       body: figure({
         name: "invoices",
-        finding: "At $1.40 the bill passes the ceiling and is *$150,000* over the filed rate",
+        finding: "At $1.40 the bill is under the ceiling and *$150,000* over the filed rate",
         hint: "Drag the billed rate through the three zones",
         source: ["example"],
         room: [1109, 466],
@@ -206,7 +206,7 @@ const liquids: Chapter = {
       id: "batches",
       eyebrow: "Batch tracking",
       title: "Follow four crudes *down one pipe*.",
-      kicker: "The lower chart is the same trip as distance against time. A steeper band is a faster line.",
+      kicker: "The lower chart is the same trip as distance against time. A flatter band is a faster line.",
       body: figure({
         name: "batches",
         finding: "Light sweet reaches mile 96 at *24 h 00 min*",
@@ -229,8 +229,8 @@ const liquids: Chapter = {
         hint: "Change the heavy crude, or remove the tariff clause",
         source: ["batch"],
         room: [965, 543],
-        body: `<div class="controls three">${range("density", "Heavy crude’s density", 850, 1000, 5, 1000, "1,000 kg per cubic meter")}${range("sulfur", "Heavy crude’s sulfur", 50, 400, 5, 200, "2.00% by mass")}${toggle("cited", "The tariff says who holds the difference", true)}</div><div data-slot="out" aria-live="polite"></div>`,
-        foot: "If the amounts don’t net to zero and the tariff names no holder for the difference, refusal 155 stops the posting.",
+        body: `<div class="controls three">${range("density", "Heavy crude’s density", 850, 1000, 5, 1000, "1,000 kg per cubic meter")}${range("sulfur", "Heavy crude’s sulfur", 50, 400, 5, 200, "2.00% by mass")}${toggle("cited", "The tariff says who covers the difference", true)}</div><div data-slot="out" aria-live="polite"></div>`,
+        foot: "If the amounts don’t net to zero and the tariff names nobody to cover the difference, refusal 155 stops the posting.",
         chips: ["1,000 barrels each", "50¢ per 1% of sulfur"],
         how: "Each shipper pays or receives the difference between their crude’s sulfur and the blend’s, at 50¢ a barrel for each 1%. The leftover is rounded once from the exact sum, so it can differ by a cent from the two rounded payments. The volume average is shown for comparison. The crate refuses to average API gravity directly, which is refusal 765.",
       }),
@@ -786,7 +786,7 @@ const uses = `<section class="uses" id="uses" aria-labelledby="uses-title"><div 
 
 const NEXT: [pic: Icon, who: string, says: string, chips: string[], action: string, to: string][] = [
   ["bill", "You pay or set rates", "Run a ceiling, a freight bill or a refund on your own numbers.", ["fpline tariff ceiling run", "fpline ratebase screen run"], "Check a rate", "#rates"],
-  ["bot", "You build agents", "An agent finds its own way with three calls.", ["fpline", "fpline robot-docs", "fpline question run"], "Open the terminal", "#terminal"],
+  ["bot", "You build agents", "An agent finds its own way with three calls.", ["fpline", "fpline robot-docs", "fpline question run Q-AGENT-01"], "Open the terminal", "#terminal"],
   ["crate", "You write Rust", "Take one crate and leave the rest.", ["fpline-tariff", "fpline-time", "fpline-batch"], "See the crates", "#crates"],
 ];
 const close = `<section class="close" aria-labelledby="close-title">${scenery({ name: "town", alt: "The gas line reaching a small city at night, with a light in most windows.", pins: [] })}<div class="wrap"><div class="reveal close-copy">${eyebrow("Start here")}<h2 class="d2" id="close-title">${title("Run it on *a number you know*.")}</h2><p class="lede">Clone the repository, give it a rate or a bill you’ve already worked out, and compare the cents. It’s free and open source.</p><div class="cta"><a class="btn go" href="${repo}">Get the code${icon("out")}</a><a class="btn" href="${readmeUrl}">Read the README${icon("out")}</a><a class="btn" href="${issuesUrl}">Open an issue${icon("out")}</a></div></div><ul class="next reveal">${NEXT.map(

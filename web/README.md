@@ -54,4 +54,4 @@ A figure's opening headline is written in `src/content.ts` so that it reads with
 
 `bun run build` overwrites `out/` and never deletes from it. Files left from earlier builds are listed in `out/.assetsignore`, which keeps them out of a deploy.
 
-`src/check.ts` holds the site to the project's own wording rules. It fails on a list of claims the project does not make and on the names of real pipelines.
+`src/check.ts` holds the site to the project's own wording rules. It fails on a list of claims the project does not make and on the names of real pipelines, both in the pages and in the text the figures write as they run.

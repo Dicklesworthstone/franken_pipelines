@@ -1,4 +1,4 @@
-/** Chapter 04: apportionment, batches in a line, and the quality bank. */
+/** Chapter 03: apportionment, batches in a line, and the quality bank. */
 import type { Settled, Shipper } from "../client/engine";
 import { $, attempt, coalesce, crates, finding, fmt, loop, onWidth, range, read, reduced, Refused, refusedCard, slot, toggle, usd } from "../client/lib";
 
@@ -92,7 +92,7 @@ export async function batches(fig: HTMLElement) {
   const view = slot(fig, "pipe");
   let width = 0;
   const hm = (min: number) => `${Math.floor(min / 60)} h ${String(Math.floor(min % 60)).padStart(2, "0")} min`;
-  const draw = coalesce(() => {
+  const paint = () => {
     if (!width) return;
     const rows = engine.train(MILES, 1000, flow.value, clock.value, TRAIN);
     const narrow = width < 620;
@@ -133,7 +133,8 @@ ${[0, 12, 24, 36, 48].map((v) => `<path class="grid" d="M${l} ${ty(v)}H${width -
 <path class="now" d="M${l - 4} ${now}H${width - r}"/><rect class="now-tag" x="${width - r - 92}" y="${now - (now > t0 + 30 ? 24 : -4)}" width="92" height="20" rx="5"/><text class="now-text" x="${width - r - 46}" y="${now - (now > t0 + 30 ? 10 : -18)}" text-anchor="middle">${hm(clock.value)}</text>
 <text class="hint" x="${l}" y="${h - 6}">${narrow ? "Time runs down, distance across" : "Distance across, time down. The line you drag is now."}</text></svg><ul class="train-key">${legend}</ul>`;
     finding(fig, next >= 0 ? `${TRAIN[next]!.id} reaches mile 96 at *${hm(eta)}*` : "All four batches have *reached mile 96*");
-  });
+  };
+  const draw = coalesce(paint);
   const clock = range(fig, "clock", hm, draw);
   const flow = range(fig, "flow", (v) => `${fmt(v)} barrels an hour`, draw);
   const button = $<HTMLButtonElement>(fig, '[data-do="play"]');
@@ -142,7 +143,7 @@ ${[0, 12, 24, 36, 48].map((v) => `<path class="grid" d="M${l} ${ty(v)}H${width -
     at += dt * 150;
     if (at > 2880) at = 0;
     clock.set(Math.round(at / 10) * 10);
-    draw();
+    paint();
   }, false);
   const label = () => {
     $(button, "span").textContent = run.running ? "Pause" : "Run";
@@ -153,10 +154,11 @@ ${[0, 12, 24, 36, 48].map((v) => `<path class="grid" d="M${l} ${ty(v)}H${width -
     run.running = !run.running;
     label();
   });
-  $(fig, '[data-range="clock"] input').addEventListener("pointerdown", () => {
-    run.running = false;
-    label();
-  });
+  for (const touched of ["pointerdown", "input"])
+    $(fig, '[data-range="clock"] input').addEventListener(touched, () => {
+      run.running = false;
+      label();
+    });
   onWidth(view, (w) => {
     width = w;
     draw();
@@ -194,8 +196,8 @@ export async function quality(fig: HTMLElement) {
     const pay = (cents: number) => (refused ? "Not posted" : cents === 0 ? "$0.00" : `${cents < 0 ? "Pays" : "Receives"} ${usd(Math.abs(cents))}`);
     const max = 4.2;
     out.innerHTML = `<div class="tanks">${tank("Light sweet", "800 kg/m³", 800, "0.00%")}<span>+</span>${tank("Heavy sour", `${fmt(density.value)} kg/m³`, density.value, `${heavy.toFixed(2)}%`)}<span>=</span>${tank("The blend", `${fmt(Number(q.density))} kg/m³, ${q.api}° API`, Number(q.density), `${mass.toFixed(2)}%`, " blend")}</div>
-<div class="scale" role="img" aria-label="Blend sulfur is ${mass.toFixed(2)}% by mass and ${volume.toFixed(2)}% by volume"><i class="axis"></i>${[0, 1, 2, 3, 4].map((v) => `<small style="--x:${v / max}">${v}%</small>`).join("")}<b class="tip" style="--x:0"><span>Light</span></b><b class="tip" style="--x:${heavy / max}"><span>Heavy</span></b><b class="wrong" style="--x:${volume / max}"><span>By volume ${volume.toFixed(2)}%</span></b><b class="right" style="--x:${mass / max}"><span>By mass ${mass.toFixed(2)}%</span></b></div>
-${refused ? refusedCard((settled as { code: number }).code, "The bank doesn’t net to zero", "The settlement leaves money over and the tariff doesn’t say who holds it. Nothing is posted.") : `<div class="reads three"><div class="read"><small>Heavy crude shipper</small><b class="${of("Heavy") < 0 ? "pays" : "gets"}">${pay(of("Heavy"))}</b><span>${(heavy - mass).toFixed(2)} points above the blend</span></div><div class="read"><small>Light sweet shipper</small><b class="${of("Light") < 0 ? "pays" : "gets"}">${pay(of("Light"))}</b><span>${mass.toFixed(2)} points below the blend</span></div><div class="read"><small>Difference</small><b>${usd((settled as Settled).residual)}</b><span>Held as the tariff says</span></div></div>`}`;
+<div class="scale" role="img" aria-label="Blend sulfur is ${mass.toFixed(2)}% by mass and ${volume.toFixed(2)}% by volume"><i class="axis"></i>${[0, 1, 2, 3, 4].map((v) => `<small style="--x:${v / max}">${v}%</small>`).join("")}<b class="crude-at${heavy / max < 0.2 ? " aside" : ""}" style="--x:0"><span>Light</span></b><b class="crude-at" style="--x:${heavy / max}"><span>Heavy</span></b><b class="wrong" style="--x:${volume / max}"><span>By volume ${volume.toFixed(2)}%</span></b><b class="right" style="--x:${mass / max}"><span>By mass ${mass.toFixed(2)}%</span></b></div>
+${refused ? refusedCard((settled as { code: number }).code, "The bank doesn’t net to zero", "The light shipper is due more than the heavy shipper pays, and the tariff doesn’t say who covers the rest. Nothing is posted.") : `<div class="reads three"><div class="read"><small>Heavy crude shipper</small><b class="${of("Heavy") < 0 ? "pays" : "gets"}">${pay(of("Heavy"))}</b><span>${(heavy - mass).toFixed(2)} points above the blend</span></div><div class="read"><small>Light sweet shipper</small><b class="${of("Light") < 0 ? "pays" : "gets"}">${pay(of("Light"))}</b><span>${mass.toFixed(2)} points below the blend</span></div><div class="read"><small>Difference</small><b>${usd((settled as Settled).residual)}</b><span>${of("Heavy") + of("Light") === (settled as Settled).residual ? "Covered as the tariff says" : "Rounded once from exact amounts, so a cent off the two payments"}</span></div></div>`}`;
     finding(fig, refused ? "Nothing is posted, because the bank *doesn’t net to zero*" : `The heavy shipper pays *${usd(Math.abs(of("Heavy")))}* and the light shipper receives *${usd(Math.abs(of("Light")))}*`);
   });
   const density = range(fig, "density", (v) => `${fmt(v)} kg per cubic meter`, draw);

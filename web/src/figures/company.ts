@@ -50,7 +50,8 @@ export async function company(root: HTMLElement) {
   });
   $(root, '[role="tablist"]').addEventListener("keydown", (e) => {
     const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[(e as KeyboardEvent).key];
+    const { key, altKey, ctrlKey, metaKey } = e as KeyboardEvent;
+    const step = altKey || ctrlKey || metaKey ? 0 : { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[key];
     if (at < 0 || !step) return;
     e.preventDefault();
     pick((at + step + tabs.length) % tabs.length, true);

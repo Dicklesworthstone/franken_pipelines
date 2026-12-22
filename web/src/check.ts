@@ -1,7 +1,8 @@
 /**
  * Checks the built site before it ships: one h1 and a title on every page, no leaked `undefined` or
- * `NaN`, unique ids, links and anchors that resolve, link previews at the right size, and none of the words the project bars from
- * its own output (registries and ANTIGOAL-005).
+ * `NaN`, unique ids, links and anchors that resolve, link previews at the right size, and none of the
+ * words the project bars from its own output (registries and ANTIGOAL-005), in the pages or in what the
+ * figures write once they run.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -27,9 +28,9 @@ function jpegSize(b: Buffer): [width: number, height: number] {
   }
   return [0, 0];
 }
-const idsIn =(markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
-const BARRED = /\b(safe|optimal|compliant|over-earning|violation|unjust|just and reasonable|leak-free|in compliance|fit for service|filed with ferc)\b/i;
-const REAL = /\b(keystone|enbridge|epping|viking|alliance|magellan|colonial|sfpp|nbpl|mountain valley|C001060)\b/i;
+const idsIn = (markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
+const BARRED = /\b(safe|optimal|compliant|over-earning|violation|unjust|just and reasonable|no leaks?|leak-free|in compliance|fit for service|filed with ferc|certified volume|the rate is in effect|authorized to execute)\b/i;
+const REAL = /\b(keystone|enbridge|epping|viking|alliance|magellan|colonial|sfpp|nbpl|mountain valley|C001060|C000118|C000640)\b/i;
 // The registry's own meanings are quoted as they stand.
 const quoted = refusals.map((r) => r.meaning);
 
@@ -64,6 +65,15 @@ for (const page of pages) {
     if (hit) problems.push(`${name}: ${what}: …${text.slice(Math.max(0, hit.index! - 40), hit.index! + 40).replace(/\s+/g, " ")}…`);
   }
 }
+// A figure's words are in its script, so those are read too. Comments never ship.
+for (const dir of ["figures", "client"])
+  for (const name of readdirSync(join(import.meta.dir, dir)).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
+    const code = readFileSync(join(import.meta.dir, dir, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    for (const [rule, what] of [[BARRED, "a word the project bars"], [REAL, "a real pipeline"], [/—/, "an em dash"]] as const) {
+      const hit = code.match(rule);
+      if (hit) problems.push(`${dir}/${name}: ${what}: …${code.slice(Math.max(0, hit.index! - 40), hit.index! + 40).replace(/\s+/g, " ")}…`);
+    }
+  }
 for (const css of files.filter((f) => f.endsWith(".css")))
   for (const [, url] of readFileSync(css, "utf8").replace(/url\((["'])data:[\s\S]*?\1\)/g, "").matchAll(/url\(["']?([^"')]+)["']?\)/g))
     if (isLocal(url!) && !target(url!)) problems.push(`${relative(out, css)}: ${url} does not resolve`);

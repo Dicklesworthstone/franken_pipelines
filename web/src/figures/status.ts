@@ -1,4 +1,4 @@
-/** Chapter 09: the workspace's crates and what depends on what. Also the job picker near the top of the page. */
+/** Chapter 09: the workspace's crates and what depends on what. */
 import { $, $$, embedded, esc, fmt, onPick, onWidth, slot } from "../client/lib";
 
 interface Crate {
@@ -16,7 +16,7 @@ export function crates(fig: HTMLElement) {
   const [graph, about] = [slot(fig, "graph"), slot(fig, "about")];
   const most = Math.max(...all.map((c) => c.lines));
   // Columns run from what everything uses to what people run. Empty layers are left out.
-  const columns = [0, 1, 2, 4, 5, 6].map((layer) => ({ layer, crates: all.filter((c) => c.layer === layer).sort((a, b) => b.lines - a.lines) })).filter((c) => c.crates.length);
+  const columns = layers.map((_, layer) => ({ layer, crates: all.filter((c) => c.layer === layer).sort((a, b) => b.lines - a.lines) })).filter((c) => c.crates.length);
   graph.innerHTML = `<svg aria-hidden="true"></svg>${columns
     .map(({ layer, crates: mine }) => `<section style="--c:${layers[layer]![1]}"${mine.length > 8 ? ' class="wide"' : ""}><h4>${layers[layer]![0]}</h4><ul>${mine.map((c) => `<li><button type="button" data-crate="${c.name}" style="--s:${Math.sqrt(c.lines / most).toFixed(3)}"><i></i>${c.name}</button></li>`).join("")}</ul></section>`)
     .join("")}`;

@@ -42,7 +42,7 @@ export const FAMILIES: Record<string, [name: string, colour: string]> = {
   "6": ["The gym", "#ff86b8"],
   "7": ["Rates and contracts", "#b8a1ff"],
 };
-/* ---------- 05 A year of gas days ---------- */
+/* ---------- 04 A year of gas days ---------- */
 
 export const calendar = (() => {
   const months = Array.from({ length: 12 }, (_, m) => {
@@ -63,7 +63,7 @@ export const calendar = (() => {
   );
 })();
 
-/* ---------- 06 What one correction touches ---------- */
+/* ---------- 05 What one correction touches ---------- */
 
 export const ripple = panel(
   "One invoice falls by $5 and *five figures move*",

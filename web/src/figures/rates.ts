@@ -22,12 +22,13 @@ export async function indexes(fig: HTMLElement) {
   /** Steps a ceiling through each July, rounding once a year. An exact tie has no single answer and ends the walk. */
   const walk = (start: number, by: (number | null)[]) => {
     const out = [start];
-    for (const m of by) {
-      const next = m === null ? null : engine.ceiling(out.at(-1)!, m).single;
-      if (next === null) break;
-      out.push(next);
+    for (const [i, m] of by.entries()) {
+      if (m === null) break;
+      const next = engine.ceiling(out.at(-1)!, m);
+      if (next.single === null) return { out, tie: { july: JULYS[i]![0], from: out.at(-1)!, by: m, ...next } };
+      out.push(next.single);
     }
-    return out;
+    return { out, tie: null };
   };
   const draw = coalesce(() => {
     if (!width) return;
@@ -40,35 +41,52 @@ export async function indexes(fig: HTMLElement) {
       for (const show of [low, high, gap, year, last]) show("Withheld", "until the currency is settled");
       return;
     }
-    const [a, b] = [walk(start, JULYS.map((j) => j[1])), walk(start, JULYS.map((j) => j[2]))];
+    const [minus, plus] = [walk(start, JULYS.map((j) => j[1])), walk(start, JULYS.map((j) => j[2]))];
+    const [a, b, tie] = [minus.out, plus.out, plus.tie ?? minus.tie];
+    /** Both indexes reach June 2025, the last month they can be compared. */
+    const compared = a.length === 5 && b.length >= 5;
     const phone = width < 640;
     const [h, l, r, t, foot] = [phone ? 330 : 400, 8, phone ? 8 : 16, 34, phone ? 62 : 70];
     const x = (y: number) => l + ((y - 2020.75) / (2027.25 - 2020.75)) * (width - l - r);
     const [bottom, top] = [Math.min(...a, ...b) * 0.94, Math.max(...a, ...b) * 1.03];
     const y = (v: number) => h - foot - ((v - bottom) / (top - bottom)) * (h - foot - t);
     const steps = (values: number[], until: number): [number, number][] => values.flatMap((v, i) => [[x(i ? 2020.5 + i : 2020.75), y(v)], [x(i === values.length - 1 ? until : 2021.5 + i), y(v)]] as [number, number][]);
-    const [lowLine, highLine] = [steps(a, 2025.5), steps(b, 2027.25)];
-    const upto = highLine.slice(0, 2 * a.length).map(([px, py]): [number, number] => [Math.min(px, x(2025.5)), py]);
-    const by = (m: number) => (phone ? `${m < 1e6 ? "−" : "+"}${fmt(Math.abs(m / 1e4 - 100), 1)}%` : `× ${(m / 1e6).toFixed(6)}`);
-    const plate = (px: number, py: number, text: string, cls: string, side: "l" | "r" | "under") => {
+    // A line runs until its next July, except the last one, which runs on to the edge.
+    const [lowLine, highLine] = [steps(a, 2020.5 + a.length), steps(b, b.length > JULYS.length ? 2027.25 : 2020.5 + b.length)];
+    const cut = x(2020.5 + Math.min(a.length, b.length));
+    const upto = (line: [number, number][]): [number, number][] => {
+      const kept = line.filter(([px]) => px < cut);
+      return [...kept, [cut, kept.at(-1)![1]]];
+    };
+    // Short of a full-width page the multipliers are written as percentages, and their names shorten to fit beside them.
+    const [tight, roomy] = [width < 720, width >= 1040];
+    const by = (m: number) => (tight ? `${m < 1e6 ? "−" : "+"}${fmt(Math.abs(m / 1e4 - 100), 1)}%` : `× ${(m / 1e6).toFixed(6)}`);
+    const plate = (px: number, py: number, text: string, cls: string, side: "l" | "r" | "under" | "below") => {
       const wide = text.length * 8.4 + 16;
-      const left = side === "l" ? px - wide - 9 : side === "r" ? px + 9 : px - wide / 2;
-      const top = side === "under" ? py + 12 : py - 14;
+      const left = side === "l" ? px - wide - 9 : side === "under" ? px - wide / 2 : px + 9;
+      const top = side === "under" ? py + 12 : side === "below" ? py + 26 : py - 14;
       return `<g class="plate ${cls}"><rect x="${left}" y="${top}" width="${wide}" height="28" rx="7"/><text x="${left + wide / 2}" y="${top + 19}" text-anchor="middle">${text}</text><circle cx="${px}" cy="${py}" r="5"/></g>`;
     };
-    const ends = { a: a.at(-1)!, b: b[a.length - 1] ?? b.at(-1)! };
+    const ends = { a: a.at(-1)!, b: b[4] ?? b.at(-1)! };
+    const both = tie && `${rate(tie.lower)} or ${rate(tie.upper)}`;
     const mid = (y(ends.a) + y(ends.b)) / 2;
-    plot.innerHTML = `<svg class="chart history" viewBox="0 0 ${width} ${h}" role="img" aria-label="From ${rate(start)} in 2021 to ${rate(ends.a)} under one index and ${rate(ends.b)} under the other by June 2025">
+    plot.innerHTML = `<svg class="chart history" viewBox="0 0 ${width} ${h}" role="img" aria-label="From ${rate(start)} in 2021 ${compared ? `to ${rate(ends.a)} under one index and ${rate(ends.b)} under the other by June 2025` : `to July ${tie!.july}, where one index gives ${both}`}">
 <defs><linearGradient id="between" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffb547" stop-opacity=".05"/><stop offset="1" stop-color="#ffb547" stop-opacity=".38"/></linearGradient></defs>
 ${JULYS.map(([j, m, p]) => `<path class="grid" d="M${x(j + 0.5)} ${t - 14}V${h - foot + 6}"/><text class="year" x="${x(j + 0.5)}" y="${t - 20}" text-anchor="middle">${phone ? `’${String(j).slice(2)}` : `July ${j}`}</text><text class="plus" x="${x(j + 0.5)}" y="${h - foot + 26}" text-anchor="middle">${by(p)}</text>${m === null ? "" : `<text class="minus" x="${x(j + 0.5)}" y="${h - foot + 46}" text-anchor="middle">${by(m)}</text>`}`).join("")}
-<text class="plus" x="0" y="${h - foot + 26}">${phone ? "" : "plus 0.78%"}</text><text class="minus" x="0" y="${h - foot + 46}">${phone ? "" : "minus 0.21%"}</text>
+<text class="plus" x="0" y="${h - foot + 26}">${phone ? "" : roomy ? "plus 0.78%" : "+0.78%"}</text><text class="minus" x="0" y="${h - foot + 46}">${phone ? "" : roomy ? "minus 0.21%" : "−0.21%"}</text>
 <text class="begin" x="${l}" y="${y(start) - 12}">${rate(start)}</text>
-<path class="between" d="${path(upto)}${path([...lowLine].reverse()).replace("M", "L")}Z"/>
+<path class="between" d="${path(upto(highLine))}${path(upto(lowLine).reverse()).replace("M", "L")}Z"/>
 <path class="low" d="${path(lowLine)}"/><path class="high" d="${path(highLine)}"/>
-${plate(x(2025.5), y(ends.a), rate(ends.a), "minus", phone ? "under" : "r")}${b.length === JULYS.length + 1 ? plate(x(2027.25) - 5, y(b.at(-1)!), rate(b.at(-1)!), "plus", "l") : ""}
-<path class="brace" d="M${x(2025.5) - 6} ${y(ends.b)}h6V${y(ends.a)}h-6"/>${phone ? "" : `<text class="apart" x="${x(2025.5) - 14}" y="${mid + 5}" text-anchor="end">${fmt((ends.b - ends.a) / 100, 2)}¢</text>`}</svg>`;
-    if (a.length < 5 || b.length < 5) {
-      finding(fig, "One of these products is an exact tie, so *no single ceiling* is given");
+${a.length === 5 ? plate(x(2025.5), y(ends.a), rate(ends.a), "minus", phone ? "under" : "r") : ""}${b.length > JULYS.length ? plate(x(2027.25) - 5, y(b.at(-1)!), rate(b.at(-1)!), "plus", "l") : ""}${tie ? plate(x(tie.july + 0.5), y(tie.from), both!, plus.tie ? "plus" : "minus", tie.july < 2024 ? "below" : "l") : ""}
+${compared ? `<path class="brace" d="M${x(2025.5) - 6} ${y(ends.b)}h6V${y(ends.a)}h-6"/>${phone ? "" : `<text class="apart" x="${x(2025.5) - 14}" y="${mid + 5}" text-anchor="end">${fmt((ends.b - ends.a) / 100, 2)}¢</text>`}` : ""}</svg>`;
+    if (!compared) {
+      finding(fig, `${rate(tie!.from)} × ${(tie!.by / 1e6).toFixed(6)} lands exactly halfway between *${rate(tie!.lower)}* and *${rate(tie!.upper)}*, so both are shown`);
+      const held = `an exact tie in July ${tie!.july}`;
+      low(a.length === 5 ? rate(ends.a) : "Withheld", a.length === 5 ? "inflation minus 0.21%" : held);
+      high(b.length >= 5 ? rate(ends.b) : "Withheld", b.length >= 5 ? "inflation plus 0.78%" : held);
+      gap("Withheld", "until the tie is settled");
+      year("Withheld", "until the tie is settled");
+      last("Withheld", "until the tie is settled");
       return;
     }
     const more = (ends.b - ends.a) / 10_000;
@@ -117,7 +135,7 @@ export function invoices(fig: HTMLElement) {
       const limit = LIMIT / 100;
       ruler.innerHTML = `<svg class="chart zones" viewBox="0 0 ${width} 128" role="img" aria-label="The billed rate of $${(cents / 100).toFixed(2)} against a filed rate of $1.25 and a ceiling of $1.4184">
 <rect class="ok" x="${l}" y="46" width="${x(FILED) - l}" height="34"/><rect class="warn" x="${x(FILED)}" y="46" width="${x(limit) - x(FILED)}" height="34"/><rect class="bad" x="${x(limit)}" y="46" width="${r - x(limit)}" height="34"/>
-<text class="zone" x="${(x(FILED) + x(limit)) / 2}" y="67" text-anchor="middle">${narrow ? "Over the filed rate" : "Clears the ceiling, over the filed rate"}</text>
+<text class="zone" x="${(x(FILED) + x(limit)) / 2}" y="67" text-anchor="middle">${narrow ? "Over the filed rate" : "Under the ceiling, over the filed rate"}</text>
 <path class="mark-line" d="M${x(FILED)} 40V90"/><text class="mark-text" x="${x(FILED)}" y="108" text-anchor="middle">Filed $1.25</text>
 <path class="mark-line" d="M${x(limit)} 40V90"/><text class="mark-text" x="${x(limit)}" y="108" text-anchor="middle">Ceiling $1.4184</text>
 <path class="needle" d="M${here} 34V84"/><g transform="translate(${Math.max(l + 46, Math.min(r - 46, here))} 0)"><rect class="tag" x="-46" y="4" width="92" height="28" rx="7"/><text class="tag-text" x="0" y="23" text-anchor="middle">$${(cents / 100).toFixed(2)}</text></g></svg>`;
@@ -133,11 +151,11 @@ export function invoices(fig: HTMLElement) {
       test("1. Ceiling", above ? "bad" : "ok", above ? usd(above, 0) : "Passes", above ? "over the most the index allows" : "below the most the index allows", bar([[Math.min(billed, allowed), "fill"], [above, "bad"]], 150 * BARRELS), "$1.4184 a barrel, a sample ceiling"),
       test("2. Component", over ? "bad" : billed < filed ? "warn" : "ok", over ? usd(over, 0) : billed < filed ? usd(filed - billed, 0) : "Matches", over ? "over the rate filed for this route and grade" : billed < filed ? "under the filed rate" : "the filed rate", bar([[Math.min(billed, filed), "fill"], [over, "bad"]], 150 * BARRELS), "$1.25 a barrel in the tariff"),
       test("3. Tickets", "warn", usd(400_000 * FILED, 0), "delivered and not billed yet", bar([[600_000, "fill"], [400_000, "warn"]], BARRELS), "600,000 of 1,000,000 barrels billed"),
-      test("4. Payments", left ? "bad" : "ok", left ? usd(left, 0) : "Settled", left ? `still in question, ${usd(held, 0)} of it before it’s paid` : "nothing left in question", bar([[back, "ok"], [held, "warn"], [paid, "bad"]], Math.max(over, 1)), over ? "Returned · held back · already paid" : "No amount was flagged"),
+      test("4. Payments", left ? "bad" : "ok", left ? usd(left, 0) : "Settled", left ? `still in question, ${usd(held, 0)} of it not paid yet` : "nothing left in question", bar([[back, "ok"], [held, "warn"], [paid, "bad"]], Math.max(over, 1)), over ? "Returned · held back · already paid" : "No amount was flagged"),
     ].join("");
     finding(
       fig,
-      above ? `At $${(cents / 100).toFixed(2)} the bill is *${usd(above, 0)}* over the ceiling` : over ? `At $${(cents / 100).toFixed(2)} the bill passes the ceiling and is *${usd(over, 0)}* over the filed rate` : billed < filed ? `At $${(cents / 100).toFixed(2)} the carrier has *underbilled by ${usd(filed - billed, 0)}*` : "At $1.25 the bill *matches the filed rate*",
+      above ? `At $${(cents / 100).toFixed(2)} the bill is *${usd(above, 0)}* over the ceiling` : over ? `At $${(cents / 100).toFixed(2)} the bill is under the ceiling and *${usd(over, 0)}* over the filed rate` : billed < filed ? `At $${(cents / 100).toFixed(2)} the carrier has *underbilled by ${usd(filed - billed, 0)}*` : "At $1.25 the bill *matches the filed rate*",
     );
   });
   const slider = range(fig, "billed", (v) => `$${(v / 100).toFixed(2)} per barrel`, draw);
@@ -191,7 +209,7 @@ ${(narrow ? [0, 6, 12, 18] : [0, 3, 6, 9, 12, 15, 18, 21]).map((m) => `<text x="
 <path class="band" fill="url(#owed)" d="${area(highs, lows)}"/><path class="interest" d="${area(highs, principal)}"/><path class="excess" clip-path="url(#over)" d="${area(highs, lows)}"/>
 <path class="edge" d="${path(highs)}"/><path class="edge low" d="${path(lows)}"/>
 <path class="reserve" d="M${l} ${y(cash)}H${width - r}"/><text class="label reserve-text" x="${l + 8}" y="${y(cash) - 8}">Reserve, ${usd(cash, 0)}</text>
-<text class="hint" x="${end - 8}" y="${h - b - 10}" text-anchor="end">${narrow ? "Collecting" : "Collecting the new rate"}</text>${narrow ? "" : `<text class="hint" x="${end + 8}" y="${h - b - 10}">Interest only</text>`}
+${narrow && y(cash) > h - b - 40 ? "" : `<text class="hint" x="${end - 8}" y="${h - b - 10}" text-anchor="end">${narrow ? "Collecting" : "Collecting the new rate"}</text>`}${narrow ? "" : `<text class="hint" x="${end + 8}" y="${h - b - 10}">Interest only</text>`}
 ${crossed ? `<g transform="translate(${x(day(crossed))} ${y(cash)})"><path class="post-line" d="M0 0V-46"/><g${x(day(crossed)) > width - 130 ? ' transform="translate(-118 0)"' : ""}><rect class="date" x="0" y="-70" width="118" height="26" rx="6"/><text class="date-text" x="59" y="-52" text-anchor="middle">${short(crossed)}</text></g><circle class="ping" r="5"/><circle r="5"/></g>` : ""}</svg>`;
     showLow(usd(last.total_low, 0), `${usd(last.interest_low, 0)} of it is interest, at ${high}¢ final`);
     showHigh(usd(last.total_high, 0), `${usd(last.interest_high, 0)} of it is interest, at ${low}¢ final`);

@@ -16,14 +16,15 @@ export async function seal(fig: HTMLElement) {
   let sealed: { by: Forecast; seal: Seal } | null = null;
   let tried: "open" | "cheat" | "guess" | null = null;
   let width = 0;
-  const now = (): Forecast => ({ mean: mean.value / 1e4, sd: spread.value / 1e4, words: words.value.trim() || "blank" });
+  const now = (): Forecast => ({ mean: mean.value / 1e4, sd: spread.value / 1e4, words: words.value.trim() });
 
   const draw = coalesce(() => {
     const f = sealed?.by ?? now();
     const y = outcome.value / 1e4;
-    fig.dataset.state = !sealed ? "draft" : tried === "open" ? "open" : tried ? "refused" : "sealed";
+    let state = sealed ? "sealed" : "draft";
     for (const b of [open, cheat, guess]) b.disabled = !sealed;
     close.textContent = sealed ? "Write a new one" : "Seal it";
+    close.disabled = !sealed && !f.words;
     for (const input of [words, ...["mean", "spread"].map((n) => $<HTMLInputElement>(fig, `[data-range="${n}"] input`))]) input.disabled = !!sealed;
     public_.innerHTML = sealed ? [...sealed.seal.digest].map((c) => `<i style="--v:${parseInt(c, 16) / 15}"></i>`).join("") : "<i></i>".repeat(64);
     slot(fig, "digest").textContent = sealed ? sealed.seal.digest : "Nothing published yet";
@@ -31,13 +32,14 @@ export async function seal(fig: HTMLElement) {
     let score: number | null = null;
     if (!sealed) {
       finding(fig, `Your forecast for July 2027 is *${pct(f.mean)}*`);
-      verdict.innerHTML = "<p>Set your forecast and pick a few words only you know. Sealing publishes a fingerprint of all three.</p>";
+      verdict.innerHTML = f.words ? "<p>Set your forecast and pick a few words only you know. Sealing publishes a fingerprint of all three.</p>" : "<p>Type a few words only you know. Without them, anyone could try every forecast until one matched.</p>";
     } else if (!tried) {
       finding(fig, "Sealed. The fingerprint is public and *the forecast isn’t*");
       verdict.innerHTML = "<p>Now move to July 2027. Choose where the index lands, then open the seal.</p>";
     } else {
       const claim = tried === "open" ? sealed.by : tried === "cheat" ? { ...sealed.by, mean: y } : { ...sealed.by, words: `${sealed.by.words}!` };
       const answer = attempt(() => engine.unseal(sealed!.seal, claim, y));
+      state = answer instanceof Refused ? "refused" : "open";
       if (answer instanceof Refused) {
         finding(fig, tried === "cheat" ? "Claiming the right answer afterward is *refused*" : "One extra character in the words, and it’s *refused*");
         verdict.innerHTML = `<div class="refusal"><span class="flag refused">Refused · 608</span><strong>${tried === "cheat" ? `You sealed ${pct(sealed.by.mean)}, not ${pct(y)}` : "These aren’t the words you sealed"}</strong><p>The forecast shown doesn’t produce the published fingerprint.</p></div>`;
@@ -47,10 +49,13 @@ export async function seal(fig: HTMLElement) {
         const rival = engine.unseal(engine.seal(naive), naive, y)!;
         const most = Math.max(score!, rival, 1e-6);
         const row = (name: string, v: number, mine: boolean) => `<li${mine ? ' class="mine"' : ""} style="--w:${v / most}"><span>${name}</span><b>${fmt(v * 100, 2)} points</b></li>`;
-        finding(fig, score! < rival ? `Opened and scored: you beat “same as last year” by *${fmt((rival - score!) * 100, 2)} points*` : `Opened and scored: “same as last year” was closer by *${fmt((score! - rival) * 100, 2)} points*`);
-        verdict.innerHTML = `<p>The seal matches. Lower is better, and a forecast that was sure and wrong loses more.</p><ol class="board">${[row("Your forecast", score!, true), row("Same as last year", rival, false)].sort(() => (score! <= rival ? 0 : -1)).join("")}</ol>`;
+        const [mine, naively] = [row("Your forecast", score!, true), row("Same as last year", rival, false)];
+        const by = fmt(Math.abs(rival - score!) * 100, 2);
+        finding(fig, by === "0.00" ? "Opened and scored: *level* with “same as last year”" : score! < rival ? `Opened and scored: you beat “same as last year” by *${by} points*` : `Opened and scored: “same as last year” did better by *${by} points*`);
+        verdict.innerHTML = `<p>The seal matches. Lower is better, and a forecast that was sure and wrong loses more.</p><ol class="board">${(score! <= rival ? [mine, naively] : [naively, mine]).join("")}</ol>`;
       }
     }
+    fig.dataset.state = state;
 
     if (!width) return;
     const [h, b, t] = [width < 560 ? 190 : 230, 28, 26];
