@@ -25,11 +25,11 @@ export const PHOTOS: Record<string, Photo> = {
   station: { place: "station", marks: ["station"] },
   rack: { place: "rack", marks: ["truck", "canopy"] },
   tanks: { place: "tanks", marks: ["light", "heavy", "blend"] },
-  power: { place: "power", marks: ["stack", "town"], after: 40 },
+  power: { place: "power", marks: ["stack", "turbine", "line"], after: 40 },
   office: { place: "office", marks: ["roof", "door"], after: 6 },
   control: { place: "control", marks: ["screens", "desk"], after: 6 },
-  model: { place: "model", marks: ["roof", "truck"] },
-  spread: { place: "spread", marks: ["laid", "strung", "staked"] },
+  model: { place: "model", marks: ["stack", "truck"] },
+  spread: { place: "spread", marks: ["laid", "strung"] },
   town: { place: "town", marks: [], after: 6 },
 };
 
@@ -116,9 +116,9 @@ if (import.meta.main) {
     const shot = await room.take({ ...photo, width: 1920, height: 860, shift: 0.17, over: 2, type: "image/webp" });
     writeFileSync(join(into, `${name}.webp`), shot.image);
     marks[name] = shot.marks;
+    writeFileSync(marksFile, JSON.stringify(marks, null, 1) + "\n");
     console.log(`places/${name}.webp ${Math.round(shot.image.length / 1024)} KB`);
   }
-  writeFileSync(marksFile, JSON.stringify(marks, null, 1) + "\n");
   await room.close();
   await browser.close();
 }

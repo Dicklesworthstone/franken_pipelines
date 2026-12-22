@@ -29,7 +29,7 @@ export type Place = "all" | "meter" | "station" | "trench" | "power" | "control"
 export const SHOTS: Record<Place, Shot> = {
   all: OVER,
   model: OVER,
-  meter: { eye: [1.9, 1.95, 2.35], look: [-0.05, 1.15, 0.1], fov: 40, wide: 1.7 },
+  meter: { eye: [1.9, 1.95, 2.35], look: [-0.05, 1.3, 0.1], fov: 40, wide: 1.7 },
   station: { eye: [-6.5, 3.6, -6.4], look: [-0.6, 1.9, 0.4], fov: 46, wide: 1.7 },
   trench: { eye: [27, 6.8, 1.5], look: [8.5, 0.2, -5], fov: 42, wide: 1.7 },
   power: { eye: [22, 14, 92], look: [30, 15, -20], fov: 46, wide: 1.7 },
@@ -37,11 +37,11 @@ export const SHOTS: Record<Place, Shot> = {
   office: { eye: [101, 11.2, 50.5], look: [140, 10.6, 27.5], fov: 42, wide: 1.7 },
   tanks: { eye: [52, 26, 34], look: [-10, 3, -52], fov: 40, wide: 1.7 },
   rack: { eye: [12.5, 3.3, 12.5], look: [-1.8, 1.4, 0.2], fov: 44, wide: 1.7 },
-  spread: { eye: [30, 9, 34], look: [-8, 0, 0], fov: 38, wide: 1.7 },
+  spread: { eye: [-67, 9.5, -17], look: [-6, 0, 14.5], fov: 40, wide: 1.7 },
   town: { eye: [14, 13, -92], look: [48, 1, -40], fov: 42, wide: 1.7 },
 };
 /** Points worth a label. Each belongs to the places that have it. */
-export type Mark = "meter" | "transmitter" | "station" | "pipe" | "beyond" | "turbine" | "stack" | "line" | "town" | "screens" | "desk" | "roof" | "door" | "light" | "heavy" | "blend" | "truck" | "canopy" | "laid" | "strung" | "staked";
+export type Mark = "meter" | "transmitter" | "station" | "pipe" | "beyond" | "turbine" | "stack" | "line" | "town" | "screens" | "desk" | "roof" | "door" | "light" | "heavy" | "blend" | "truck" | "canopy" | "laid" | "strung";
 
 /** Scenes. Some hold two places the page tells apart. */
 type Outdoor = "valley" | "gate" | "station" | "dig" | "power" | "office" | "terminal" | "spread" | "town";

@@ -87,7 +87,16 @@ export async function company(root: HTMLElement) {
     clearTimeout(timer);
     timer = window.setTimeout(() => ask({ show: place(at), right: at < 0 ? SHIFT.all : SHIFT.near, marks: at < 0 ? pins.map((p) => p.dataset.mark as Mark) : [] }), root.dataset.ran === undefined ? 0 : CLEAR);
   };
+  const photographs = (why: string) => {
+    console.warn("The model company is shown as photographs", why);
+    clearTimeout(timer);
+    delete root.dataset.live;
+    show = photograph;
+    put(pinned);
+    worker.terminate();
+  };
   worker.onmessage = ({ data }: MessageEvent<Told>) => {
+    if ("lost" in data) return photographs("The graphics card dropped it");
     if ("failed" in data) return console.warn("This view stays a photograph:", data.failed);
     if ("shown" in data) {
       if (data.shown === place(chosen)) root.dataset.live = root.dataset.ran = "";
@@ -95,11 +104,7 @@ export async function company(root: HTMLElement) {
     }
     if (root.dataset.live !== undefined && chosen < 0) put(data.spots.map(([x, y]) => [`${(x * 100).toFixed(2)}%`, `${(y * 100).toFixed(2)}%`] as const));
   };
-  worker.onerror = (e) => {
-    console.warn("The model company is shown as photographs", e.message);
-    delete root.dataset.live;
-    show = photograph;
-  };
+  worker.onerror = (e) => photographs(e.message);
   ask({ open: { canvas: surface, solver: SOLVER_URL, still: reduced } }, [surface]);
   new ResizeObserver(size).observe(host);
   size();

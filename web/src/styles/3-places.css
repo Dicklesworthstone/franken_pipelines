@@ -149,9 +149,10 @@
   .place .pin .flag {
     display: none;
   }
-  .place .pin[data-tail] > div {
-    left: auto;
-    right: -0.75rem;
+  .place .pin > div {
+    left: 0;
+    right: auto;
+    transform: translateX(calc(var(--lean) * -1));
   }
   .opener-top {
     min-height: 0;

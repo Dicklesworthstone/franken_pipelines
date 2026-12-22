@@ -133,16 +133,13 @@ const home: Card = {
   colour: "#ffe04a",
   eyebrow: "FERC’s own answers, rerun in your browser",
   headline: "Pipeline numbers\nthat *show their work*.",
-  place: "all",
-  shift: 0.1,
-  pins: [
-    { mark: "blend", label: "Sulfur in the blend", value: "1.11%", colour: "#ff9466" },
-    { mark: "truck", label: "On one freight bill", value: "$150,000 to question", colour: "#ffb547" },
-    { mark: "screens", label: "FERC’s oil index", value: "15 of 15 digits", colour: "#ffe04a" },
-    { mark: "stack", label: "March 13, 2027", value: "a 23-hour day", colour: "#3fd9c7" },
-  ],
+  place: "meter",
+  shot: { eye: [0.6, 1.62, 1.95], look: [-0.02, 1.2, 0], fov: 38 },
+  shift: 0.13,
+  rise: -0.17,
+  pins: [],
   tiles: [],
-  css: "#card .back{filter:brightness(1.42) saturate(1.12)}#card .say{width:1080px;top:112px}#card h1{font-size:90px;max-height:190px}#card .shade{background:linear-gradient(rgb(4 11 13/.93),rgb(4 11 13/.72) 36%,transparent 62%),linear-gradient(transparent 86%,rgb(4 11 13/.6))}#card h1 .g{background-image:linear-gradient(95deg,#ffe04a,#52e0a4 35%,#3fd9c7 60%,#6aa0ff)}",
+  css: "#card .say{width:1080px;top:112px}#card h1{font-size:90px;max-height:190px}#card .shade{background:linear-gradient(rgb(4 11 13/.93),rgb(4 11 13/.72) 36%,transparent 62%),linear-gradient(transparent 86%,rgb(4 11 13/.6))}#card h1 .g{background-image:linear-gradient(95deg,#ffe04a,#52e0a4 35%,#3fd9c7 60%,#6aa0ff)}",
 };
 
 const cards: Card[] = [
@@ -169,7 +166,7 @@ ${c.tiles.length ? `<ul class="nums">${c.tiles.map(([value, label]) => `<li><b>$
 const CSS = `
 html{overflow:hidden!important}body>*:not(#card){display:none!important}
 #card{position:fixed;inset:0;z-index:99;overflow:hidden;font-size:16px;background:var(--ink)}
-#card .back{position:absolute;inset:0;width:100%;height:100%;filter:brightness(1.16) saturate(1.1)}
+#card .back{position:absolute;inset:0;width:100%;height:100%;filter:saturate(1.08)}
 #card .shade{position:absolute;inset:0;background:linear-gradient(90deg,rgb(4 11 13/.95) 6%,rgb(4 11 13/.74) 32%,rgb(4 11 13/.12) 56%,transparent 66%),linear-gradient(rgb(4 11 13/.8),transparent 24%),linear-gradient(transparent 66%,rgb(4 11 13/.88)),radial-gradient(640px 460px at 0 46%,color-mix(in srgb,var(--chapter) 26%,transparent),transparent 74%)}
 #card>header{position:absolute;inset:36px 60px auto;display:flex;justify-content:space-between;align-items:center;height:52px;padding:0}
 #card .brand{display:flex;align-items:center;gap:15px;font-size:31px;font-weight:740;letter-spacing:-.035em;color:#fff}#card .mark{width:60px;height:auto}

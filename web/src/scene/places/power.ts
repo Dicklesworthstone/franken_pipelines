@@ -126,7 +126,7 @@ export async function power(kit: Kit, o: Options = {}): Promise<Place> {
     },
     ink: YARDS.power.ink,
     keep: YARDS.power.keep,
-    marks: { turbine: V(EAST - 2.5, AXLE + 1.4, 1.2), stack: V(EAST + STACK.x + STACK.r, STACK.tall - 3, 0), line: V(first[0], 36, first[1]) },
+    marks: { turbine: V(EAST - 2.5, AXLE + 1.4, 1.2), stack: V(EAST + STACK.x + STACK.r, STACK.tall * 0.62, 0), line: V(first[0], 36, first[1]) },
     step(seconds) {
       plant.step(seconds);
       pose();

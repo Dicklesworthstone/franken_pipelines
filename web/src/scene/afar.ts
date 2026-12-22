@@ -5,6 +5,7 @@
 import { MeshoptDecoder } from "meshoptimizer/decoder";
 import * as THREE from "three";
 import { unzipped } from "../land/unzip";
+import { handOver } from "./handover";
 
 export interface AfarPiece {
   name: string;
@@ -25,7 +26,11 @@ export class Afar {
   readonly material: THREE.MeshStandardMaterial;
   private readonly made = new Map<string, THREE.BufferGeometry>();
   private readonly starts = new Map<string, { piece: AfarPiece; at: number }>();
-  constructor(private readonly file: Uint8Array) {
+  /** `given` lets the graphics card have the shapes for good; the opening map keeps them, so that it can come back from a lost card. */
+  constructor(
+    private readonly file: Uint8Array,
+    private readonly given: boolean,
+  ) {
     const head = new DataView(file.buffer, file.byteOffset).getUint32(0, true);
     const about = JSON.parse(new TextDecoder().decode(file.subarray(4, 4 + head))) as AfarFile;
     let at = 4 + head;
@@ -62,7 +67,7 @@ export class Afar {
     g.setAttribute("color", new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(look, 8), 3, 4, true));
     g.setIndex(new THREE.BufferAttribute(p.vertices > 65535 ? index : Uint16Array.from(index), 1));
     g.computeBoundingSphere();
-    this.made.set(name, g);
+    this.made.set(name, this.given ? handOver(g) : g);
     return g;
   }
   mesh(name: string): THREE.Mesh {
@@ -80,7 +85,7 @@ export class Afar {
   }
 }
 
-export async function fetchAfar(url = "/media/models/valley.bin.gz"): Promise<Afar> {
+export async function fetchAfar(url = "/media/models/valley.bin.gz", given = false): Promise<Afar> {
   const [file] = await Promise.all([unzipped(url), MeshoptDecoder.ready]);
-  return new Afar(file);
+  return new Afar(file, given);
 }

@@ -5,7 +5,9 @@
  */
 import * as THREE from "three";
 import { bark, BARK } from "./bark";
+import { Easel } from "./easel";
 import { cellOf, closeOf, pieces, sheet, SHEET, spanOf, type Sheet } from "./foliage";
+import { handOver, letGo } from "./handover";
 import { noiseTexture } from "./material";
 import type { Machine } from "./machines";
 import { NAMES, SPECIES, type Name } from "./species";
@@ -156,7 +158,7 @@ function woodOf(tree: Tree, near = false): { geometry: THREE.BufferGeometry; thi
   g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
   g.setAttribute("girth", new THREE.Float32BufferAttribute(girth, 1));
   g.setIndex(index);
-  return { geometry: g, thick };
+  return { geometry: handOver(g), thick };
 }
 
 function woodMaterial(name: Name, look: Look): THREE.MeshStandardMaterial {
@@ -252,7 +254,7 @@ function leavesOf(tree: Tree): THREE.BufferGeometry {
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2, true));
   g.setAttribute("more", new THREE.BufferAttribute(more, 4, true));
   g.setIndex(new THREE.BufferAttribute(index, 1));
-  return g;
+  return handOver(g);
 }
 
 interface Look {
@@ -575,7 +577,8 @@ export class Forest {
     const list = new Float32Array((count + 1) * SPRAY);
     list.set(tree.sprays);
     const both = new THREE.InstancedInterleavedBuffer(list.subarray(0, Math.ceil(count / 2) * 2 * SPRAY), SPRAY * 2);
-    const bases = [0, 1].map((which) => closeOf(tree.name, which));
+    both.onUpload(letGo);
+    const bases = [0, 1].map((which) => handOver(closeOf(tree.name, which)));
     const leaves = Array.from({ length: CLOSE.most }, () => {
       const at = new THREE.InstancedBufferAttribute(new Float32Array(4), 4, false, 1e6);
       const turn = new THREE.InstancedBufferAttribute(new Float32Array(1), 1, false, 1e6);
@@ -587,6 +590,7 @@ export class Forest {
         for (const [k, size, from] of [["sprayAt", 3, 0], ["sprayWay", 4, 3], ["sprayWhat", 2, 7], ["sprayFace", 3, 9], ["sprayChance", 1, 12]] as const)
           g.setAttribute(k, new THREE.InterleavedBufferAttribute(both, size, from + which * SPRAY));
         g.setIndex(base.index);
+        g.boundingSphere = base.boundingSphere;
         g.instanceCount = Math.floor((count + 1 - which) / 2);
         const one = new THREE.Mesh(g, drawn);
         one.receiveShadow = true;
@@ -708,8 +712,6 @@ export class Forest {
    */
   photograph(renderer: THREE.WebGLRenderer, cell = 384): Shots {
     const [across, down] = [NAMES.length, LIFTS.length * 2];
-    const make = () => new THREE.WebGLRenderTarget(cell * across, cell * down, { samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: 4 });
-    const [what, facing] = [make(), make()];
     const trees = NAMES.flatMap((name, i) =>
       (["wood", "open"] as const).map((where, j) => {
         const tree = grow(name, where === "wood" ? 2 : 1, where);
@@ -722,15 +724,10 @@ export class Forest {
       }),
     );
     const scene = new THREE.Scene();
-    const before = { target: renderer.getRenderTarget(), clear: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), auto: renderer.autoClear };
-    renderer.autoClear = false;
-    for (const [target, shot] of [[what, 1], [facing, 2]] as const) {
-      renderer.setRenderTarget(target);
-      // Clear to middling values, so that the edges of the pictures do not darken.
-      renderer.setClearColor(shot === 1 ? new THREE.Color(0.5, 0.5, 0) : new THREE.Color(0.5, 0.6, 0.85), 0);
-      renderer.clear();
-      target.scissorTest = true;
-      trees.forEach(({ i, j, materials, meshes, tall }, k) => {
+    const [what, facing] = ([1, 2] as const).map((shot) => {
+      // Middling values between the trees, so that the edges of the pictures do not darken.
+      const easel = new Easel(renderer, cell, across, down, shot === 1 ? new THREE.Color(0.5, 0.5, 0) : new THREE.Color(0.5, 0.6, 0.85));
+      for (const { i, j, materials, meshes, tall } of trees) {
         for (const m of materials) {
           switches(m).defines.SHOT = shot;
           m.needsUpdate = true;
@@ -742,23 +739,17 @@ export class Forest {
           const a = j * 1.9 + 0.4;
           eye.position.set(Math.cos(lift) * Math.sin(a) * 150, tall / 2 + Math.sin(lift) * 150, Math.cos(lift) * Math.cos(a) * 150);
           eye.lookAt(0, tall / 2, 0);
-          target.viewport.set(i * cell, (l * 2 + j) * cell, cell, cell);
-          target.scissor.copy(target.viewport);
-          target.texture.generateMipmaps = k === trees.length - 1 && l === LIFTS.length - 1;
-          renderer.setRenderTarget(target);
-          renderer.render(scene, eye);
+          easel.paint(scene, eye, i * cell, (l * 2 + j) * cell);
         });
         scene.remove(...meshes);
-      });
-    }
-    renderer.setRenderTarget(before.target);
-    renderer.setClearColor(before.clear, before.alpha);
-    renderer.autoClear = before.auto;
+      }
+      return easel.done()[0]!;
+    }) as [THREE.Texture, THREE.Texture];
     for (const t of trees) {
       for (const m of t.materials) m.dispose();
       for (const m of t.meshes) m.geometry.dispose();
     }
-    return { what: what.texture, facing: facing.texture, talls: trees.map((t) => t.tall) };
+    return { what, facing, talls: trees.map((t) => t.tall) };
   }
 }
 
@@ -827,6 +818,7 @@ export class Distant {
     g.setAttribute("foot", new THREE.InstancedBufferAttribute(foot, 4));
     g.setAttribute("kind", new THREE.InstancedBufferAttribute(kind, 4));
     g.instanceCount = trees.length;
+    handOver(g);
     const all = NAMES.map((n) => SPECIES[n]);
     const colour = (c: string) => new THREE.Color(c);
     const uniforms = {

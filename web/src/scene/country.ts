@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { COVER, FIELD, FIELDS, PAVING, SITES, SQUARE, WIDE, type Heights, type Land, type Line, type Site } from "../land/land";
 import { Forest, switches, type Planted, type Shots } from "./forest";
+import { handOver, handOverPicture } from "./handover";
 import type { Machine } from "./machines";
 import { noiseTexture } from "./material";
 import type { Name } from "./species";
@@ -93,7 +94,8 @@ export class Country {
   private readonly wide: THREE.Texture;
   private readonly fields: THREE.Texture;
   private readonly ways: THREE.Texture;
-  private readonly inked: Uint8Array;
+  /** Where a tree may stand: 255 for clear ground, 0 where something is in its way. */
+  private readonly clear: Uint8Array;
   private place: Prepared | undefined;
   private readonly prepared = new Map<string, Promise<Prepared>>();
   private readonly time = { value: 0 };
@@ -109,7 +111,7 @@ export class Country {
     this.grains = grainUniforms(renderer);
     const ink = groundMap(land);
     this.map = ink.texture;
-    this.inked = ink.data;
+    this.clear = ink.clear;
     this.wide = wideMap(land);
     this.fields = fieldMap(land);
     this.ways = wayMap(land);
@@ -365,12 +367,13 @@ normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xy
     g.setAttribute("position", new THREE.BufferAttribute(place, 3));
     g.setAttribute("normal", new THREE.BufferAttribute(facing, 4, true));
     g.setIndex(new THREE.BufferAttribute(index, 1));
+    handOver(g);
     let slopes: THREE.DataTexture | undefined;
     if (o.fine) {
       const climb = new Uint16Array(n * n * 2);
       for (let j = 0; j < n; j++)
         for (let i = 0; i < n; i++) climb.set([(at(i + 1, j) - at(i - 1, j)) / (2 * h.step), (at(i, j + 1) - at(i, j - 1)) / (2 * h.step)].map(THREE.DataUtils.toHalfFloat), (j * n + i) * 2);
-      slopes = new THREE.DataTexture(climb, n, n, THREE.RGFormat, THREE.HalfFloatType);
+      slopes = handOverPicture(new THREE.DataTexture(climb, n, n, THREE.RGFormat, THREE.HalfFloatType));
       slopes.magFilter = slopes.minFilter = THREE.LinearFilter;
       slopes.needsUpdate = true;
     }
@@ -407,6 +410,7 @@ normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xy
     g.setAttribute("position", new THREE.Float32BufferAttribute(place, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(place.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     g.setIndex(index);
+    handOver(g);
     const m = new THREE.MeshPhysicalMaterial({ color: 0x1b221a, roughness: 0.06, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.time;
@@ -497,7 +501,7 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
   private busy(x: number, z: number): boolean {
     const n = INK;
     const [i, j] = [Math.floor((x / SQUARE.side + 0.5) * n), Math.floor((z / SQUARE.side + 0.5) * n)];
-    return i >= 0 && j >= 0 && i < n && j < n && this.inked[(j * n + i) * 4 + 3]! < 128;
+    return i >= 0 && j >= 0 && i < n && j < n && this.clear[j * n + i]! < 128;
   }
 
   /**
@@ -582,7 +586,7 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
 
 const INK = 2048;
 /** The whole square at four and a half metres: red woods, green crops, blue built-up, and alpha 0 where nothing may grow. */
-function groundMap(land: Land): { texture: THREE.Texture; data: Uint8Array } {
+function groundMap(land: Land): { texture: THREE.Texture; clear: Uint8Array } {
   const canvas = new OffscreenCanvas(INK, INK);
   const pen = canvas.getContext("2d", { willReadFrequently: true })!;
   const image = pen.createImageData(1024, 1024);
@@ -618,14 +622,15 @@ function groundMap(land: Land): { texture: THREE.Texture; data: Uint8Array } {
   for (const line of land.rails) (trace(line), (pen.lineWidth = 12 * k), pen.stroke());
   for (const line of [...land.water, ...land.buildings.map((b) => b.line)]) (trace(line), pen.closePath(), pen.fill(), (pen.lineWidth = 10 * k), pen.stroke());
   const stops = pen.getImageData(0, 0, INK, INK).data;
-  for (let i = 0; i < INK * INK; i++) colours[i * 4 + 3] = 255 - stops[i * 4 + 3]!;
-  const texture = new THREE.DataTexture(colours, INK, INK);
+  const clear = new Uint8Array(INK * INK);
+  for (let i = 0; i < INK * INK; i++) colours[i * 4 + 3] = clear[i] = 255 - stops[i * 4 + 3]!;
+  const texture = handOverPicture(new THREE.DataTexture(colours, INK, INK));
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.anisotropy = 8;
   texture.needsUpdate = true;
-  return { texture, data: colours };
+  return { texture, clear };
 }
 
 /** Every field, for the shader to read cell by cell. */
@@ -633,7 +638,7 @@ function fieldMap(land: Land): THREE.Texture {
   const n = FIELDS * FIELDS;
   const both = new Uint8Array(n * 2);
   for (let i = 0; i < n; i++) ((both[i * 2] = land.fields[i]!), (both[i * 2 + 1] = land.fields[n + i]!));
-  const t = new THREE.DataTexture(both, FIELDS, FIELDS, THREE.RGIntegerFormat, THREE.UnsignedByteType);
+  const t = handOverPicture(new THREE.DataTexture(both, FIELDS, FIELDS, THREE.RGIntegerFormat, THREE.UnsignedByteType));
   t.internalFormat = "RG8UI";
   t.needsUpdate = true;
   return t;
@@ -659,7 +664,7 @@ function wayMap(land: Land): THREE.Texture {
   const { data } = pen.getImageData(0, 0, n, n);
   const two = new Uint8Array(n * n * 2);
   for (let i = 0; i < n * n; i++) ((two[i * 2] = data[i * 4]!), (two[i * 2 + 1] = data[i * 4 + 1]!));
-  const t = new THREE.DataTexture(two, n, n, THREE.RGFormat);
+  const t = handOverPicture(new THREE.DataTexture(two, n, n, THREE.RGFormat));
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
@@ -676,7 +681,7 @@ function wideMap(land: Land): THREE.Texture {
     const k = land.wide[i]!;
     data.set([wooded(k) ? 255 : 0, k === COVER.crops ? 255 : 0, k === COVER.lawn ? 90 : k === COVER.houses || k === COVER.streets || k === COVER.downtown ? 200 : 0, 255], i * 4);
   }
-  const t = new THREE.DataTexture(data, n, n);
+  const t = handOverPicture(new THREE.DataTexture(data, n, n));
   t.magFilter = THREE.LinearFilter;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true;
@@ -789,9 +794,13 @@ export class Pen {
   done(): THREE.Texture {
     const n = this.side;
     const read = this.layers.map((p) => p.getImageData(0, 0, n, n).data);
-    const data = (this.made = new Uint8Array(n * n * 4));
-    for (let i = 0; i < n * n; i++) for (let c = 0; c < 4; c++) data[i * 4 + c] = read[c]![i * 4 + 3]!;
-    const t = new THREE.DataTexture(data, n, n);
+    const data = new Uint8Array(n * n * 4);
+    this.made = new Uint8Array(n * n);
+    for (let i = 0; i < n * n; i++) {
+      for (let c = 0; c < 4; c++) data[i * 4 + c] = read[c]![i * 4 + 3]!;
+      this.made[i] = Math.max(data[i * 4]!, data[i * 4 + 1]!);
+    }
+    const t = handOverPicture(new THREE.DataTexture(data, n, n));
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.generateMipmaps = true;
@@ -803,8 +812,7 @@ export class Pen {
   covered(x: number, z: number): boolean {
     const [i, j] = [Math.floor((x - this.at[0] + 512) * 2), Math.floor((z - this.at[1] + 512) * 2)];
     if (!this.made || i < 0 || j < 0 || i >= this.side || j >= this.side) return false;
-    const o = (j * this.side + i) * 4;
-    return this.made[o]! > 40 || this.made[o + 1]! > 40;
+    return this.made[j * this.side + i]! > 40;
   }
 }
 

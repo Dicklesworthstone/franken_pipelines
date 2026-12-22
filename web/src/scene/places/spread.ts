@@ -56,7 +56,7 @@ export async function spread(kit: Kit): Promise<Place> {
     },
     keep: (x, z) => Math.abs(z - SITES.spread.at[1]) < 24 && Math.abs(x - SITES.spread.at[0]) < LONG + 60,
     cuts: [{ at: [0, 0], half: [LONG - 1, 1.55] }],
-    marks: { laid: V(-34, -0.9, 0), strung: V(44, 0.9, 3), staked: V(76, 1, 11.6) },
+    marks: { laid: V(-39, -0.9, 0), strung: V(36, 0.9, 0) },
     step(seconds) {
       machine.step(seconds);
       line.pose();

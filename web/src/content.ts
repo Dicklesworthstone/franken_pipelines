@@ -252,7 +252,7 @@ const gasday: Chapter = {
   place: {
     name: "power",
     alt: "A gas-fired power plant in a river valley, with its turbine hall opened to show the gas turbine turning.",
-    pins: [{ mark: "stack", label: "March 13", value: "10,435 Dth an hour", known: "modelled", tag: "Calculated" }, { mark: "town", label: "The day", value: "23 hours", known: "measured", tag: "Calendar" }],
+    pins: [{ mark: "turbine", label: "March 13", value: "10,435 Dth an hour", known: "modelled", tag: "Calculated" }, { mark: "stack", label: "The day", value: "23 hours", known: "measured", tag: "Calendar" }],
   },
   panel: calendar,
   tiles: [
@@ -563,7 +563,7 @@ const gym: Chapter = {
   place: {
     name: "model",
     alt: "The same valley and pipeline company drawn as pink contour lines and wireframe.",
-    pins: [{ mark: "roof", label: "Rivals’ plans", value: "hidden", known: "refused", tag: "Sealed" }, { mark: "truck", label: "The agent sees", value: "what an operator would", known: "measured", tag: "Observed" }],
+    pins: [{ mark: "stack", label: "Rivals’ plans", value: "hidden", known: "refused", tag: "Sealed" }, { mark: "truck", label: "The agent sees", value: "what an operator would", known: "measured", tag: "Observed" }],
   },
   panel: sealed,
   tiles: [
@@ -652,6 +652,7 @@ const DOES: Record<string, string> = {
   cos: "Cost of service from Page 700",
   tariff: "Index ceilings, freight checks, refund exposure and interest",
   batch: "Apportionment, quality banks, batch positions and linefill",
+  firm: "Who holds capacity rights, as filed on each date",
   books: "Regulatory, tax and GAAP entries for a synthetic pipeline",
   prover: "Point allocation, fuel retention and lost gas",
   regscreen: "Screens rates against FERC’s own comparisons",
@@ -662,6 +663,8 @@ const DOES: Record<string, string> = {
   lab: "Replays faults on a fixed schedule",
   coupon: "Small end-to-end trials of the whole system",
   "gym-contract": "What a gym task may show, ask and score",
+  "gym-world": "Runs a gym episode on its own clock, and replays it exactly",
+  "gym-scored": "Keeps the gym’s sealed decisions and values them",
 };
 const IN_PAGE = new Set(["tariff", "batch", "time", "prover", "claim", "core", "ratebase", "xbrl", "forecast", "verbs", "units", "money", "formats"]);
 const drawn = crates.map((c) => {
@@ -682,8 +685,8 @@ const engine: Chapter = {
   blurb: `${crates.length} Rust crates, ${grouped(totals.lines)} lines and ${grouped(totals.tests)} tests, with exact arithmetic and no unsafe code. See how they fit together and what comes next.`,
   place: {
     name: "spread",
-    alt: "A pipeline under construction: sidebooms lowering welded pipe into a trench, loose joints along the way, then survey stakes.",
-    pins: [{ mark: "staked", label: "Coming next", value: "flow physics", known: "unseen", tag: "On the route" }, { mark: "laid", label: "In the ground", value: `${crates.length} crates`, known: "measured", tag: "Running" }],
+    alt: "A pipeline under construction: a row of sidebooms lowering welded pipe into its trench, with the rest of the string waiting on timber skids ahead.",
+    pins: [{ mark: "strung", label: "Coming next", value: "flow physics", known: "unseen", tag: "On the route" }, { mark: "laid", label: "In the ground", value: `${crates.length} crates`, known: "measured", tag: "Running" }],
   },
   tiles: [
     { label: "Written so far", value: `${grouped(Math.round(totals.lines / 1000))}k lines`, says: "of Rust, with no unsafe code", to: "crates" },

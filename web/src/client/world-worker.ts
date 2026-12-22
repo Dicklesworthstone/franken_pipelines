@@ -16,7 +16,8 @@ export type Ask =
   /** How far a drag has turned the view since the last one, in radians. */
   | { turn: [yaw: number, pitch: number] }
   | { run: boolean };
-export type Told = { shown: Place } | { spots: [x: number, y: number][] } | { failed: string; place?: Place };
+/** `lost`: the graphics card has dropped the scene, and it cannot be drawn again. */
+export type Told = { shown: Place } | { spots: [x: number, y: number][] } | { failed: string; place?: Place } | { lost: true };
 
 const page = self as unknown as { postMessage(told: Told): void; onmessage: ((e: MessageEvent<Ask>) => void) | null };
 const tell = (told: Told) => page.postMessage(told);
@@ -151,6 +152,10 @@ async function show(w: World, ask: NonNullable<typeof wanted>) {
 page.onmessage = async ({ data: ask }) => {
   if ("open" in ask) {
     still = ask.open.still;
+    ask.open.canvas.addEventListener("webglcontextlost", () => {
+      running = false;
+      tell({ lost: true });
+    });
     world = World.open(ask.open.solver, ask.open.canvas);
     await world.catch((error) => tell({ failed: String(error) }));
     return;

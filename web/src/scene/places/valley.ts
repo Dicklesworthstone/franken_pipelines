@@ -73,7 +73,7 @@ export async function valley(kit: Kit): Promise<Place> {
   const { land } = kit;
   const at = SITES[BASE].at;
   const sites = ["terminal", "power", "station", "gate"] as const;
-  const [afar, data, paved] = await Promise.all([fetchAfar(), land.town(), paving(), land.approach("town")]);
+  const [afar, data, paved] = await Promise.all([fetchAfar(undefined, true), land.town(), paving(), land.approach("town")]);
   const floor = {} as Record<(typeof sites)[number], number>;
   for (const s of sites) floor[s] = YARDS[s].grade(await land.approach(s));
   const level = floor[BASE];

@@ -9,6 +9,7 @@
  * grew it and pictured alone on a second sheet.
  */
 import * as THREE from "three";
+import { Easel } from "./easel";
 import { rng } from "./material";
 import { NAMES, SPECIES, type Leaf, type Name } from "./species";
 
@@ -350,14 +351,6 @@ export function closeOf(name: Name, which: number): THREE.BufferGeometry {
 }
 
 function shoot(renderer: THREE.WebGLRenderer, { across, down }: { across: number; down: number }, cell: number, shots: { build: Build; span: number; veins: number; cell: { u: number; v: number } }[]): Sheet {
-  const target = new THREE.WebGLRenderTarget(cell * across, cell * down, {
-    count: 2,
-    samples: 4,
-    generateMipmaps: true,
-    minFilter: THREE.LinearMipmapLinearFilter,
-    magFilter: THREE.LinearFilter,
-    anisotropy: 4,
-  });
   const scene = new THREE.Scene();
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -406,30 +399,18 @@ void main() {
     mesh.frustumCulled = false;
     return { mesh, span, veins, cell: at };
   });
-  const before = { target: renderer.getRenderTarget(), clear: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha(), auto: renderer.autoClear, shadows: renderer.shadowMap.autoUpdate };
-  renderer.setRenderTarget(target);
-  renderer.setClearColor(new THREE.Color(0.5, 0.5, 0.5), 0);
-  renderer.clear();
-  renderer.autoClear = false;
-  meshes.forEach(({ mesh, span, veins, cell: at }, i) => {
+  const easel = new Easel(renderer, cell, across, down, new THREE.Color(0.5, 0.5, 0.5), 2);
+  for (const { mesh, span, veins, cell: at } of meshes) {
     const eye = new THREE.OrthographicCamera(-span / 2, span / 2, span * 0.985, -span * 0.015, 0.1, 4);
     eye.position.z = 2;
     material.uniforms.veins!.value = veins;
     material.uniformsNeedUpdate = true;
     scene.add(mesh);
-    target.viewport.set(Math.round(at.u * target.width), Math.round(at.v * target.height), cell, cell);
-    target.scissor.copy(target.viewport);
-    target.scissorTest = true;
-    renderer.setRenderTarget(target);
-    // Mipmaps are made when a render ends; only the last one matters.
-    for (const t of target.textures) t.generateMipmaps = i === meshes.length - 1;
-    renderer.render(scene, eye);
+    easel.paint(scene, eye, Math.round(at.u * across * cell), Math.round(at.v * down * cell));
     scene.remove(mesh);
     mesh.geometry.dispose();
-  });
-  renderer.setRenderTarget(before.target);
-  renderer.setClearColor(before.clear, before.alpha);
-  renderer.autoClear = before.auto;
+  }
+  const [tone, facing] = easel.done() as [THREE.Texture, THREE.Texture];
   material.dispose();
-  return { tone: target.textures[0]!, facing: target.textures[1]! };
+  return { tone, facing };
 }

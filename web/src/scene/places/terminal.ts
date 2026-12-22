@@ -63,7 +63,7 @@ export async function terminal(kit: Kit): Promise<Place> {
     },
     ink: YARDS.terminal.ink,
     keep: YARDS.terminal.keep,
-    marks: { light: V(FLOAT[0], 13, FLOAT[1]), heavy: V(-42, 14.6, -46), blend: V(-19, 2.4, -8), truck: V(-4, 2.4, 1.2), canopy: V(0, 6.6, 4) },
+    marks: { light: V(FLOAT[0], 13, FLOAT[1]), heavy: V(-42, 14.6, -46), blend: V(-19, 2.4, -20), truck: V(-4, 2.4, 1.2), canopy: V(0, 5.6, -5) },
     step(seconds) {
       machine.step(seconds);
       scene.pose(seconds);

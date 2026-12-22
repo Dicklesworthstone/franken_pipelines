@@ -70,11 +70,16 @@ export const spot = (name: keyof typeof marks, mark: string): [left: number, top
   if (!at) throw Error(`${name}.webp has no point called ${mark}: run bun src/places.ts`);
   return [at[0]! * 100, at[1]! * 100];
 };
+/**
+ * How much of a label lies left of its point on a phone, which shows a 375-pixel window of a 714-pixel picture
+ * (.place in 3-places.css). In step with where the point falls in the window, so that the label never leaves it.
+ */
+const lean = (left: number) => Math.min(96, Math.max(4, ((left / 100 - 0.6) * (714 / 375) + 0.5) * 100));
 export const scenery = (s: Scenery) =>
   `<div class="place"><div class="frame"><img src="/media/places/${s.name}.webp" alt="${escape(s.alt)}" width="1920" height="860" loading="lazy" decoding="async">${s.pins
     .map((p) => {
       const [left, top] = spot(s.name, p.mark);
-      return `<div class="pin" data-kind="${p.known}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%"${left > 78 ? " data-left" : ""}${left > 58 ? ` data-tail="${left > 85 ? "edge" : left > 66 ? "far" : "mid"}"` : ""}><i></i><div><small>${escape(p.label)}</small><b>${escape(p.value)}</b>${flag(p.known, p.tag)}</div></div>`;
+      return `<div class="pin" data-kind="${p.known}" style="left:${left.toFixed(1)}%;top:${top.toFixed(1)}%;--lean:${lean(left).toFixed(0)}%"${left > 78 ? " data-left" : ""}${left > 58 ? ` data-tail="${left > 85 ? "edge" : left > 66 ? "far" : "mid"}"` : ""}><i></i><div><small>${escape(p.label)}</small><b>${escape(p.value)}</b>${flag(p.known, p.tag)}</div></div>`;
     })
     .join("")}</div></div>`;
 

@@ -2,6 +2,7 @@
 import { MeshoptDecoder } from "meshoptimizer/decoder";
 import * as THREE from "three";
 import { unzipped } from "../land/unzip";
+import { handOver } from "./handover";
 import { material, type Material } from "./material";
 
 type Chunk = [at: number, length: number];
@@ -62,9 +63,8 @@ function unpack(file: Uint8Array, base: number, p: PieceFile): THREE.BufferGeome
   g.setAttribute("wear", new THREE.BufferAttribute(wear, 4, true));
   g.setIndex(new THREE.BufferAttribute(p.vertices > 65535 ? index : Uint16Array.from(index), 1));
   p.groups.forEach(([, start, count], i) => g.addGroup(start, count, i));
-  g.computeBoundingSphere();
   g.computeBoundingBox();
-  return g;
+  return handOver(g);
 }
 
 /** Builds a model from its file. Pieces unpack when first asked for. */
