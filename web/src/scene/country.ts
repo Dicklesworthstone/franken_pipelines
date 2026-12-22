@@ -4,7 +4,7 @@
  * the wider survey with trees that turn to the camera.
  */
 import * as THREE from "three";
-import { COVER, SITES, SQUARE, WIDE, type Heights, type Land, type Line, type Site } from "../land/land";
+import { COVER, PAVING, SITES, SQUARE, WIDE, type Heights, type Land, type Line, type Site } from "../land/land";
 import { Forest, switches, type Planted, type Shots } from "./forest";
 import type { Machine } from "./machines";
 import { noiseTexture } from "./material";
@@ -45,6 +45,22 @@ export interface Cut {
   at: readonly [number, number];
   half: readonly [number, number];
   turn?: number;
+}
+
+/** What a place does to the country round it, in {@link Country.prepare}. */
+export interface Ready {
+  /** Shapes the ground. */
+  grade?(h: Heights): void;
+  /** A measured picture of what is paved (see `paving`), under all that is drawn. */
+  paving?: Uint8Array;
+  /** Draws on the fine map. */
+  ink?(pen: Pen): void;
+  /** Holds made-up trees off. */
+  keep?: Keep;
+  /** Leaves the ground open for trenches. */
+  cuts?: Cut[];
+  /** Trees that were measured, and so stand where they stand whatever else is there. */
+  trees?: readonly Planted[];
 }
 
 /** A place made ready: its fine ground and grass, and the trees round it, near ones to draw whole and all for their pictures. */
@@ -89,14 +105,14 @@ export class Country {
   }
 
   /** The shader every piece of ground shares: what covers it comes from the map, its grain from noise in metres. */
-  private soil(o: { hole?: { value: THREE.Vector4 }; raise?: boolean; wide?: boolean; fine?: THREE.Texture; box?: THREE.Vector3; cuts?: Cut[] }): THREE.MeshStandardMaterial {
+  private soil(o: { hole?: { value: THREE.Vector4 }; raise?: boolean; wide?: boolean; fine?: THREE.Texture; slopes?: THREE.Texture; box?: THREE.Vector3; cuts?: Cut[] }): THREE.MeshStandardMaterial {
     const m = new THREE.MeshStandardMaterial({ roughness: 0.96 });
     const cuts = o.cuts ?? [];
     const on = { ...(o.hole && { HOLE: "" }), ...(o.raise && { RAISE: "" }), ...(o.fine && { FINE: "" }), ...(cuts.length && { CUTS: String(cuts.length) }) };
     Object.assign(switches(m).defines, on);
     m.customProgramCacheKey = () => `soil-${JSON.stringify(on)}`;
     m.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, { uMap: { value: o.wide ? this.wide : this.map }, uSide: { value: o.wide ? WIDE : SQUARE.side }, uNoise: { value: noiseTexture() }, ...this.grains, uHole: o.hole ?? { value: new THREE.Vector4() }, uPlace: this.hole, uShaded: this.shaded, uToSun: this.toSun, uFine: { value: o.fine ?? null }, uBox: { value: o.box ?? new THREE.Vector3() }, ...(cuts.length && { uCut: { value: cuts.map((c) => new THREE.Vector4(c.at[0] + (o.box?.x ?? 0), c.at[1] + (o.box?.y ?? 0), ...c.half)) }, uCutTurn: { value: cuts.map((c) => new THREE.Vector2(Math.cos(c.turn ?? 0), Math.sin(c.turn ?? 0))) } }) });
+      Object.assign(shader.uniforms, { uMap: { value: o.wide ? this.wide : this.map }, uSide: { value: o.wide ? WIDE : SQUARE.side }, uNoise: { value: noiseTexture() }, ...this.grains, uHole: o.hole ?? { value: new THREE.Vector4() }, uPlace: this.hole, uShaded: this.shaded, uToSun: this.toSun, uFine: { value: o.fine ?? null }, uSlopes: { value: o.slopes ?? null }, uBox: { value: o.box ?? new THREE.Vector3() }, ...(cuts.length && { uCut: { value: cuts.map((c) => new THREE.Vector4(c.at[0] + (o.box?.x ?? 0), c.at[1] + (o.box?.y ?? 0), ...c.half)) }, uCutTurn: { value: cuts.map((c) => new THREE.Vector2(Math.cos(c.turn ?? 0), Math.sin(c.turn ?? 0))) } }) });
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", `#include <common>\nvarying vec3 vAt;\nuniform sampler2D uMap;\nuniform float uSide;\nuniform vec4 uPlace;`)
         .replace("#include <begin_vertex>", `#include <begin_vertex>
@@ -114,6 +130,7 @@ varying vec3 vAt;
 ${WHAT}
 ${GRAINS}
 uniform sampler2D uFine;
+uniform sampler2D uSlopes;
 uniform vec4 uHole;
 uniform vec4 uPlace;
 uniform vec3 uBox;
@@ -188,7 +205,7 @@ float mGloss = 0.0;
   // Old asphalt: the binder has worn off the tops of its stones, and each lane is darker down its middle.
   Grain chip = grainOf(uStone, vAt.xz * 3.1, ${TILE.stone.toFixed(2)}, n1.g);
   float road = smoothstep(0.42, 0.58, f.r);
-  soil = mix(soil, mix(vec3(0.045, 0.045, 0.046), vec3(0.17, 0.167, 0.16), chip.light * chip.light) * (0.82 + 0.4 * n2.r), road);
+  soil = mix(soil, mix(vec3(0.045, 0.045, 0.046), vec3(0.17, 0.167, 0.16), chip.light * chip.light) * (0.82 + 0.4 * n2.r) * (1.0 - 0.6 * f.a), road);
   mSlope = mix(mSlope, chip.slope * 0.3, road);
   mGloss = road * 0.14;
 }
@@ -212,6 +229,14 @@ mRoof *= 1.0 - smoothstep(${(FAR * 0.8).toFixed(1)}, ${FAR.toFixed(1)}, distance
 #endif`)
         .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor -= mGloss;")
         .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+#ifdef FINE
+{
+  // The slope between posts taken square by square, not triangle by triangle, which would saw the edge of every shaded bank.
+  vec2 at = (vAt.xz - uBox.xy) / uBox.z + 0.5, n = vec2(textureSize(uSlopes, 0));
+  vec2 s = texture2D(uSlopes, (at * (n - 1.0) + 0.5) / n).rg;
+  normal = normalize((viewMatrix * vec4(-s.x, 1.0, -s.y, 0.0)).xyz);
+}
+#endif
 normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xyz);`)
         .replace("#include <aomap_fragment>", `#include <aomap_fragment>
 {
@@ -254,7 +279,9 @@ normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xy
     for (let j = 0; j < n - 1; j++)
       for (let i = 0; i < n - 1; i++) {
         const k = j * n + i;
-        index.set([k, k + n, k + 1, k + 1, k + n, k + n + 1], c);
+        // Each cell folds along whichever diagonal climbs less, so that a bank running across the grid keeps a clean edge.
+        const fold = Math.abs(h.h[k]! - h.h[k + n + 1]!) < Math.abs(h.h[k + 1]! - h.h[k + n]!);
+        index.set(fold ? [k, k + n, k + n + 1, k, k + n + 1, k + 1] : [k, k + n, k + 1, k + 1, k + n, k + n + 1], c);
         c += 6;
       }
     if (skirt) {
@@ -276,7 +303,16 @@ normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xy
     g.setAttribute("position", new THREE.BufferAttribute(place, 3));
     g.setAttribute("normal", new THREE.BufferAttribute(facing, 4, true));
     g.setIndex(new THREE.BufferAttribute(index, 1));
-    const mesh = new THREE.Mesh(g, this.soil(o));
+    let slopes: THREE.DataTexture | undefined;
+    if (o.fine) {
+      const climb = new Uint16Array(n * n * 2);
+      for (let j = 0; j < n; j++)
+        for (let i = 0; i < n; i++) climb.set([(at(i + 1, j) - at(i - 1, j)) / (2 * h.step), (at(i, j + 1) - at(i, j - 1)) / (2 * h.step)].map(THREE.DataUtils.toHalfFloat), (j * n + i) * 2);
+      slopes = new THREE.DataTexture(climb, n, n, THREE.RGFormat, THREE.HalfFloatType);
+      slopes.magFilter = slopes.minFilter = THREE.LinearFilter;
+      slopes.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(g, this.soil({ ...o, slopes }));
     mesh.receiveShadow = true;
     return mesh;
   }
@@ -402,21 +438,21 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
   }
 
   /**
-   * Makes a place ready: brings in its fine ground, draws its roads and yards, and chooses its trees. `grade` shapes the
-   * ground, `ink` draws on the fine map in metres from the place (red pavement, green earth, blue mown grass; over half
-   * opaque makes earth gravel), `keep` holds trees off, and `cuts` leaves the ground open for trenches.
+   * Makes a place ready: brings in its fine ground, draws its roads and yards, and chooses its trees. `ink` draws on the
+   * fine map in metres from the place: red pavement, green earth, blue mown grass; over half opaque makes earth gravel.
    */
-  prepare(site: Site, o: { grade?(h: Heights): void; ink?(pen: Pen): void; keep?: Keep; cuts?: Cut[] } = {}, name: string = site): Promise<Prepared> {
+  prepare(site: Site, o: Ready = {}, name: string = site): Promise<Prepared> {
     let made = this.prepared.get(name);
     if (!made) this.prepared.set(name, (made = this.make(site, o)));
     return made;
   }
-  private async make(site: Site, o: { grade?(h: Heights): void; ink?(pen: Pen): void; keep?: Keep; cuts?: Cut[] }): Promise<Prepared> {
+  private async make(site: Site, o: Ready): Promise<Prepared> {
     const fine = await this.land.approach(site);
     o.grade?.(fine);
     const at = SITES[site].at;
     const group = new THREE.Group();
     const pen = new Pen(at);
+    if (o.paving) pen.paving(o.paving, this.land);
     pen.roads(this.land);
     o.ink?.(pen);
     const box = new THREE.Vector3(at[0], at[1], 1024);
@@ -424,8 +460,9 @@ roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(m
     const turf = new Turf({ map: this.map, side: SQUARE.side, fine: map, box, ground: fine, sway: this.forest.breeze.uniforms.uSway });
     group.add(this.ground(fine, { fine: map, box, cuts: o.cuts }, 8), turf.group);
     const keep = (x: number, z: number) => pen.covered(x, z) || (o.keep?.(x, z) ?? false);
-    const near = await this.stand(at, 0, WHOLE, 0, keep);
-    const far = [near, await this.stand(at, WHOLE, 1000, 0, keep), await this.stand(at, 1000, FAR, 0.45, keep)].flat();
+    const real = o.trees ?? [];
+    const near = [...real.filter((t) => Math.hypot(t.at[0] - at[0], t.at[2] - at[1]) < WHOLE), ...(await this.stand(at, 0, WHOLE, 0, keep))];
+    const far = [near, real.filter((t) => Math.hypot(t.at[0] - at[0], t.at[2] - at[1]) >= WHOLE), await this.stand(at, WHOLE, 1000, 0, keep), await this.stand(at, 1000, FAR, 0.45, keep)].flat();
     return { site, group, turf, near, far };
   }
   /** Stands at a place that has been prepared. */
@@ -542,24 +579,73 @@ export class Pen {
   private on(kind: "road" | "earth" | "gravel" | "mown") {
     return { road: [0], earth: [1], gravel: [1, 3], mown: [2] }[kind].map((i) => this.layers[i]!);
   }
+  /** Where a road is drawn, the gravel layer holds how fresh its asphalt is instead: none of it, for old and pale. */
+  private old(kind: string, draw: (p: OffscreenCanvasRenderingContext2D) => void) {
+    if (kind !== "road") return;
+    const p = this.layers[3]!;
+    p.globalCompositeOperation = "destination-out";
+    draw(p);
+    p.globalCompositeOperation = "source-over";
+  }
+  /** Lays the survey's paving down: dark ground is asphalt, the darker the newer, except along the railroad, where it is ballast. */
+  paving(picture: Uint8Array, land: Land) {
+    const n = this.side;
+    const rail = new OffscreenCanvas(n, n).getContext("2d", { willReadFrequently: true })!;
+    rail.scale(2, 2);
+    rail.translate(512, 512);
+    rail.lineWidth = 22;
+    for (const line of land.rails) {
+      rail.beginPath();
+      for (let i = 0; i < line.length; i += 2) rail.lineTo(line[i]! - this.at[0], line[i + 1]! - this.at[1]);
+      rail.stroke();
+    }
+    const bed = rail.getImageData(0, 0, n, n).data;
+    const [road, stone, tone] = [0, 1, 3].map(() => new ImageData(n, n)) as [ImageData, ImageData, ImageData];
+    const ramp = (v: number, from: number, to: number) => Math.min(1, Math.max(0, (v - from) / (to - from)));
+    for (let i = 0; i < n * n; i++) {
+      const v = picture[i]! / 255;
+      const dark = 255 * (1 - ramp(v, PAVING.edge - 0.05, PAVING.edge + 0.05));
+      const k = i * 4 + 3;
+      if (bed[k]! > 127) stone.data[k] = tone.data[k] = dark;
+      else {
+        road.data[k] = dark;
+        tone.data[k] = dark && 255 * (1 - ramp(v, 0.26, 0.52));
+      }
+    }
+    [road, stone, undefined, tone].forEach((image, i) => image && this.layers[i]!.putImageData(image, 0, 0));
+  }
+  /** Takes up the paving in a box, as under a bridge. */
+  clear([x, z]: readonly [number, number], w: number, d: number, turn = 0) {
+    const p = this.layers[0]!;
+    p.save();
+    p.globalCompositeOperation = "destination-out";
+    p.translate(x, z);
+    p.rotate(turn);
+    p.fillRect(-w / 2, -d / 2, w, d);
+    p.restore();
+  }
   line(kind: "road" | "earth" | "gravel" | "mown", points: readonly (readonly [number, number])[], width: number, soft = 1) {
-    for (const p of this.on(kind)) {
+    const draw = (p: OffscreenCanvasRenderingContext2D) => {
       p.globalAlpha = soft;
       p.lineWidth = width;
       p.beginPath();
       for (const [x, z] of points) p.lineTo(x, z);
       p.stroke();
       p.globalAlpha = 1;
-    }
+    };
+    this.on(kind).forEach(draw);
+    this.old(kind, draw);
   }
   box(kind: "road" | "earth" | "gravel" | "mown", [x, z]: readonly [number, number], w: number, d: number, turn = 0) {
-    for (const p of this.on(kind)) {
+    const draw = (p: OffscreenCanvasRenderingContext2D) => {
       p.save();
       p.translate(x, z);
       p.rotate(turn);
       p.fillRect(-w / 2, -d / 2, w, d);
       p.restore();
-    }
+    };
+    this.on(kind).forEach(draw);
+    this.old(kind, draw);
   }
   /** The country's own roads and railroads near here. */
   roads(land: Land) {
@@ -573,11 +659,9 @@ export class Pen {
       }
       return seen ? out : [];
     };
-    for (const { width, line } of land.roads) {
-      const p = near(line);
-      this.line("gravel", p, width + 1.6);
-      this.line("road", p, width);
-    }
+    const here = land.roads.map(({ width, line }) => ({ width, line: near(line) }));
+    for (const { width, line } of here) this.line("gravel", line, width + 1.6);
+    for (const { width, line } of here) this.line("road", line, width);
     for (const line of land.rails) this.line("gravel", near(line), 5.5);
   }
   done(): THREE.Texture {
@@ -600,4 +684,15 @@ export class Pen {
     const o = (j * this.side + i) * 4;
     return this.made[o]! > 40 || this.made[o + 1]! > 40;
   }
+}
+
+/** Loads the picture of a town's paving (src/land/town.ts) for {@link Ready.paving}. */
+export async function paving(url = "/media/land/paving.webp"): Promise<Uint8Array> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`paving: ${r.status}`);
+  const image = await createImageBitmap(await r.blob(), { colorSpaceConversion: "none" });
+  const pen = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true })!;
+  pen.drawImage(image, 0, 0);
+  const { data } = pen.getImageData(0, 0, image.width, image.height);
+  return Uint8Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]!);
 }

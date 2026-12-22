@@ -54,23 +54,27 @@ float billow(vec3 p) {
   }
   return 1.0 - min(1.0, sqrt(d));
 }
+// How strongly air rises at a place: fair-weather cumulus stands in groups of round towers, each a rising column.
 float field(vec2 p) {
-  float a = smooth_(vec3(p / 6100.0, 3.7)) * 0.3 + smooth_(vec3(p / 1900.0, 9.1)) * 0.45 + smooth_(vec3(p / 800.0, 1.3)) * 0.25;
-  return smoothstep(0.585, 0.82, a);
+  float wide = smooth_(vec3(p / 7300.0, 3.7)) * 0.6 + smooth_(vec3(p / 2900.0, 9.1)) * 0.4;
+  vec2 near = 1.0 - vec2(billow(vec3(p / 1500.0, 0.5)), billow(vec3(p / 610.0, 4.5)));
+  float towers = 1.0 - dot(near * near, vec2(0.62, 0.38));
+  return clamp((wide - 0.645) * 2.4 + (towers - 0.83) * 1.7, 0.0, 1.0);
 }
 float density(vec3 p, bool fine) {
   float up = p.y - BASE;
   if (up < -40.0 || p.y > TOP) return 0.0;
   float grown = field(p.xz);
   if (grown <= 0.0) return 0.0;
-  float tall = 140.0 + 820.0 * grown;
-  float d = grown * 1.35 - max(0.0, up) / tall;
-  d = min(d, (up + 40.0) / 60.0);
-  if (d <= -0.25) return 0.0;
-  float b = billow(p / 420.0) * 0.55 + billow(p / 170.0) * 0.3;
-  if (fine) b += billow(p / 68.0) * 0.16 + billow(p / 27.0) * 0.08; else b += 0.11;
-  d += (b - 0.62) * 0.95;
-  return clamp(d * 5.0, 0.0, 1.0) * 0.05;
+  // A tower's sides are steep and its head round, so its height goes as the root of how far in from its edge one stands.
+  float tall = 1050.0 * sqrt(grown) * (0.45 + 0.55 * grown);
+  float d = (tall - up) / 330.0;
+  d = min(d, (up + 40.0) / 50.0);
+  if (d <= -0.4) return 0.0;
+  float b = billow(p / 390.0) * 0.5 + billow(p / 165.0) * 0.3;
+  if (fine) b += billow(p / 70.0) * 0.17 + billow(p / 29.0) * 0.09; else b += 0.12;
+  d += (b - 0.66) * 1.7;
+  return clamp(d * 4.0, 0.0, 1.0) * 0.05;
 }
 float phase(float c, float g) { return (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * c, 1.5)); }
 void main() {
@@ -105,7 +109,7 @@ void main() {
       float lit = 0.0, a = 1.0, b = 1.0, g = 1.0;
       for (int o = 0; o < 6; o++) {
         lit += a * exp(-depth * b) * mix(phase(c, 0.82 * g), phase(c, -0.25 * g), 0.3);
-        a *= 0.62; b *= 0.42; g *= 0.55;
+        a *= 0.78; b *= 0.4; g *= 0.55;
       }
       float stop = 1.0 - exp(-thick * span);
       sun += through * stop * lit;
@@ -128,7 +132,7 @@ void main() {
   float cover = (1.0 - through) * air;
   float clear = (1.0 - cover) * (1.0 - ice);
   float iceSun = ice * (phase(c, 0.6) * 2.2 + 0.09) * (1.0 - cover);
-  light = vec4(sun * air + iceSun, sky * air * 0.4 + ice * (1.0 - cover) * 0.4, clear, 1.0);
+  light = vec4(sun * air + iceSun, (sky * air + ice * (1.0 - cover)) * 0.075, clear, 1.0);
 }`;
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--use-angle=metal", "--ignore-gpu-blocklist"] });
@@ -182,7 +186,7 @@ const image = await page.evaluate(
         const [sun, sky, clear] = [sum[s]!, sum[s + 1]!, sum[s + 2]!];
         // Sunlight a little warm and skylight blue, as they are; the root spends the bytes where the eye does.
         const put = (v: number) => Math.round(255 * Math.sqrt(Math.min(1, v)));
-        data.data.set([put(sun * 1.02 + sky * 0.3), put(sun * 0.97 + sky * 0.42), put(sun * 0.88 + sky * 0.62), 255], (y * w + x) * 4);
+        data.data.set([put(sun * 1.02 + sky * 0.75), put(sun * 0.97 + sky * 0.95), put(sun * 0.88 + sky * 1.25), 255], (y * w + x) * 4);
         const c = Math.round(255 * Math.min(1, clear));
         data.data.set([c, c, c, 255], ((y + h) * w + x) * 4);
       }

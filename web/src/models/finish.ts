@@ -3,9 +3,10 @@
  * crowd each other, and the places dust and mud settle, packed small.
  */
 import { MeshoptEncoder } from "meshoptimizer/encoder";
-import type { Material } from "../scene/material";
+import { nature, type Material } from "../scene/material";
 import type { ModelFile, PieceFile } from "../scene/model";
-import { materialOf, type Model, type Solid } from "./shop";
+import { gather } from "./light";
+import { materialOf, type Model, type Skin, type Solid } from "./shop";
 
 /** Edges sharper than this stay sharp. */
 const CREASE = Math.cos((38 * Math.PI) / 180);
@@ -54,10 +55,52 @@ const paintNumber = (name: Material) => {
   return at >= 0 ? at : paints.push(name) - 1;
 };
 
+/** A skin as a mesh. Its corners already face the right way, so they are only gathered, never smoothed again. */
+function woven(skin: ReadonlyMap<Material, Skin>): { mesh: Mesh; smooth: Smooth } {
+  const mesh: Mesh = { pos: [], tri: [], mat: [] };
+  const smooth: Smooth = { vert: [], normal: [], tri: [] };
+  const points = new Map<string, number>();
+  const corners = new Map<string, number>();
+  for (const [name, { at, facing }] of skin) {
+    const paint = paintNumber(name);
+    for (let i = 0; i < at.length; i += 9) {
+      const spots = [0, 3, 6].map((k) => {
+        const key = [0, 1, 2].map((j) => Math.round(at[i + k + j]! * 2e4)).join();
+        let v = points.get(key);
+        if (v === undefined) {
+          points.set(key, (v = mesh.pos.length / 3));
+          mesh.pos.push(at[i + k]!, at[i + k + 1]!, at[i + k + 2]!);
+        }
+        return v;
+      }) as [number, number, number];
+      if (new Set(spots).size < 3) continue;
+      mesh.tri.push(...spots);
+      mesh.mat.push(paint);
+      spots.forEach((v, k) => {
+        const n = [0, 1, 2].map((j) => facing[i + k * 3 + j]!) as [number, number, number];
+        const key = [v, paint, ...n.map((c) => Math.round(c * 200))].join();
+        let c = corners.get(key);
+        if (c === undefined) {
+          corners.set(key, (c = smooth.vert.length));
+          smooth.vert.push(v);
+          smooth.normal.push(...n, paint);
+        }
+        smooth.tri.push(c);
+      });
+    }
+  }
+  return { mesh, smooth };
+}
+
 /* ---------- Rays ---------- */
 
 /** Boxes within boxes round a set of triangles, for asking how far a ray goes before it meets one. */
-class Rays {
+export class Rays {
+  /** The triangle the last ray met, counted through the meshes in order, and where on it. */
+  met = -1;
+  u = 0;
+  v = 0;
+  private readonly source: Uint32Array;
   private readonly box: Float32Array;
   private readonly kids: Int32Array;
   private readonly tri: Float32Array;
@@ -118,6 +161,7 @@ class Rays {
     this.kids = Int32Array.from(kids);
     this.tri = new Float32Array(count * 9);
     order.forEach((t, i) => this.tri.set(corner.subarray(t * 9, t * 9 + 9), i * 9));
+    this.source = order;
   }
   /** Distance to the first triangle a ray meets, or `reach`. Written out plainly: a bake asks this tens of millions of times. */
   first(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, reach: number): number {
@@ -195,7 +239,12 @@ class Rays {
           const v = (dx * qx + dy * qy + dz * qz) * inv;
           if (v < 0 || u + v > 1) continue;
           const d = (hx * qx + hy * qy + hz * qz) * inv;
-          if (d > 1e-5 && d < best) best = d;
+          if (d > 1e-5 && d < best) {
+            best = d;
+            this.met = this.source[q / 9]!;
+            this.u = u;
+            this.v = v;
+          }
         }
       if (!top) return best;
       n = stack[--top]!;
@@ -313,7 +362,7 @@ function smooth(m: Mesh): Smooth {
 }
 
 /** Splits long edges where the shade changes along them, so that a corner's shadow doesn't smear across a whole wall. */
-function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number): Mesh {
+function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number, longest = Infinity): Mesh {
   // Vertices keep their numbers from pass to pass, so an edge found even once needs no second look.
   const settled = new Set<number>();
   // Seen from metres away, a slight change of shade is lost; and grating and ribbed sheet are too fine to show any.
@@ -340,6 +389,10 @@ function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number): 
         const long = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
         if (long < grain) {
           settled.add(e);
+          continue;
+        }
+        if (long > longest) {
+          wants.set(e, -1);
           continue;
         }
         // The ends of an edge sit in corners, so look a little way in from them.
@@ -394,6 +447,34 @@ function refine(m: Mesh, rays: Rays, floor: number | undefined, grain: number): 
   return m;
 }
 
+/** The light on every corner of a room's pieces, and the most of it that is worth telling apart. */
+function room(cut: { m: Mesh; s: Smooth }[]): { of: Float32Array[]; most: number } {
+  // Glass lets light by.
+  const solid = cut.map(({ m }) => ({ ...m, keep: m.mat.map((p) => !nature(paints[p]!).clear) }));
+  const meshes = solid.map((m) => ({ pos: m.pos, mat: m.mat.filter((_, t) => m.keep[t]), tri: m.tri.filter((_, k) => m.keep[Math.floor(k / 3)]) }));
+  const rays = new Rays(meshes);
+  const starts = cut.map(((n) => ({ s }: { s: Smooth }) => (n += s.vert.length) - s.vert.length)(0));
+  const at = Float32Array.from(cut.flatMap(({ m, s }) => s.vert.flatMap((v) => [m.pos[v * 3]!, m.pos[v * 3 + 1]!, m.pos[v * 3 + 2]!])));
+  const facing = Float32Array.from(cut.flatMap(({ s }) => s.vert.flatMap((_, c) => [s.normal[c * 4]!, s.normal[c * 4 + 1]!, s.normal[c * 4 + 2]!])));
+  const corners = Int32Array.from(cut.flatMap(({ s }, i) => s.tri.filter((_, k) => solid[i]!.keep[Math.floor(k / 3)]).map((c) => c + starts[i]!)));
+  const mats = meshes.flatMap((m) => m.mat);
+  const lamps: number[] = [];
+  let t = 0;
+  for (const m of meshes)
+    m.mat.forEach((p, k) => {
+      t++;
+      const [a, b, c] = [0, 1, 2].map((j) => m.pos.slice(m.tri[k * 3 + j]! * 3, m.tri[k * 3 + j]! * 3 + 3)) as [number[], number[], number[]];
+      if (!nature(paints[p]!).glow) return;
+      // Only the lamps' faces that look down.
+      const down = (b[2]! - a[2]!) * (c[0]! - a[0]!) - (b[0]! - a[0]!) * (c[2]! - a[2]!);
+      if (down < -1e-6) lamps.push(...a, ...b, ...c);
+    });
+  const all = gather(rays, { at, facing, corners, sends: Float32Array.from(mats, (p) => nature(paints[p]!).albedo), glows: Float32Array.from(mats, (p) => nature(paints[p]!).glow) }, Float32Array.from(lamps));
+  const sorted = all.slice().sort();
+  console.log("light:", lamps.length / 9, "lamp faces;", all.length, "corners; middling", sorted[sorted.length >> 1]!.toFixed(3), "bright", sorted[Math.floor(sorted.length * 0.99)]!.toFixed(3));
+  return { most: sorted[Math.floor(sorted.length * 0.998)]!, of: cut.map(({ s }, i) => all.subarray(starts[i]!, starts[i]! + s.vert.length)) };
+}
+
 /* ---------- Packing ---------- */
 
 await MeshoptEncoder.ready;
@@ -410,10 +491,14 @@ export interface Finished {
   triangles: number;
   corners: number;
 }
-/** Finishes a model. `floor` is the height of the ground that shades its underside, `grain` the finest detail in its shade. */
-export function finish(model: Model, o: { floor?: number; grain?: number; flex?: (piece: string, x: number, y: number, z: number) => number } = {}): Finished {
+/**
+ * Finishes a model. `floor` is the height of the ground that shades its underside, `grain` the finest detail in its shade.
+ * With `lit`, the longest edge its light may cross, the model is a room and carries its lamps' light.
+ */
+export function finish(model: Model, o: { floor?: number; grain?: number; lit?: number; given?: number; flex?: (piece: string, x: number, y: number, z: number) => number } = {}): Finished {
   lift = (o.grain ?? 0) > 0.1 ? 0.014 : 1.5e-3;
-  const raw = model.pieces.map((p) => mesh(p.solid));
+  const skins = model.pieces.map((p) => p.skin && woven(p.skin));
+  const raw = model.pieces.map((p, i) => skins[i]?.mesh ?? mesh(p.solid!));
   const standing = new Rays(raw.filter((_, i) => !model.pieces[i]!.moves));
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -426,11 +511,15 @@ export function finish(model: Model, o: { floor?: number; grain?: number; flex?:
     return [at, chunk.length] as [number, number];
   };
   let [triangles, corners] = [0, 0];
-  const pieces: PieceFile[] = model.pieces.map((piece, i) => {
+  const cut = model.pieces.map((piece, i) => {
     const rays = piece.moves ? new Rays([raw[i]!]) : standing;
     const floor = piece.moves ? undefined : o.floor;
-    const m = refine(raw[i]!, rays, floor, o.grain ?? 0.09);
-    const s = smooth(m);
+    const m = skins[i]?.mesh ?? refine(raw[i]!, rays, floor, o.grain ?? 0.09, o.lit);
+    return { rays, floor, m, s: skins[i]?.smooth ?? smooth(m) };
+  });
+  const light = o.lit === undefined ? undefined : room(cut);
+  const pieces: PieceFile[] = model.pieces.map((piece, i) => {
+    const { rays, floor, m, s } = cut[i]!;
     const count = s.vert.length;
     // Triangles by paint, then in the order a graphics card likes.
     const order = Array.from({ length: m.mat.length }, (_, t) => t).sort((a, b) => m.mat[a]! - m.mat[b]!);
@@ -483,7 +572,7 @@ export function finish(model: Model, o: { floor?: number; grain?: number; flex?:
       };
       const dust = piece.moves ? 0 : model.wear * (step(0.35, 0.95, ny) * (0.35 + 0.65 * open) + 0.05);
       const mud = piece.moves || o.floor === undefined ? 0 : Math.max(0, model.wear * 1.6 - 0.6) * step(1.1, 0.1, y - o.floor);
-      const flex = o.flex?.(piece.name, x, y, z) ?? 0;
+      const flex = light ? Math.sqrt(light.of[i]![c]! / light.most) : o.given ? open : (o.flex?.(piece.name, x, y, z) ?? 0);
       wear.set([mud, dust, dark, flex].map((w) => Math.round(Math.max(0, Math.min(1, w)) * 255)), to * 4);
     }
     triangles += packed.length / 3;
@@ -501,7 +590,7 @@ export function finish(model: Model, o: { floor?: number; grain?: number; flex?:
       index: store(MeshoptEncoder.encodeIndexBuffer(bytes(packed), packed.length, 4)),
     };
   });
-  const head = new TextEncoder().encode(JSON.stringify({ name: model.name, marks: model.marks, pieces } satisfies ModelFile));
+  const head = new TextEncoder().encode(JSON.stringify({ name: model.name, marks: model.marks, pieces, lit: light?.most ?? o.given } satisfies ModelFile));
   const lead = Math.ceil((4 + head.length) / 4) * 4;
   const file = new Uint8Array(lead + length);
   new DataView(file.buffer).setUint32(0, head.length, true);

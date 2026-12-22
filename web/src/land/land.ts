@@ -42,12 +42,17 @@ export const ROUTES = {
 /** The square of the town that the laser survey was read over: its middle and half its side. */
 export const TOWN = { at: [-1100, 2100], half: 1000 } as const;
 export const ROOFS = ["flat", "gable", "cross", "hip", "lean"] as const;
+/** The picture of the town's paving, centred on its place: cells a side, metres a cell, the reflectance drawn white, and the share of it below which ground is paved. */
+export const PAVING = { count: 2048, step: 0.5, white: 38_000, edge: 0.75 } as const;
 /** The town as it is stored: whole centimetres, thousandths of a radian, and tenths of a metre for trees. */
 export interface TownFile {
   blocks: number[];
   chimneys: number[];
   cars: number[];
   trees: number[];
+  /** The measured width of each of the country's roads, in tenths of a metre; 0 where the survey does not say. */
+  streets: number[];
+  decks: number[];
 }
 /** A rectangle of a building under one roof. Its own axes: u along `turn` (from +x toward +z), v a quarter turn on. */
 export interface Block {
@@ -73,6 +78,9 @@ export interface Town {
   /** Cars and trucks as they stood on the day of the flight. */
   cars: { x: number; z: number; turn: number; long: number; tall: number }[];
   trees: { x: number; z: number; tall: number; crown: number }[];
+  streets: number[];
+  /** Bridge decks: half length and width, bearing, height of the roadway's middle, and how much it climbs a metre along the bearing. */
+  decks: { x: number; z: number; turn: number; long: number; wide: number; y: number; climb: number }[];
 }
 export function unpackTown(f: TownFile): Town {
   const rows = (list: number[], n: number) => Array.from({ length: list.length / n }, (_, i) => list.slice(i * n, i * n + n));
@@ -81,6 +89,8 @@ export function unpackTown(f: TownFile): Town {
     chimneys: rows(f.chimneys, 3).map(([x, z, top]) => ({ x: x! / 100, z: z! / 100, top: top! / 100 })),
     cars: rows(f.cars, 5).map(([x, z, turn, long, tall]) => ({ x: x! / 100, z: z! / 100, turn: turn! / 1000, long: long! / 100, tall: tall! / 100 })),
     trees: rows(f.trees, 4).map(([x, z, tall, crown]) => ({ x: x! / 10, z: z! / 10, tall: tall! / 10, crown: crown! / 10 })),
+    streets: f.streets.map((w) => w / 10),
+    decks: rows(f.decks, 7).map(([x, z, turn, long, wide, y, climb]) => ({ x: x! / 100, z: z! / 100, turn: turn! / 1000, long: long! / 100, wide: wide! / 100, y: y! / 100, climb: climb! / 1e4 })),
   };
 }
 
@@ -218,9 +228,13 @@ export class Land {
     return h;
   }
   private measured: Promise<Town> | undefined;
-  /** Every roof, chimney, tree and parked car of the town. */
+  /** Every roof, chimney, tree, parked car and bridge of the town. Its streets take their measured widths. */
   town(): Promise<Town> {
-    return (this.measured ??= this.fetchBytes("town.json").then((b) => unpackTown(JSON.parse(new TextDecoder().decode(b)) as TownFile)));
+    return (this.measured ??= this.fetchBytes("town.json").then((b) => {
+      const town = unpackTown(JSON.parse(new TextDecoder().decode(b)) as TownFile);
+      town.streets.forEach((w, i) => w && (this.roads[i]!.width = w));
+      return town;
+    }));
   }
   /** Height of the ground, from the finest survey loaded there. */
   height(x: number, z: number): number {

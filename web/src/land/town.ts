@@ -1,14 +1,18 @@
 /**
  * `bun run town`: reads the laser survey of Jersey Shore (USGS 3D Elevation Program, flown in 2017) and writes every roof,
- * chimney, tree and parked car in two kilometres square to media/land/town.json.gz, which is committed so that a site build fetches
- * nothing. What each building is for comes from USA Structures, through media/land/map.json.gz: run `bun run land` first.
+ * chimney, tree, parked car and bridge in two kilometres square to media/land/town.json.gz, which is committed so that a site
+ * build fetches nothing. What each building is for comes from USA Structures, through media/land/map.json.gz: run `bun run land` first.
+ *
+ * How brightly the ground sends the laser back tells asphalt, which is dark, from grass, which is bright. That gives every
+ * street's width and, in media/land/paving.webp, a half-metre picture of the paving round the town's place.
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createLazPerf } from "laz-perf";
-import { Land, ROOFS, SQUARE, TOWN, type TownFile } from "./land";
+import sharp from "sharp";
+import { Land, PAVING, ROOFS, SITES, SQUARE, TOWN, type TownFile } from "./land";
 import { buildings, cars, chimneys, real, trees, type Box, type Returns } from "./roofs";
 
 const EPT = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/USGS_LPC_PA_South_Central_B2_2017_LAS_2019";
@@ -88,6 +92,11 @@ let every = 0;
 const G = 2;
 const gn = Math.ceil((2 * TOWN.half) / G) + 1;
 const [sum, many] = [new Float64Array(gn * gn), new Uint32Array(gn * gn)];
+/** How brightly the ground reflects, over single returns only: a leaf overhead takes some of the light. */
+const pn = PAVING.count;
+const [glow, lit] = [new Float64Array(pn * pn), new Uint16Array(pn * pn)];
+const [px, pz] = [SITES.town.at[0] - (pn * PAVING.step) / 2, SITES.town.at[1] - (pn * PAVING.step) / 2];
+const spans: [number, number, number][] = [];
 const lib = dirname(Bun.resolveSync("laz-perf", import.meta.dir));
 const laz = await createLazPerf({ locateFile: (p: string) => join(lib, p) });
 function read(bytes: Uint8Array) {
@@ -112,6 +121,13 @@ function read(bytes: Uint8Array) {
       const cell = Math.floor((z - box[1]) / G) * gn + Math.floor((x - box[0]) / G);
       sum[cell]! += h - SQUARE.level;
       many[cell]!++;
+      const [i, j] = [Math.floor((x - px) / PAVING.step), Math.floor((z - pz) / PAVING.step)];
+      if (i >= 0 && j >= 0 && i < pn && j < pn && (format >= 6 ? bits >> 4 : (bits >> 3) & 7) === 1) {
+        glow[j * pn + i]! += d.getUint16(12, true);
+        lit[j * pn + i]!++;
+      }
+    } else if (kind === 17) {
+      spans.push([x, h - SQUARE.level, z]);
     } else if (kind === 1) {
       seen.x[count] = x;
       seen.y[count] = h - SQUARE.level;
@@ -152,6 +168,108 @@ const ground = (x: number, z: number) => {
   return (low[j * gn + i]! * (1 - p) + low[j * gn + i + 1]! * p) * (1 - q) + (low[(j + 1) * gn + i]! * (1 - p) + low[(j + 1) * gn + i + 1]! * p) * q;
 };
 
+/* ---------- Paving, and how wide the streets are ---------- */
+
+// Each half metre takes the mean of its neighbourhood; what a car or a roof hid is filled from around it.
+const round = (i: number, j: number, each: (k: number) => void) => {
+  for (let q = Math.max(0, j - 1); q <= Math.min(pn - 1, j + 1); q++) for (let p = Math.max(0, i - 1); p <= Math.min(pn - 1, i + 1); p++) each(q * pn + p);
+};
+let paved = new Float32Array(pn * pn);
+for (let j = 0; j < pn; j++)
+  for (let i = 0; i < pn; i++) {
+    let [s, m] = [0, 0];
+    round(i, j, (k) => ((s += glow[k]!), (m += lit[k]!)));
+    paved[j * pn + i] = m ? s / m / PAVING.white : NaN;
+  }
+while (paved.some(Number.isNaN)) {
+  const was = paved;
+  paved = was.slice();
+  for (let j = 0; j < pn; j++)
+    for (let i = 0; i < pn; i++) {
+      if (!Number.isNaN(was[j * pn + i]!)) continue;
+      let [s, m] = [0, 0];
+      round(i, j, (k) => Number.isNaN(was[k]!) || ((s += was[k]!), m++));
+      if (m) paved[j * pn + i] = s / m;
+    }
+}
+// Under trees the leaves dim some pulses and not others, which looks like paving in specks. Paving is dark all over, so only
+// what lies within a step of a solidly dark patch counts.
+const solid = new Uint8Array(pn * pn);
+for (let j = 0; j < pn; j++)
+  for (let i = 0; i < pn; i++) {
+    let whole = 1;
+    round(i, j, (k) => paved[k]! < PAVING.edge || (whole = 0));
+    solid[j * pn + i] = whole;
+  }
+const patch = solid.slice();
+for (let j = 0; j < pn; j++) for (let i = 0; i < pn; i++) if (patch[j * pn + i]) round(i, j, (k) => patch[k] || (solid[j * pn + i] = 0));
+paved = paved.map((v, k) => {
+  if (v >= PAVING.edge + 0.07) return v;
+  const [i, j] = [k % pn, Math.floor(k / pn)];
+  for (let q = Math.max(0, j - 3); q <= Math.min(pn - 1, j + 3); q++) for (let p = Math.max(0, i - 3); p <= Math.min(pn - 1, i + 3); p++) if (solid[q * pn + p]) return v;
+  return 1;
+});
+const land = await Land.open(async (name) => new Uint8Array(gunzipSync(readFileSync(join(media, `${name}.gz`)))));
+const shine = (x: number, z: number) => {
+  const [i, j] = [Math.floor((x - px) / PAVING.step), Math.floor((z - pz) / PAVING.step)];
+  return i >= 0 && j >= 0 && i < pn && j < pn ? paved[j * pn + i]! : NaN;
+};
+/** A street's width: the middle of the dark band's widths wherever it is bright on both sides, away from corners and lots. */
+const wides = land.roads.map(({ line }) => {
+  const found: number[] = [];
+  for (let k = 0; k + 3 < line.length; k += 2) {
+    const [ax, az, bx, bz] = [line[k]!, line[k + 1]!, line[k + 2]!, line[k + 3]!];
+    const l = Math.hypot(bx - ax, bz - az);
+    for (let s = 1; s < l; s += 2) {
+      const at = (off: number) => shine(ax + ((bx - ax) * s - (bz - az) * off) / l, az + ((bz - az) * s + (bx - ax) * off) / l) < PAVING.edge;
+      if (!at(0) && !at(1) && !at(-1)) continue;
+      let [left, right] = [-1, 1];
+      while (left > -11 && at(left)) left -= 0.25;
+      while (right < 11 && at(right)) right += 0.25;
+      if (left > -11 && right < 11 && right - left > 3) found.push(right - left);
+    }
+  }
+  return found.length > 8 ? found.sort((p, q) => p - q)[found.length >> 1]! : 0;
+});
+
+/* ---------- Bridges ---------- */
+
+const decks: { x: number; z: number; turn: number; long: number; wide: number; y: number; climb: number }[] = [];
+const loose = new Map<string, [number, number, number][]>();
+for (const p of spans) {
+  const key = `${Math.floor(p[0] / 3)}/${Math.floor(p[2] / 3)}`;
+  loose.set(key, [...(loose.get(key) ?? []), p]);
+}
+while (loose.size) {
+  const deck: [number, number, number][] = [];
+  const next = [[...loose.keys()][0]!];
+  while (next.length) {
+    const key = next.pop()!;
+    const here = loose.get(key);
+    if (!here) continue;
+    loose.delete(key);
+    deck.push(...here);
+    const [i, j] = key.split("/").map(Number) as [number, number];
+    for (let p = -1; p <= 1; p++) for (let q = -1; q <= 1; q++) next.push(`${i + p}/${j + q}`);
+  }
+  if (deck.length < 300) continue;
+  const mean = (f: (p: [number, number, number]) => number) => deck.reduce((s, p) => s + f(p), 0) / deck.length;
+  const [x, z] = [mean((p) => p[0]), mean((p) => p[2])];
+  const turn = Math.atan2(2 * mean((p) => (p[0] - x) * (p[2] - z)), mean((p) => (p[0] - x) ** 2 - (p[2] - z) ** 2)) / 2;
+  const own = deck.map((p) => [(p[0] - x) * Math.cos(turn) + (p[2] - z) * Math.sin(turn), (p[2] - z) * Math.cos(turn) - (p[0] - x) * Math.sin(turn), p[1]] as const);
+  const spread = (k: 0 | 1) => {
+    const v = own.map((p) => p[k]).sort((p, q) => p - q);
+    return [v[Math.floor(v.length * 0.01)]!, v[Math.floor(v.length * 0.99)]!] as const;
+  };
+  const [[a0, a1], [b0, b1]] = [spread(0), spread(1)];
+  // The roadway between the parapets, as a straight grade from end to end.
+  const way = own.filter((p) => Math.abs(p[1] - (b0 + b1) / 2) < 3.2);
+  const [ma, my] = [way.reduce((s, p) => s + p[0], 0) / way.length, way.reduce((s, p) => s + p[2], 0) / way.length];
+  const climb = way.reduce((s, p) => s + (p[0] - ma) * (p[2] - my), 0) / way.reduce((s, p) => s + (p[0] - ma) ** 2, 0);
+  const [mu, mv] = [(a0 + a1) / 2, (b0 + b1) / 2];
+  decks.push({ x: x + mu * Math.cos(turn) - mv * Math.sin(turn), z: z + mu * Math.sin(turn) + mv * Math.cos(turn), turn, long: (a1 - a0) / 2, wide: (b1 - b0) / 2, y: my + climb * (mu - ma), climb });
+}
+
 /* ---------- Roofs, chimneys and trees ---------- */
 
 const blocks = real(buildings(all, box, ground));
@@ -166,7 +284,6 @@ const wood = trees(all, box, ground, (x, z) => under.has(cell(x, z)));
 const parked = cars(all, box, ground, (x, z) => under.has(cell(x, z)));
 
 // What each building is for: the use of the nearest outline in the national file, if one is close.
-const land = await Land.open(async (name) => new Uint8Array(gunzipSync(readFileSync(join(media, `${name}.gz`)))));
 const uses = land.buildings.map(({ kind, line }) => {
   let [x, z] = [0, 0];
   for (let i = 0; i < line.length; i += 2) (x += line[i]! / (line.length / 2)), (z += line[i + 1]! / (line.length / 2));
@@ -189,10 +306,17 @@ const file: TownFile = {
   chimneys: pots.flatMap((p) => [cm(p.x), cm(p.z), cm(p.top)]),
   cars: parked.flatMap((c) => [cm(c.x), cm(c.z), Math.round(c.turn * 1000), cm(c.long), cm(c.tall)]),
   trees: wood.flatMap((t) => [dm(t.x), dm(t.z), dm(t.tall), dm(t.crown)]),
+  streets: wides.map(dm),
+  decks: decks.flatMap((d) => [cm(d.x), cm(d.z), Math.round(d.turn * 1000), cm(d.long), cm(d.wide), cm(d.y), Math.round(d.climb * 1e4)]),
 };
 const small = Bun.gzipSync(new TextEncoder().encode(JSON.stringify(file)), { level: 9 });
 await Bun.write(join(media, "town.json.gz"), small);
+// Ground brighter than paving is all drawn alike, since only paving is read from it.
+const picture = await sharp(Uint8Array.from(paved, (v) => Math.round(Math.min(v, PAVING.edge + 0.07) * 255)), { raw: { width: pn, height: pn, channels: 1 } }).median(3).webp({ quality: 40, effort: 6 }).toBuffer();
+await Bun.write(join(media, "paving.webp"), picture);
 const tally = (list: (string | number)[]) => JSON.stringify(list.reduce<Record<string, number>>((m, k) => ((m[k] = (m[k] ?? 0) + 1), m), {}));
 const middling = (v: number[]) => v.sort((p, q) => p - q)[v.length >> 1]!.toFixed(2);
 console.log(`${new Set(blocks.map((b) => b.house)).size} roofs in ${blocks.length} blocks ${tally(blocks.map((b) => b.roof))}, ${pots.length} chimneys, ${parked.length} cars, ${wood.length} trees: ${(small.length / 1024).toFixed(0)} KB`);
 console.log(`middle distance from the returns to the roofs ${middling(blocks.map((b) => b.miss))} m; ground against the elevation model ${middling(blocks.map((b) => b.base - land.far.height(b.x, b.z)))} m`);
+const wide = wides.filter((w) => w > 0);
+console.log(`${wide.length} streets measured, the middle one ${middling(wide)} m wide; ${decks.length} bridges; paving ${(picture.length / 1024).toFixed(0)} KB`);

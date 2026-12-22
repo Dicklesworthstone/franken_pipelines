@@ -77,6 +77,10 @@ const LOOKS = {
   /** A tractor's paintwork, and a tank trailer's polished skin. */
   cab: { colour: "#16365f", rough: 0.3, coat: 1, grain: [0.02, 0.01] },
   polished: { colour: "#dfe1e2", metal: 1, rough: 0.2, uneven: 0.6, dust: 0.5 },
+  /** A car's paint, which each car tints its own colour, and the red and amber plastic of its lamps. */
+  bodywork: { colour: "#ffffff", rough: 0.36, coat: 1, uneven: 0.2, dust: 0.5 },
+  tailLens: { colour: "#7d0c10", rough: 0.12, coat: 1, uneven: 0, dust: 0.3 },
+  amber: { colour: "#b8590c", rough: 0.12, coat: 1, uneven: 0, dust: 0.3 },
   /** Station piping and vessels above ground. */
   piping: { colour: "#d3d1c6", rough: 0.45, coat: 0.35, grain: [0.08, 0.02] },
   siding: { colour: "#b9b096", rough: 0.55, coat: 0.15, grain: [0.05, 0.05] },
@@ -89,9 +93,24 @@ const LOOKS = {
   porcelain: { colour: "#7d878c", rough: 0.22, coat: 0.8, grain: [0.02, 0.02] },
   enamelGrey: { colour: "#8a9194", rough: 0.42, coat: 0.45, grain: [0.35, 0.012] },
   water: { colour: "#1d2a26", rough: 0.05, coat: 1, uneven: 0 },
+  /** Indoors: woven upholstery, a desk's laminate, painted walls, and coffee. */
+  fabric: { colour: "#2f353b", rough: 0.97, grain: [0.35, 0.0016], uneven: 0.4, dust: 0.2 },
+  laminate: { colour: "#b9b4a8", rough: 0.5, coat: 0.1, grain: [0.02, 0.004], uneven: 0.2, dust: 0.1 },
+  plaster: { colour: "#b5b6b1", rough: 0.92, grain: [0.12, 0.004], uneven: 0.15, dust: 0.05 },
+  felt: { colour: "#4a5a63", rough: 0.98, grain: [0.5, 0.0025], uneven: 0.3, dust: 0.05 },
+  carpet: { colour: "#3b4146", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
+  carpetTwo: { colour: "#40474c", rough: 0.99, grain: [1.6, 0.0035], uneven: 0.8, dust: 0.1 },
+  acoustic: { colour: "#d8d8d2", rough: 0.97, grain: [1.1, 0.005], uneven: 0.2, dust: 0 },
+  cocoa: { colour: "#2a1509", rough: 0.08, coat: 1, uneven: 0, dust: 0 },
   glass: { colour: "#16222a", metal: 0.1, rough: 0.05, coat: 1, uneven: 0, dust: 0.2 },
 } as const satisfies Record<string, Look>;
 export type Material = keyof typeof LOOKS;
+/** What a surface does with light: the share it sends on, what it gives of its own, and how clear it is. */
+export function nature(name: Material): { albedo: number; glow: number; clear: number } {
+  const look: Look = LOOKS[name];
+  const c = new THREE.Color(look.colour);
+  return { albedo: (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) * (1 - (look.metal ?? 0) * 0.4), glow: look.glow ?? 0, clear: look.clear ?? 0 };
+}
 
 /* ---------- Noise ---------- */
 
@@ -161,6 +180,9 @@ attribute vec4 wear;
 varying vec3 vWear;
 varying vec3 vMade;
 varying vec3 vMadeNormal;
+#ifdef LIT
+varying float vLit;
+#endif
 #ifdef SQUASH
 attribute float squash;
 #endif`;
@@ -170,6 +192,9 @@ const VERTEX_BODY = `#include <begin_vertex>
 transformed.y -= wear.w * squash;
 #endif
 vWear = wear.xyz;
+#ifdef LIT
+vLit = wear.w;
+#endif
 vMade = position;
 vMadeNormal = normal;
 #ifdef USE_INSTANCING
@@ -185,6 +210,9 @@ uniform vec2 uGrain;
 varying vec3 vWear;
 varying vec3 vMade;
 varying vec3 vMadeNormal;
+#ifdef LIT
+varying float vLit;
+#endif
 vec3 sides3(vec3 n) { vec3 w = pow(abs(n), vec3(4.0)); return w / (w.x + w.y + w.z + 1e-4); }
 vec4 made(vec3 p, vec3 w) { return texture2D(uNoise, p.zy) * w.x + texture2D(uNoise, p.xz) * w.y + texture2D(uNoise, p.xy) * w.z; }`;
 const FRAGMENT_COLOUR = `#include <color_fragment>
@@ -228,7 +256,12 @@ const FRAGMENT_AO = `#include <aomap_fragment>
 {
   // Baked shade darkens light from the sky and rooms fully and lamps a little.
   float sky = mShade * mShade * (1.0 + 0.35 * vWear.z);
+#ifdef LIT
+  // A room's surfaces carry their lamps' light. The lamps on the stage are there for whoever moves about in it.
+  reflectedLight.indirectDiffuse = material.diffuseColor * vLit * vLit * LIT * vec3(1.0, 0.955, 0.885);
+#else
   reflectedLight.indirectDiffuse *= sky;
+#endif
   reflectedLight.directDiffuse *= mix(1.0, mShade, 0.35);
   float facing = saturate(dot(geometryNormal, geometryViewDir));
   float gloss = saturate(pow(facing + mShade, exp2(-16.0 * material.roughness - 1.0)) - 1.0 + mShade);
@@ -245,7 +278,7 @@ export function used<M extends THREE.MeshStandardMaterial & { defines?: Record<s
     uUsed: { value: new THREE.Vector4(o.mudAmount ?? 1, o.dustAmount ?? 1, o.uneven ?? 0.6, 1) },
     uGrain: { value: new THREE.Vector2((o.grain?.[0] ?? 0) / 1000, o.grain?.[1] ?? 1) },
   };
-  material.customProgramCacheKey = () => `used-1${"SQUASH" in (material.defines ?? {}) ? "-squash" : ""}`;
+  material.customProgramCacheKey = () => `used-1${"SQUASH" in (material.defines ?? {}) ? "-squash" : ""}${material.defines?.LIT ?? ""}`;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader.replace("#include <common>", VERTEX_HEAD).replace("#include <begin_vertex>", VERTEX_BODY);
@@ -262,9 +295,10 @@ export function used<M extends THREE.MeshStandardMaterial & { defines?: Record<s
 }
 
 const made = new Map<string, THREE.MeshStandardMaterial>();
-/** The one material of this name on the page. */
-export function material(name: Material): THREE.MeshStandardMaterial {
-  let m = made.get(name);
+/** The one material of this name on the page. In a room that carries its own light, `lit` is the most of it. */
+export function material(name: Material, lit?: number): THREE.MeshStandardMaterial {
+  const key = lit === undefined ? name : `${name} ${lit}`;
+  let m = made.get(key);
   if (!m) {
     const look: Look = LOOKS[name];
     const common = { color: look.colour, metalness: look.metal ?? 0, roughness: look.rough };
@@ -274,7 +308,9 @@ export function material(name: Material): THREE.MeshStandardMaterial {
     if (look.clear) ((m.transparent = true), (m.opacity = look.clear), (m.depthWrite = false));
     m.name = name;
     used(m, { uneven: look.uneven, dustAmount: look.dust, mudAmount: look.mud, grain: look.grain });
-    made.set(name, m);
+    const own = m as { defines?: Record<string, unknown> };
+    if (lit !== undefined) own.defines = { ...own.defines, LIT: lit.toFixed(4) };
+    made.set(key, m);
   }
   return m;
 }

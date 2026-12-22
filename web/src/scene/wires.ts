@@ -109,7 +109,7 @@ void main() {
   return mesh;
 }
 /** A wire hung slack between two points, `drop` metres below their middle. */
-export function slack(a: THREE.Vector3, b: THREE.Vector3, drop: number, r = TOWER.wire.r, n = 14): Strand {
+export function slack(a: THREE.Vector3, b: THREE.Vector3, drop: number, r: number = TOWER.wire.r, n = 14): Strand {
   return { r, points: Array.from({ length: n + 1 }, (_, i) => a.clone().lerp(b, i / n).setY(a.y + ((b.y - a.y) * i) / n - drop * 4 * (i / n) * (1 - i / n))) };
 }
 

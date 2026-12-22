@@ -449,10 +449,16 @@ export function joint(inches: number, place: Vec3, along: Vec3): { steel: Solid;
 
 /* ---------- Models ---------- */
 
-/** What one piece of a model is made of: solids fused into one, or left loose where they only touch. */
+/** Triangles that enclose nothing, such as a car's bodywork: nine numbers each, and the way every corner faces. */
+export interface Skin {
+  at: ArrayLike<number>;
+  facing: ArrayLike<number>;
+}
+/** One piece of a model: solids fused into one, or left loose where they only touch. Or a skin, by what it is made of. */
 export interface Piece {
   name: string;
-  solid: Solid;
+  solid?: Solid;
+  skin?: ReadonlyMap<Material, Skin>;
   /** Other pieces that shade this one. */
   shade: string[];
   /** Skips the shading of neighbours for a piece that moves. */
@@ -475,6 +481,11 @@ export class Model {
   /** A piece the page moves or puts in several places: it is made about its own pivot at the origin. */
   moving(name: string, ...solids: (Solid | Solid[])[]) {
     this.pieces.push({ name, solid: fuse(...solids), shade: [], moves: true });
+    return this;
+  }
+  /** A piece made of skins, which the page may put in several places. */
+  skin(name: string, skin: ReadonlyMap<Material, Skin>) {
+    this.pieces.push({ name, skin, shade: [], moves: true });
     return this;
   }
 }

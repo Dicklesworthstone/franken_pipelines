@@ -12,8 +12,8 @@ export interface Shot {
   wide?: number;
 }
 export interface Lit {
-  /** "hall" is a tall room with roof lights and an open door; "day" is outdoors. */
-  place: "hall" | "day";
+  /** "hall" is a tall room with roof lights and an open door; "day" is outdoors; "room" brings its own light. */
+  place: "hall" | "day" | "room";
   /** For daylight: the sun's height and compass bearing in degrees (0 is -z, 90 is +x). */
   sun?: { height: number; bearing: number };
   /** Half the width of the ground that gets sharp shadows, and its centre. */
@@ -97,6 +97,8 @@ export class Stage {
       sun.color.set("#fff2df");
       sun.intensity = 2.1;
       renderer.toneMappingExposure = 1;
+    } else if (lit.place === "room") {
+      scene.environment = null;
     } else {
       const { height, bearing } = lit.sun ?? SUN;
       const [h, b] = [THREE.MathUtils.degToRad(height), THREE.MathUtils.degToRad(bearing)];
@@ -112,13 +114,14 @@ export class Stage {
         u.uClouds = { value: lit.clouds };
         const end = "gl_FragColor = vec4( retColor, 1.0 );";
         if (!sky.material.fragmentShader.includes(end)) throw new Error("three's sky has changed");
-        sky.material.fragmentShader = `uniform sampler2D uClouds;\n${sky.material.fragmentShader.replace(end, `
+        // The clouds' picture is a share of the sunlight that falls on them; the clear sky is a fifth as bright as they are, as it is.
+        sky.material.fragmentShader = `uniform sampler2D uClouds;\n#define SUNLIGHT 5.0\n#define SKY 0.42\n${sky.material.fragmentShader.replace(end, `
 			{
 				float lift = asin( clamp( direction.y, 0.0, 1.0 ) ) / 1.5707963;
 				// The lower half of the picture, first in its rows, says how much clear sky shows; the upper is the clouds' light.
 				vec2 at = vec2( atan( direction.x, -direction.z ) / 6.2831853, clamp( pow( lift, 1.0 / 1.35 ), 0.002, 0.998 ) * 0.5 );
 				vec4 clear = textureLod( uClouds, at, 0.0 ), sent = textureLod( uClouds, at + vec2( 0.0, 0.5 ), 0.0 );
-				retColor = retColor * clear.r + sent.rgb * sent.rgb * 1.55;
+				retColor = retColor * SKY * clear.r + sent.rgb * sent.rgb * SUNLIGHT;
 			}
 			${end}`)}`;
       }
@@ -126,7 +129,7 @@ export class Stage {
       const only = new THREE.Scene();
       only.add(sky);
       scene.environment = pmrem.fromScene(only, 0, 0.1, 5000).texture;
-      scene.environmentIntensity = 0.5;
+      scene.environmentIntensity = lit.clouds ? 0.95 : 0.5;
       scene.add(sky);
       sun.color.setRGB(1, 0.93 - 0.35 * Math.max(0, 0.3 - Math.sin(h)), 0.82 - 0.9 * Math.max(0, 0.35 - Math.sin(h)));
       sun.intensity = 5;
@@ -147,6 +150,18 @@ export class Stage {
     c.far = reach * 8;
     sun.target.position.set(...at);
     sun.position.set(...at).addScaledVector(this.towards, reach * 4);
+  }
+
+  /** Lights a room by itself: takes what is seen from `at` as the light and the reflections of all that stands there. */
+  bounce(at: [number, number, number], times = 1) {
+    const { scene, renderer } = this;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    for (let i = 0; i < times; i++) {
+      const last = scene.environment;
+      scene.environment = pmrem.fromScene(scene, 0, 0.1, 60, { position: new THREE.Vector3(...at) }).texture;
+      last?.dispose();
+    }
+    pmrem.dispose();
   }
 
   size(w: number, h: number, ratio = 1) {
