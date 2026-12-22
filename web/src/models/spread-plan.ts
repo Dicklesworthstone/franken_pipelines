@@ -41,14 +41,22 @@ export function scoop(tip: number): Vec2[] {
  * solver's (lowering.rs). Drums and sheaves are given as [y, z] in the tractor's frame.
  */
 export const RIG = {
-  along: 0.55, foot: 1.55, high: 1.25, boom: 7.3, spread: 1.05,
-  hookDrum: { at: [2.2, 1.12], r: 0.133_35 }, boomDrum: { at: [1.6, 1.16], r: 0.127 }, wide: 0.3556, rope: 0.019,
+  along: 0.55, foot: 1.92, high: 1.25, boom: 7.3, spread: 1.05,
+  hookDrum: { at: [2.52, 0.78], r: 0.133_35 }, boomDrum: { at: [2.2, 1.32], r: 0.127 }, wide: 0.3556, rope: 0.019,
   /** Fixed sheaves of the boom line, and the pendant between the boom's head and its floating sheaves. */
-  gantry: [2.92, 0.86], pendant: 1.1,
+  gantry: [3.25, 1.25], pendant: 1.1,
   sheave: 0.2, between: 0.075,
   /** From the pipe's middle up the line of pull: the hook's seat, then the hook block's sheaves. */
   seat: 1.55, block: 0.87,
+  /** Where along the tractor the counterweight's two slides lie, how high its ram is, and its plates, drawn in. */
+  slide: [-1.3, 0.45], ram: 0.715,
+  plates: { at: [-0.42, 1.35], wide: 1.6, high: 1.25, first: 1.82, thick: 0.0504, apart: 0.0512, count: 14 },
 } as const;
+
+/** An operator's sticks, from the middle of the seat's cushion: their pivots (z to either hand) and how far up each is held. */
+export const SEAT = { stick: [0.34, 0.19, 0.3], grip: 0.115 } as const;
+/** Each machine's seat, in the frame that carries it, and the floor under it. */
+export const DRIVER = { pipelayer: { at: [-1.3, 2.18, 0], floor: 1.732 }, excavator: { at: [0.5, 1.82, -1.03], floor: 1.35 } } as const;
 
 /** What the lowering-in solver says of its layout. */
 export interface Crew {

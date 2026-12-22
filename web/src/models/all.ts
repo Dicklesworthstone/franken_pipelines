@@ -48,7 +48,7 @@ const ORDERS: Record<string, Order> = {
     floor: 0,
     loose: 0.001,
   },
-  pipelayer: { make: from(spread, "pipelayer"), floor: 0, loose: 0.001 },
+  pipelayer: { make: from(() => import("./pipelayer"), "pipelayer"), floor: 0, loose: 0.001 },
   timber: { make: from(spread, "timber"), floor: 0, loose: 0.001 },
   "bell-hole": { make: from(spread, "bellHole"), floor: -2.35, loose: 0.001 },
   hall: { make: from(station, "hall"), floor: 0, loose: 0.0012 },

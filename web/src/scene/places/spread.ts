@@ -1,7 +1,7 @@
 /** Lowering-in: four sidebooms lay a welded 24-inch line in its trench across a farm field (web/machines/src/lowering.rs). */
 import * as THREE from "three";
 import { SITES } from "../../land/land";
-import { crew as read, rolling } from "../../models/spread-plan";
+import { crew as read, DRIVER, rolling } from "../../models/spread-plan";
 import { material } from "../material";
 import { crewOf, lie, many, V, type Kit, type Place } from "../set";
 import { Lowering, Sheet, steady } from "../spread";
@@ -12,6 +12,13 @@ export async function spread(kit: Kit): Promise<Place> {
   const [layer, timber] = await Promise.all([kit.model("pipelayer"), kit.model("timber")]);
   const machine = kit.machines.open("lowering");
   const line = new Lowering(layer, timber, machine, plan);
+  const { Driver } = await import("../driver");
+  const drivers = line.rigs.map((rig, i) => {
+    const driver = new Driver(layer, DRIVER.pipelayer, { seed: 31 + i * 5 });
+    rig.tractor.add(driver.group);
+    return driver;
+  });
+  const drive = (seconds: number) => line.rigs.forEach((rig, i) => rig.drive(drivers[i]!, seconds));
   const group = new THREE.Group();
   const inner = new THREE.Group();
   group.add(inner);
@@ -32,6 +39,7 @@ export async function spread(kit: Kit): Promise<Place> {
   );
   if (kit.settle) machine.step(4);
   line.pose();
+  drive(0);
   return {
     site: "spread",
     group,
@@ -52,6 +60,7 @@ export async function spread(kit: Kit): Promise<Place> {
     step(seconds) {
       machine.step(seconds);
       line.pose();
+      drive(seconds);
       hands.step(seconds);
     },
     follow: () => V(machine.value("walked"), 0, 0),

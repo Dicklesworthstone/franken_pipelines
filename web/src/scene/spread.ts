@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { BESIDE, RIG, rolling, scoop, type Crew, type Linkage } from "../models/spread-plan";
 import { EXCAVATOR, path, PIPELAYER, type Track } from "../models/track";
+import type { Driver } from "./driver";
 import type { Machine } from "./machines";
 import { material, rng } from "./material";
 import type { Model } from "./model";
@@ -150,7 +151,7 @@ export class Digger {
   /** Stands at the trench's own origin: x along the trench, y up from the ground, z towards the heap. */
   readonly group = new THREE.Group();
   private readonly body = new THREE.Group();
-  private readonly house = new THREE.Group();
+  readonly house = new THREE.Group();
   private readonly boom = new THREE.Group();
   private readonly arm = new THREE.Group();
   private readonly bucket = new THREE.Group();
@@ -257,6 +258,22 @@ export class Digger {
     if (tipped > 0 || this.was.loads < 0) this.pile();
     this.was = { load, dug, loads };
     this.fly(dt);
+  }
+
+  private before: number[] = [];
+  /**
+   * The operator's hands do what the machine is doing: ISO 10968's pattern, with swing and arm on the left stick, boom
+   * and bucket on the right.
+   */
+  drive(driver: Driver, dt: number) {
+    const now = ["swing", "arm", "boom", "bucket"].map((name) => this.machine.value(this.n[name]!));
+    const rate = (i: number) => (dt > 0 && this.before.length ? (now[i]! - this.before[i]!) / dt : 0);
+    driver.hold(0, rate(1) / 0.5, rate(0) / 0.7);
+    driver.hold(1, -rate(2) / 0.35, rate(3) / 0.8);
+    this.before = now;
+    this.bucket.localToWorld(this.v.set(this.k.tip * 0.6, 0, 0));
+    driver.look(this.house.worldToLocal(this.v));
+    driver.step(dt);
   }
 
   /** The trench as it has been cut. */
@@ -461,6 +478,7 @@ class Rig {
   readonly tractor = new THREE.Group();
   private readonly boom: THREE.Mesh;
   private readonly weight: THREE.Mesh;
+  private readonly slide: THREE.Mesh;
   private readonly block: THREE.Mesh;
   private readonly pendant: THREE.Mesh;
   private readonly sling: THREE.Mesh;
@@ -483,6 +501,7 @@ class Rig {
     for (const piece of ["left track", "right track", "body"]) add(piece, this.tractor);
     this.tracks = new Tracks(model, this.tractor, PIPELAYER);
     this.weight = add("weight", this.tractor);
+    this.slide = add("slide", this.tractor);
     this.boom = add("boom", this.tractor);
     this.boom.position.set(RIG.along, RIG.high, -RIG.foot);
     this.hookDrum = add("hook drum", this.tractor);
@@ -504,6 +523,8 @@ class Rig {
     this.tracks.pose(walked);
     this.boom.rotation.x = angle - Math.PI / 2;
     this.weight.position.z = v("weight");
+    // The middle tube of each slide is drawn out half as far as the inner.
+    this.slide.position.z = v("weight") / 2;
     this.hookDrum.rotation.x = -v("hook");
     this.boomDrum.rotation.x = -v("boomed");
 
@@ -561,6 +582,16 @@ class Rig {
     }
     this.tangent(ropes, place(...(RIG.boomDrum.at as unknown as [number, number])), across(v("boomed")), RIG.boomDrum.r + RIG.rope / 2, gantry, bx(2), r);
   }
+  private before: [hook: number, boom: number] | null = null;
+  /** The right hand works both winches: ahead lowers the hook, to the right raises the boom. The left steers. */
+  drive(driver: Driver, dt: number) {
+    const now: [number, number] = [this.machine.value(this.n.hook!), this.machine.value(this.n.boomed!)];
+    const rate = (i: 0 | 1) => (dt > 0 && this.before ? (now[i] - this.before[i]) / dt : 0);
+    driver.hold(1, rate(0) / 1.2, rate(1) / 1.2);
+    this.before = now;
+    driver.look(this.tractor.worldToLocal(this.sling.getWorldPosition(new THREE.Vector3())));
+    driver.step(dt);
+  }
   /** Rope from a drum's back to a sheave's back: the line that just touches both. */
   private tangent(ropes: Ropes, a: THREE.Vector3, ax: number, ra: number, b: THREE.Vector3, bx: number, rb: number) {
     const [dy, dz] = [b.y - a.y, b.z - a.z];
@@ -573,7 +604,7 @@ class Rig {
 export class Lowering {
   /** Stands at the trench's own origin: x the way the crew walks, y up from the ground's mean, z to the working side. */
   readonly group = new THREE.Group();
-  private readonly rigs: Rig[];
+  readonly rigs: Rig[];
   private readonly ropes: Ropes;
   private readonly sheaves: THREE.InstancedMesh;
   private readonly pipe: THREE.Mesh;

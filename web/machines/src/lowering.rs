@@ -32,7 +32,9 @@ pub const SKIDS: [f64; 3] = [6.1, 0.50, 3.0];
 /// Trench: depth, and half its width at the bottom.
 pub const TRENCH: [f64; 2] = [1.55, 0.62];
 /// Sideboom: its centre line from the trench's, the boom's foot from its own centre line and over the ground, boom.
-pub const TRACTOR: [f64; 4] = [6.3, 1.55, 1.25, 7.3];
+pub const TRACTOR: [f64; 4] = [6.3, 1.92, 1.25, 7.3];
+/// How far from its own centre line a sideboom would tip over the outside of its track.
+const EDGE: f64 = 1.65;
 const DRUM: f64 = 0.133_35;
 const PARTS: f64 = 8.0;
 const WALK: f64 = 0.28;
@@ -391,7 +393,7 @@ impl Lowering {
             }
             rig.pitch = ((ground(x + 1.86) - ground(x - 1.86)) / 3.72).atan();
             // Enough counterweight out to stand the load's moment about the track on its own side.
-            let need = (rig.pull * (out - 0.1) / 9.81 - 38_000.0 * 1.15) / 10_844.0;
+            let need = (rig.pull * (out + foot - EDGE) / 9.81 - 38_000.0 * 1.15) / 10_844.0;
             rig.counterweight += (need.clamp(0.0, 2.02) - rig.counterweight) * (dt / 3.0).min(1.0);
         }
         self.bend = (0..ELEMENTS)

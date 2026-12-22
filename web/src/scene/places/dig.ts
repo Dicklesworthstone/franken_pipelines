@@ -4,7 +4,7 @@
  */
 import * as THREE from "three";
 import { SITES } from "../../land/land";
-import { HOLE, linkage } from "../../models/spread-plan";
+import { DRIVER, HOLE, linkage } from "../../models/spread-plan";
 import { material } from "../material";
 import { crewOf, lie, many, set, V, type Kit, type Place } from "../set";
 import { Digger, Sheet, steady } from "../spread";
@@ -14,6 +14,9 @@ export async function dig(kit: Kit): Promise<Place> {
   const [model, timber, line] = await Promise.all([kit.model("excavator"), kit.model("timber"), kit.model("bell-hole")]);
   const machine = kit.machines.open("digger");
   const digger = new Digger(model, machine, plan);
+  const { Driver } = await import("../driver");
+  const driver = new Driver(model, DRIVER.excavator, { seed: 14 });
+  digger.house.add(driver.group);
   const group = new THREE.Group();
   group.add(digger.group, hole());
   const [hx, hz] = HOLE.at;
@@ -30,6 +33,7 @@ export async function dig(kit: Kit): Promise<Place> {
   );
   if (kit.settle) machine.step(9);
   digger.pose(0);
+  digger.drive(driver, 0);
   return {
     site: "dig",
     group,
@@ -44,13 +48,14 @@ export async function dig(kit: Kit): Promise<Place> {
     },
     keep: (x, z) => Math.abs(z - SITES.dig.at[1]) < 30 && Math.abs(x - SITES.dig.at[0]) < 110,
     cuts: [
-      { at: [30, 0], half: [43.2, 1.35] },
+      { at: [30.2, 0], half: [43, 1.35] },
       { at: [hx, hz], half: [HOLE.half[0] + HOLE.deep + 0.35, HOLE.half[1] + HOLE.deep + 0.35] },
     ],
     marks: { pipe: V(hx + 0.4, HOLE.pipe.y + 0.3, hz), beyond: V(hx - 9.5, 0.3, hz) },
     step(seconds) {
       machine.step(seconds);
       digger.pose(seconds);
+      digger.drive(driver, seconds);
       hands.step(seconds);
     },
   };
