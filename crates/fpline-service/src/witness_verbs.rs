@@ -54,10 +54,31 @@ use fpline_time::{Instant, TimeSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// Every regular file under `folder`, however it is laid out. Links are not followed.
+fn files_under(folder: &std::path::Path) -> Result<Vec<Vec<u8>>, String> {
+    const MAX_FILES: usize = 4096;
+    let mut room = 128 * 1024 * 1024;
+    let (mut files, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let bytes = crate::daemon::read_bounded_regular_file(&entry.path(), room)?;
+                room -= bytes.len();
+                files.push(bytes);
+            }
+            if files.len() + folders.len() > MAX_FILES { return Err(format!("more than {MAX_FILES} files")); }
+        }
+    }
+    Ok(files)
+}
 const EMBED_CONCEPT_MAP_TOML: &str = include_str!("../../../registries/ferc_xbrl_concepts/2025-v0.toml");
 
 pub(crate) use fpline_envelope::wire_args::parse_int_arg;
-use fpline_envelope::wire_args::{exit_for_code, parse_opt_i128_arg, parse_str_arr, parse_str_map};
+use fpline_envelope::wire_args::{exit_for_code, json_u64, parse_opt_i128_arg, parse_str_arr, parse_str_map};
 fn parse_p700_line(code: &str) -> Result<Page700Line, &'static str> {
     Page700Line::ALL.iter().copied().find(|l| l.printed_line() == code).ok_or("unknown Page 700 line code")
 }
@@ -776,7 +797,6 @@ impl ServiceNode {
         use fpline_xbrl::sha256::sha256_bytes;
         let v = "filing.ingest";
         let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidXbrl", "xbrl_instance requires `raw_xbrl` string.")); };
-        let Some(cmap_toml) = args.get("concept_map_toml").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidConceptMap", "xbrl_instance requires `concept_map_toml` string.")); };
         let opt_sha = |k: &str, def: [u8; 32]| -> Result<[u8; 32], ServiceReply> {
             match optional_opt_str_arg(args, k).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidSha256", m))? {
                 None => Ok(def),
@@ -784,13 +804,33 @@ impl ServiceNode {
             }
         };
         let exp_sha = opt_sha("expected_sha256", sha256_bytes(raw_xbrl.as_bytes()))?;
-        let cmap_sha = opt_sha("expected_concept_map_sha256", sha256_bytes(cmap_toml.as_bytes()))?;
-        let Some(tp @ JsonValue::Object(_)) = args.get("taxonomy_package") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "xbrl_instance requires `taxonomy_package` JSON object.")); };
-        let Some(rq @ JsonValue::Object(_)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
-        let tax_b = json::encode(tp).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?;
-        let req_b = json::encode(rq).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", e))?;
         let req_comp = optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?;
-        let dec = fpline_filing::ingest_codec::decode_xbrl_ingest_json(raw_xbrl, cmap_toml, exp_sha, cmap_sha, &tax_b, &req_b, req_comp)
+        // A caller who names no map, taxonomy or request is asking for Page 700 of a Form 6, read with FERC's taxonomy.
+        let own = ["concept_map_toml", "expected_concept_map_sha256", "taxonomy_package", "request"];
+        let inline = if own.iter().any(|k| args.get(*k).is_some_and(|value| !matches!(value, JsonValue::Null))) {
+            let Some(cmap_toml) = args.get("concept_map_toml").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidConceptMap", "xbrl_instance requires `concept_map_toml` string.")); };
+            let cmap_sha = opt_sha("expected_concept_map_sha256", sha256_bytes(cmap_toml.as_bytes()))?;
+            let Some(tp @ JsonValue::Object(_)) = args.get("taxonomy_package") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "xbrl_instance requires `taxonomy_package` JSON object.")); };
+            let Some(rq @ JsonValue::Object(_)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
+            Some((cmap_toml, cmap_sha, tp, rq))
+        } else { None };
+        let dec = if let Some((cmap_toml, cmap_sha, tp, rq)) = inline {
+            let tax_b = json::encode(tp).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?;
+            let req_b = json::encode(rq).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", e))?;
+            fpline_filing::ingest_codec::decode_xbrl_ingest_json(raw_xbrl, cmap_toml, exp_sha, cmap_sha, &tax_b, &req_b, req_comp)
+        } else {
+            let Some(company) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| !id.trim().is_empty()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidCompanyId", "Reading Page 700 requires `company_id`, the company's FERC identifier, such as C010477.")); };
+            let Some(year) = args.get("report_year").and_then(json_u64).and_then(|year| i32::try_from(year).ok()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidReportYear", "Reading Page 700 requires `report_year`.")); };
+            fpline_filing::form6::Page700::for_year(year).and_then(|page| {
+                let folder = self.data_dir.join("taxonomies").join(format!("form6-{}", page.taxonomy_version()));
+                let files = files_under(&folder).map_err(|e| fpline_filing::ingest_codec::XbrlIngestError {
+                    code: Some(242), title: "TaxonomyNotInstalled", is_usage: false,
+                    message: format!("FERC's Form 6 taxonomy {} is read from {}: {e}", page.taxonomy_version(), folder.display()),
+                })?;
+                page.read(raw_xbrl, exp_sha, company, &files, req_comp)
+            })
+        };
+        let dec = dec
             .map_err(|e| if e.is_usage { self.w_usage(s, "CELL-FIL", v, e.title, e.message) } else { self.w_code(s, "CELL-FIL", v, e.code, e.title, e.message) })?;
         let (cmap, batch, form_kind, ryear) = (dec.cmap, dec.batch, dec.form_kind, dec.report_year);
         let eid = dec.entity_identifier.as_str();
@@ -810,6 +850,10 @@ impl ServiceNode {
         let adm_bundle = match (args.get("admission_context"), optional_opt_str_arg(args, "legal_fact_ref").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidLegalFactRef", m))?) {
             (None | Some(JsonValue::Null), None) => None,
             (Some(ac @ JsonValue::Object(_)), Some(lf_ref)) if !lf_ref.trim().is_empty() => {
+                // The admitted record carries its own taxonomy so that replay needs nothing else, and FERC's does not fit in one.
+                let Some((cmap_toml, cmap_sha, tp, rq)) = inline else {
+                    return Err(self.w_usage(s, "CELL-FIL", v, "InvalidAdmissionBundle", "`admission_context` requires `concept_map_toml`, `taxonomy_package` and `request` in the same call."));
+                };
                 let mut bm = BTreeMap::from([
                     ("raw_xbrl".into(), JsonValue::string(raw_xbrl)),
                     ("concept_map_toml".into(), JsonValue::string(cmap_toml)),
@@ -846,6 +890,7 @@ impl ServiceNode {
             let rule = cmap.rules().iter().find(|r| r.id() == cell.rule_id());
             let (sched, line_c, unit_s) = rule.map_or(("xbrl", cell.rule_id(), "UNIT"), |r| (r.address().page.as_str(), r.address().line.as_str(), r.unit().map_or("UNIT", |u| u.unit.as_str())));
             let mut vals_j = Vec::new();
+            let unusable = cell.facts().iter().filter_map(|fact| fact.require_usable().err()).map(|e| JsonValue::string(e.detail)).collect();
             for (fi, ef) in cell.facts().iter().enumerate() {
                 if let Ok(mv) = ef.require_usable() {
                     match mv {
@@ -867,7 +912,7 @@ impl ServiceNode {
                 }
             }
             let st_s = match cell.status() { CellStatus::Present => "present", CellStatus::Absent => "absent", CellStatus::NotCollected => "not_collected" };
-            cells_j.push(JsonValue::Object(BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("status".into(), JsonValue::string(st_s)), ("fact_count".into(), JsonValue::unsigned(cell.facts().len() as u64)), ("values".into(), JsonValue::Array(vals_j))])));
+            cells_j.push(JsonValue::Object(BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("status".into(), JsonValue::string(st_s)), ("fact_count".into(), JsonValue::unsigned(cell.facts().len() as u64)), ("values".into(), JsonValue::Array(vals_j)), ("unusable".into(), JsonValue::Array(unusable))])));
         }
         let mut data = BTreeMap::from([
             ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("xbrl_instance")),

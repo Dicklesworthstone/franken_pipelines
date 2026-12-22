@@ -202,6 +202,25 @@ metadata only. A missing version is a domain refusal, a busy writer returns
 a conflict and an unverifiable store or pin returns `ReplayMismatch`.
 This read has no ledger anchor and creates no gate witness.
 
+## Form 6 Page 700 from a filing (BD-055)
+
+`filing.ingest` with `record_kind=xbrl_instance` and only `raw_xbrl`,
+`company_id` (the FERC identifier, such as `C010477`) and `report_year` reads
+Page 700 with the taxonomy FERC published for that year. Years 2021 to 2025
+are covered. The operator unpacks that taxonomy, with the XBRL International
+schemas it imports, anywhere under `taxonomies/form6-<version>/` in the data
+directory. Documents are recognised by SHA-256, so names and folders do not
+matter, links are not followed, and a missing or altered document is refused
+by its address. Lines the filer left out are absent, never zero, and
+`require_complete=true` refuses them. A line that was filed but cannot be used,
+for example in the wrong unit, stores nothing and gives its reason under
+`unusable`.
+
+The filing travels inside the request, so it must fit the 1 MiB RPC limit.
+Other forms still need `concept_map_toml`, `taxonomy_package` and `request`, and
+so does `admission_context`, because the admitted record holds its own taxonomy
+for replay.
+
 ## eCollection inventory (BD-052)
 
 `filing.ingest` with `record_kind=ecollection_rss` takes one XML input and
