@@ -10,6 +10,11 @@
 //!   (`FA_COMPARISON_REVISION`) because historical FA rev `b91345bc5` returned HTTP 404.
 //! - `KA-CAP-03` (`TimeBasis` full law) remains M1 (`BD-139`).
 
+#[path = "bd021/evidence.rs"]
+mod evidence;
+#[path = "bd021/quantity.rs"]
+mod quantity;
+
 use fpline_core::det::{atan2, cbrt, cos, exp, ln, pow, sin};
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{Digest, Hasher, derive_key, hash, keyed_hash, sha256_bytes};
@@ -53,9 +58,7 @@ fn seed_tolerances() -> TolRegistry {
 fn tol_ratio(reg: &TolRegistry, id: &str, expected_kind: ToleranceKind) -> Rational {
     let row = reg.tolerance(id).unwrap_or_else(|e| panic!("missing tolerance {id}: {e}"));
     assert_eq!(row.kind, expected_kind);
-    let num: i128 = row.value.numerator().to_string().parse().unwrap();
-    let den: u128 = row.value.denominator().to_string().parse().unwrap();
-    Rational::new(num, den).expect("rational tolerance")
+    Rational::new(row.value.numerator(), row.value.denominator()).expect("rational tolerance")
 }
 
 fn src() -> Source {
@@ -176,6 +179,14 @@ fn ka_sub_02_case() {
         .checked_div(constants::psi_pascals())
         .unwrap();
     let expected = Rational::new(14_695_948_776, 1_000_000_000).unwrap();
+    let converted = PressureAbs::new(Rational::new(101_325, 1_000).unwrap(), PressureUnit::Kilopascal)
+        .unwrap().in_unit(PressureUnit::Psi).unwrap();
+    assert_eq!(converted, psia);
+    let compare = |reading| quantity::compare_pressure(
+        (PressureUnit::Psi, reading), (PressureUnit::Psi, expected), &tols, "TOL-KA-SUB-02").unwrap();
+    assert!(compare(converted));
+    assert!(compare(expected.checked_add(tol).unwrap()));
+    assert!(!compare(expected.checked_sub(tol).unwrap().checked_sub(tol).unwrap()));
     assert!(rat_le(abs_diff_rat(psia, expected), tol), "101.325 kPa in psia {psia:?} outside TOL-KA-SUB-02");
 }
 
@@ -279,6 +290,14 @@ fn ka_sub_08_case() {
         assert_eq!(fa.mantissa, minor);
         let fa_bytes = fa.encode();
         assert_eq!(Money::from_fa_amount(FaAmount::decode(&fa_bytes).unwrap()).unwrap(), m);
+    }
+
+    let (cases, invariant) = quantity::matrix(&repo_root(), &unit_registry());
+    assert!(quantity::currency_types());
+    assert!(invariant, "KA-SUB-08 depends on case order");
+    assert_eq!(cases.len(), 22);
+    for (outcome, _) in cases {
+        assert_eq!(outcome.observed, outcome.expected, "{}", outcome.name);
     }
 
     // PR2 canonical FMT-QTY-1 neutral-byte -> ExactQty -> neutral-byte goldens (sign, kind, basis, differing scales).
@@ -389,59 +408,47 @@ fn check_claims_clean() {
     let exemptions = std::fs::read_to_string(root.join("registries/claim_cast_exemptions.toml"))
         .expect("claim_cast_exemptions.toml present");
     assert!(!exemptions.is_empty());
-    // If sibling `xtask` binary is built in target dir (or supplied via XTASK_BIN), execute it live.
-    let xtask = std::env::var_os("XTASK_BIN")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file())
-        .or_else(|| {
-            let exe = std::env::current_exe().ok()?;
-            let cand = exe.parent()?.parent()?.join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
-            cand.is_file().then_some(cand)
-        });
-    if let Some(xb) = xtask {
-        let out = std::process::Command::new(&xb)
-            .arg("check-claims")
-            .current_dir(&root)
-            .output()
-            .expect("run xtask check-claims");
-        assert!(
-            out.status.success(),
-            "xtask check-claims failed:\n{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // Seeded bare-f64 negative fixture: `xtask check-claims --crate-dir` must reject `as f64`.
-        let tmp_base = std::env::var_os("BIG_SCRATCH")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let seeded = tmp_base.join(format!("fpline-bd021-seeded-claims-{}", std::process::id()));
-        let seeded_src = seeded.join("src");
-        std::fs::create_dir_all(&seeded_src).unwrap();
-        std::fs::write(seeded_src.join("lib.rs"), "pub fn bad_cast(x: u64) -> f64 { x as f64 }\n").unwrap();
-        let neg = std::process::Command::new(&xb)
-            .args(["check-claims", "--crate-dir", &format!("fpline-units={}", seeded.display())])
-            .current_dir(&root)
-            .output()
-            .expect("run seeded xtask check-claims negative");
-        let _ = std::fs::remove_dir_all(&seeded);
-        let neg_err = String::from_utf8_lossy(&neg.stderr);
-        assert_eq!(neg.status.code(), Some(1), "seeded bare `as f64` cast must exit 1: {neg_err}");
-        assert!(
-            neg_err.contains("fpline-units") && neg_err.contains("violations=") && !neg_err.contains("violations=0"),
-            "seeded bare `as f64` must report a fpline-units claim violation, not a CLI/IO error: {neg_err}"
-        );
+    let Some(bin) = evidence::discover_xtask() else {
+        eprintln!("BD-021 measurement only. Gate evidence requires the BD-007 checker.");
+        return;
+    };
+    let clean = std::process::Command::new(&bin)
+        .args(["check-claims", "--json"]).current_dir(&root).output().unwrap();
+    assert!(clean.status.success(), "check-claims failed: {}", String::from_utf8_lossy(&clean.stdout));
+    let report = evidence::coverage(&clean.stdout).expect("checked K/E coverage and reviewed exemptions");
+    assert!(report.files > 0 && report.scanned > 0 && report.registered >= report.scanned);
+    assert!(report.exemptions >= report.casts && report.casts > 0);
+    assert_eq!(report.exemption_digest.len(), 71);
+    let work = evidence::fresh_scratch("claims");
+    for (name, source, control) in evidence::SEEDS {
+        let dir = evidence::seed(&work, name, source);
+        let negative = std::process::Command::new(&bin)
+            .args(["check-claims", "--json", "--crate-dir", &format!("fpline-ratebase={}", dir.display())])
+            .current_dir(&root).output().unwrap();
+        assert_eq!(negative.status.code(), Some(1));
+        assert!(evidence::caught(&negative.stdout, &dir, name, control),
+            "wrong finding for {name}: {}", String::from_utf8_lossy(&negative.stdout));
     }
 }
 
 #[test]
 fn missing_tolerance() {
     let tols = seed_tolerances();
+    let reading = (PressureUnit::Psi, Rational::from_integer(15));
+    for name in ["", "1e-9", "TOL-KA-SUB-01", "TOL-NONEXISTENT-BD021"] {
+        let err = quantity::compare_pressure(reading, reading, &tols, name).unwrap_err();
+        assert_eq!((err.code(), err.exit_code()), (Some("FPLINE-REF-187"), 3));
+    }
     let err = tols.tolerance("TOL-NONEXISTENT-BD021").unwrap_err();
     assert!(err.to_string().contains("FPLINE-REF-187"), "got: {err}");
 }
 
 #[test]
 fn unit_mismatch_in_compare() {
+    let reading = (PressureUnit::Psi, Rational::new(14_695_948_776, 1_000_000_000).unwrap());
+    let oracle = (PressureUnit::Kilopascal, Rational::new(101_325, 1_000).unwrap());
+    let err = quantity::compare_pressure(reading, oracle, &seed_tolerances(), "TOL-KA-SUB-02").unwrap_err();
+    assert_eq!((err.code(), err.exit_code()), (Some("FPLINE-REF-180"), 3));
     let t60 = TempAbs::fahrenheit(Rational::from_integer(60)).unwrap();
     let reg = UnitRegistry::new(
         vec![
