@@ -36,6 +36,7 @@ members = [
     "crates/fpline-lab",
     "crates/fpline-coupon",
     "crates/fpline-gym-contract",
+    "crates/fpline-gym-scored",
     "crates/fpline-gym-world",
 ]
 exclude = [

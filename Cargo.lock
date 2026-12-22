@@ -816,6 +816,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-gym-scored"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-gym-world"
 version = "0.0.1"
 dependencies = [
@@ -963,6 +973,7 @@ dependencies = [
  "fpline-forecast",
  "fpline-formats",
  "fpline-gym-contract",
+ "fpline-gym-scored",
  "fpline-gym-world",
  "fpline-harvest",
  "fpline-lab",

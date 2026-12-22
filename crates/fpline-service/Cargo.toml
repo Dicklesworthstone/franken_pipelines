@@ -22,8 +22,14 @@ name = "e2e_bd_147"
 path = "tests/e2e_bd_147.rs"
 required-features = ["role-scorer"]
 
+[[test]]
+name = "e2e_bd_477"
+path = "tests/e2e_bd_477.rs"
+required-features = ["role-scorer", "m2"]
+
 [features]
-role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-world"]
+role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "dep:fpline-gym-world"]
+m2 = ["fpline-gym-scored?/m2"]
 m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz"]
 m0 = [
     "dep:fpline-claim",
@@ -44,6 +50,7 @@ projection-segments = ["fpline-projection/segments-only"]
 
 [dependencies]
 fpline-gym-contract = { path = "../fpline-gym-contract", optional = true }
+fpline-gym-scored = { path = "../fpline-gym-scored", optional = true }
 fpline-gym-world = { path = "../fpline-gym-world", optional = true }
 fpline-books = { path = "../fpline-books", optional = true }
 fpline-fa-bridge = { path = "../fpline-fa-bridge", optional = true }
