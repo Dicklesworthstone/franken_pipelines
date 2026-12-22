@@ -7,8 +7,9 @@
  * wide under a canopy 17 ft clear; Emco E2304 hose loaders (60 in arm, 86 in hose); 12 in class 300 rising-stem gate
  * valve. Pontoon proportions, legs and the valve's insides are estimates of the usual kind.
  */
-import { bead, bollard, column, flanged, grating, head, ladder, mast, member, OD, pipe, rail, shift, spin, support, valve, type Parts } from "./kit";
+import { bead, bollard, column, drain, flanged, grating, head, ladder, mast, member, OD, pipe, rail, shift, spin, support, valve, type Parts } from "./kit";
 import { at, ball, bars, bend, block, bore, cast, cut, face, flange, FLANGES, fuse, Manifold, meet, Model, nut, paint, pane, prism, ring, rod, round, section, sweep, TAU, turn, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
+import { LANES } from "./drain-plan";
 import { gauge } from "./seat";
 
 export const TANK = { r: 20.42, shell: 12.19, ladder: 13.0, rail: 0.45, platform: 13.09, pontoon: 2.5, rim: 0.2 } as const;
@@ -326,12 +327,12 @@ export function rack(): Model {
     ];
   });
   const extras: Parts = [
-    // Ground clamp on its reel, a stop button, an extinguisher, a drain across the lane and posts at the island's ends.
+    // Ground clamp on its reel, a stop button, an extinguisher, a drain along the middle of each lane and posts at the island's ends.
     paint("red", block([0.16, 0.2, 0.1], [-2.85, 1.35, z - 0.45]), rod("y", 0.09, 0.2, 0.78, { at: [-3.6, 0, z], edge: 0.02 })), paint("yellow", rod("z", 0.16, z - 0.5, z - 0.38, { at: [-2.4, 1.75, 0] }), ...[-L - 0.1, L + 0.1].flatMap((x) => [z, z + RACK.lane].map((c) => bollard([x, 0, c])))),
     paint("frame", rod("y", 0.045, 0.16, 1.9, { at: [-2.4, 0, z - 0.3] }), rod("y", 0.045, 0.16, 1.5, { at: [-2.85, 0, z - 0.36] })),
     // Dead couplers on a rail, where the hoses hang between trucks.
     paint("skid", block([1.5, 0.08, 0.06], [-0.56, RACK.park.y, RACK.park.z + 0.17]), ...[0.12, -1.24].map((x) => rod("y", 0.03, 0.16, RACK.park.y, { at: [x, 0, RACK.park.z + 0.17] }))), paint("aluminium", ...RACK.park.x.map((x) => rod("z", 0.05, RACK.park.z, RACK.park.z + 0.15, { at: [x, RACK.park.y, 0] }))),
-    ...[z - 2.45, z + 3.05].map((c) => paint("grate", grating([-L + 0.6, c - 0.18], [L - 0.6, c + 0.18], 0.002, "z"))),
+    ...LANES.drains.flatMap((c) => drain(-LANES.reach, LANES.reach, c)),
   ];
   const vapour = [pipe([[-1.4, -0.2, z + 0.3], [-1.4, 2.9, z + 0.3], [-1.4, 2.9, z - 0.3]], 4, { radius: 0.15 })];
   m.still("rack", paint("concrete", ...islands, ...posts.map((p) => p.concrete)), paint("white", ...posts.map((p) => p.steel), ...beams), paint("zinc", ...posts.map((p) => p.zinc)), paint("roofing", roof), paint("white", ...fascia), paint("trim", ...stripes), paint("skid", ...lamps.map((p) => block([0.6, 0.1, 0.34], [p[0], p[1] - 0.12, p[2]], { edge: 0.01 }))), paint("lamp", ...lamps.map((p) => block([0.5, 0.01, 0.26], [p[0], p[1] - 0.175, p[2]]))), paint("piping", ...vapour), ...works, ...presets, ...extras);

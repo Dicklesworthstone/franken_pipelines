@@ -25,6 +25,8 @@ mod evidence;
 mod joins;
 mod screen;
 mod terms;
+#[cfg(test)]
+mod tests;
 mod tranche;
 pub use book::*;
 pub use calendar::*;

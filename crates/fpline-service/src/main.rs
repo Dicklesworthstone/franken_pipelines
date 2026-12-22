@@ -120,6 +120,8 @@ fn main() -> process::ExitCode {
     let mut now_unix: Option<i64> = None;
     let mut receipt_trust_anchors: Option<PathBuf> = None;
     let mut filing_config_path: Option<PathBuf> = None;
+    #[cfg(all(feature = "m0", feature = "m1"))]
+    let mut firm_replay = None;
     let mut ratebase_issues = Vec::new();
     let mut archive_monitor = None;
     let mut archive_history = None;
@@ -242,6 +244,15 @@ fn main() -> process::ExitCode {
                 }
                 i += 3;
             }
+            #[cfg(all(feature = "m0", feature = "m1"))]
+            "--firm-replay" if i + 1 < args.len() && firm_replay.is_none() => {
+                let Ok(pin) = Digest::parse_hex(&args[i + 1]) else {
+                    eprintln!("--firm-replay expects a local CAS receipt root");
+                    return process::ExitCode::from(2);
+                };
+                firm_replay = Some(pin);
+                i += 2;
+            }
             #[cfg(feature = "m1")]
             "--books-replay" if i + 2 < args.len() => {
                 let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
@@ -337,6 +348,8 @@ fn main() -> process::ExitCode {
                 i += 2;
             }
             "--help" | "-h" => {
+                #[cfg(all(feature = "m0", feature = "m1"))]
+                eprintln!("M1 daemon: [--firm-replay <local-cas-root>] with --filing-config for private capacity rights");
                 #[cfg(feature = "m1")]
                 eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for CELL-MEAS reads and simulated corrections");
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
@@ -371,6 +384,12 @@ fn main() -> process::ExitCode {
             || print_log_policies || print_filing_forecast_policies)
     {
         eprintln!("gateway requires exactly one simulation or receipt world, a custody socket, a scorer UID and local transport options");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(all(feature = "m0", feature = "m1"))]
+    if firm_replay.is_some() && (gateway || role != ProcessRole::Daemon || filing_config_path.is_none()
+        || print_filing_forecast_policies || print_log_policies) {
+        eprintln!("--firm-replay requires the daemon and an installed --filing-config");
         return process::ExitCode::from(2);
     }
     if (archive_monitor.is_some() || archive_history.is_some()) && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
@@ -638,6 +657,14 @@ fn main() -> process::ExitCode {
             eprintln!("fplined filing configuration refused: {error}");
             return process::ExitCode::from(5);
         }
+    }
+
+    #[cfg(all(feature = "m0", feature = "m1"))]
+    if let Some(root) = firm_replay
+        && let Err(reason) = node.install_firm_replay(root)
+    {
+        eprintln!("fplined private firm replay refused ({})", reason.code());
+        return process::ExitCode::from(5);
     }
 
     #[cfg(feature = "m0")]

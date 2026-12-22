@@ -130,12 +130,12 @@ pub(crate) fn read_label(value: &JsonValue) -> Result<Label, FuelInputError> {
     })?;
     Label::new(values).map_err(|_| bad())
 }
-fn restrictions(value: &SourceRestrictions) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn restrictions(value: &SourceRestrictions) -> Result<JsonValue, FuelInputError> {
     Ok(object([("label", label(&value.label)?),
         ("rights", rows(value.rights.sources(), MAX_RIGHTS_SOURCES, |right|
             Ok(object([("source", text(right.source)), ("terms", text(right.terms))])))?)]))
 }
-fn read_restrictions(value: &JsonValue) -> Result<SourceRestrictions, FuelInputError> {
+pub(crate) fn read_restrictions(value: &JsonValue) -> Result<SourceRestrictions, FuelInputError> {
     fields(value, &["label", "rights"])?;
     let rights = unique(get(value, "rights")?, MAX_RIGHTS_SOURCES, |row| {
         fields(row, &["source", "terms"])?;

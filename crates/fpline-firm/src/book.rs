@@ -29,7 +29,7 @@ impl Right {
         prior: Option<&Right>,
         view: &ViewContext<'_>,
     ) -> Result<Self> {
-        let first = lines.first().ok_or(Error::Unavailable)?;
+        let first = lines.first().copied().ok_or(Error::Unavailable)?;
         let source = &first.detail;
         let scope = &source.scope;
         let mut terms = first.terms.clone();
@@ -190,6 +190,7 @@ impl Right {
         Ok(RightView {
             id: self.id.clone(),
             body: self.body.clone(),
+            restrictions: self.restrictions.clone(),
             legal,
             authority: self.finding.eligible.as_ref().map(|(_, _, a)| a.clone()),
             events: self.dates()?,
@@ -202,6 +203,7 @@ impl Right {
 pub struct RightView {
     id: RuntimeId,
     body: V,
+    restrictions: SourceRestrictions,
     legal: LegalView,
     authority: Option<LegalView>,
     events: Vec<DecisionEvent>,
@@ -212,6 +214,11 @@ impl RightView {
     }
     pub fn body(&self) -> &V {
         &self.body
+    }
+    /// Retained source policy for a derived projection. A reader must
+    /// reapply it to the current viewer before opening the stored body.
+    pub fn restrictions(&self) -> &SourceRestrictions {
+        &self.restrictions
     }
     pub fn canonical(&self) -> Result<Vec<u8>> {
         bytes(&self.body)
@@ -253,7 +260,11 @@ impl Book {
         view: &ViewContext<'_>,
     ) -> Result<Digest> {
         self.append_checked(lines, joins, view, |right| {
-            if right.events().is_empty() { Err(Error::Orphan) } else { Ok(()) }
+            if right.events().is_empty() {
+                Err(Error::Orphan)
+            } else {
+                Ok(())
+            }
         })
     }
 
@@ -329,7 +340,7 @@ impl Book {
             );
         }
         for right in rights.values() {
-            validate(&right.project(cut,view)?)?;
+            validate(&right.project(cut, view)?)?;
         }
         let digest = pin(&object([
             ("schema", text("fpline.firm-snapshot/1")),

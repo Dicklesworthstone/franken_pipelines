@@ -119,6 +119,37 @@ mcp_cluster = "tariff"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "firm.right.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:firm.right.show:input:1"
+output_schema = "urn:fpline:firm.right.show:output:1"
+refusals = [103, 108, 151, 201, 208, 221, 222, 241, 242, 270, 305, 306, 340, 341, 342, 344, 347, 483, 542, 561, 614, 729]
+idempotency = "none"
+examples = [
+  { description = "Inspect the reported terms and dated events for one exact right version.", argv = ["fpline", "firm", "right", "show", "cr_abababababababababababababababababababababababababababababababab"] },
+]
+mcp_cluster = "firm"
+tui_view = "firm"
+
+[[verbs]]
+id = "firm.event.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:firm.event.list:input:1"
+output_schema = "urn:fpline:firm.event.list:output:1"
+refusals = [103, 108, 151, 201, 208, 221, 222, 241, 242, 270, 305, 306, 340, 341, 342, 344, 347, 483, 542, 561, 614, 729]
+idempotency = "none"
+examples = [
+  { description = "List upcoming expiries and eligible notice windows for one respondent.", argv = ["fpline", "firm", "event", "list", "--cid", "C000516", "--horizon", "36m"] },
+  { description = "Read the latest admitted posting at a pinned anchor.", argv = ["fpline", "firm", "event", "list", "--cid", "C000060", "--horizon", "36m", "--vintage-policy", "latest-at-cut", "--as-of", "anc_0000000000000042"] },
+]
+mcp_cluster = "firm"
+tui_view = "firm"
+
+[[verbs]]
 id = "legal.show"
 class = "read"
 effect = "none"

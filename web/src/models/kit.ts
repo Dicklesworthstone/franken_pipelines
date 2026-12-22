@@ -8,6 +8,7 @@
  */
 import { TAU, add, at, ball, bars, bend, block, bore, cross, cut, disc, face, flange, FLANGES, fuse, joint, nut, paint, pane, prism, ring, rod, round, scale, sub, sweep, turn, unit, type Axis, type Outline, type Solid, type Vec2, type Vec3 } from "./shop";
 import type { Material } from "../scene/material";
+import { DRAIN } from "./drain-plan";
 
 /** Painted pieces, still loose, so that a model can group them as it likes. */
 export type Parts = Solid[];
@@ -212,6 +213,24 @@ export function grating([x0, z0]: Vec2, [x1, z1]: Vec2, y: number, along: "x" | 
     ...[-1, 1].map((s): [Vec3, Vec3] => [[0.005, 0.0325, over + 0.004], [(s * run) / 2, -0.016, 0]]),
   ]);
   return (along === "x" ? flat : flat.rotate([0, 90, 0])).translate([(x0 + x1) / 2, y, (z0 + z1) / 2]);
+}
+/**
+ * A trench drain that trucks cross, along x at z: a channel in a concrete surround, angles cast into its edges, and
+ * ductile-iron covers in half-metre lengths, their slots across it. The paving is left open for it (`DRAIN`).
+ */
+export function drain(x0: number, x1: number, z: number): Parts {
+  const [long, mid] = [x1 - x0, (x0 + x1) / 2];
+  const n = Math.round(long / 0.5);
+  const each = long / n;
+  const rim = DRAIN.half + 0.03;
+  const surround = cut(block([long + 2 * DRAIN.end + 0.06, 0.4, 2 * rim], [mid, -0.196, z], { edge: 0.004 }), block([long + 0.012, 0.5, 0.312], [mid, 0.05, z], { edge: 0 }));
+  const angles = [-1, 1].flatMap((s) => [block([long, 0.006, 0.03], [mid, 0.002, z + s * 0.171], { edge: 0 }), block([long, 0.04, 0.006], [mid, -0.015, z + s * 0.153], { edge: 0 }), block([long, 0.006, 0.02], [mid, -0.036, z + s * 0.14], { edge: 0 })]);
+  const covers = Array.from({ length: n }, (_, i) => x0 + each * (i + 0.5)).flatMap((x): [Vec3, Vec3][] => [
+    ...[-1, 1].map((s): [Vec3, Vec3] => [[each - 0.006, 0.034, 0.024], [x, -0.016, z + s * 0.135]]),
+    [[each - 0.006, 0.03, 0.022], [x, -0.018, z]],
+    ...Array.from({ length: 16 }, (_, k): [Vec3, Vec3] => [[0.0145, 0.0335, 0.27], [x + ((k + 0.5) / 16 - 0.5) * (each - 0.02), -0.0165, z]]),
+  ]);
+  return [paint("concrete", surround), paint("galvanized", ...angles), paint("iron", bars(covers))];
 }
 /** A guard rail along points at floor height: posts, top and middle rails, and a toe board. */
 export function rail(points: Vec3[], o: { toe?: boolean; closed?: boolean } = {}): Solid {

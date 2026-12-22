@@ -149,6 +149,8 @@ mod filing_wire;
 pub mod harvest_store;
 #[cfg(all(feature = "m0", feature = "m1"))]
 pub mod ebb_ioc;
+#[cfg(all(feature = "m0", feature = "m1"))]
+pub mod firm;
 #[cfg(feature = "m0")]
 pub mod harvest_transport;
 #[cfg(feature = "m0")]

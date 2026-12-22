@@ -164,7 +164,9 @@ pub(crate) fn authorized<T>(
         _ => Err(Error::Grant),
     }
 }
-pub(crate) fn access(
+/// Authorize a projection against the current disclosure policy and both
+/// delivery forms. Callers restore the complete authenticated restrictions.
+pub fn access(
     world: &WorldId,
     restrictions: &SourceRestrictions,
     key: Digest,
@@ -280,21 +282,25 @@ impl Filed {
         let FilingPeriod::Duration(span) = cell.period else {
             return Err(Error::Support);
         };
+        let respondent_issuer = matches!(act.issuer(),Issuer::Transporter(cid)|Issuer::Operator(cid) if cid.as_str()==scope.entity());
         let valid = match route {
             Route::PostedIndex => {
                 matches!(&cell.form,FilingForm::Other(f) if f.as_str()=="form-549b")
                     && span == scope.span
                     && act.time().effective().contains_interval(span)
                     && known.at() >= span.start()
-                    && matches!(act.issuer(),Issuer::Transporter(cid)|Issuer::Operator(cid) if cid.as_str()==scope.entity())
+                    && respondent_issuer
             }
             Route::Tariff => {
                 matches!(&cell.form,FilingForm::Other(f) if f.as_str()=="etariff")
+                    && (respondent_issuer || matches!(act.issuer(), Issuer::Ferc))
                     && span.contains_interval(scope.span)
                     && act.time().effective().contains_interval(scope.span)
             }
             Route::Form2Page313 => {
                 matches!(cell.form, FilingForm::Form2 | FilingForm::Form2A)
+                    && respondent_issuer
+                    && act.time().effective().contains_interval(span)
                     && span == scope.span
                     && matches!(&cell.locator,fpline_claim::FilingLocator::PageLine{page,..} if page=="313")
             }
@@ -308,7 +314,7 @@ impl Filed {
                 matches!(&cell.form,FilingForm::Other(f) if f.as_str()=="segment-design")
                     && span.contains_interval(scope.span)
                     && act.time().effective().contains_interval(scope.span)
-                    && matches!(act.issuer(),Issuer::Transporter(cid)|Issuer::Operator(cid) if cid.as_str()==scope.entity())
+                    && respondent_issuer
             }
             Route::OperationalArchive | Route::Dataset34 => false,
         };

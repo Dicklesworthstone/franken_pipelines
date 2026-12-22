@@ -328,6 +328,8 @@ pub struct ServiceNode {
     pub(crate) forecast_logs: crate::forecast_log::ForecastLogPolicies,
     #[cfg(feature = "m0")]
     pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
+    #[cfg(all(feature = "m0", feature = "m1"))]
+    pub(crate) firm: Option<crate::firm::Pilot>,
     #[cfg(feature = "m0")]
     pub(crate) ratebase_closures: BTreeMap<String, fpline_ratebase::gate_rb05::ClosureCheckResult>,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
@@ -550,6 +552,8 @@ impl ServiceNode {
             forecast_logs: Default::default(),
             #[cfg(feature = "m0")]
             filing_reads: None,
+            #[cfg(all(feature = "m0", feature = "m1"))]
+            firm: None,
             #[cfg(feature = "m0")]
             ratebase_closures: BTreeMap::new(),
             batches_projected: Vec::new(),
@@ -1119,6 +1123,8 @@ impl ServiceNode {
             "legal.exposure.show" => self.handle_legal_exposure_show(&session, &req.args),
             #[cfg(feature = "m0")]
             "legal.show" => self.handle_legal_show(&session, &req.args),
+            #[cfg(all(feature = "m0", feature = "m1"))]
+            "firm.right.show" | "firm.event.list" => self.handle_firm(&session, &req.verb, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]

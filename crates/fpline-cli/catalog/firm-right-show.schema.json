@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:firm.right.show:output:1",
+  "title": "Versioned posted right with filing evidence and dated decisions",
+  "type": "object",
+  "required": ["snapshot","source_anchor","source_sequence","as_known","quarter","at_admission","rejected_details","refusals","events","right_id","legal_fact_id","right"],
+  "properties": {
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "source_anchor": {
+      "type": "string",
+      "pattern": "^anc_[0-9]{16,}$"
+    },
+    "source_sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "as_known": {"type": "integer"},
+    "quarter": {
+      "type": "string",
+      "format": "date"
+    },
+    "at_admission": {
+      "enum": ["current","historical"]
+    },
+    "rejected_details": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "refusals": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/event"},
+      "minItems": 1,
+      "maxItems": 2
+    },
+    "right_id": {"$ref": "#/$defs/rightId"},
+    "legal_fact_id": {"$ref": "#/$defs/legal"},
+    "right": {"$ref": "#/$defs/right"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "rightId": {
+      "type": "string",
+      "pattern": "^cr_[a-f0-9]{64}$"
+    },
+    "legal": {
+      "type": "string",
+      "pattern": "^lf_[a-f0-9]{64}$"
+    },
+    "event": {
+      "type": "object",
+      "required": ["event_id","digest","event_key","right_id","system_key","version","supersedes","legal_fact_id","legal_fact_digest","legal_status","kind","event_date","available_at_unix_secs"],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "pattern": "^pev_[a-f0-9]{16}$"
+        },
+        "digest": {"$ref": "#/$defs/hash"},
+        "event_key": {"type": "string"},
+        "right_id": {"$ref": "#/$defs/rightId"},
+        "system_key": {
+          "type": "string",
+          "pattern": "^SYS-"
+        },
+        "version": {"const": 1},
+        "supersedes": {"type": "null"},
+        "legal_fact_id": {"$ref": "#/$defs/legal"},
+        "legal_fact_digest": {"$ref": "#/$defs/hash"},
+        "legal_status": {
+          "enum": ["filed","final"]
+        },
+        "kind": {
+          "enum": ["contract_expiry","rofr_window"]
+        },
+        "event_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "available_at_unix_secs": {"type": "integer"}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"const": "contract_expiry"},
+            "legal_status": {"const": "filed"},
+            "source_selection_rule": {"const": "ebb.ioc/284.13.c/last-service-date"}
+          },
+          "required": ["source_selection_rule"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "rofr_window"},
+            "legal_status": {"const": "final"},
+            "clause": {"type": "string"},
+            "closes_exclusive": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": ["clause","closes_exclusive"]
+        }
+      ]
+    },
+    "citation": {
+      "type": "object",
+      "required": ["source","ff","lf","sha256","root","run","vintage","admission","known"],
+      "properties": {
+        "source": {
+          "enum": ["ebb.ioc","ferc.etariff","ferc.form2.313"]
+        },
+        "ff": {
+          "type": "string",
+          "pattern": "^ff_[a-f0-9]{64}$"
+        },
+        "lf": {"$ref": "#/$defs/legal"},
+        "sha256": {"$ref": "#/$defs/hash"},
+        "root": {"$ref": "#/$defs/hash"},
+        "run": {"$ref": "#/$defs/hash"},
+        "vintage": {"type": "string"},
+        "admission": {"$ref": "#/$defs/hash"},
+        "known": {"type": "object"}
+      }
+    },
+    "right": {
+      "type": "object",
+      "required": ["schema","scope","instrument","jurisdictional_basis","parent","deliverability_envelope","legal_status","as_known","as_effective","supersedes","issuing_act","terms","details","evidence","findings"],
+      "properties": {
+        "schema": {"const": "fpline.capacity-right/1"},
+        "scope": {
+          "type": "object",
+          "required": ["world","system","entity","quarter","identity"],
+          "properties": {
+            "world": {"type": "string"},
+            "system": {"type": "string"},
+            "entity": {"type": "string"},
+            "quarter": {
+              "type": "string",
+              "format": "date"
+            },
+            "identity": {"$ref": "#/$defs/hash"}
+          }
+        },
+        "instrument": {"$ref": "#/$defs/hash"},
+        "jurisdictional_basis": {"const": "Part284"},
+        "parent": {"type": "null"},
+        "deliverability_envelope": {"type": "null"},
+        "legal_status": {"const": "filed"},
+        "as_known": {"type": "object"},
+        "as_effective": {"type": "object"},
+        "supersedes": {
+          "oneOf": [
+            {"$ref": "#/$defs/rightId"},
+            {"type": "null"}
+          ]
+        },
+        "issuing_act": {"$ref": "#/$defs/legal"},
+        "terms": {
+          "type": "object",
+          "required": ["contract","schedule","kind","term","mdq","msq","path","holder","disposition"],
+          "properties": {
+            "contract": {"type": "string"},
+            "schedule": {"type": "string"},
+            "kind": {
+              "enum": ["firm_transport","firm_storage"]
+            },
+            "term": {
+              "type": "object",
+              "required": ["start","end_exclusive","last_service_date","basis"],
+              "properties": {
+                "start": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "end_exclusive": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "last_service_date": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "basis": {"const": "posted_civil_day"}
+              }
+            },
+            "mdq": {"type": "object"},
+            "msq": {"type": "object"},
+            "path": {"type": "object"},
+            "holder": {"type": "object"},
+            "disposition": {"type": "object"}
+          }
+        },
+        "details": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["grain","evidence","ff","related","mdq","msq"],
+            "properties": {
+              "grain": {"const": "contract_path_detail"},
+              "evidence": {"const": "Reported"},
+              "ff": {
+                "type": "string",
+                "pattern": "^ff_[a-f0-9]{64}$"
+              },
+              "related": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^ff_[a-f0-9]{64}$"
+                }
+              },
+              "mdq": {"type": "object"},
+              "msq": {"type": "object"}
+            }
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/citation"}
+        },
+        "findings": {
+          "type": "object",
+          "required": ["schedule","page313","agreement","rate_basis","rofr"],
+          "properties": {
+            "schedule": {"type": "object"},
+            "page313": {"type": "object"},
+            "agreement": {"type": "object"},
+            "rate_basis": {"type": "object"},
+            "rofr": {"type": "object"}
+          }
+        }
+      }
+    }
+  }
+}

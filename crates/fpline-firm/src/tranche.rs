@@ -4,6 +4,30 @@ use super::*;
 use fpline_claim::{FilingLocator, FilingValueView};
 
 pub const CER_THROUGHPUT: &str = "Throughput (1000 m3/d)";
+pub const CER_OIL_FIELD: &str = "cer.oil.series";
+
+fn oil_access(
+    world: &WorldId,
+    restrictions: &SourceRestrictions,
+    key: Digest,
+    view: &ViewContext<'_>,
+) -> Result<()> {
+    access(world, restrictions, key, view)?;
+    // A caller can narrow its requested field set after admission. The
+    // generic disclosure guard only checks that the *requested* fields
+    // are a subset of the grant, so insist on the material series as well.
+    let field = id(CER_OIL_FIELD)?;
+    if restrictions.rights.sources().iter().all(|source| {
+        view.usage
+            .sources
+            .get(source)
+            .is_some_and(|u| u.fields.contains(&field))
+    }) {
+        Ok(())
+    } else {
+        Err(Error::Grant)
+    }
+}
 
 /// The source owner pins the complete series dimensions except service.
 /// Two columns from the same row supply the classification and the value.
@@ -91,7 +115,7 @@ impl OilVolume {
             .restrictions
             .join(&volume.restrictions)
             .map_err(|_| Error::Grant)?;
-        access(
+        oil_access(
             &volume.scope.world,
             &restrictions,
             volume.fact.digest(),
@@ -162,7 +186,7 @@ impl CommittedTranche {
                 .join(&other.restrictions)
                 .map_err(|_| Error::Grant)?;
         }
-        access(
+        oil_access(
             &committed.volume.scope.world,
             &restrictions,
             committed.volume.fact.digest(),
@@ -176,7 +200,7 @@ impl CommittedTranche {
     }
     pub fn project(&self, cut: &QueryCut, view: &ViewContext<'_>) -> Result<V> {
         let primary = &self.committed.volume;
-        access(
+        oil_access(
             &primary.scope.world,
             &self.restrictions,
             primary.fact.digest(),

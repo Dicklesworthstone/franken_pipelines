@@ -3,6 +3,7 @@
  * down (web/machines/src/terminal.rs). The tanks and the rack are one machine, seen from two sides.
  */
 import * as THREE from "three";
+import { DRAIN, LANES } from "../../models/drain-plan";
 import { fence } from "../fence";
 import { Loader } from "../loader";
 import { crewOf, set, V, type Kit, type Place } from "../set";
@@ -63,6 +64,7 @@ export async function terminal(kit: Kit): Promise<Place> {
     },
     ink: YARDS.terminal.ink,
     keep: YARDS.terminal.keep,
+    cuts: LANES.drains.map((z) => ({ at: [0, z] as const, half: [LANES.reach + DRAIN.end, DRAIN.half] as const })),
     marks: { light: V(FLOAT[0], 13, FLOAT[1]), heavy: V(-42, 14.6, -46), blend: V(-19, 2.4, -20), truck: V(-4, 2.4, 1.2), canopy: V(0, 5.6, -5) },
     step(seconds) {
       machine.step(seconds);

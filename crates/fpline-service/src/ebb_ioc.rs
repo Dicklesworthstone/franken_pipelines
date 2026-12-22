@@ -98,6 +98,12 @@ pub struct Snapshot {
     reported: ReportedIndex,
     schema: SchemaFingerprint,
     filer_evidence: Digest,
+    #[cfg(feature = "m1")]
+    pub(crate) admission: FilingAdmission,
+    #[cfg(feature = "m1")]
+    pub(crate) filing: LegalFact,
+    #[cfg(feature = "m1")]
+    pub(crate) input: crate::harvest_store::RetainedSourceInput,
 }
 impl Snapshot {
     pub fn run(&self) -> &HarvestRun {
@@ -267,6 +273,12 @@ impl GovernedCaptureStore<'_> {
             reported,
             filer_evidence,
             schema,
+            #[cfg(feature = "m1")]
+            admission,
+            #[cfg(feature = "m1")]
+            filing: filing_act.clone(),
+            #[cfg(feature = "m1")]
+            input: crate::harvest_store::retain_source_input(&raw).map_err(capture)?,
         })
     }
 }

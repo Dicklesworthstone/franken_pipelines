@@ -181,6 +181,8 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
         ("tariff.ceiling.run", include_bytes!("../catalog/tariff-ceiling.schema.json")),
         ("ratebase.screen.run", include_bytes!("../catalog/ratebase-screen.schema.json")),
         ("legal.show", include_bytes!("../catalog/legal-show.schema.json")),
+        ("firm.right.show", include_bytes!("../catalog/firm-right-show.schema.json")),
+        ("firm.event.list", include_bytes!("../catalog/firm-event-list.schema.json")),
         ("legal.exposure.show", include_bytes!("../catalog/legal-exposure.schema.json")),
         ("packet.check", include_bytes!("../catalog/packet-check.schema.json")),
         ("packet.prepare", include_bytes!("../catalog/packet-prepare.schema.json")),
@@ -462,6 +464,33 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             bool_arg("gym", "Evaluate synthetic company v0 actor-visible estimate in Gym mode."),
             bool_arg("sealed_law", "Probe direct sealed-law read boundary (always refuses 601 SealedTruthAccess)."),
             str_arg("calendar_json", "Optional rate-event calendar JSON (enforces INV-TRF-04 151 at load).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "firm.right.show",
+        "firm_right_show",
+        "Inspect one posted contract path, its filing evidence, last service day and supported notice window.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("right_id", "Exact right version (cr_ and 64 lowercase hex digits).", true)
+            },
+            str_arg("as_of", "Retained service anchor for this knowledge cut.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "firm.event.list",
+        "firm_event_list",
+        "List reported expiry dates and supported ROFR windows that overlap the selected horizon.",
+        vec![
+            str_arg("cid", "FERC respondent CID, including the leading C.", true),
+            str_arg("horizon", "Positive number of calendar months, such as 36m.", true),
+            str_arg("vintage_policy", "Select latest-at-cut, originally-filed or a quarter start (YYYY-MM-DD). Required for multiple editions.", false),
+            str_arg("as_of", "Retained service anchor. Reuse the same anchor for all pages.", false),
+            number_arg("limit", "Return 1 through 256 events per page. Defaults to 128."),
+            number_arg("row_offset", "Resume at next_offset using --as-of and the original selectors."),
         ],
         None,
     );

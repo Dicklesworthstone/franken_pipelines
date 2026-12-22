@@ -23,6 +23,11 @@ path = "src/bin/fpline-fuel-manifest.rs"
 required-features = ["m0", "m1"]
 
 [[test]]
+name = "e2e_bd_138"
+path = "tests/e2e_bd_138.rs"
+required-features = ["m0", "m1"]
+
+[[test]]
 name = "e2e_bd_147"
 path = "tests/e2e_bd_147.rs"
 required-features = ["role-scorer"]
@@ -50,7 +55,7 @@ required-features = ["role-scorer", "m2"]
 [features]
 role-scorer = ["dep:fpline-gym-contract", "dep:fpline-gym-scored", "fpline-gym-scored/custody", "dep:fpline-gym-world", "dep:fpline-forecast", "dep:fpline-authz", "dep:fpline-claim"]
 m2 = ["fpline-gym-scored?/m2"]
-m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast"]
+m1 = ["dep:fpline-books", "dep:fpline-fa-bridge", "dep:fpline-claim", "dep:fpline-prover", "dep:fpline-tariff", "dep:fpline-authz", "dep:fpline-gym-contract", "dep:fpline-forecast", "dep:fpline-firm"]
 m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",
@@ -97,6 +102,7 @@ fpline-ratebase = { path = "../fpline-ratebase", optional = true }
 fpline-tariff = { path = "../fpline-tariff", optional = true }
 fpline-harvest = { path = "../fpline-harvest", optional = true }
 fpline-filing = { path = "../fpline-filing", optional = true }
+fpline-firm = { path = "../fpline-firm", optional = true }
 fpline-xbrl = { path = "../fpline-xbrl", optional = true }
 fpline-crosswalk = { path = "../fpline-crosswalk", optional = true }
 fpline-stamp = { path = "../fpline-stamp", optional = true }

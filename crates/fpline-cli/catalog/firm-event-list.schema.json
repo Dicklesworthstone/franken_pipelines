@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:firm.event.list:output:1",
+  "title": "Reported expiries and supported notice windows at one retained cut",
+  "type": "object",
+  "required": ["snapshot","source_anchor","source_sequence","as_known","quarter","at_admission","rejected_details","refusals","events","cid","from","until_exclusive","total","offset","next_offset"],
+  "properties": {
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "source_anchor": {
+      "type": "string",
+      "pattern": "^anc_[0-9]{16,}$"
+    },
+    "source_sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "as_known": {"type": "integer"},
+    "quarter": {
+      "type": "string",
+      "format": "date"
+    },
+    "at_admission": {
+      "enum": ["current","historical"]
+    },
+    "rejected_details": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "refusals": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/event"},
+      "maxItems": 256
+    },
+    "cid": {
+      "type": "string",
+      "pattern": "^C[0-9]{6}$"
+    },
+    "from": {
+      "type": "string",
+      "format": "date"
+    },
+    "until_exclusive": {
+      "type": "string",
+      "format": "date"
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "next_offset": {
+      "type": ["integer","null"],
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "rightId": {
+      "type": "string",
+      "pattern": "^cr_[a-f0-9]{64}$"
+    },
+    "legal": {
+      "type": "string",
+      "pattern": "^lf_[a-f0-9]{64}$"
+    },
+    "event": {
+      "type": "object",
+      "required": ["event_id","digest","event_key","right_id","system_key","version","supersedes","legal_fact_id","legal_fact_digest","legal_status","kind","event_date","available_at_unix_secs"],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "pattern": "^pev_[a-f0-9]{16}$"
+        },
+        "digest": {"$ref": "#/$defs/hash"},
+        "event_key": {"type": "string"},
+        "right_id": {"$ref": "#/$defs/rightId"},
+        "system_key": {
+          "type": "string",
+          "pattern": "^SYS-"
+        },
+        "version": {"const": 1},
+        "supersedes": {"type": "null"},
+        "legal_fact_id": {"$ref": "#/$defs/legal"},
+        "legal_fact_digest": {"$ref": "#/$defs/hash"},
+        "legal_status": {
+          "enum": ["filed","final"]
+        },
+        "kind": {
+          "enum": ["contract_expiry","rofr_window"]
+        },
+        "event_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "available_at_unix_secs": {"type": "integer"}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"const": "contract_expiry"},
+            "legal_status": {"const": "filed"},
+            "source_selection_rule": {"const": "ebb.ioc/284.13.c/last-service-date"}
+          },
+          "required": ["source_selection_rule"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "rofr_window"},
+            "legal_status": {"const": "final"},
+            "clause": {"type": "string"},
+            "closes_exclusive": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "required": ["clause","closes_exclusive"]
+        }
+      ]
+    }
+  }
+}
