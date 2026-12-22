@@ -915,6 +915,7 @@
     "then":{"required":["sim_act"],"properties":{"intent":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
     "else":{"not":{"required":["sim_act"]},"properties":{"intent":{"type":"null"}}},
     "properties":{
+      "intent":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
       "sim_act":{"type":"object","required":["world_id","role","effect_digest","actor"],"properties":{"world_id":{"type":"string","pattern":"^sim\\.w[a-z2-7]{6}\\.[0-9a-f]{8}$"},"role":{"const":"ContractingOfficer"},"effect_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"actor":{"type":"string","minLength":1}},"additionalProperties":false},
       "anchor":{"type":"string","pattern":"^anc_[0-9a-f]{64}$"},
       "effect_id":{"type":"string","pattern":"^eff_[0-9a-f]{64}$"},

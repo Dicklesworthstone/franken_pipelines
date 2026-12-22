@@ -1770,6 +1770,68 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn effect_prepare_declares_intent_and_narrows_it_at_release() {
+        let snapshot = Snapshot::embedded().unwrap();
+        let catalog = build(&snapshot).unwrap();
+        let output = catalog.output_schema("effect.prepare").unwrap();
+        let schema =
+            crate::invoke(&[], &["effect", "prepare", "--schema"], &catalog, &snapshot).unwrap();
+        assert_eq!(schema.data.get("schema"), Some(output));
+        assert!(
+            matches!(output.get("required"), Some(JsonValue::Array(keys))
+            if keys.contains(&JsonValue::string("intent")))
+        );
+
+        // Discovery reads the top-level properties before evaluating a stage.
+        fn intent(node: &JsonValue) -> &JsonValue {
+            node.get("properties").unwrap().get("intent").unwrap()
+        }
+        assert_eq!(
+            intent(output),
+            &json::parse(br#"{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"}"#).unwrap()
+        );
+        let guard = output
+            .get("if")
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .get("stage")
+            .unwrap();
+        let stages = guard
+            .get("enum")
+            .and_then(|items| match items {
+                JsonValue::Array(list) => Some(list),
+                _ => None,
+            })
+            .expect("release stage names");
+        let stages: BTreeSet<_> = stages.iter().map(|s| s.as_str().unwrap()).collect();
+        assert_eq!(
+            stages,
+            BTreeSet::from([
+                "released",
+                "dispatched",
+                "receipted",
+                "reconciled",
+                "indeterminate",
+                "confirmed_not_applied"
+            ])
+        );
+        let released = output.get("then").unwrap();
+        let pending = output.get("else").unwrap();
+        let act = JsonValue::Array(vec![JsonValue::string("sim_act")]);
+        assert_eq!(released.get("required"), Some(&act));
+        assert_eq!(
+            intent(released),
+            &json::parse(br#"{"type":"string","pattern":"^[0-9a-f]{64}$"}"#).unwrap()
+        );
+        assert_eq!(pending.get("not").unwrap().get("required"), Some(&act));
+        assert_eq!(
+            intent(pending),
+            &json::parse(br#"{"type":"null"}"#).unwrap()
+        );
+    }
+
+    #[test]
     fn persistence_contract_reaches_agent_discovery() {
         let snapshot = Snapshot::embedded().unwrap();
         let catalog = build(&snapshot).unwrap();
