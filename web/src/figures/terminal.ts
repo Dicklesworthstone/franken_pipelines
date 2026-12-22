@@ -1,7 +1,7 @@
 /** The `fpline` command line itself: the real catalogue and parser, in a module of their own. */
 import { $, commandLine, esc, finding, fmt, onPick, reduced, slot } from "../client/lib";
 import type { Cycle, GasDay, Printed } from "../client/engine";
-import { plain, unnamed } from "../wording";
+import { plain } from "../wording";
 
 interface Verb {
   id: string;
@@ -11,19 +11,19 @@ interface Verb {
 /** What an agent might type to work out a ceiling, one wrong turn included. */
 const SCRIPT: [thinks: string, line: string][] = [
   ["Which question is this, and what will the answer contain?", "fpline question show Q-RATES-02"],
-  ["Run the ceiling for the 2026 index year.", "fpline tariff ceiling run --movement spur-2026 --index-yaer 2026"],
+  ["Run the ceiling for the 2026 index year.", "fpline tariff ceiling run --movement epping-2026 --index-yaer 2026"],
   ["Exit 2, a flag it doesn’t know. Read the help.", "fpline tariff ceiling run --help"],
-  ["It’s --index-year. Try again.", "fpline tariff ceiling run --movement spur-2026 --index-year 2026"],
+  ["It’s --index-year. Try again.", "fpline tariff ceiling run --movement epping-2026 --index-year 2026"],
   ["Accepted. What would refusal 182 mean if it came back?", "fpline explain FPLINE-REF-182"],
 ];
 const central = (at: Cycle["nominations"]) => new Date((at.unix + at.offset) * 1000).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: "UTC" });
-const words = (s: string) => esc(plain(unnamed(s)));
+const words = (s: string) => esc(plain(s));
 const pre = (s: string) => `<pre>${s}</pre>`;
 const pairs = (rows: [string, string][]) => `<dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 const run = (line: string, text = line) => `<button type="button" data-run="${esc(line)}">${esc(text)}</button>`;
 /** JSON, coloured. Each string is cleaned up by itself, so the quotes around it stay JSON's own. */
 export const lit = (json: unknown) =>
-  JSON.stringify(json, null, 2).replace(/("(?:[^"\\]|\\.)*")(:?)/g, (_, s: string, key: string) => `<i class="${key ? "k" : "s"}">${esc(JSON.stringify(plain(unnamed(JSON.parse(s)))))}</i>${key}`);
+  JSON.stringify(json, null, 2).replace(/("(?:[^"\\]|\\.)*")(:?)/g, (_, s: string, key: string) => `<i class="${key ? "k" : "s"}">${esc(JSON.stringify(plain(JSON.parse(s))))}</i>${key}`);
 const kindOf = (v: unknown) => (typeof v === "string" ? "text" : Array.isArray(v) ? "list" : typeof v);
 
 /** Lays out one answer. The words and numbers are the module's. */

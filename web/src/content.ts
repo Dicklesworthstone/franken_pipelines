@@ -43,8 +43,8 @@ const filings: Chapter = {
         body: `<div class="row between">${seg("step", "Which version of the review", [["proposal", "Proposal, Nov 2025"], ["restated", "+ new 2019 costs"], ["final", "Final rule, Apr 2026"]], "proposal")}<div class="chips"><button type="button" class="chip" data-do="rerun">Run it again</button><button type="button" class="chip" data-do="heaviest">Find the pipeline that matters most</button><button type="button" class="chip" data-slot="reset" hidden>Undo my changes</button></div></div>
 <div class="score"><div><small>The index against inflation, worked out here</small><b class="digits" data-slot="ours" role="img"></b></div><div><small data-slot="cell">FERC’s workbook</small><b class="digits filed" data-slot="theirs"></b></div><p class="match" data-slot="match" aria-live="polite"></p></div>
 ${field}<div class="reads four">${read("kept", "Kept after trimming")}${read("pipes", "Pipeline costs rose")}${read("ppi", "Inflation rose")}${read("time", "Time taken")}</div>${embed("worth", { revenue: 33_500_000_000 })}`,
-        foot: "From the public workbooks behind FERC’s index review. Dot size is barrel-miles in 2019.",
-        chips: ["eLibrary 20251120-3018", "eLibrary 20260424-4000", "company names removed"],
+        foot: "From the public workbooks behind FERC’s index review. Dot size is barrel-miles in 2019. Owners are the companies each pipeline’s latest Form 6 says control it.",
+        chips: ["eLibrary 20251120-3018", "eLibrary 20260424-4000"],
         how: "For each pipeline the crate divides cost of service by barrel-miles in 2019 and again in 2024. It ranks the changes, keeps the middle 80%, and averages three figures: the median, the plain mean and the mean weighted by barrel-miles. That average, as a yearly rate less producer-price inflation, is the index. Between the proposal and the final rule the 2019 costs of 173 pipelines changed in FERC’s workbook, and the middle button applies that change by itself. Yearly dollars use the $33.5 billion of interstate revenue on 2025’s Form 6 filings.",
       }),
     }),
@@ -52,7 +52,7 @@ ${field}<div class="reads four">${read("kept", "Kept after trimming")}${read("pi
       id: "page-700",
       eyebrow: "One filing, to the byte",
       title: "Click a number and *see the bytes it came from*.",
-      kicker: "This is a complete cost-of-service page an oil pipeline filed for 2025. Edit it and the reader notices.",
+      kicker: "This is the complete cost-of-service page that KPL Northern States filed for 2025. Edit it and the reader notices.",
       body: figure({
         name: "filing",
         finding: `${shown.facts} facts, each one *traced to its bytes*`,
@@ -62,7 +62,7 @@ ${field}<div class="reads four">${read("kept", "Kept after trimming")}${read("pi
         body: `<div class="row between"><div class="chips" data-slot="tricks"><button type="button" class="chip" data-trick="digit">Change one digit</button><button type="button" class="chip" data-trick="name">Rename a line</button><button type="button" class="chip" data-trick="tag">Break a tag</button><button type="button" class="chip" data-trick="back">Original filing</button></div><label class="field edit"><span>Edit the value</span><input data-slot="token" autocomplete="off" spellcheck="false" inputmode="decimal"></label></div>
 <div class="reading"><div class="paper" data-slot="form"></div><svg class="wire" data-slot="wire" aria-hidden="true"></svg><div class="bytes"><header><span>page-700.xml</span><span data-slot="size">${grouped(shown.bytes)} bytes</span></header><pre data-slot="code" tabindex="0" aria-label="The filing’s source"></pre><div class="where" data-slot="where"></div></div></div>
 <div class="under"><div class="sum" data-slot="sum" aria-live="polite"></div><div class="finger"><small>SHA-256 of the file</small><div class="strip" data-slot="print" aria-hidden="true"></div><code data-slot="sha"></code></div></div>`,
-        foot: "A real Form 6, page 700, with every number as filed. The company’s name and contacts are removed.",
+        foot: "A real Form 6, page 700, with every number as filed. The contact names and addresses are removed.",
         chips: ["FERC’s 2025 taxonomy", "exact decimals"],
         how: "The crate reads the XBRL, checks every line against FERC’s own list of concepts for that year, and keeps where each value sits in the file. Lines 1 to 4, 7c and 8 are added in exact decimals and compared with line 9. A broken tag, an unknown line or a letter in a number stops the read at that byte.",
       }),
@@ -79,8 +79,8 @@ ${field}<div class="reads four">${read("kept", "Kept after trimming")}${read("pi
         source: ["ratebase", "ferc"],
         room: [886, 780],
         body: `<div class="row between">${seg("year", "Year", [["2025", "2025"], ["2024", "2024"]], "2025")}<button type="button" class="btn sm" data-do="play">${icon("play")}<span>Replay the filing season</span></button></div>${field}${range("cut", "What was on file by", 20_000, 20_700, 1, 20_700, "today")}<div class="reads four">${read("count", "Gas systems")}${read("gas", "Gas received")}${read("net", "Lost, on balance")}${read("gain", "Gained gas")}</div>`,
-        foot: "Form 2, page 520, for 2024 and 2025. Dot size is gas received.",
-        chips: ["223 filings", "108 companies", "names removed"],
+        foot: "Form 2, page 520, for 2024 and 2025. Dot size is gas received. Owners are the companies each pipeline’s latest Form 2 says control it.",
+        chips: ["223 filings", "108 companies"],
         how: `The crate reads each company’s receipts, deliveries and unaccounted-for gas, uses only filings that were public on the date you choose, and takes the latest one. It then repeats the filed subtraction, and all ${shown.gas.adds[1]} match. A pipeline that seems to gain gas is usually showing the error in its meters, so the crate keeps the minus sign.`,
       }),
     }),

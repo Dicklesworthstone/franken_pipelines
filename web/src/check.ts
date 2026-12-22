@@ -30,7 +30,6 @@ function jpegSize(b: Buffer): [width: number, height: number] {
 }
 const idsIn = (markup: string) => [...markup.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]!);
 const BARRED = /\b(safe|optimal|compliant|over-earning|violation|unjust|just and reasonable|no leaks?|leak-free|in compliance|fit for service|filed with ferc|certified volume|the rate is in effect|authorized to execute)\b/i;
-const REAL = /\b(keystone|enbridge|epping|viking|alliance|magellan|colonial|sfpp|nbpl|mountain valley|C001060|C000118|C000640)\b/i;
 // The registry's own meanings are quoted as they stand.
 const quoted = refusals.map((r) => r.meaning);
 
@@ -60,7 +59,7 @@ for (const page of pages) {
       else if (jpegSize(readFileSync(file)).join("x") !== `1200x${height}`) problems.push(`${name}: ${tag} is not 1200x${height}`);
     }
   for (const q of quoted) text = text.replaceAll(q.replaceAll("`", ""), "");
-  for (const [rule, what] of [[BARRED, "a word the project bars"], [REAL, "a real pipeline"], [/ — |—/, "an em dash"]] as const) {
+  for (const [rule, what] of [[BARRED, "a word the project bars"], [/ — |—/, "an em dash"]] as const) {
     const hit = text.match(rule);
     if (hit) problems.push(`${name}: ${what}: …${text.slice(Math.max(0, hit.index! - 40), hit.index! + 40).replace(/\s+/g, " ")}…`);
   }
@@ -69,7 +68,7 @@ for (const page of pages) {
 for (const dir of ["figures", "client"])
   for (const name of readdirSync(join(import.meta.dir, dir)).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
     const code = readFileSync(join(import.meta.dir, dir, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    for (const [rule, what] of [[BARRED, "a word the project bars"], [REAL, "a real pipeline"], [/—/, "an em dash"]] as const) {
+    for (const [rule, what] of [[BARRED, "a word the project bars"], [/—/, "an em dash"]] as const) {
       const hit = code.match(rule);
       if (hit) problems.push(`${dir}/${name}: ${what}: …${code.slice(Math.max(0, hit.index! - 40), hit.index! + 40).replace(/\s+/g, " ")}…`);
     }

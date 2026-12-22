@@ -5,6 +5,18 @@ import { type Dot, Swarm } from "../client/swarm";
 
 /* ---------- FERC's oil index review ---------- */
 
+/** A pipeline's legal name, then the companies its own filing says control it. */
+type Named = [name: string, ...owners: string[]];
+const ownedBy = ([, ...by]: Named) =>
+  by.length ? `<small>${by.length > 1 ? "Owners" : "Owner"}: ${esc((by.length > 3 ? [...by.slice(0, 2), `${by.length - 2} more`] : by).join("; "))}</small>` : "";
+/** Puts a dot's label above it, inside the figure. */
+const pin = (tip: HTMLElement, html: string, at: { x: number; y: number }, width: number) => {
+  tip.innerHTML = html;
+  const half = tip.offsetWidth / 2 + 4;
+  tip.style.left = clamp(at.x, half, width - half) + "px";
+  tip.style.top = Math.max(at.y - 12, tip.offsetHeight + 4) + "px";
+};
+
 type Pipe = [id: number, cost19: string, cost24: string, miles19: string, miles24: string];
 interface Review {
   accession: string;
@@ -24,7 +36,7 @@ const [LOW, HIGH] = [bend(-4.9), bend(5.35)];
 const side = (w: number) => (w < 600 ? 14 : 34);
 
 export async function review(fig: HTMLElement) {
-  const [engine, data] = await Promise.all([crates(), filedJson<{ proposal: Review; final: Review }>("oil-index")]);
+  const [engine, data] = await Promise.all([crates(), filedJson<{ proposal: Review; final: Review; names: Record<string, Named> }>("oil-index")]);
   const worth = embedded<{ revenue: number }>(fig, "worth").revenue;
   const finals = new Map(data.final.rows.map((r) => [r[0], r]));
   // The middle step: the proposal's pipelines with the 2019 costs FERC restated for the final rule.
@@ -120,10 +132,8 @@ export async function review(fig: HTMLElement) {
       if (!row || id === null) return;
       const p = pipes.get(id)!;
       const each = (cost: string, miles: string) => `${fmt((Number(cost) / Number(miles)) * 1e5, 2)}¢`;
-      tip.innerHTML = `<b>Pipeline ${id}</b><span>${each(p[1], p[3])} → ${each(p[2], p[4])} per thousand barrel-miles</span><strong style="color:${row[0] > (1 + answer.ppi) ** 5 - 1 ? FASTER : SLOWER}">${row[0] >= 0 ? "+" : "−"}${fmt(Math.abs(row[0]) * 100, 1)}%</strong><small>${out.has(id) ? "left out by you" : row[1] ? "in the middle 80%" : "trimmed by FERC’s rule"}</small>`;
-      const box = slot(fig, "swarm").clientWidth;
-      tip.style.left = clamp(at.x, 112, box - 112) + "px";
-      tip.style.top = Math.max(at.y - 12, 104) + "px";
+      const who = data.names[id]!;
+      pin(tip, `<b>${esc(who[0])}</b>${ownedBy(who)}<span>${each(p[1], p[3])} → ${each(p[2], p[4])} per thousand barrel-miles</span><strong style="color:${row[0] > (1 + answer.ppi) ** 5 - 1 ? FASTER : SLOWER}">${row[0] >= 0 ? "+" : "−"}${fmt(Math.abs(row[0]) * 100, 1)}%</strong><small>${out.has(id) ? "left out by you" : row[1] ? "in the middle 80%" : "trimmed by FERC’s rule"}</small>`, at, slot(fig, "swarm").clientWidth);
     },
     pick(id) {
       if (out.has(id)) out.delete(id);
@@ -232,7 +242,7 @@ export async function review(fig: HTMLElement) {
     out.add(best);
     run();
     swarm.show(best);
-    finding(fig, `Without Pipeline ${best} the whole country’s index moves *${fmt(most, 2)} points*`);
+    finding(fig, `Without ${data.names[best]![0]} the whole country’s index moves *${fmt(most, 2)} points*`);
     reads.time(`${fmt(spent / 1000, 1)}<small> s</small>`, `to run the review ${rows.length} times`);
   });
   slot(fig, "reset").addEventListener("click", () => {
@@ -364,7 +374,7 @@ export async function filing(fig: HTMLElement) {
     doc = result;
     first ||= doc.sha256;
     sent ??= new Map(doc.facts.map((f) => [f.concept + f.period, f.raw]));
-    form.innerHTML = `<div class="form-head"><small>FERC Form 6, page 700</small><strong>Annual cost of service</strong><span>Name withheld</span></div><table><thead><tr><th>Line</th><th>Item</th><th>2025</th><th>2024</th></tr></thead><tbody>${LINES.map(
+    form.innerHTML = `<div class="form-head"><small>FERC Form 6, page 700</small><strong>Annual cost of service</strong><span>${esc(doc.facts.find((f) => f.concept === "RespondentLegalName")?.raw ?? "")}</span></div><table><thead><tr><th>Line</th><th>Item</th><th>2025</th><th>2024</th></tr></thead><tbody>${LINES.map(
       ([line, label, concept, kind, strong]) =>
         `<tr${strong ? ' class="total"' : PARTS.has(line) ? ' class="part"' : ""}><td>${line}</td><th scope="row">${label}</th>${["2025", "2024"]
           .map((year) => {
@@ -437,7 +447,7 @@ const squash = (pct: number) => Math.asinh(pct * 3);
 const EDGE = [squash(-4.6), squash(6.2)] as const;
 
 export async function accounts(fig: HTMLElement) {
-  const [engine, data] = await Promise.all([crates(), filedJson<{ files: Record<string, string>; rows: Account[] }>("gas-accounts")]);
+  const [engine, data] = await Promise.all([crates(), filedJson<{ files: Record<string, string>; rows: Account[]; names: Record<string, Named>; systems: Record<string, string[]> }>("gas-accounts")]);
   const times = data.rows.map((r) => r[3]);
   const [start, end] = [Math.min(...times) - 3 * DAY, Math.max(...times) + DAY];
   const hash = data.files["ferc2-xbrl-2025.zip"]!;
@@ -487,10 +497,10 @@ export async function accounts(fig: HTMLElement) {
       tip.hidden = !row;
       if (!row || id === null) return;
       const [, , received, delivered, lost, adds] = row;
-      tip.innerHTML = `<b>Gas pipeline ${id % 1000}</b><span>${fmt(received! / 1e6, 1)} million Dth in, ${delivered === null ? "deliveries not reported" : `${fmt(delivered! / 1e6, 1)} million out`}</span><strong style="color:${lost! < 0 ? "#7fe8da" : "#ffc46b"}">${lost! < 0 ? "−" : "+"}${fmt(Math.abs((lost! / received!) * 100), 2)}%</strong><small>${adds === 1 ? "its own total adds up" : "its own total doesn’t add up"}</small>`;
-      const box = slot(fig, "swarm").clientWidth;
-      tip.style.left = clamp(at.x, 112, box - 112) + "px";
-      tip.style.top = Math.max(at.y - 12, 104) + "px";
+      const share = Math.abs((lost! / received!) * 100);
+      const who = data.names[row[0]]!;
+      const part = data.systems[row[0]]?.[row[7] - 1];
+      pin(tip, `<b>${esc(who[0])}</b>${part ? `<span>${esc(part)}</span>` : ""}${ownedBy(who)}<span>${fmt(received! / 1e6, 1)} million Dth in, ${delivered === null ? "deliveries not reported" : `${fmt(delivered! / 1e6, 1)} million out`}</span><strong style="color:${lost! < 0 ? "#7fe8da" : "#ffc46b"}">${lost! < 0 ? "−" : "+"}${fmt(share, share && share < 0.01 ? 4 : 2)}%</strong><small>${adds === 1 ? "its own total adds up" : "its own total doesn’t add up"}</small>`, at, slot(fig, "swarm").clientWidth);
     },
   });
 

@@ -1,10 +1,14 @@
-/** Counts and records read from the repository when the site is built, so the page cannot drift from it. */
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+/** Counts and records read from the repository's last commit when the site is built, so the page cannot drift from it. */
+import { resolve } from "node:path";
 import { plain } from "./wording";
 
 const repo = resolve(import.meta.dir, "../..");
-const text = (path: string) => readFileSync(join(repo, path), "utf8");
+/** A file as last committed, so work in progress in the repository never reaches the page. */
+const text = (path: string) => {
+  const { stdout, success } = Bun.spawnSync(["git", "show", `HEAD:${path}`], { cwd: repo });
+  if (!success) throw Error(`${path} is not in the last commit`);
+  return stdout.toString();
+};
 const toml = <T>(path: string) => Bun.TOML.parse(text(path)) as T;
 
 export interface Refusal {
@@ -37,7 +41,7 @@ export interface Crate {
   tests: number;
   uses: string[];
 }
-/** Lines matching a pattern in a crate's Rust files at the last commit, so work in progress is not counted. */
+/** Lines matching a pattern in a crate's Rust files at the last commit. */
 function matching(pattern: string) {
   const files = Bun.spawnSync(["git", "grep", "-cE", pattern, "HEAD", "--", "*.rs"], { cwd: repo }).stdout.toString().trim().split("\n");
   return (path: string) => files.filter((f) => f.startsWith(`HEAD:${path}/`)).reduce((n, f) => n + Number(f.slice(f.lastIndexOf(":") + 1)), 0);

@@ -18,7 +18,7 @@ bun run deploy   # build, then wrangler deploy to franken-pipelines.com and www
 | `src/figures/` | The interactive figures. `proof.ts` holds the three that run on real filings, `terminal.ts` the command line and `seal.ts` the sealed forecast |
 | `src/client/` | The opening scene, the model company, search, share buttons, the dot charts (`swarm.ts`) and the bridge to the engine |
 | `src/data.ts` | Reads refusals, questions and crates from the repository, and the last commit, at build time |
-| `src/wording.ts` | Tidies registry text for display and swaps out company names |
+| `src/wording.ts` | Tidies registry text for display |
 | `src/styles/` | `1-base.css` for the page, `2-figures.css` for the figures, `3-places.css` for the model company, `4-stages.css` for the large demos |
 | `engine/` | The Rust bridge, built as two modules: `engine.wasm` for the calculations and `terminal.wasm` for the `fpline` catalog and parser |
 | `filings/` | The public records the demos run on |
@@ -33,10 +33,10 @@ Run `bun run wasm` after changing `engine/` or one of the crates it uses, then c
 | File | Source |
 |---|---|
 | `filings/oil-index.json` | The two workbooks behind FERC's 2026 oil pipeline index: eLibrary accessions 20251120-3018 (proposal) and 20260424-4000 (final rule) |
-| `filings/page-700.xml` | One oil pipeline's Form 6 page 700 for 2025, from the raw FERC archive that Catalyst Cooperative's PUDL project publishes on Zenodo (record 21965243) |
+| `filings/page-700.xml` | KPL Northern States' Form 6 page 700 for 2025, from the raw FERC archive that Catalyst Cooperative's PUDL project publishes on Zenodo (record 21965243) |
 | `filings/gas-accounts.json` | Form 2 page 520, lines 16, 30, 32 and 34, for 2024 and 2025, from the same project (doi 10.5281/zenodo.23296841) |
 
-FERC filings are public records. Company names, contacts and filer ids are replaced by neutral numbers, and the values are as filed. `src/panels.ts` runs the crates over all three files on every build and stops it if the oil index no longer matches FERC's workbook to 15 digits or a gas account no longer matches its filed arithmetic. `src/engine.test.ts` checks the same results.
+FERC filings are public records. Values are as filed. Each pipeline carries the name in its latest Form 2 or Form 6 and the owners that filing lists on page 102: its main parent, or each joint owner. Capitals and obvious typing slips in names are tidied. People's names and contact details are left out. `src/panels.ts` runs the crates over all three files on every build and stops it if the oil index no longer matches FERC's workbook to 15 digits or a gas account no longer matches its filed arithmetic. `src/engine.test.ts` checks the same results.
 
 ## Pictures
 
@@ -54,4 +54,4 @@ A figure's opening headline is written in `src/content.ts` so that it reads with
 
 `bun run build` overwrites `out/` and never deletes from it. Scripts from the last two days are deployed again, because a page opened before a deploy loads its figures as the reader scrolls. Any other file left from an earlier build is listed in `out/.assetsignore`, which keeps it out of a deploy.
 
-`src/check.ts` holds the site to the project's own wording rules. It fails on a list of claims the project does not make and on the names of real pipelines, both in the pages and in the text the figures write as they run.
+`src/check.ts` holds the site to the project's own wording rules. It fails on a list of claims the project does not make, both in the pages and in the text the figures write as they run.

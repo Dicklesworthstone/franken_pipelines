@@ -8,14 +8,3 @@ export const plain = (meaning: string) =>
     .replace(/[;,] B3 \d+/g, "")
     .replace(/"([^"]+)"/g, "“$1”")
     .replace(/; includes Identity.*$/, "");
-
-/** The catalogue's examples use a few real companies. The page shows stand-ins that parse the same way. */
-const STANDINS: [RegExp, string][] = [
-  [/Alliance Pipeline/g, "Example Pipeline"],
-  [/ebb\.alliance/g, "ebb.example"],
-  [/epping-/g, "spur-"],
-  [/C001060/g, "C900001"],
-  [/C000118/g, "C900002"],
-  [/C000640/g, "C900003"],
-];
-export const unnamed = (text: string) => STANDINS.reduce((s, [from, to]) => s.replace(from, to), text);

@@ -38,9 +38,9 @@
 .tip {
   position: absolute;
   z-index: 3;
-  width: 13.5rem;
+  width: 16.5rem;
   display: grid;
-  gap: 0.05rem;
+  gap: 0.1rem;
   padding: 0.65rem 0.85rem 0.7rem;
   border: 1px solid var(--line-3);
   border-radius: 12px;
@@ -54,6 +54,7 @@
 }
 .tip b {
   font-size: 0.9rem;
+  line-height: 1.35;
 }
 .tip span, .tip small {
   color: var(--muted);

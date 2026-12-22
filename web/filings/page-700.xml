@@ -12,14 +12,14 @@
   </unit>
   <context id="c1">
     <entity>
-      <identifier scheme="http://www.ferc.gov/CID">C000000</identifier>
+      <identifier scheme="http://www.ferc.gov/CID">C010477</identifier>
     </entity>
     <period>
       <startDate>2025-01-01</startDate>
       <endDate>2025-12-31</endDate>
     </period>
   </context>
-  <ferc:RespondentLegalName id="f2" contextRef="c1">Name withheld</ferc:RespondentLegalName>
+  <ferc:RespondentLegalName id="f2" contextRef="c1">KPL Northern States, LLC</ferc:RespondentLegalName>
   <ferc:ReportYear id="f5" contextRef="c1" unitRef="u1" decimals="0">2025</ferc:ReportYear>
   <ferc:WeightedAverageCostOfCapitalRateOfReturn id="f27" contextRef="c1" unitRef="u1" decimals="2">0.0801</ferc:WeightedAverageCostOfCapitalRateOfReturn>
   <ferc:CostOfService id="f28" contextRef="c1" unitRef="u2" decimals="0">237552</ferc:CostOfService>
@@ -36,7 +36,7 @@
   <ferc:RealCostOfStockholdersEquityRateOfReturn id="f39" contextRef="c1" unitRef="u1" decimals="2">0.1043</ferc:RealCostOfStockholdersEquityRateOfReturn>
   <context id="c2">
     <entity>
-      <identifier scheme="http://www.ferc.gov/CID">C000000</identifier>
+      <identifier scheme="http://www.ferc.gov/CID">C010477</identifier>
     </entity>
     <period>
       <startDate>2024-01-01</startDate>
@@ -58,7 +58,7 @@
   <ferc:CostOfLongTermDebtCapitalRateOfReturn id="f52" contextRef="c2" unitRef="u1" decimals="2">0.0492</ferc:CostOfLongTermDebtCapitalRateOfReturn>
   <context id="c3">
     <entity>
-      <identifier scheme="http://www.ferc.gov/CID">C000000</identifier>
+      <identifier scheme="http://www.ferc.gov/CID">C010477</identifier>
     </entity>
     <period>
       <instant>2025-12-31</instant>
@@ -75,7 +75,7 @@
   <ferc:TrendedOriginalCostRateBase id="f61" contextRef="c3" unitRef="u2" decimals="0">497003</ferc:TrendedOriginalCostRateBase>
   <context id="c4">
     <entity>
-      <identifier scheme="http://www.ferc.gov/CID">C000000</identifier>
+      <identifier scheme="http://www.ferc.gov/CID">C010477</identifier>
     </entity>
     <period>
       <instant>2024-12-31</instant>
