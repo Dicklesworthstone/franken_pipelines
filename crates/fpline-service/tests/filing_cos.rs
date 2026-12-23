@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf},
 use fpline_claim::*;
 use fpline_core::{Digest, hash::{hash, sha256_bytes}};
 use fpline_envelope::{ExitCode, JsonValue};
-use fpline_cos::Page700Line;
+use fpline_cos::{Page700Line, annual_period};
 use fpline_filing::{admission::*, extract::{ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
 use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
@@ -24,10 +24,19 @@ use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, Se
 use fpline_time::{AvailabilityTime, CivilDate, LegalTime, SupportedTime, TimeEvidence, TimeInterval, TimeSource};
 use fpline_units::Registry;
 use fpline_xbrl::{taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256},
-    xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod}};
+    taxonomy_files::DocumentList, xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod}};
 use source_common::{Fixture, at, id, world};
 
 const ENTRY: &str = "https://example.invalid/page700.xsd";
+/// KPL Northern States, LLC's public Form 6 for 2025 and FERC's form-6-2025-04-01 taxonomy, as
+/// described in data/fixtures/bd-055/README.md, with the reviewed map for that taxonomy.
+const KPL: &str = include_str!("../../../data/fixtures/bd-055/kpl-northern-states-2025.xbrl");
+const KPL_CID: &str = "C010477";
+const MAP_2025: &str = include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2025-04-01.toml");
+const LIST_2025: &str = include_str!("../../../registries/ferc_xbrl_concepts/form6-2025-04-01.sha256");
+/// The map's Page 700 rules, in `Page700Line::ALL` order.
+const RULES_2025: [&str; 7] = ["f6.p700.l01.om", "f6.p700.l02.depr", "f6.p700.l03.afudc_depr",
+    "f6.p700.l04.def_earn_amort", "f6.p700.l07c.total_return", "f6.p700.l08.income_tax", "f6.p700.l09.total_cos"];
 const VALUES: [&str; 7] = ["10", "20", "3", "-2", "30", "4", "66"];
 fn schema() -> String {
     let concepts = Page700Line::ALL.iter().enumerate().map(|(index, _)| format!(
@@ -126,6 +135,49 @@ attributes = {{ interpretation = "{parser_note}" }}
             PeriodConvention::FixedOffset { minutes_east_of_utc: 0, authority: sha(b"synthetic reporting offset") },
             &registry(), &act, &restrictions, &Label::public()).unwrap()).collect();
         let witness = format!("Synthetic publication source={} at={}", sha(xml.as_bytes()).to_hex(), at(published).unix_seconds());
+        Self { xml, map, witness, act, facts, published }
+    }
+    /// The real KPL filing, read with FERC's taxonomy and the reviewed map exactly as the
+    /// annual reader does. Lines 7c and 8 are year-end instants there. The capture times,
+    /// availability witness and issuer handoff are this rig's, not FERC's.
+    fn kpl(published: i64) -> Self {
+        let (xml, map) = (KPL.to_owned(), MAP_2025.to_owned());
+        let mapping = ConceptMap::load(&map, sha256_bytes(map.as_bytes())).unwrap();
+        let folder: PathBuf = [env!("CARGO_MANIFEST_DIR"), "../../data/fixtures/bd-055/form6-2025-04-01"].iter().collect();
+        let documents: Vec<Vec<u8>> = files(&folder).iter().map(|path| fs::read(path).unwrap()).collect();
+        let list = DocumentList::parse(LIST_2025).unwrap();
+        let resources = list.find(&documents).unwrap();
+        let pin = mapping.pin();
+        let package = PinnedTaxonomyPackage { package_id: &pin.package_id, version: &pin.version, entrypoint: &pin.entrypoint,
+            resources: &resources, package_sha256: pin.package_sha256 };
+        let taxonomy = TaxonomySet::load(&[package], TaxonomyLimits::default()).unwrap();
+        let date = |value: &str| PeriodDate { lexical: value.into(), kind: PeriodDateKind::Date };
+        let request = ExtractionRequest { form: FilingForm::Form6, entity_scheme: "http://www.ferc.gov/CID".into(),
+            entity_identifier: KPL_CID.into(), effective_on: CivilDate::new(2025, 12, 31).unwrap(), periods: BTreeMap::from([
+                ("annual_duration".into(), XbrlPeriod::Duration { start: date("2025-01-01"), end: date("2025-12-31") }),
+                ("year_end_instant".into(), XbrlPeriod::Instant(date("2025-12-31"))),
+            ]) };
+        let batch = extract_xbrl(xml.as_bytes(), sha256_bytes(xml.as_bytes()), &taxonomy, &mapping, &request).unwrap();
+        let restrictions = SourceRestrictions { label: Label::public(), rights: RightsManifest::new([]).unwrap() };
+        let instrument = id(&format!("kpl-form6-2025-{published}"));
+        let mut spec = records_common::legal_spec(&world(), at(published - 1).unix_seconds(), LegalStatus::Filed);
+        spec.kind = LegalKind::FilingAct; spec.issuer = Issuer::Transporter(id(KPL_CID));
+        spec.instrument = LegalInstrument { identity: instrument.clone(), version: id("v1"), locator: "KPL Northern States Form 6 2025 (data/fixtures/bd-055)".into() };
+        spec.payload = LegalPayload::clause("KPL Northern States, LLC Form 6 for 2025".into(), sha(xml.as_bytes())).unwrap();
+        spec.time = LegalTime::new(SupportedTime::at(at(published - 1)), TimeInterval::new(at(-86_400), at(86_400)).unwrap(),
+            AvailabilityTime::at(at(published)), evidence(published, 0));
+        spec.conditions.clear(); spec.refund_conditions.clear(); spec.retroactivity = Retroactivity::None;
+        spec.provenance.sources.insert(sha(xml.as_bytes()));
+        spec.input_restrictions = BTreeMap::from([(RecordInputId::Source(sha(xml.as_bytes())), restrictions.clone())]);
+        let act = LegalFact::from_admitted_act(spec, &Label::public()).unwrap();
+        let admission = FilingAdmissionContext { world: world(), filing_id: instrument, vintage: FilingVintage::OriginallyFiled,
+            publication_time: AvailabilityTime::at(at(published)), confidentiality: Label::public(), rights: RightsManifest::new([]).unwrap(), existence: Existence::ContentOnly };
+        let respondent = XbrlRespondentBinding { scheme: "http://www.ferc.gov/CID".into(), identifier: KPL_CID.into(),
+            respondent: FilingRespondent::Cid(id(KPL_CID)), authority: sha(b"rig CID authority") };
+        let facts = RULES_2025.iter().map(|rule| admit_xbrl(&batch, rule, 0, &respondent, &admission,
+            PeriodConvention::FixedOffset { minutes_east_of_utc: 0, authority: sha(b"rig reporting offset") },
+            &registry(), &act, &restrictions, &Label::public()).unwrap()).collect();
+        let witness = format!("Rig availability witness for the KPL fixture source={} at={}", sha(xml.as_bytes()).to_hex(), at(published).unix_seconds());
         Self { xml, map, witness, act, facts, published }
     }
     fn seeds(&self) -> Vec<Page700Seed> {
@@ -273,17 +325,20 @@ fn filing_config(rig: &Rig) -> FilingReadConfig {
         id("reader"), FilingReader { scope: rig.scope.clone(), purpose: id("analysis"), usage: rig.fixture.usage.clone() },
     )])).unwrap()
 }
-fn selector(rig: &Rig, mapping: &Page700MappingCommit) -> Page700MappingSelector {
-    Page700MappingSelector { scope: rig.scope.clone(), company_id: id("C001060"), calendar_year: 2025,
+fn selector(rig: &Rig, mapping: &Page700MappingCommit) -> Page700MappingSelector { selector_for(rig, mapping, "C001060") }
+fn selector_for(rig: &Rig, mapping: &Page700MappingCommit, company: &str) -> Page700MappingSelector {
+    Page700MappingSelector { scope: rig.scope.clone(), company_id: id(company), calendar_year: 2025,
         mapping: mapping.receipt.committed, sender_taint: Label::public() }
 }
-fn configure(rig: &mut Rig, mapping: &Page700MappingCommit) {
-    let config = filing_config(rig).with_page700_mappings(vec![selector(rig, mapping)]).unwrap();
+fn configure(rig: &mut Rig, mapping: &Page700MappingCommit) { configure_for(rig, mapping, "C001060") }
+fn configure_for(rig: &mut Rig, mapping: &Page700MappingCommit, company: &str) {
+    let config = filing_config(rig).with_page700_mappings(vec![selector_for(rig, mapping, company)]).unwrap();
     rig.node.configure_filing_reads(config).unwrap();
 }
-fn args(anchor: &str) -> Args {
+fn args(anchor: &str) -> Args { args_for(anchor, "C001060") }
+fn args_for(anchor: &str, company: &str) -> Args {
     BTreeMap::from([
-        ("company_id".into(), JsonValue::string("C001060")),
+        ("company_id".into(), JsonValue::string(company)),
         ("year".into(), JsonValue::unsigned(2025)),
         ("rules".into(), JsonValue::string("p700-v1")),
         ("as_of".into(), JsonValue::string(anchor)),
@@ -394,6 +449,47 @@ fn rpc_uses_captured_mapping_and_exact_archive_commitment_without_writing_a_resu
     assert_eq!(replay.envelope.data(), &original);
     assert_eq!(rig.node.ledger().all_heads(), heads);
     assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
+fn the_production_kernel_computes_a_real_filed_page_700() {
+    // KPL Northern States, LLC, 2025, as filed: 166,044 + 22,173 + 174 + 748 + 39,788.07 + 8,625
+    // against a filed line 9 of 237,552 (Catalyst's extract, fpline-filing real_form6_bd_055). The
+    // page700 screen reports the same 7-cent residual from its own arithmetic (form6_page_700_bd_055).
+    let filing = Filing::kpl(-20);
+    let mut rig = Rig::new(&[&filing]);
+    let inputs = rig.inputs(&filing, 0);
+    let seed_cut = rig.admit_all(&filing, &inputs);
+    let mapping = rig.mapping(&filing, &inputs, &seed_cut, 0);
+    rig.time(120);
+    configure_for(&mut rig, &mapping, KPL_CID);
+    let expected = visible(rig.compute(&rig.request(&mapping, 110)).unwrap());
+    // FERC files 7c ReturnOnRateBase and 8 IncomeTaxAllowance at the year-end instant; the
+    // kernel consumed them there and the other five lines on the 2025 duration.
+    let year = annual_period(2025, 0).unwrap();
+    let periods: Vec<FilingPeriod> = Page700Line::ALL.iter()
+        .map(|line| expected.view.components()[line].selection().fact().key().cell.period).collect();
+    let (end, all) = (FilingPeriod::Instant(year.end()), FilingPeriod::Duration(year));
+    assert_eq!(periods, [all, all, all, all, end, end, all]);
+    let reply = call(&mut rig, args_for(&mapping.anchor, KPL_CID));
+    ok(&reply);
+    let data = reply.envelope.data();
+    money(&data["computed_total"], "23755207");
+    money(&data["filed_total"], "23755200");
+    money(&data["residual"], "7");
+    assert_eq!(data["calculation_id"].as_str(), Some(expected.id.as_str()));
+    assert_eq!(data["mapping_digest"], JsonValue::string(hash(MAP_2025.as_bytes()).to_hex()));
+    assert_eq!(data["status"].as_str(), Some("screen-only"));
+    assert_eq!(data["assured"], JsonValue::Bool(false));
+    let components = array(&data["components"]);
+    assert_eq!(components.len(), 7);
+    for ((line, fact), component) in Page700Line::ALL.into_iter().zip(&filing.facts).zip(components) {
+        assert_eq!(component.get("line").and_then(JsonValue::as_str), Some(line.printed_line()));
+        assert_eq!(component.get("fact_id").and_then(JsonValue::as_str), Some(fact.fact().id().as_str()));
+        let source = component.get("source").unwrap();
+        assert_eq!(source.get("source_sha256"), Some(&JsonValue::string(sha(KPL.as_bytes()).to_hex())));
+    }
+    assert_eq!(expected.view.components()[&Page700Line::Return].selection().fact().raw_token(), "39788.07");
 }
 
 #[test]
