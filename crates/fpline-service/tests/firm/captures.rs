@@ -23,6 +23,7 @@ use std::{
 
 pub const TARIFF: &str = "ferc.etariff";
 pub const FORM: &str = "ferc.ecollection";
+pub const PARENT: &str = "fixture.parent";
 // The design filing for one TF agreement expressly supplies the price
 // basis and dates. All other postings remain unsupported for ROFR.
 pub const AGREEMENT: &str = "DESIGN|CTR-000007|TF|2025-10-01|2028-10-01|annual|maximum|CLAUSE-rate|CLAUSE-notice|2028-06-01|2028-09-01";
@@ -33,13 +34,13 @@ struct Target {
     format: &'static str,
     mime: &'static str,
 }
-fn targets(p: Pilot) -> [Target; 3] {
+fn targets(p: Pilot, with_parent: bool) -> Vec<Target> {
     let (format, mime) = if p == North {
         ("tsv", "text/tab-separated-values")
     } else {
         ("csv", "text/csv")
     };
-    [
+    let mut result = vec![
         Target {
             key: SOURCE,
             host: p.host(),
@@ -58,7 +59,16 @@ fn targets(p: Pilot) -> [Target; 3] {
             format: "csv",
             mime: "text/csv",
         },
-    ]
+    ];
+    if with_parent {
+        result.push(Target {
+            key: PARENT,
+            host: "parent.invalid",
+            format: "csv",
+            mime: "text/csv",
+        });
+    }
+    result
 }
 
 pub struct Sources {
@@ -72,10 +82,29 @@ pub struct Opened {
     pub index: Snapshot,
     pub tariff: CapturedBytes,
     pub page: CapturedBytes,
+    pub parent: Option<CapturedBytes>,
 }
 
 impl Sources {
-    pub fn new(p: Pilot) -> Self {
+    // Keep the issuer, host, request and underlying index layout constant.
+    // The route and credential controls must stop a pull before dispatch.
+    pub fn refused_plan(&self, route: Route) -> Option<u16> {
+        let mut f = self.p.fixture();
+        match route {
+            Route::OperationalArchive => {
+                f.spec.states[0].route = SourceRoute::EbbArchive {
+                    operator: id(self.p.operator()),
+                    dataset: id("oac"),
+                };
+            }
+            Route::Dataset34 => f.request_spec.credential = Some(id("reference-only")),
+            Route::PostedIndex => f = self.p.variant("unknown", "posted", self.p.bytes()),
+            _ => return None,
+        }
+        self.p.plan(&f).err().map(|error| error.code())
+    }
+
+    pub fn new(p: Pilot, parent: Option<&[u8]>) -> Self {
         let token = if p == West { "C900001" } else { "C900002" };
         let schedule = if p == West { "FT" } else { "TF" };
         let xml = proof::EXPORT
@@ -90,16 +119,19 @@ impl Sources {
                 },
             )
             .replace("Suspended", "Effective");
-        let bodies = BTreeMap::from([
+        let mut bodies = BTreeMap::from([
             (SOURCE, p.bytes().to_vec()),
             (TARIFF, xml.into_bytes()),
             (FORM, PAGE.to_vec()),
         ]);
+        if let Some(bytes) = parent {
+            bodies.insert(PARENT, bytes.to_vec());
+        }
         let mut catalog = registry(&[], ROBOTS);
         let mut hosts = Vec::new();
         for Target {
             key, host, format, ..
-        } in targets(p)
+        } in targets(p, parent.is_some())
         {
             let mut part = registry(&[key], ROBOTS)
                 .strip_prefix(&registry(&[], ROBOTS))
@@ -146,7 +178,7 @@ impl Sources {
                 .find(|s| s.source_key == key)
                 .unwrap();
             let mut received = state.current.as_ref().unwrap().capture().clone();
-            let target = targets(p)
+            let target = targets(p, parent.is_some())
                 .into_iter()
                 .find(|t| t.key == key)
                 .expect("registered source");
@@ -196,7 +228,7 @@ impl Sources {
         f.entitlements = p.fixture().entitlements;
         f.refresh_disclosure(1);
         let mut fixtures = BTreeMap::new();
-        for Target { key, .. } in targets(p) {
+        for Target { key, .. } in targets(p, parent.is_some()) {
             let mut one = f.clone();
             let bound = f
                 .sources
@@ -229,14 +261,26 @@ impl Sources {
         &self,
         node: &mut ServiceNode,
     ) -> (BTreeMap<&'static str, CaptureReceipt>, String) {
+        self.capture_generation(node, 1)
+    }
+
+    fn capture_generation(
+        &self,
+        node: &mut ServiceNode,
+        generation: u64,
+    ) -> (BTreeMap<&'static str, CaptureReceipt>, String) {
         let mut receipts = BTreeMap::new();
         let mut before_join = None;
-        for Target { key, mime, .. } in targets(self.p) {
+        for Target { key, mime, .. } in targets(self.p, self.bodies.contains_key(PARENT)) {
+            if generation > 1 && key != SOURCE {
+                continue;
+            }
             let f = &self.fixtures[key];
             let policy = f.policy();
             let context = f.context();
             let time = clock();
             let mut spec = self.p.spec(&self.fixtures[SOURCE]);
+            spec.generation = generation;
             spec.governor_config = self.config.fingerprint();
             let plan = if key == SOURCE {
                 self.p
@@ -322,6 +366,64 @@ impl Sources {
         anchor: &str,
         first: Option<&mut Trace>,
     ) -> Opened {
+        self.replay_edition(
+            node,
+            receipts,
+            anchor,
+            first,
+            &self.proof.act,
+            FilingVintage::OriginallyFiled,
+        )
+    }
+
+    /// The flat posting carries no revision flag. Submit the same payload
+    /// under a new issuer act and a second governed GET. An identical CAS
+    /// object alone must neither merge the vintages nor double the MDQ.
+    pub fn resubmission(
+        &self,
+        node: &mut ServiceNode,
+        receipts: &BTreeMap<&str, CaptureReceipt>,
+    ) -> (Snapshot, String) {
+        assert_eq!(self.p, West);
+        let (mut next, anchor) = self.capture_generation(node, 2);
+        assert_eq!(next.len(), 1);
+        let revised = next.remove(SOURCE).unwrap();
+        let original = &receipts[SOURCE];
+        assert_ne!(original.plan, revised.plan);
+        assert_ne!(original.request_id, revised.request_id);
+        assert_eq!(
+            original.raw.as_ref().unwrap().cas_root,
+            revised.raw.as_ref().unwrap().cas_root,
+        );
+        let act = proof::filing(
+            self.p,
+            self.p.bytes(),
+            &self.proof.raw,
+            Some(revised.request_id),
+        );
+        assert_ne!(act.id(), self.proof.act.id());
+        let mut inputs = receipts.clone();
+        inputs.insert(SOURCE, revised);
+        let opened = self.replay_edition(
+            node,
+            &inputs,
+            &anchor,
+            None,
+            &act,
+            FilingVintage::Resubmitted(1),
+        );
+        (opened.index, anchor)
+    }
+
+    fn replay_edition(
+        &self,
+        node: &mut ServiceNode,
+        receipts: &BTreeMap<&str, CaptureReceipt>,
+        anchor: &str,
+        first: Option<&mut Trace>,
+        filing_act: &fpline_claim::LegalFact,
+        vintage: FilingVintage,
+    ) -> Opened {
         let (cut, query) = node.firm_source_cut(anchor).unwrap();
         node.with_governed_capture(id("reader"), self.config.clone(), at(0), |s| {
             let f = &self.proof.owner;
@@ -348,8 +450,8 @@ impl Sources {
                     },
                     time: clock(),
                     evidence: witness.evidence(self.p),
-                    filing_act: &self.proof.act,
-                    vintage: FilingVintage::OriginallyFiled,
+                    filing_act,
+                    vintage,
                     patterns: &self.proof.patterns,
                     sender: &Label::public(),
                     view: &self.proof.view(),
@@ -395,6 +497,11 @@ impl Sources {
                 index,
                 tariff: read(TARIFF)?,
                 page: read(FORM)?,
+                parent: self
+                    .bodies
+                    .contains_key(PARENT)
+                    .then(|| read(PARENT))
+                    .transpose()?,
             })
         })
         .unwrap()

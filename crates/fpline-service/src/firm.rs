@@ -1,7 +1,7 @@
 //! BD-138 private service projection. The harvest owner opens each issuer
 //! snapshot through BD-326. A current operator read rechecks the original
 //! source ledger, every material grant and the exact CAS roots at its cut.
-//! Neither verb accepts bytes, policy, identifiers of source files or terms.
+//! Reads accept no bytes, policy, identifiers of source files or terms.
 use crate::harvest_store::{self, CapturedBytes, RetainedSourceInput};
 use crate::{ServiceNode, ServiceReply, ServiceRoleCap, VerifiedSession};
 use fpline_claim::{FilingFactId, Projected, QueryCut, ScopeId, SourceRestrictions, ViewContext};
@@ -15,9 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod cer;
 mod index;
+mod ladder;
+mod parent;
 pub use cer::LiquidsSelection;
 mod read;
 mod store;
+pub use fpline_firm::ladder::ParentSelection;
 pub use index::{IndexEdition, PostingMap};
 
 struct Edition {
@@ -31,6 +34,7 @@ struct Edition {
     material: SourceRestrictions,
     data: Data,
     historical: bool,
+    parent: Option<parent::Pin>,
 }
 enum Data {
     Assembled(PositionEventCalendar),
@@ -244,6 +248,7 @@ impl Pilot {
             material,
             data: Data::Assembled(cal),
             historical,
+            parent: None,
         });
         self.issuers.entry(cid).or_insert(fresh);
         Ok(digest)
@@ -310,6 +315,7 @@ impl ServiceNode {
                 if prior.editions.len() > next.editions.len()
                     || prior.editions.iter().zip(&next.editions).any(|(a, b)| {
                         a.digest != b.digest
+                            || (a.parent.is_some() && a.parent != b.parent)
                             || a.historical != b.historical
                             || a.original != b.original
                             || a.quarter != b.quarter

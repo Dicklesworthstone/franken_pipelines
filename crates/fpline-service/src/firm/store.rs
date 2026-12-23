@@ -43,7 +43,7 @@ fn put_line(out: &mut Vec<u8>, value: &J, limit: usize) -> Result<()> {
     out.push(b'\n');
     Ok(())
 }
-fn read(cas: &CasStore, root: Digest, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn read(cas: &CasStore, root: Digest, limit: usize) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut reader = cas.open_verified(root).map_err(|_| Error::Replay)?;
     let n = usize::try_from(reader.remaining_bytes()).map_err(|_| Error::Support)?;
@@ -252,9 +252,19 @@ impl Edition {
         key: Digest,
         view: &ViewContext<'_>,
     ) -> Result<()> {
+        // A private deployment also retains the parent's scope review.
+        // Require its current storage grant here, without making an
+        // unrelated later right read depend on the optional document.
+        let material = match &self.parent {
+            Some(doc) => self
+                .material
+                .join(doc.storage_material(view)?)
+                .map_err(|_| Error::Grant)?,
+            None => self.material.clone(),
+        };
         let mut usage = view.usage.clone();
         usage.form = DisclosureForm::Artifact;
-        for source in self.material.rights.sources() {
+        for source in material.rights.sources() {
             usage
                 .sources
                 .entry(*source)
@@ -268,8 +278,8 @@ impl Edition {
         };
         let object = GuardedOutput {
             world,
-            label: &self.material.label,
-            rights: &self.material.rights,
+            label: &material.label,
+            rights: &material.rights,
             existence: &Existence::ContentOnly,
             digest: key,
         };
@@ -298,6 +308,14 @@ impl Edition {
                 ("quarter", a::text(self.quarter)),
                 ("original", J::Bool(self.original)),
                 ("historical", J::Bool(self.historical)),
+                (
+                    "parent",
+                    self.parent
+                        .as_ref()
+                        .map(parent::Pin::encode)
+                        .transpose()?
+                        .unwrap_or(J::Null),
+                ),
                 ("inputs", J::Array(inputs)),
                 (
                     "material",
@@ -336,6 +354,11 @@ impl Edition {
             quarter: field(v, "quarter")?.parse().map_err(|_| Error::Replay)?,
             original: boolean(v, "original")?,
             historical: boolean(v, "historical")?,
+            // Earlier signed deployments predate the disclosure handoff.
+            parent: match v.get("parent") {
+                None | Some(J::Null) => None,
+                Some(pin) => Some(parent::Pin::decode(pin)?),
+            },
             inputs: raw
                 .iter()
                 .map(harvest_store::decode_source_input)

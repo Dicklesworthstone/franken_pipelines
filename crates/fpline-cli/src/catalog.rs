@@ -183,6 +183,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
         ("legal.show", include_bytes!("../catalog/legal-show.schema.json")),
         ("firm.right.show", include_bytes!("../catalog/firm-right-show.schema.json")),
         ("firm.event.list", include_bytes!("../catalog/firm-event-list.schema.json")),
+        ("firm.ladder.show", include_bytes!("../catalog/firm-ladder-show.schema.json")),
         ("legal.exposure.show", include_bytes!("../catalog/legal-exposure.schema.json")),
         ("packet.check", include_bytes!("../catalog/packet-check.schema.json")),
         ("question.run", include_bytes!("../catalog/question-run.schema.json")),
@@ -492,6 +493,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("as_of", "Retained service anchor. Reuse the same anchor for all pages.", false),
             number_arg("limit", "Return 1 through 256 events per page. Defaults to 128."),
             number_arg("row_offset", "Resume at next_offset using --as-of and the original selectors."),
+        ],
+        None,
+    );
+    add_daemon(
+        "firm.ladder.show",
+        "firm_ladder_show",
+        "Show contracted path MDQ by expiry year, rate basis, negotiated and affiliate shares and weighted remaining term.",
+        vec![
+            str_arg("cid", "FERC respondent CID, including the leading C.", true),
+            str_arg("as_of", "Reporting quarter in YYYYQn form, measured on the first day.", true),
+            str_arg("vintage_policy", "Select latest-at-cut or originally-filed when several filings cover the quarter.", false),
+            str_arg("anchor", "Retained service anchor for this knowledge cut.", false),
         ],
         None,
     );

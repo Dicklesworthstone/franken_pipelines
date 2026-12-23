@@ -1128,7 +1128,7 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "legal.show" => self.handle_legal_show(&session, &req.args),
             #[cfg(all(feature = "m0", feature = "m1"))]
-            "firm.right.show" | "firm.event.list" => self.handle_firm(&session, &req.verb, &req.args),
+            "firm.right.show" | "firm.event.list" | "firm.ladder.show" => self.handle_firm(&session, &req.verb, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]

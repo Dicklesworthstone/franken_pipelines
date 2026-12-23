@@ -161,6 +161,7 @@ def historical_log(original: Path, out: Path) -> dict:
         raise FileExistsError("supply a fresh historical evidence path")
     start = time.monotonic_ns()
     pins = {"driver": tl.blake3_file(__file__), "ka": tl.blake3_file(str(FIXTURE)),
+            "format": tl.blake3_file(tl.__file__),
             "registry": tl.blake3_file(str(root / "registries/gates.toml")),
             "stack_lock": tl.blake3_file(str(root / "franken-stack.lock"))}
     result = None
@@ -170,6 +171,7 @@ def historical_log(original: Path, out: Path) -> dict:
         verdict, reason = "NOT-RUN", "not run: fixture unobtainable (operator-supplied archive path checked)"
     else:
         pins["archive"] = tl.blake3_bytes(source)
+        pins["archive_sha256"] = "sha256:" + sha256(source).hexdigest()
         try:
             result = compare(source)
         except (ValueError, ArithmeticError, KeyError, csv.Error):

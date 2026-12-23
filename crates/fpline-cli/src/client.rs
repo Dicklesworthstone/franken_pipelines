@@ -64,6 +64,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["legal", "show", ..]
         | ["firm", "right", "show", ..]
         | ["firm", "event", "list", ..]
+        | ["firm", "ladder", "show", ..]
         | ["books", ..]
         | ["prover", "fuel", "show", ..]
         | ["prover", "ppa", "prepare" | "check", ..]
@@ -140,6 +141,7 @@ fn parse_daemon_command_opt(
         ["legal", "show", rest @ ..] => ("legal.show", rest),
         ["firm", "right", "show", rest @ ..] => ("firm.right.show", rest),
         ["firm", "event", "list", rest @ ..] => ("firm.event.list", rest),
+        ["firm", "ladder", "show", rest @ ..] => ("firm.ladder.show", rest),
         ["legal", "exposure", "show", rest @ ..] => ("legal.exposure.show", rest),
         ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
@@ -2315,6 +2317,7 @@ fn catalog_read_arguments(
         "legal.show" => &["fpline", "legal", "show"],
         "firm.right.show" => &["fpline", "firm", "right", "show"],
         "firm.event.list" => &["fpline", "firm", "event", "list"],
+        "firm.ladder.show" => &["fpline", "firm", "ladder", "show"],
         "oracle.verify" => &["fpline", "oracle", "verify"],
         "question.list" => &["fpline", "question", "list"],
         "question.show" => &["fpline", "question", "show"],
@@ -2344,7 +2347,7 @@ fn catalog_read_arguments(
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
         let name = match name {
-            "--cid" if verb != "firm.event.list" => "--company-id",
+            "--cid" if !matches!(verb, "firm.event.list" | "firm.ladder.show") => "--company-id",
             "--key" => "--idempotency-key",
             "--screen" if verb == "question.run" => "--screen-ref",
             "--cut" if verb == "survey.vintage.get" => "--anchor",
@@ -2492,7 +2495,17 @@ fn catalog_read_arguments(
         }
     }
     if verb.starts_with("firm.") {
-        if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|a| !canonical_anchor_id(a)) {
+        if verb == "firm.ladder.show" {
+            if !args.get("as_of").and_then(JsonValue::as_str).is_some_and(|q| {
+                q.len() == 6 && q.is_ascii() && q[..4].bytes().all(|b| b.is_ascii_digit())
+                    && &q[..4] != "0000" && matches!(&q[4..], "Q1" | "Q2" | "Q3" | "Q4")
+            }) {
+                return Err("firm ladder show requires --as-of YYYYQn, such as 2026Q4");
+            }
+            if args.get("anchor").and_then(JsonValue::as_str).is_some_and(|s| !canonical_anchor_id(s)) {
+                return Err("firm ladder show requires a canonical --anchor when supplied");
+            }
+        } else if args.get("as_of").and_then(JsonValue::as_str).is_some_and(|a| !canonical_anchor_id(a)) {
             return Err("firm reads require a canonical --as-of anchor");
         }
         if verb == "firm.right.show" {
@@ -2503,16 +2516,19 @@ fn catalog_read_arguments(
         } else {
             if !args.get("cid").and_then(JsonValue::as_str).and_then(|s| s.strip_prefix('C'))
                 .is_some_and(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit())) {
-                return Err("firm event list requires --cid C followed by six digits");
+                return Err("use --cid C followed by six digits for this firm read");
             }
-            if !args.get("horizon").and_then(JsonValue::as_str).and_then(|s| s.strip_suffix('m'))
+            if verb == "firm.event.list" && !args.get("horizon").and_then(JsonValue::as_str).and_then(|s| s.strip_suffix('m'))
                 .is_some_and(|s| s.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == s)) {
                 return Err("firm event list requires a positive month horizon such as 36m");
             }
             if let Some(policy) = args.get("vintage_policy").and_then(JsonValue::as_str)
                 && !matches!(policy, "latest-at-cut" | "originally-filed")
-                && !(policy.len() == 10 && policy.is_ascii() && policy[..4].bytes().all(|b| b.is_ascii_digit())
+                && !(verb == "firm.event.list" && policy.len() == 10 && policy.is_ascii() && policy[..4].bytes().all(|b| b.is_ascii_digit())
                     && &policy[..4] != "0000" && matches!(&policy[4..], "-01-01" | "-04-01" | "-07-01" | "-10-01")) {
+                if verb == "firm.ladder.show" {
+                    return Err("use latest-at-cut or originally-filed for --vintage-policy");
+                }
                 return Err("use latest-at-cut, originally-filed or a quarter start for --vintage-policy");
             }
             if let Some(JsonValue::Number(s)) = args.get("limit")
@@ -2894,7 +2910,8 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     let station_detail = matches!(inv.args.get("station_detail"), Some(JsonValue::Bool(true)));
     let result_anchor = match inv.verb {
         "books.slot.show" => requested("outbox_at").filter(|id| canonical_anchor_id(id)),
-        "anchor.show" | "survey.vintage.get" => requested("anchor"),
+        "anchor.show" | "survey.vintage.get" | "firm.ladder.show" => requested("anchor"),
+        "firm.right.show" | "firm.event.list" => requested("as_of"),
         "survey.coverage.show" | "survey.source.show" | "legal.exposure.show" => requested("as_of"),
         "question.run" => requested("as_of").map(str::trim),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
@@ -3884,6 +3901,14 @@ mod tests {
         let anchor = "anc_0000000000000007";
         let other = "anc_0000000000000008";
         let result = |verb, id: &str| Envelope::result(verb, Some(id.into()), Mode::Shadow, BTreeMap::new()).unwrap();
+        for words in [
+            vec!["firm", "ladder", "show", "--cid", "C000516", "--as-of", "2026Q4", "--anchor", anchor],
+            vec!["firm", "event", "list", "--cid", "C000516", "--horizon", "36m", "--as-of", anchor],
+        ] {
+            let call = parse_daemon_command(&words).unwrap().unwrap();
+            assert!(exchange(&call, wire(&result(call.verb, anchor), 0)).is_some());
+            assert!(exchange(&call, wire(&result(call.verb, other), 0)).is_none());
+        }
         let right = result("anchor.show", anchor);
         let accepted = exchange(&inv, wire(&right, 0)).unwrap();
         assert_eq!(accepted.envelope_line, right.encode_line().unwrap());
@@ -4161,6 +4186,48 @@ mod tests {
         for operand in ["--versions=[]", "--expected-multiplier=1.014290", "--monthly-values=[]"] {
             assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
                 "--stage=historical", operand], &catalog).is_err());
+        }
+    }
+
+    #[test]
+    fn firm_ladder_quarter_and_knowledge_cut_are_independent() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let base = ["firm", "ladder", "show", "--cid", "C000516", "--as-of", "2026Q4"];
+        for extra in [
+            vec![],
+            vec!["--vintage-policy=latest-at-cut"],
+            vec!["--anchor", "anc_0000000000000042", "--vintage-policy", "originally-filed"],
+        ] {
+            let words = base.iter().copied().chain(extra).collect::<Vec<_>>();
+            assert!(super::needs_catalog_for_parse(&words));
+            assert!(super::parse_daemon_command_fast(&words).unwrap().is_none());
+            let call = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+            assert_eq!(call.verb, "firm.ladder.show");
+            assert_eq!(call.args["cid"].as_str(), Some("C000516"));
+            assert_eq!(call.args["as_of"].as_str(), Some("2026Q4"));
+            let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let replay = super::parse_daemon_command(
+                &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+            ).unwrap().unwrap();
+            assert_eq!(replay.args, parsed.into_arguments());
+            assert_eq!(replay.args, call.args);
+        }
+        for n in [3, 5] {
+            assert!(super::parse_daemon_command(&base[..n], &catalog).is_err());
+        }
+        for quarter in ["2026Q0", "2026Q5", "0000Q1", "2026q4", "2026-10-01", "anc_0000000000000042", "２０Q1"] {
+            let mut invalid = base;
+            invalid[6] = quarter;
+            assert!(super::parse_daemon_command(&invalid, &catalog).is_err(), "{quarter}");
+        }
+        for option in ["--cid=C000060", "--as-of=2026Q3", "--vintage-policy=2026-10-01",
+            "--anchor=bad", "--source=ebb.ioc", "--key=secret", "--horizon=36m", "--grant=allow",
+            "--term=3", "--mdq=500", "--parent=claim", "--document=/tmp/doc", "--disclosure-use={}"] {
+            let mut invalid = base.to_vec();
+            invalid.push(option);
+            assert!(super::parse_daemon_command(&invalid, &catalog).is_err(), "{option}");
         }
     }
 

@@ -135,6 +135,22 @@ mcp_cluster = "firm"
 tui_view = "firm"
 
 [[verbs]]
+id = "firm.ladder.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:firm.ladder.show:input:1"
+output_schema = "urn:fpline:firm.ladder.show:output:1"
+refusals = [103, 108, 151, 201, 208, 221, 222, 241, 242, 270, 305, 306, 340, 341, 342, 344, 347, 483, 542, 561, 614, 729]
+idempotency = "none"
+examples = [
+  { description = "Inspect contracted path MDQ by expiry year for one filing quarter.", argv = ["fpline", "firm", "ladder", "show", "--cid", "C000516", "--as-of", "2026Q4"] },
+  { description = "Read the original filing at a retained knowledge cut.", argv = ["fpline", "firm", "ladder", "show", "--cid", "C000060", "--as-of", "2026Q4", "--vintage-policy", "originally-filed", "--anchor", "anc_0000000000000042"] },
+]
+mcp_cluster = "firm"
+tui_view = "firm"
+
+[[verbs]]
 id = "firm.event.list"
 class = "read"
 effect = "none"

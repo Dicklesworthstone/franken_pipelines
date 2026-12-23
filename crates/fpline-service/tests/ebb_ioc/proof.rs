@@ -13,19 +13,34 @@ pub const REGISTRY: &str = include_str!("../../../../registries/injection_patter
 pub fn sha(bytes: &[u8]) -> SourceSha256 {
     SourceSha256::parse_hex(&Digest::from_bytes(sha256_bytes(bytes)).to_hex()).unwrap()
 }
-fn filing(p: Pilot, bytes: &[u8], raw: &SourceRestrictions) -> LegalFact {
+pub fn filing(
+    p: Pilot,
+    bytes: &[u8],
+    raw: &SourceRestrictions,
+    resubmission: Option<Digest>,
+) -> LegalFact {
     let cid = id(p.scope().cid());
     let source = sha(bytes);
+    let (version, filed, available, recorded, receipt) = match resubmission {
+        None => ("v1", -20, -15, -10, digest("[DESIGN] index filing")),
+        Some(request) => (
+            "v2",
+            -9,
+            -7,
+            -6,
+            digest(&format!("[DESIGN] resubmitted index for {request}")),
+        ),
+    };
     let act = RecordedIssuerAct::from_admitted(
         IssuerAct {
             actor: cid.clone(),
             role: id("synthetic-filer"),
             world: world(),
-            at: at(-20),
-            receipt: digest("[DESIGN] index filing"),
+            at: at(filed),
+            receipt,
             origin: IssuerActOrigin::Ingested,
         },
-        SupportedTime::at(at(-20)),
+        SupportedTime::at(at(filed)),
     )
     .unwrap();
     let mut provenance = RecordProvenance::default();
@@ -36,16 +51,16 @@ fn filing(p: Pilot, bytes: &[u8], raw: &SourceRestrictions) -> LegalFact {
             issuer: Issuer::Transporter(cid),
             instrument: LegalInstrument {
                 identity: id("synthetic-ioc"),
-                version: id("v1"),
+                version: id(version),
                 locator: "284.13.c".into(),
             },
             act,
             payload: LegalPayload::clause("synthetic index".into(), source).unwrap(),
             time: LegalTime::new(
-                SupportedTime::at(at(-20)),
+                SupportedTime::at(at(filed)),
                 p.scope().period(),
-                AvailabilityTime::at(at(-15)),
-                TimeEvidence::new(TimeSource::Filing, at(-10), Some(0)).unwrap(),
+                AvailabilityTime::at(at(available)),
+                TimeEvidence::new(TimeSource::Filing, at(recorded), Some(0)).unwrap(),
             ),
             status: LegalStatus::Filed,
             retroactivity: Retroactivity::None,
@@ -113,7 +128,7 @@ impl Proof {
             label: Label::public(),
             rights: f.request_spec.material_rights.clone(),
         };
-        let act = filing(p, bytes, &raw);
+        let act = filing(p, bytes, &raw, None);
         let patterns = InjectionPatterns::load(REGISTRY).unwrap();
         let cid = p.scope().cid().to_owned();
         // A distinct company token prevents passing by comparing raw strings.

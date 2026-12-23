@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:firm.ladder.show:output:1",
+  "title": "Posted contract path MDQ by expiry year and rate basis",
+  "description": "Private operator view of a single filing edition. Exact daily terms and weighted shares cite the originating detail rows. The parent comparison records evidence only.",
+  "type": "object",
+  "required": [
+    "snapshot",
+    "source_anchor",
+    "source_sequence",
+    "as_known",
+    "quarter",
+    "at_admission",
+    "rejected_details",
+    "refusals",
+    "cid",
+    "ladder_digest",
+    "ladder",
+    "comparison_digest",
+    "comparison"
+  ],
+  "properties": {
+    "untrusted": {"type":"array","maxItems":0},
+    "snapshot": {"$ref":"#/$defs/hash"},
+    "source_anchor": {"type":"string","pattern":"^anc_[0-9]{16,}$"},
+    "source_sequence": {"type":"integer","minimum":1},
+    "as_known": {"type":"integer"},
+    "quarter": {"type":"string","format":"date"},
+    "at_admission": {"enum":["current","historical"]},
+    "rejected_details": {"type":"integer","minimum":0},
+    "refusals": {"type":"object","additionalProperties":{"type":"integer","minimum":1}},
+    "cid": {"type":"string","pattern":"^C[0-9]{6}$"},
+    "ladder_digest": {"$ref":"#/$defs/hash"},
+    "ladder": {"$ref":"#/$defs/ladder"},
+    "comparison_digest": {"$ref":"#/$defs/hash"},
+    "comparison": {"$ref":"#/$defs/comparison"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "hash": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "exact": {
+      "type": "object",
+      "required": ["numerator","denominator"],
+      "properties": {
+        "numerator": {"type":"string","pattern":"^(0|[1-9][0-9]*)$"},
+        "denominator": {"type":"string","pattern":"^[1-9][0-9]*$"}
+      },
+      "additionalProperties": false
+    },
+    "citations": {
+      "description": "Zero-based indexes into ladder.evidence. Each cited ff_ uses the ladder's reported vintage and source_sha256. A totals citation covers the count, denominator, weighted term and both shares.",
+      "type": "array",
+      "items": {"type":"integer","minimum":0},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "flags": {
+      "type": "object",
+      "required": ["yes_path_mdq","unknown_path_mdq","share"],
+      "properties": {
+        "yes_path_mdq": {"$ref":"#/$defs/exact"},
+        "unknown_path_mdq": {"$ref":"#/$defs/exact"},
+        "share": {
+          "description": "Reported yes path MDQ divided by all included path MDQ. Null when positive MDQ lacks a classification.",
+          "oneOf": [{"$ref":"#/$defs/exact"},{"type":"null"}]
+        }
+      },
+      "additionalProperties": false
+    },
+    "rate": {
+      "type": "object",
+      "required": ["basis","path_mdq","citations"],
+      "properties": {
+        "basis": {"enum":["max_recourse","discounted","negotiated","non_negotiated_unspecified","unknown"]},
+        "path_mdq": {"$ref":"#/$defs/exact"},
+        "citations": {"$ref":"#/$defs/citations"}
+      },
+      "additionalProperties": false
+    },
+    "expiry": {
+      "type": "object",
+      "required": ["year","path_mdq","citations","rates"],
+      "properties": {
+        "year": {"type":"integer","minimum":1},
+        "path_mdq": {"$ref":"#/$defs/exact"},
+        "citations": {"$ref":"#/$defs/citations"},
+        "rates": {"type":"array","items":{"$ref":"#/$defs/rate"},"minItems":1}
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["ff","cr","role","refusal"],
+      "properties": {
+        "ff": {"type":"string","pattern":"^ff_[0-9a-f]{64}$"},
+        "cr": {"oneOf":[{"type":"string","pattern":"^cr_[0-9a-f]{64}$"},{"type":"null"}]},
+        "role": {"enum":["included","storage","unknown_mdq","unknown_end","rejected"]},
+        "refusal": {"enum":[null,103,151,201]}
+      },
+      "additionalProperties": false
+    },
+    "ladder": {
+      "type": "object",
+      "required": [
+        "schema",
+        "grain",
+        "snapshot",
+        "system",
+        "cid",
+        "as_of",
+        "vintage",
+        "source_sha256",
+        "unit",
+        "contract_day",
+        "day_count",
+        "totals",
+        "by_expiry",
+        "evidence",
+        "unknown_end",
+        "complete"
+      ],
+      "properties": {
+        "schema": {"const":"fpline.firm-path-ladder/1"},
+        "grain": {"const":"posted_transport_path_rows"},
+        "snapshot": {"$ref":"#/$defs/hash"},
+        "system": {"type":"string","pattern":"^SYS-[A-Za-z0-9_.-]+$"},
+        "cid": {"type":"string","pattern":"^C[0-9]{6}$"},
+        "as_of": {"type":"string","format":"date"},
+        "vintage": {"type":"string","pattern":"^(original|amended-[1-9][0-9]*|resubmitted-[1-9][0-9]*)$"},
+        "source_sha256": {"$ref":"#/$defs/hash"},
+        "unit": {"enum":["Dth/d","Mcf/d","MMBtu/d"]},
+        "contract_day": {"type":"string","pattern":"^CLAUSE-[A-Za-z0-9_.-]+$"},
+        "day_count": {"const":"Actual/365.25"},
+        "totals": {
+          "type": "object",
+          "required": ["citations","contracts","path_rows","path_mdq","warcl_years","negotiated","affiliate"],
+          "properties": {
+            "citations": {"$ref":"#/$defs/citations"},
+            "contracts": {"type":"integer","minimum":1},
+            "path_rows": {"type":"integer","minimum":1},
+            "path_mdq": {"$ref":"#/$defs/exact"},
+            "warcl_years": {"$ref":"#/$defs/exact"},
+            "negotiated": {"$ref":"#/$defs/flags"},
+            "affiliate": {"$ref":"#/$defs/flags"}
+          },
+          "additionalProperties": false
+        },
+        "by_expiry": {"type":"array","items":{"$ref":"#/$defs/expiry"},"minItems":1},
+        "evidence": {"type":"array","items":{"$ref":"#/$defs/evidence"},"minItems":1},
+        "unknown_end": {
+          "type": "object",
+          "required": ["count","citations"],
+          "properties": {
+            "count": {"type":"integer","minimum":0},
+            "citations": {"type":"array","items":{"type":"integer","minimum":0},"minItems":0,"uniqueItems":true}
+          },
+          "additionalProperties": false
+        },
+        "complete": {"type":"boolean"}
+      },
+      "additionalProperties": false
+    },
+    "span": {
+      "description": "Byte range in the source document, inclusive start and exclusive end.",
+      "type": "array",
+      "items": {"type":"integer","minimum":0},
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "review": {
+      "type": "object",
+      "required": [
+        "document",
+        "filing",
+        "entities",
+        "system",
+        "period_end",
+        "measured_at",
+        "mdq_weighted",
+        "statement",
+        "years",
+        "explanation"
+      ],
+      "properties": {
+        "document": {"$ref":"#/$defs/hash"},
+        "filing": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$"},
+        "entities": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$"},
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "system": {
+          "oneOf": [{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$"},{"type":"null"}]
+        },
+        "period_end": {"type":"string","format":"date"},
+        "measured_at": {"type":"string","format":"date"},
+        "mdq_weighted": {"type":"boolean"},
+        "statement": {"$ref":"#/$defs/span"},
+        "years": {"$ref":"#/$defs/span"},
+        "explanation": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["category","location"],
+              "properties": {
+                "category": {"enum":["evergreen_treatment","early_termination","seasonal_weighting"]},
+                "location": {"$ref":"#/$defs/span"}
+              },
+              "additionalProperties": false
+            },
+            {"type":"null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "disclosure": {
+      "type": "object",
+      "required": ["review","years","receipt","terms","admission","scope_evidence","explanation_evidence"],
+      "properties": {
+        "review": {"$ref":"#/$defs/review"},
+        "years": {"$ref":"#/$defs/exact"},
+        "receipt": {"$ref":"#/$defs/hash"},
+        "terms": {"$ref":"#/$defs/hash"},
+        "admission": {"$ref":"#/$defs/hash"},
+        "scope_evidence": {"$ref":"#/$defs/hash"},
+        "explanation_evidence": {"oneOf":[{"$ref":"#/$defs/hash"},{"type":"null"}]}
+      },
+      "additionalProperties": false
+    },
+    "comparison": {
+      "type": "object",
+      "required": [
+        "gate",
+        "class",
+        "gating_from",
+        "thresholds",
+        "snapshot",
+        "ladder_digest",
+        "period_end",
+        "status",
+        "reason",
+        "denominator",
+        "disclosure",
+        "delta_years",
+        "within_1_5",
+        "over_3_unexplained"
+      ],
+      "properties": {
+        "gate": {"const":"GATE-CAP-01"},
+        "class": {"const":"record"},
+        "gating_from": {"const":"M4"},
+        "thresholds": {
+          "type": "object",
+          "required": ["minimum_pipelines","minimum_within_pct","kill_above_unexplained_pct"],
+          "properties": {
+            "minimum_pipelines": {"const":10},
+            "minimum_within_pct": {"const":70},
+            "kill_above_unexplained_pct": {"const":50}
+          },
+          "additionalProperties": false
+        },
+        "snapshot": {"$ref":"#/$defs/hash"},
+        "ladder_digest": {"$ref":"#/$defs/hash"},
+        "period_end": {"type":"string","format":"date"},
+        "status": {"enum":["compared","undecidable"]},
+        "reason": {
+          "enum": [
+            "disclosure_unavailable",
+            "entity_scope",
+            "reporting_period",
+            "weighting",
+            "incomplete_ladder",
+            "aligned"
+          ]
+        },
+        "denominator": {"enum":[0,1]},
+        "disclosure": {"oneOf":[{"$ref":"#/$defs/disclosure"},{"type":"null"}]},
+        "delta_years": {"oneOf":[{"$ref":"#/$defs/exact"},{"type":"null"}]},
+        "within_1_5": {"oneOf":[{"type":"boolean"},{"type":"null"}]},
+        "over_3_unexplained": {"oneOf":[{"type":"boolean"},{"type":"null"}]}
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "status": {"const":"compared"},
+            "reason": {"const":"aligned"},
+            "denominator": {"const":1},
+            "disclosure": {"$ref":"#/$defs/disclosure"},
+            "delta_years": {"$ref":"#/$defs/exact"},
+            "within_1_5": {"type":"boolean"},
+            "over_3_unexplained": {"type":"boolean"}
+          }
+        },
+        {
+          "properties": {
+            "status": {"const":"undecidable"},
+            "reason": {"not":{"const":"aligned"}},
+            "denominator": {"const":0},
+            "delta_years": {"type":"null"},
+            "within_1_5": {"type":"null"},
+            "over_3_unexplained": {"type":"null"}
+          }
+        }
+      ]
+    }
+  }
+}

@@ -27,6 +27,11 @@ fn positive(args: &Fields, name: &str, default: usize) -> Result<usize> {
 }
 enum Read<'a> {
     Right(RuntimeId),
+    Ladder {
+        cid: &'a str,
+        quarter: CivilDate,
+        policy: Option<Vintage>,
+    },
     Events {
         cid: &'a str,
         months: u16,
@@ -38,6 +43,29 @@ enum Read<'a> {
 impl<'a> Read<'a> {
     fn parse(verb: &str, args: &'a Fields) -> Result<Self> {
         let as_of = string(args, "as_of")?;
+        if verb == "firm.ladder.show" {
+            if args
+                .keys()
+                .any(|key| !matches!(key.as_str(), "cid" | "as_of" | "anchor" | "vintage_policy"))
+            {
+                return Err(Error::Support);
+            }
+            let cid = string(args, "cid")?
+                .filter(|s| cid_valid(s))
+                .ok_or(Error::Support)?;
+            let quarter = ladder::quarter(as_of.ok_or(Error::Support)?)?;
+            let policy = match string(args, "vintage_policy")? {
+                None => None,
+                Some("latest-at-cut") => Some(Vintage::LatestAtCut),
+                Some("originally-filed") => Some(Vintage::OriginallyFiled),
+                Some(_) => return Err(Error::Support),
+            };
+            return Ok(Self::Ladder {
+                cid,
+                quarter,
+                policy,
+            });
+        }
         if verb == "firm.right.show" {
             if args
                 .keys()
@@ -109,12 +137,12 @@ impl History {
         view: &ViewContext<'_>,
         cut: &QueryCut,
         policy: Option<Vintage>,
-        right: Option<&RuntimeId>,
+        includes: impl Fn(&Edition) -> bool,
     ) -> Result<&Edition> {
         let mut candidate: Option<&Edition> = None;
         let mut future = None;
         for e in &self.editions {
-            if right.is_some_and(|r| !e.rights.contains(r.as_str()))
+            if !includes(e)
                 || matches!(policy,Some(Vintage::Quarter(q)) if e.quarter!=q)
                 || policy == Some(Vintage::OriginallyFiled) && !e.original
             {
@@ -232,6 +260,21 @@ pub(super) fn render(event: &PositionEvent) -> Result<J> {
 fn title(e: Error) -> &'static str {
     match e {
         Error::Support => "SupportMismatch",
+        Error::Oversubscribed => "RightsOversubscribed",
+        Error::Basis => "BasisMismatch",
+        Error::DayBoundary => "GasDayBoundaryMismatch",
+        Error::OutsideEnvelope => "OutsideValidity",
+        Error::KeyConflict => "KeyConflict",
+        Error::AboveCap => "ReleaseAboveCap",
+        Error::NotHighestBid => "AwardNotHighestBid",
+        Error::Unposted => "ReleaseWithoutPosting",
+        Error::Hiatus => "RolloverWithin28Days",
+        Error::RofrRefused => "RofrRefused",
+        Error::RofrIneligible => "RofrIneligible",
+        Error::SegmentationRefused => "SegmentationRefused",
+        Error::Withholding => "CapacityWithholding",
+        Error::BeforeCertificate => "ServiceBeforeCertificate",
+        Error::BelowEpsq => "BelowEpsq",
         Error::Supersession => "EditNotSupersede",
         Error::Orphan => "OrphanRight",
         Error::Unavailable => "NoClaimInDomain",
@@ -273,7 +316,8 @@ impl Pilot {
                     .values()
                     .find(|h| h.editions.iter().any(|e| e.rights.contains(id.as_str())))
                     .ok_or(Error::Unavailable)?;
-                let edition = history.select(node, view, cut, None, Some(&id))?;
+                let edition =
+                    history.select(node, view, cut, None, |e| e.rights.contains(id.as_str()))?;
                 let mut data = Fields::new();
                 let mut last = None;
                 let mut count = 0;
@@ -297,6 +341,23 @@ impl Pilot {
                     ),
                 ))
             }
+            Read::Ladder {
+                cid,
+                quarter,
+                policy,
+            } => {
+                let history = self.issuers.get(cid).ok_or_else(|| {
+                    self.gap(cid, Route::PostedIndex)
+                        .unwrap_or(Error::Unavailable)
+                })?;
+                // A quarter constrains the reporting period. An amendment
+                // within that quarter still needs a vintage selection.
+                let edition = history.select(node, view, cut, policy, |e| e.quarter == quarter)?;
+                let (fields, summary) = edition.ladder(node, history, view, cid, cut)?;
+                let mut data = edition.info();
+                data.extend(fields);
+                Ok((data, summary))
+            }
             Read::Events {
                 cid,
                 months,
@@ -308,7 +369,7 @@ impl Pilot {
                     self.gap(cid, Route::PostedIndex)
                         .unwrap_or(Error::Unavailable)
                 })?;
-                let edition = history.select(node, view, cut, policy, None)?;
+                let edition = history.select(node, view, cut, policy, |_| true)?;
                 // Re-authorize all material, including joins and predecessor
                 // restrictions, before opening any source bytes or reporting a count.
                 let start = cut.at().to_utc().map_err(|_| Error::Support)?.date();
@@ -375,12 +436,29 @@ impl ServiceNode {
         {
             return self.reply_auth_err(verb, &e);
         }
-        let cut = match self.filing_read_cut(session, verb, args, false) {
+        // Ladder --as-of is a filing quarter. Only --anchor is a retained
+        // knowledge cut. Never use the start of the quarter as a ledger clock.
+        let mut knowledge = Fields::new();
+        let cut_args = if verb == "firm.ladder.show" {
+            if let Some(anchor) = args.get("anchor") {
+                knowledge.insert("as_of".into(), anchor.clone());
+            }
+            &knowledge
+        } else {
+            args
+        };
+        let cut = match self.filing_read_cut(session, verb, cut_args, false) {
             Ok(c) => c,
             Err(e) => return *e,
         };
         let fail = |e: Error| {
             let reason = match e {
+                Error::Vintage if verb == "firm.ladder.show" => {
+                    "Several filings cover this quarter. Supply --vintage-policy latest-at-cut or originally-filed."
+                }
+                Error::Support if verb == "firm.ladder.show" => {
+                    "Use --cid C followed by six digits and --as-of YYYYQn. Only compatible posted daily transport quantities can be combined."
+                }
                 Error::Vintage => {
                     "Multiple editions are visible. Supply --vintage-policy latest-at-cut, originally-filed or a quarter start."
                 }

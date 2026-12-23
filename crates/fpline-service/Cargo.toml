@@ -24,6 +24,11 @@ path = "tests/e2e_bd_138.rs"
 required-features = ["m0", "m1"]
 
 [[test]]
+name = "e2e_bd_141"
+path = "tests/e2e_bd_141.rs"
+required-features = ["m0", "m1"]
+
+[[test]]
 name = "e2e_bd_147"
 path = "tests/e2e_bd_147.rs"
 required-features = ["role-scorer"]
