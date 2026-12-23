@@ -398,16 +398,18 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
     // 6. Filter strictly to the target respondent, Form 6, annual period, and Page 700 COS cells
     //    (unrelated filers or other Form 6 pages/schedules leave the draft byte-identical!), and
     //    sort deterministically for permutation invariance.
+    //    FERC files lines 7c and 8 at the year-end instant; such a cell passes only as an
+    //    XBRL cell equal to one of the rules' bindings, which the kernel validated.
     let target_period = FilingPeriod::Duration(req.rules.period());
+    let year_end = FilingPeriod::Instant(req.rules.period().end());
     let mut relevant: Vec<FilingSelection> = req
         .selections
         .iter()
         .filter(|sel| {
             let cell = &sel.fact().key().cell;
-            if cell.respondent != rspec.respondent
-                || cell.form != FilingForm::Form6
-                || cell.period != target_period
-            {
+            let in_year = cell.period == target_period
+                || (cell.period == year_end && matches!(cell.locator, FilingLocator::Xbrl { .. }));
+            if cell.respondent != rspec.respondent || cell.form != FilingForm::Form6 || !in_year {
                 return false;
             }
             match &cell.locator {
