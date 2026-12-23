@@ -441,6 +441,98 @@ fn ka_liq_02_density_sulfur_vector_and_nonlinear_corrected_assay() {
     assert_eq!(nl_res.sum_qb_entries_money.minor(), -78_820); // sum of rounded entries = -$788.20
 }
 
+/// Four tenders with the uneven volumes, densities and assays a real month has. The expected cents
+/// come from a separate calculation with Python's `fractions`, not from this crate.
+#[test]
+fn ka_liq_02_uneven_tenders_settle_exactly_under_every_schedule() {
+    let (reg, b_bbl, b_kg, b_dens, rounding) = batch_unit_registry();
+    let tenders: Vec<_> = [
+        ("S1", 48_213, frac(8_534, 10), frac(41, 10_000)),
+        ("S2", 127_350, frac(9_271, 10), frac(3_312, 100_000)),
+        ("S3", 20_489, frac(8_197, 10), frac(9, 10_000)),
+        ("S4", 88_017, frac(9_018, 10), frac(1_875, 100_000)),
+    ]
+    .into_iter()
+    .map(|(shipper, bbl, density, sulfur)| {
+        QualityTender::from_bbl_density_sulfur(
+            shipper,
+            format!("asy_{shipper}"),
+            None,
+            r(bbl),
+            density,
+            sulfur,
+            LiqBasis::Gsv60F,
+            b_bbl.clone(),
+            b_kg.clone(),
+            b_dens.clone(),
+            &reg,
+        )
+        .unwrap()
+    })
+    .collect();
+    let blend = compute_physical_blend(&tenders).unwrap();
+    assert_eq!(format_rat_scaled(blend.blend_density_kg_m3, 4).unwrap(), "899.0060");
+    assert_eq!(
+        format_rat_scaled(blend.blend_sulfur_mass_fraction, 8).unwrap(),
+        "0.02185929"
+    );
+
+    let per_barrel = BillingBasis::PerBarrel { basis: b_bbl };
+    let schedules = [
+        (
+            QualitySchedule::LinearSulfur {
+                tariff_clause: "QB-LINEAR".into(),
+                ccy: Ccy::Usd,
+                billing_basis: per_barrel.clone(),
+                dollars_per_1pct_sulfur: frac(-1, 2),
+            },
+            [4_281_143, -7_170_258, 2_147_174, 1_368_352],
+            626_411,
+        ),
+        (
+            QualitySchedule::DensityAndSulfurVector {
+                tariff_clause: "QB-VECTOR".into(),
+                ccy: Ccy::Usd,
+                billing_basis: per_barrel.clone(),
+                ref_density_kg_m3: r(900),
+                dollars_per_kg_m3: frac(-2, 100),
+                ref_sulfur_pct: r(1),
+                dollars_per_1pct_sulfur: frac(-1, 2),
+            },
+            [8_678_743, -14_325_810, 5_396_974, 876_505],
+            626_411,
+        ),
+        (
+            QualitySchedule::NonlinearTieredSulfur {
+                tariff_clause: "QB-TIERED".into(),
+                ccy: Ccy::Usd,
+                billing_basis: per_barrel,
+                base_dollars_per_1pct: frac(-1, 2),
+                threshold_pct: r(1),
+                excess_quadratic_dollars_per_pct2: r(-1),
+            },
+            [11_061_952, -57_332_360, 5_028_804, 7_008_502],
+            -34_233_103,
+        ),
+    ];
+    for (schedule, entries, net) in schedules {
+        let settled = settle_quality_bank(
+            "NM2027-03",
+            &tenders,
+            &schedule,
+            ZeroSumDeclaration::CitedResidualKey {
+                residual_key: "RES-QB".into(),
+                tariff_clause: "QB-RES".into(),
+            },
+            &rounding,
+        )
+        .unwrap();
+        let cents: Vec<_> = settled.entries.values().map(|e| e.adjustment.minor()).collect();
+        assert_eq!(cents, entries);
+        assert_eq!(settled.sum_qb_money.minor(), net);
+    }
+}
+
 #[test]
 fn ka_liq_03_constant_flow_arrival_and_cycle_sequencing() {
     // Constant-Q, constant-A segment: L = 100 mi, A = 2772 bbl/mi -> V = 277,200 bbl; Q = 11,550 bbl/hr

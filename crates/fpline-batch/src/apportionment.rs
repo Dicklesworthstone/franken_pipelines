@@ -748,6 +748,36 @@ impl ClassifiedOutput for MultiConstraintResult {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
 }
 
+/// The nominations that use `resource_id`, each cut to what its other resources let through.
+/// The shipper in `uncut`, if any, enters at its full tender instead.
+fn nominations_entering(
+    resource_id: &str,
+    nominations: &[LiquidsNomination],
+    shipper_resources: &BTreeMap<String, Vec<String>>,
+    per_res_cap: &BTreeMap<(String, String), Rational>,
+    uncut: Option<&str>,
+) -> Result<Vec<LiquidsNomination>, BatchError> {
+    let mut entering = Vec::new();
+    for n in nominations {
+        let Some(used) = shipper_resources
+            .get(&n.shipper_id)
+            .filter(|used| used.iter().any(|r| r == resource_id))
+        else {
+            continue;
+        };
+        let mut cap = n.effective_tender();
+        if uncut != Some(n.shipper_id.as_str()) {
+            for other in used.iter().filter(|r| r.as_str() != resource_id) {
+                cap = min_rat(cap, per_res_cap[&(other.clone(), n.shipper_id.clone())])?;
+            }
+        }
+        let mut cut = n.clone();
+        cut.verified_volume = Some(cap);
+        entering.push(cut);
+    }
+    Ok(entering)
+}
+
 /// Compute one atomic award per nomination across shared route segments and receiving terminals.
 /// Uses iterative bottleneck clamping (max-min / progressive filling under each resource's filed
 /// rule) so no nomination ever gets split per-segment awards, every constraint satisfies
@@ -794,24 +824,13 @@ pub fn apportion_multi_constraint(
     for _ in 0..=(constraints.len() + nominations.len()) * 2 + 4 {
         let mut changed = false;
         for c in constraints {
-            let mut sub_noms = Vec::new();
-            for n in nominations {
-                let uses = shipper_resources
-                    .get(&n.shipper_id)
-                    .is_some_and(|rs| rs.iter().any(|r| r == &c.resource_id));
-                if uses {
-                    // Cap entering `c` is min across all OTHER resources traversed by `n` (starts at tender).
-                    let mut other_cap = n.effective_tender();
-                    for other_r in &shipper_resources[&n.shipper_id] {
-                        if other_r != &c.resource_id {
-                            other_cap = min_rat(other_cap, per_res_cap[&(other_r.clone(), n.shipper_id.clone())])?;
-                        }
-                    }
-                    let mut nc = n.clone();
-                    nc.verified_volume = Some(other_cap);
-                    sub_noms.push(nc);
-                }
-            }
+            let sub_noms = nominations_entering(
+                &c.resource_id,
+                nominations,
+                &shipper_resources,
+                &per_res_cap,
+                None,
+            )?;
             if sub_noms.is_empty() {
                 continue;
             }
@@ -836,9 +855,7 @@ pub fn apportion_multi_constraint(
         }
     }
 
-    // Derive ONE atomic award per shipper = min across its traversed resources, and identify the
-    // exact binding limiting_resource (the traversed resource strictly tightening award < tender
-    // at capacity).
+    // Derive ONE atomic award per shipper = min across its traversed resources.
     let mut current_cap: BTreeMap<String, Rational> = BTreeMap::new();
     let mut limiting_res: BTreeMap<String, Option<String>> = BTreeMap::new();
     for n in nominations {
@@ -851,7 +868,11 @@ pub fn apportion_multi_constraint(
         limiting_res.insert(n.shipper_id.clone(), None);
     }
 
-    // Verify Σ a_s <= C_r on EVERY constrained resource and pick exact binding limiting_resource.
+    // Verify Σ a_s <= C_r on EVERY constrained resource and name the one that limits each cut award.
+    // A full resource limits a shipper only if it would award no more even with the shipper's whole
+    // tender entering it. Otherwise it is full with other shippers' barrels, freed by a tighter
+    // resource elsewhere on this shipper's route.
+    let mut full_only: BTreeMap<String, &ResourceConstraint> = BTreeMap::new();
     let mut per_resource_used: BTreeMap<String, Rational> = BTreeMap::new();
     for c in constraints {
         let mut used = Rational::ZERO;
@@ -870,8 +891,6 @@ pub fn apportion_multi_constraint(
             });
         }
         per_resource_used.insert(c.resource_id.clone(), used);
-        // Any shipper whose award < tender and whose traversed resource `c` is binding (used == capacity)
-        // names `c` as its limiting resource (updating clause citation to `c`'s filed rule).
         if used == c.capacity {
             for n in nominations {
                 let uses = shipper_resources
@@ -881,10 +900,39 @@ pub fn apportion_multi_constraint(
                     && cmp_rat(current_cap[&n.shipper_id], n.effective_tender())? == Ordering::Less
                     && limiting_res[&n.shipper_id].is_none()
                 {
-                    limiting_res.insert(n.shipper_id.clone(), Some(c.resource_id.clone()));
-                    clause_by_shipper.insert(n.shipper_id.clone(), c.rule.clause_citation.clone());
+                    let entering = nominations_entering(
+                        &c.resource_id,
+                        nominations,
+                        &shipper_resources,
+                        &per_res_cap,
+                        Some(&n.shipper_id),
+                    )?;
+                    let whole = apportion_segment_core(
+                        &c.resource_id,
+                        month,
+                        c.capacity,
+                        &c.rule,
+                        &entering,
+                        histories,
+                    )?;
+                    let offered = whole.allocations[&n.shipper_id].awarded_volume;
+                    if cmp_rat(offered, current_cap[&n.shipper_id])? == Ordering::Greater {
+                        full_only.entry(n.shipper_id.clone()).or_insert(c);
+                    } else {
+                        limiting_res.insert(n.shipper_id.clone(), Some(c.resource_id.clone()));
+                        clause_by_shipper
+                            .insert(n.shipper_id.clone(), c.rule.clause_citation.clone());
+                    }
                 }
             }
+        }
+    }
+    // Several resources can hold an award together with none of them holding it alone. Name the first
+    // full one, so a cut award always names a resource and its clause.
+    for (shipper, c) in full_only {
+        if limiting_res[&shipper].is_none() {
+            limiting_res.insert(shipper.clone(), Some(c.resource_id.clone()));
+            clause_by_shipper.insert(shipper, c.rule.clause_citation.clone());
         }
     }
 

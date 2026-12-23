@@ -91,6 +91,10 @@ pub struct QualityTender {
     /// Conserved sulfur component mass (`ExactQty<MassKind>`, `kg`).
     pub sulfur_mass: Mass,
     pub standard_state: LiqBasis,
+    /// Sulfur mass fraction as the assay declared it. The masses above are rounded to 1e-6 kg, and
+    /// a fraction rebuilt from them has a denominator so large that a bank of ordinary tenders
+    /// overflows exact arithmetic.
+    sulfur_mass_fraction: Rational,
 }
 
 impl QualityTender {
@@ -148,14 +152,20 @@ impl QualityTender {
             density,
             sulfur_mass,
             standard_state,
+            sulfur_mass_fraction,
         })
     }
 
-    /// Exact tender sulfur mass fraction `w_S = sulfur_mass / total_mass`.
-    pub fn sulfur_mass_fraction(&self) -> Result<Rational, BatchError> {
-        let m = self.total_mass.as_rational()?;
-        let s = self.sulfur_mass.as_rational()?;
-        Ok(s.checked_div(m)?)
+    /// Exact tender sulfur mass fraction `w_S`, as declared by the assay.
+    #[must_use]
+    pub const fn sulfur_mass_fraction(&self) -> Rational {
+        self.sulfur_mass_fraction
+    }
+
+    /// `V * rho` in bbl kg/m³: the tender's exact mass before the barrel-to-m³ constant, which is
+    /// the same for every tender and so belongs outside the sums.
+    fn barrel_density(&self) -> Result<Rational, BatchError> {
+        Ok(self.std_volume.as_rational()?.checked_mul(self.density.as_rational()?)?)
     }
 }
 
@@ -177,7 +187,7 @@ impl ClassifiedOutput for PhysicalBlend {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
 }
 
-/// Compute physical blend strictly from extensive sums:
+/// Compute physical blend strictly from extensive sums, using each tender's exact mass `V_i * rho_i`:
 /// `V_tot = Σ V_i`, `m_tot = Σ m_i`, `m_S,tot = Σ m_S,i`,
 /// `ρ_blend = m_tot / V_tot_m3`, `w_S,blend = m_S,tot / m_tot`, `API_blend = API(ρ_blend)`.
 pub fn compute_physical_blend(tenders: &[QualityTender]) -> Result<PhysicalBlend, BatchError> {
@@ -189,8 +199,9 @@ pub fn compute_physical_blend(tenders: &[QualityTender]) -> Result<PhysicalBlend
     }
     let state = tenders[0].standard_state;
     let mut sum_vol_bbl = Rational::ZERO;
-    let mut sum_mass_kg = Rational::ZERO;
-    let mut sum_sulf_kg = Rational::ZERO;
+    // Mass and sulfur mass, each still to be multiplied by the barrel-to-m³ constant.
+    let mut sum_mass = Rational::ZERO;
+    let mut sum_sulfur = Rational::ZERO;
 
     for t in tenders {
         if t.standard_state != state {
@@ -199,17 +210,18 @@ pub fn compute_physical_blend(tenders: &[QualityTender]) -> Result<PhysicalBlend
                 detail: "all tenders in a physical blend must share one declared LiqBasis standard state".into(),
             });
         }
-        let v_bbl = t.std_volume.as_rational()?;
-        let m_kg = t.total_mass.as_rational()?;
-        let s_kg = t.sulfur_mass.as_rational()?;
-        sum_vol_bbl = sum_vol_bbl.checked_add(v_bbl)?;
-        sum_mass_kg = sum_mass_kg.checked_add(m_kg)?;
-        sum_sulf_kg = sum_sulf_kg.checked_add(s_kg)?;
+        let mass = t.barrel_density()?;
+        sum_vol_bbl = sum_vol_bbl.checked_add(t.std_volume.as_rational()?)?;
+        sum_mass = sum_mass.checked_add(mass)?;
+        sum_sulfur = sum_sulfur.checked_add(mass.checked_mul(t.sulfur_mass_fraction)?)?;
     }
 
-    let sum_vol_m3 = sum_vol_bbl.checked_mul(constants::barrel_cubic_metres())?;
-    let blend_density_kg_m3 = sum_mass_kg.checked_div(sum_vol_m3)?;
-    let blend_sulfur_mass_fraction = sum_sulf_kg.checked_div(sum_mass_kg)?;
+    let barrel_m3 = constants::barrel_cubic_metres();
+    let sum_vol_m3 = sum_vol_bbl.checked_mul(barrel_m3)?;
+    let sum_mass_kg = sum_mass.checked_mul(barrel_m3)?;
+    let sum_sulf_kg = sum_sulfur.checked_mul(barrel_m3)?;
+    let blend_density_kg_m3 = sum_mass.checked_div(sum_vol_bbl)?;
+    let blend_sulfur_mass_fraction = sum_sulfur.checked_div(sum_mass)?;
     let blend_api_60f = api_gravity_from_density_kg_m3(blend_density_kg_m3)?;
 
     let mut h = Hasher::new();
@@ -536,14 +548,16 @@ pub fn settle_quality_bank(
 
     for t in &owned_active {
         let rho_s = t.density.as_rational()?;
-        let w_s = t.sulfur_mass_fraction()?;
+        let w_s = t.sulfur_mass_fraction();
         let v_s = schedule.evaluate_unit_value(rho_s, w_s)?;
         let diff_major = v_s.checked_sub(v_blend)?;
 
         // Exact settlement contribution before cent rounding:
         let exact_qty_rat = match billing_basis {
             BillingBasis::PerBarrel { .. } => t.std_volume.as_rational()?,
-            BillingBasis::PerKilogram { .. } => t.total_mass.as_rational()?,
+            BillingBasis::PerKilogram { .. } => {
+                t.barrel_density()?.checked_mul(constants::barrel_cubic_metres())?
+            }
         };
         let exact_contrib = exact_qty_rat.checked_mul(diff_major)?;
         sum_qb_exact_major = sum_qb_exact_major.checked_add(exact_contrib)?;
@@ -690,7 +704,7 @@ pub fn compare_volume_weighted_diagnostic(
     let mut weighted_s = Rational::ZERO;
     for t in tenders {
         let v = t.std_volume.as_rational()?;
-        let w = t.sulfur_mass_fraction()?;
+        let w = t.sulfur_mass_fraction();
         weighted_s = weighted_s.checked_add(v.checked_mul(w)?)?;
     }
     let vol_w_s = weighted_s.checked_div(blend.total_std_volume_bbl)?;
@@ -704,7 +718,7 @@ pub fn compare_volume_weighted_diagnostic(
     let mut sum_major = Rational::ZERO;
     for t in tenders {
         let v = t.std_volume.as_rational()?;
-        let w = t.sulfur_mass_fraction()?;
+        let w = t.sulfur_mass_fraction();
         let v_s = dollars_per_1pct_sulfur.checked_mul(w.checked_mul(hundred)?)?;
         sum_major = sum_major.checked_add(v.checked_mul(v_s.checked_sub(v_vol_blend)?)?)?;
     }

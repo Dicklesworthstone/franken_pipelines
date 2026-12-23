@@ -146,6 +146,9 @@ seeds recorded in `FMT-TESTLOG-1`.
   dispersion belong to M3 (`BD-212`).
 - Quality-bank API gravity conversion uses the 60°F pure-water density `999.016 kg/m³` and requires
   explicitly cited `LiqBasis` standard states on all tendered densities and volumes.
+- Quality-bank sums are exact fractions within 128 bits. Linear and density-and-sulfur schedules fit
+  for a dozen tenders of 500,000 bbl each, measured to 0.01 bbl. A tiered (quadratic) schedule over
+  volumes finer than a whole barrel can exceed the limit and then refuses with an overflow.
 - Outside-domain inputs (zero flow, negative volume, mismatched basis, unfiled method, gas cycle on
   liquids) refuse cleanly with their typed `FPLINE-REF-*` code.
 
