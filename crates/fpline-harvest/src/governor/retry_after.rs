@@ -54,16 +54,23 @@ pub(crate) fn http_date(value: &str, now: Instant) -> Result<Instant, GovernorEr
             if year.len() != 2 {
                 return Err(GovernorError::InvalidRetryAfter);
             }
-            let current_year = now
-                .to_utc()
-                .map_err(|_| GovernorError::InvalidRetryAfter)?
-                .date()
-                .year();
-            let mut year = current_year.div_euclid(100) * 100 + number(year)?;
-            if year > current_year + 50 {
+            let (day, month) = (number(day)?, month_number(month)?);
+            let utc = now.to_utc().map_err(|_| GovernorError::InvalidRetryAfter)?;
+            let (today, time) = (utc.date(), utc.time());
+            let mut year = today.year().div_euclid(100) * 100 + number(year)?;
+            // RFC 9110 section 5.6.7: a timestamp that appears to be more than 50 years in the future
+            // is the most recent past year with the same last two digits. The whole timestamp is
+            // compared, not the year alone, so 15-Dec-76 read on 2026-01-01 is 1976.
+            let limit = (
+                today.year() + 50,
+                today.month(),
+                i32::from(today.day()),
+                (time.hour(), time.minute(), time.second()),
+            );
+            if (year, month, day, clock_fields(clock)?) > limit {
                 year -= 100;
             }
-            (weekday, number(day)?, month_number(month)?, year, *clock)
+            (weekday, day, month, year, *clock)
         }
         [weekday, month, day, clock, year] => (
             *weekday,
@@ -79,18 +86,24 @@ pub(crate) fn http_date(value: &str, now: Instant) -> Result<Instant, GovernorEr
     if weekday_number(weekday)? != date.weekday().iso_number() {
         return Err(GovernorError::InvalidRetryAfter);
     }
-    let clock_bytes = clock.as_bytes();
-    if clock_bytes.len() != 8 || clock_bytes[2] != b':' || clock_bytes[5] != b':' {
-        return Err(GovernorError::InvalidRetryAfter);
-    }
-    let hour = u8::try_from(number(&clock[..2])?).map_err(|_| GovernorError::InvalidRetryAfter)?;
-    let minute =
-        u8::try_from(number(&clock[3..5])?).map_err(|_| GovernorError::InvalidRetryAfter)?;
-    let second =
-        u8::try_from(number(&clock[6..])?).map_err(|_| GovernorError::InvalidRetryAfter)?;
+    let (hour, minute, second) = clock_fields(clock)?;
     let at = Instant::from_utc(date, hour, minute, second)
         .map_err(|_| GovernorError::InvalidRetryAfter)?;
     Ok(at)
+}
+/// `HH:MM:SS`, unvalidated as a time of day; `Instant::from_utc` checks the ranges.
+fn clock_fields(clock: &str) -> Result<(u8, u8, u8), GovernorError> {
+    let &[h1, h2, b':', m1, m2, b':', s1, s2] = clock.as_bytes() else {
+        return Err(GovernorError::InvalidRetryAfter);
+    };
+    let two = |tens: u8, units: u8| -> Result<u8, GovernorError> {
+        if tens.is_ascii_digit() && units.is_ascii_digit() {
+            Ok((tens - b'0') * 10 + (units - b'0'))
+        } else {
+            Err(GovernorError::InvalidRetryAfter)
+        }
+    };
+    Ok((two(h1, h2)?, two(m1, m2)?, two(s1, s2)?))
 }
 fn number(value: &str) -> Result<i32, GovernorError> {
     if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {

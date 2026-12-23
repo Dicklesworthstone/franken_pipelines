@@ -138,6 +138,25 @@ fn delta_seconds_and_all_http_date_forms_have_one_exact_deadline() {
     }
 }
 
+/// RFC 9110 section 5.6.7: a two-digit year counts as the past century only when the whole timestamp
+/// would be more than 50 years ahead. Weekdays and instants were computed with Python's calendar.
+#[test]
+fn a_two_digit_year_moves_back_a_century_only_past_fifty_years_ahead() {
+    let now = Instant::from_unix_seconds(1_767_225_600); // 2026-01-01T00:00:00Z
+    // 2076-12-15 is a Tuesday and more than 50 years ahead, so this Wednesday is 1976-12-15, in the past.
+    assert_eq!(retry_after_deadline("Wednesday, 15-Dec-76 08:49:37 GMT", now), Ok(now));
+    // Exactly 50 years ahead is not more than 50: 2076-01-01T00:00:00Z, a Wednesday.
+    assert_eq!(retry_after_deadline("Wednesday, 01-Jan-76 00:00:00 GMT", now),
+        Ok(Instant::from_unix_seconds(3_345_062_400)));
+    // One second later is more than 50 years ahead: 1976-01-01T00:00:01Z, a Thursday, in the past.
+    assert_eq!(retry_after_deadline("Thursday, 01-Jan-76 00:00:01 GMT", now), Ok(now));
+    // So the weekday of 2076-01-01 no longer fits that second.
+    assert!(retry_after_deadline("Wednesday, 01-Jan-76 00:00:01 GMT", now).is_err());
+    // Within 50 years the current century stands: 2075-12-31T23:59:59Z, a Tuesday.
+    assert_eq!(retry_after_deadline("Tuesday, 31-Dec-75 23:59:59 GMT", now),
+        Ok(Instant::from_unix_seconds(3_345_062_399)));
+}
+
 #[test]
 fn invalid_time_headers_and_overflow_leave_the_entire_transition_untouched() {
     let mut g = basic();
