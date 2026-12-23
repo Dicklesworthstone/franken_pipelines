@@ -58,8 +58,21 @@ def _run_rust_validator(probe_bin: str, probe_dig: str, target_log: Path):
     return evidence.probe(probe_bin, probe_dig, target_log.read_bytes(), "fixture")
 
 
+def _sorted(value: Any) -> Any:
+    """The same JSON value with every object's keys in sorted order.
+
+    The summary prints with sorted keys, and the stored manifest must parse to the same
+    objects, key order included, so it cannot depend on the order the driver built them in.
+    """
+    if isinstance(value, dict):
+        return {key: _sorted(value[key]) for key in sorted(value)}
+    if isinstance(value, list):
+        return [_sorted(item) for item in value]
+    return value
+
+
 def _seal(writer, out_log, probe_bin, probe_dig, manifest):
-    raw = tl.canonical_json(manifest).encode()
+    raw = tl.canonical_json(_sorted(manifest)).encode()
     _, stored, execution, elapsed = evidence.probe(probe_bin, probe_dig, raw, "BD-276", store_manifest=True)
     writer.emit(
         step="qualification.store", inputs={"qualification_manifest": stored["digest"], "manifest_cas": stored["cas_root"]},
