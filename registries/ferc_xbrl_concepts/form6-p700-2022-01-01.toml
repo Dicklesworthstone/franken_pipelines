@@ -1,5 +1,5 @@
 # Form 6 Page 700, current-year column, on FERC's taxonomy form-6-2022-01-01.
-# Written by scripts/form6_concept_map.py from FERC's files; do not edit by hand.
+# Written by scripts/ferc_concept_map.py from FERC's files; do not edit by hand.
 # package_sha256 covers the documents listed in form6-2022-01-01.sha256.
 
 schema_version = 1

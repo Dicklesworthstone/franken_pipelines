@@ -1,80 +1,22 @@
 #![cfg(feature = "m0")]
 //! BD-055: `filing.ingest` of a real Form 6, given only the file, the company and the year.
+//! BD-074: the `page700` screen read back from what that stored.
 //!
 //! The filing and FERC's taxonomy come from `data/fixtures/bd-055`; its README
 //! gives the sources. The expected amounts are from Catalyst Cooperative's
 //! separate extract of the same filing.
 
-use fpline_core::WorldId;
-use fpline_envelope::{ExitCode, JsonValue, json};
-use fpline_service::{
-    CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
-};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod filing_daemon_common;
 
-const WORLD: &str = "sho.formsix.1";
-const WORDING_TOML: &str = include_str!("../../../registries/wording.toml");
+use filing_daemon_common::{Daemon, at, copy_folder, list, number, refusal, text};
+use fpline_envelope::{ExitCode, JsonValue, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+
 const FILING: &str = include_str!("../../../data/fixtures/bd-055/kpl-northern-states-2025.xbrl");
 
-fn copy_folder(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let path = entry.unwrap().path();
-        let target = to.join(path.file_name().unwrap());
-        if path.is_dir() {
-            copy_folder(&path, &target)
-        } else {
-            fs::write(&target, fs::read(&path).unwrap()).unwrap()
-        }
-    }
-}
-struct Daemon {
-    node: ServiceNode,
-    credential: SessionCredential,
-    folder: PathBuf,
-    calls: u32,
-}
 impl Daemon {
-    fn open(label: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let folder =
-            std::env::temp_dir().join(format!("fpl-form6-{label}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
-        let world = WorldId::parse(WORLD).unwrap();
-        let mut node = ServiceNode::open(
-            ProcessRole::Daemon,
-            &folder,
-            world,
-            [0x55; 32],
-            Some(WORDING_TOML),
-        )
-        .unwrap();
-        let roles = BTreeSet::from([
-            ServiceRoleCap::PublicRead,
-            ServiceRoleCap::OperatorRead,
-            ServiceRoleCap::FilingWrite,
-            ServiceRoleCap::CertRead,
-        ]);
-        let credential = node.sessions_mut().issue(
-            "op-form6",
-            roles,
-            CallerSurface::InteractiveHuman,
-            "fplined",
-            1_000,
-        );
-        Self {
-            node,
-            credential,
-            folder,
-            calls: 0,
-        }
-    }
     fn install_taxonomy(&self) {
         let package: PathBuf = [
             env!("CARGO_MANIFEST_DIR"),
@@ -83,23 +25,6 @@ impl Daemon {
         .iter()
         .collect();
         copy_folder(&package, &self.folder.join("taxonomies/form6-2025-04-01"));
-    }
-    fn call(&mut self, verb: &str, args: BTreeMap<String, JsonValue>) -> (ExitCode, JsonValue) {
-        self.calls += 1;
-        let key = (verb == "filing.ingest")
-            .then(|| format!("fpline1:{WORLD}:raw:form6:{}:NT:g0", self.calls));
-        let reply = self.node.dispatch(ServiceRequest {
-            credential: self.credential.clone(),
-            peer_uid: 1_000,
-            audience: "fplined".into(),
-            verb: verb.into(),
-            args,
-            idempotency_key: key,
-        });
-        (
-            reply.exit,
-            json::parse(&reply.envelope.encode_line().unwrap()).unwrap(),
-        )
     }
     fn ingest(
         &mut self,
@@ -122,11 +47,6 @@ impl Daemon {
         self.call("filing.ingest", args)
     }
 }
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
 /// A stored amount in millionths, whatever scale it was stored at.
 fn millionths(row: &JsonValue) -> i128 {
     let mantissa: i128 = at(row, &["amount_mantissa"])
@@ -139,24 +59,6 @@ fn millionths(row: &JsonValue) -> i128 {
         .unwrap();
     mantissa * 10_i128.pow(6 - u32::try_from(scale).unwrap())
 }
-fn at<'a>(mut value: &'a JsonValue, path: &[&str]) -> &'a JsonValue {
-    for key in path {
-        value = value
-            .get(key)
-            .unwrap_or_else(|| panic!("no `{key}` in {value:?}"));
-    }
-    value
-}
-fn list(value: &JsonValue) -> &[JsonValue] {
-    let JsonValue::Array(items) = value else {
-        panic!("not a list: {value:?}")
-    };
-    items
-}
-fn refusal(reply: &JsonValue) -> String {
-    format!("{:?}", at(reply, &["refusal"]))
-}
-
 #[test]
 fn a_real_filing_needs_only_the_company_and_the_year() {
     let mut daemon = Daemon::open("real");
@@ -346,4 +248,232 @@ fn what_is_missing_or_wrong_is_named_and_nothing_is_stored() {
         list(at(&stored, &["data", "rows"])).is_empty(),
         "{stored:?}"
     );
+}
+
+fn screen(daemon: &mut Daemon, args: &[(&str, JsonValue)]) -> (ExitCode, JsonValue) {
+    let mut all = BTreeMap::from([("recipe".into(), JsonValue::string("page700"))]);
+    all.extend(
+        args.iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone())),
+    );
+    daemon.call("ratebase.screen", all)
+}
+/// The real filing as another company would have filed it, with one line changed or left out.
+fn variant(company: &str, tag: &str, filed: &str, instead: Option<&str>) -> String {
+    let start = format!("<ferc:{tag} ");
+    let end = format!(">{filed}</ferc:{tag}>");
+    let mut found = 0;
+    let filing: String = FILING
+        .split_inclusive('\n')
+        .filter_map(|line| {
+            if !(line.contains(&start) && line.contains(&end)) {
+                return Some(line.replace("C010477", company));
+            }
+            found += 1;
+            instead.map(|value| line.replace(&end, &format!(">{value}</ferc:{tag}>")))
+        })
+        .collect();
+    assert_eq!(found, 1, "{tag} {filed}");
+    filing
+}
+
+#[test]
+fn a_stored_filing_is_added_up_without_typing_in_any_amounts() {
+    let mut daemon = Daemon::open("screen-one");
+    daemon.install_taxonomy();
+    let (exit, reply) = daemon.ingest(FILING, "C010477", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let year = ("year", number(2025));
+    let (exit, reply) = screen(
+        &mut daemon,
+        &[("company_id", text("C010477")), year.clone()],
+    );
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let data = at(&reply, &["data"]);
+    // $166,044 + $22,173 + $174 + $748 + $39,788.07 + $8,625 against a filed $237,552.
+    for (key, expected) in [
+        ("computed_total_cents", text("23755207")),
+        ("filed_line9_cents", text("23755200")),
+        ("filed_line10_cents", text("32376500")),
+        ("residual_cents", text("7")),
+        ("within_one_dollar", JsonValue::Bool(true)),
+        ("rounded_to_cents", JsonValue::Bool(false)),
+        ("status", text("screen-only")),
+        ("blank_lines", JsonValue::Array(vec![])),
+        ("other_stored_filings", JsonValue::Array(vec![])),
+    ] {
+        assert_eq!(at(data, &[key]), &expected, "{key}");
+    }
+    assert_eq!(at(data, &["components_cents", "L7c"]), &text("3978807"));
+
+    // The same total from typed-in cents: the two ways of asking agree.
+    let typed: Vec<_> = [
+        ("line1_cents", "16604400"),
+        ("line2_cents", "2217300"),
+        ("line3_cents", "17400"),
+        ("line4_cents", "74800"),
+        ("line7c_cents", "3978807"),
+        ("line8_cents", "862500"),
+        ("line9_cents", "23755200"),
+    ]
+    .map(|(key, value)| (key, text(value)))
+    .into();
+    let (exit, by_hand) = screen(&mut daemon, &typed);
+    assert_eq!(exit, ExitCode::Ok, "{by_hand:?}");
+    for key in ["computed_total_cents", "residual_cents", "components_cents"] {
+        assert_eq!(at(&by_hand, &["data", key]), at(data, &[key]), "{key}");
+    }
+
+    for (args, title) in [
+        (
+            vec![("company_id", text("C000001")), year.clone()],
+            "NoStoredPage700",
+        ),
+        (
+            vec![("company_id", text("C010477")), ("year", number(2024))],
+            "NoStoredPage700",
+        ),
+        (vec![("company_id", text("C010477"))], "InvalidReportYear"),
+        (
+            vec![("company_id", text(" ")), year.clone()],
+            "InvalidCompanyId",
+        ),
+        (vec![year.clone(), ("limit", number(0))], "InvalidLimit"),
+        (
+            vec![year.clone(), ("row_offset", number(1))],
+            "InvalidOffset",
+        ),
+    ] {
+        let (exit, reply) = screen(&mut daemon, &args);
+        assert_ne!(exit, ExitCode::Ok, "{args:?}");
+        assert!(refusal(&reply).contains(title), "{args:?}: {reply:?}");
+    }
+}
+
+#[test]
+fn a_whole_year_counts_blanks_and_puts_the_largest_difference_first() {
+    let mut daemon = Daemon::open("screen-year");
+    daemon.install_taxonomy();
+    let filings = [
+        ("C010477", FILING.to_owned()),
+        // Line 8 left out: not a zero, so this page cannot be added up.
+        (
+            "C010478",
+            variant("C010478", "IncomeTaxAllowance", "8625", None),
+        ),
+        // Line 9 three dollars lower, then five hundred.
+        (
+            "C010479",
+            variant("C010479", "CostOfService", "237552", Some("237549")),
+        ),
+        (
+            "C010480",
+            variant("C010480", "CostOfService", "237552", Some("237052")),
+        ),
+    ];
+    for (company, filing) in &filings {
+        let (exit, reply) = daemon.ingest(filing, company, 2025, &[]);
+        assert_eq!(exit, ExitCode::Ok, "{company}: {reply:?}");
+    }
+
+    let (exit, reply) = screen(
+        &mut daemon,
+        &[("company_id", text("C010478")), ("year", number(2025))],
+    );
+    assert_ne!(exit, ExitCode::Ok);
+    let why = refusal(&reply);
+    assert!(
+        why.contains("IncompletePage700") && why.contains("line 8 blank"),
+        "{why}"
+    );
+    assert_eq!(
+        at(&reply, &["data", "blank_lines"]),
+        &JsonValue::Array(vec![text("8")])
+    );
+    assert_eq!(
+        at(&reply, &["data", "computed_total_cents"]),
+        &JsonValue::Null
+    );
+
+    let whole = |daemon: &mut Daemon, extra: &[(&str, JsonValue)]| {
+        let mut args = vec![("year", number(2025))];
+        args.extend_from_slice(extra);
+        let (exit, reply) = screen(daemon, &args);
+        assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+        reply
+    };
+    let order = |reply: &JsonValue| -> Vec<(String, JsonValue)> {
+        list(at(reply, &["data", "rows"]))
+            .iter()
+            .map(|row| {
+                (
+                    at(row, &["company_id"]).as_str().unwrap().to_owned(),
+                    at(row, &["residual_cents"]).clone(),
+                )
+            })
+            .collect()
+    };
+    let named = |company: &str, residual: Option<&str>| {
+        (company.to_owned(), residual.map_or(JsonValue::Null, text))
+    };
+    let reply = whole(&mut daemon, &[]);
+    assert_eq!(
+        order(&reply),
+        [
+            named("C010480", Some("50007")),
+            named("C010479", Some("307")),
+            named("C010478", None),
+            named("C010477", Some("7")),
+        ]
+    );
+    let counts = |reply: &JsonValue| {
+        [
+            "companies",
+            "filings",
+            "complete",
+            "complete_within_one_dollar",
+        ]
+        .map(|key| at(reply, &["data", key]).clone())
+    };
+    assert_eq!(counts(&reply), [4, 4, 3, 1].map(number));
+    assert_eq!(
+        at(&reply, &["data", "blank_line_counts"]),
+        &JsonValue::Object(BTreeMap::from([("L8".into(), number(1))]))
+    );
+    assert_eq!(at(&reply, &["data", "next_offset"]), &JsonValue::Null);
+
+    // C010480 files again and gets line 9 right. The first anchor still shows the first filing.
+    let first = at(&reply, &["anchor"]).clone();
+    let corrected = FILING.replace("C010477", "C010480");
+    let (exit, stored) = daemon.ingest(&corrected, "C010480", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{stored:?}");
+    let now = whole(&mut daemon, &[]);
+    assert_eq!(counts(&now), [4, 5, 3, 2].map(number));
+    assert_eq!(order(&now)[0], named("C010479", Some("307")));
+    let (exit, one) = screen(
+        &mut daemon,
+        &[("company_id", text("C010480")), ("year", number(2025))],
+    );
+    assert_eq!(exit, ExitCode::Ok, "{one:?}");
+    assert_eq!(at(&one, &["data", "residual_cents"]), &text("7"));
+    let others = list(at(&one, &["data", "other_stored_filings"]));
+    assert_eq!(others.len(), 1);
+    assert_eq!(at(&others[0], &["residual_cents"]), &text("50007"));
+
+    let mut paged = Vec::new();
+    let mut offset = Some(0);
+    while let Some(from) = offset {
+        let page = whole(
+            &mut daemon,
+            &[
+                ("as_of", first.clone()),
+                ("limit", number(3)),
+                ("row_offset", number(from)),
+            ],
+        );
+        paged.extend(order(&page));
+        offset = (0..=4).find(|n| at(&page, &["data", "next_offset"]) == &number(*n));
+        assert!(paged.len() <= 4);
+    }
+    assert_eq!(paged, order(&reply));
 }

@@ -1841,7 +1841,7 @@ fn parse_daemon_command_opt(
                 | "--line11-barrels" | "--line12-barrel-miles" | "--pages-600-barrels"
                 | "--pages-601-barrel-miles" | "--cer-annual-barrels" | "--concept-map-toml"
                 | "--expected-concept-map-sha256" | "--raw-csv" | "--raw-rss" | "--terms-digest"
-                | "--cohort-id" | "--feed-scope" | "--form-filter" | "--staged-rss-sha256"
+                | "--cohort-id" | "--feed-scope" | "--form-filter" | "--staged-rss-sha256" | "--staged-xbrl-sha256"
                 | "--pipeline" | "--point" | "--direction" | "--trade-type"
                 | "--commodity" | "--product" | "--start-date" | "--end-date"
                 | "--fixed-heat-gj-per-1000m3"
@@ -1857,7 +1857,7 @@ fn parse_daemon_command_opt(
                 | "--expected-reparse-digest" | "--raw-id"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
-                if matches!(key.as_str(), "staged_rss_sha256" | "feed_scope" | "form_filter" | "expected_sha256" | "record_kind") && args.contains_key(&key) {
+                if matches!(key.as_str(), "staged_rss_sha256" | "staged_xbrl_sha256" | "feed_scope" | "form_filter" | "expected_sha256" | "record_kind") && args.contains_key(&key) {
                     return Err("duplicate source or feed option");
                 }
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml" | "before_xml" | "after_xml") && args.contains_key(&key) {
@@ -2155,13 +2155,19 @@ fn parse_daemon_command_opt(
             return Err("pair --from-basis and --to-basis for registered conversions, including --ideal. Omit --same-base with named bases");
         }
     }
-    if let Some(staged) = args.get("staged_rss_sha256") {
-        if verb != "filing.ingest" || args.get("record_kind").and_then(JsonValue::as_str) != Some("ecollection_rss")
-            || args.contains_key("raw_rss") || idempotency_key.is_none()
-            || !args.contains_key("retrieved_at_unix_secs")
-        {
-            return Err("--staged-rss-sha256 requires filing ingest --record-kind ecollection_rss --key and --retrieved-at-unix-secs without inline RSS");
-        }
+    let ingests = |kind: &str| verb == "filing.ingest" && args.get("record_kind").and_then(JsonValue::as_str) == Some(kind);
+    if args.contains_key("staged_rss_sha256")
+        && (!ingests("ecollection_rss") || args.contains_key("raw_rss") || idempotency_key.is_none()
+            || !args.contains_key("retrieved_at_unix_secs"))
+    {
+        return Err("--staged-rss-sha256 requires filing ingest --record-kind ecollection_rss --key and --retrieved-at-unix-secs without inline RSS");
+    }
+    if args.contains_key("staged_xbrl_sha256")
+        && (!ingests("xbrl_instance") || args.contains_key("raw_xbrl") || idempotency_key.is_none())
+    {
+        return Err("--staged-xbrl-sha256 requires filing ingest --record-kind xbrl_instance and --key without an inline filing");
+    }
+    for staged in ["staged_rss_sha256", "staged_xbrl_sha256"].iter().filter_map(|key| args.get(*key)) {
         if !staged.as_str().is_some_and(|h| h.len() == 64 && h.bytes().any(|b| b != b'0')
             && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
             return Err("expected a nonzero lowercase 64-digit SHA-256");

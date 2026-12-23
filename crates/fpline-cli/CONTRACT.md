@@ -77,6 +77,32 @@ and their counts before relying on the results. See the
 [service contract](../fpline-service/CONTRACT.md#ecollection-inventory-bd-052)
 for timestamp and completeness limits.
 
+## Load annual Form 2 and Form 6 filings (BD-055)
+
+Use a running Unix m0 daemon and its operator credential, with `FPLINE_SOCKET`
+and `FPLINE_CREDENTIAL_FILE` set as above. The input is a zip archive of XBRL
+filings as FERC published them, such as `ferc2-xbrl-2025.zip` or
+`ferc6-xbrl-2025.zip` from Catalyst Cooperative's public-domain "PUDL Raw FERC
+Form 2" and "Form 6". First unpack FERC's taxonomy for each form and year as the
+[service contract](../fpline-service/CONTRACT.md#annual-filings-from-fercs-own-files-bd-055)
+describes. Nothing here makes an outbound request.
+
+```sh
+python3 scripts/load_annual_filings.py --list ferc2-xbrl-2025.zip
+python3 scripts/load_annual_filings.py --data-dir "$DATA_DIR" --world sho.deplocal.1 \
+  ferc2-xbrl-2025.zip ferc6-xbrl-2025.zip
+
+fpline ratebase screen run --recipe page520 --year 2025
+fpline ratebase screen run --recipe page520 --year 2025 --cid C000962
+fpline ratebase screen run --recipe page700 --year 2025
+```
+
+Run it as the daemon's owner. The company and the year come from each filing.
+Filings go in by publication time, so a company's corrected filing is stored
+last and is the one the screens count. A refused filing is listed with its
+reason, the others still go in, and the exit status is 1. Running it again
+stores nothing twice.
+
 ## Replay one harvested series (BD-051)
 
 Choose the anchor for the ledger cut and use `--as-of` for the decision time.

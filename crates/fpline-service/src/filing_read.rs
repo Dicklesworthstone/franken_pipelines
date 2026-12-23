@@ -44,11 +44,9 @@ impl ServiceNode {
         let root = delta.cas_root.ok_or_else(|| {
             filing_integrity(seq, "committed filing.fact has no CAS source root")
         })?;
-        let (_, bytes) = cas.get_verified(root).map_err(|error| {
-            filing_integrity(seq, &format!("CAS source verification failed: {error}"))
-        })?;
-        if !raw_source_backed && bytes != delta.payload {
-            let cas_matches_without_idem = match (json::parse(&bytes), json::parse(&delta.payload)) {
+        if !raw_source_backed {
+            let bytes = Self::verified_filing_source(cas, seq, root)?;
+            let cas_matches_without_idem = bytes == delta.payload || match (json::parse(&bytes), json::parse(&delta.payload)) {
                 (Ok(JsonValue::Object(cas_map)), Ok(JsonValue::Object(mut delta_map))) => {
                     delta_map.retain(|k, _| !k.starts_with("_idem_"));
                     cas_map == delta_map
@@ -65,6 +63,12 @@ impl ServiceNode {
             return Err(filing_integrity(seq, "fact identity does not match the committed subject"));
         }
         Ok(row)
+    }
+
+    fn verified_filing_source(cas: &fpline_object::CasStore, seq: u64, root: fpline_core::Digest) -> Result<Vec<u8>, ProjectionError> {
+        cas.get_verified(root).map(|(_, bytes)| bytes).map_err(|error| {
+            filing_integrity(seq, &format!("CAS source verification failed: {error}"))
+        })
     }
 
     pub(crate) fn project_filing_batch(
@@ -89,9 +93,17 @@ impl ServiceNode {
             .collect();
         let mut events = Vec::new();
         let mut subjects = BTreeSet::new();
+        // A filing backs many amounts, so its bytes are hashed once for the batch.
+        let mut verified = BTreeSet::new();
         for delta in &batch.deltas {
             if delta.kind == "filing.fact" {
-                let raw_backed = delta.cas_root.is_some_and(|r| raw_source_roots.contains(&r));
+                let raw_backed = match delta.cas_root.filter(|r| raw_source_roots.contains(r)) {
+                    Some(root) => {
+                        if verified.insert(root) { Self::verified_filing_source(cas, batch.seq, root)?; }
+                        true
+                    }
+                    None => false,
+                };
                 let row = Self::verified_filing_delta_in_batch(cas, batch.seq, delta, raw_backed)?;
                 if !subjects.insert(row.fact_id.clone()) {
                     return Err(filing_integrity(batch.seq, "multiple revisions of one fact in a batch"));

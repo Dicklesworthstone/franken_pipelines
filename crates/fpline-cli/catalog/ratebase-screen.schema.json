@@ -263,6 +263,136 @@
     },
     {
       "type": "object",
+      "required": [
+        "engine",
+        "status",
+        "recipe",
+        "currency",
+        "report_year",
+        "companies",
+        "filings",
+        "complete",
+        "complete_within_one_dollar",
+        "blank_line_counts",
+        "rows",
+        "next_offset"
+      ],
+      "properties": {
+        "engine": {"type":"string"},
+        "status": {"const":"screen-only"},
+        "recipe": {"const":"page700"},
+        "currency": {"const":"USD"},
+        "report_year": {"type":"integer","minimum":1900,"maximum":9999},
+        "companies": {"type":"integer","minimum":0},
+        "filings": {"type":"integer","minimum":0},
+        "complete": {"type":"integer","minimum":0},
+        "complete_within_one_dollar": {"type":"integer","minimum":0},
+        "blank_line_counts": {"type":"object","additionalProperties":{"type":"integer","minimum":1}},
+        "rows": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": ["company_id","source_cas_digest","cell_fil_seq","blank_lines","computed_total_cents","filed_line9_cents","filed_line10_cents","residual_cents","within_one_dollar","rounded_to_cents"],
+            "properties": {
+              "company_id": {"type":"string"},
+              "source_cas_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "cell_fil_seq": {"type":"integer","minimum":1},
+              "blank_lines": {"type":"array","items":{"enum":["1","2","3","4","7c","8","9"]}},
+              "computed_total_cents": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+              "filed_line9_cents": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+              "filed_line10_cents": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+              "residual_cents": {"type":["string","null"],"pattern":"^(0|-?[1-9][0-9]*)$"},
+              "within_one_dollar": {"type":["boolean","null"]},
+              "rounded_to_cents": {"type":"boolean"}
+            }
+          }
+        },
+        "next_offset": {"type":["integer","null"],"minimum":1}
+      }
+    },
+    {
+      "type": "object",
+      "required": ["engine","status","recipe","unit","report_year","filings","company_id","accounts"],
+      "properties": {
+        "engine": {"type":"string"},
+        "status": {"const":"screen-only"},
+        "recipe": {"const":"page520"},
+        "unit": {"const":"Dth"},
+        "report_year": {"type":"integer","minimum":1900,"maximum":9999},
+        "filings": {"type":"integer","minimum":0},
+        "company_id": {"type":"string"},
+        "accounts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["company_id","system","source_cas_digest","cell_fil_seq","lines_dth","items","blank_totals","receipts_less_deliveries_and_line32_dth","receipts_match","line34_matches"],
+            "properties": {
+              "company_id": {"type":"string"},
+              "system": {"type":["string","null"]},
+              "source_cas_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "cell_fil_seq": {"type":"integer","minimum":1},
+              "lines_dth": {"type":"object","additionalProperties":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"}},
+              "items": {"type":"array","items":{"type":"object","required":["line","label","dth"],"properties":{
+                "line": {"type":"string"},
+                "label": {"type":"string"},
+                "dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"}
+              }}},
+              "blank_totals": {"type":"array","items":{"enum":["16","30","32","34"]}},
+              "receipts_less_deliveries_and_line32_dth": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"},
+              "receipts_match": {"type":["boolean","null"]},
+              "line34_matches": {"type":["boolean","null"]}
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["engine","status","recipe","unit","report_year","filings","companies","systems","with_positive_receipts","receipts_match","line34_matches","blank_total_counts","rows","next_offset"],
+      "properties": {
+        "engine": {"type":"string"},
+        "status": {"const":"screen-only"},
+        "recipe": {"const":"page520"},
+        "unit": {"const":"Dth"},
+        "report_year": {"type":"integer","minimum":1900,"maximum":9999},
+        "filings": {"type":"integer","minimum":0},
+        "companies": {"type":"integer","minimum":0},
+        "systems": {"type":"integer","minimum":0},
+        "with_positive_receipts": {"type":"integer","minimum":0},
+        "receipts_match": {"type":"object","required":["matched","denominator"],"properties":{"matched":{"type":"integer","minimum":0},"denominator":{"type":"integer","minimum":0}}},
+        "line34_matches": {"type":"object","required":["matched","denominator"],"properties":{"matched":{"type":"integer","minimum":0},"denominator":{"type":"integer","minimum":0}}},
+        "blank_total_counts": {"type":"object","additionalProperties":{"type":"integer","minimum":1}},
+        "rows": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "required": ["company_id","system","source_cas_digest","cell_fil_seq","lines_dth","items","blank_totals","receipts_less_deliveries_and_line32_dth","receipts_match","line34_matches"],
+            "properties": {
+              "company_id": {"type":"string"},
+              "system": {"type":["string","null"]},
+              "source_cas_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "cell_fil_seq": {"type":"integer","minimum":1},
+              "lines_dth": {"type":"object","additionalProperties":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"}},
+              "items": {"type":"array","items":{"type":"object","required":["line","label","dth"],"properties":{
+                "line": {"type":"string"},
+                "label": {"type":"string"},
+                "dth": {"type":"string","pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"}
+              }}},
+              "blank_totals": {"type":"array","items":{"enum":["16","30","32","34"]}},
+              "receipts_less_deliveries_and_line32_dth": {"type":["string","null"],"pattern":"^-?(0|[1-9][0-9]*)([.][0-9]{1,6})?$"},
+              "receipts_match": {"type":["boolean","null"]},
+              "line34_matches": {"type":["boolean","null"]}
+            }
+          }
+        },
+        "next_offset": {"type":["integer","null"],"minimum":1}
+      }
+    },
+    {
+      "type": "object",
       "required": ["engine","recipe","adder_millionths","multiplier_millionths"],
       "properties": {
         "engine": {"type":"string"},

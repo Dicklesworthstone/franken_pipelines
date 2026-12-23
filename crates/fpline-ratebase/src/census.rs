@@ -171,7 +171,8 @@ pub fn run_page520(
     Ok(result)
 }
 
-fn compare_filing(filing: &Page520Filing) -> Result<CensusRow, CensusError> {
+/// One filing's lines against each other. [`run_page520`] chooses which filings count.
+pub fn compare_filing(filing: &Page520Filing) -> Result<CensusRow, CensusError> {
     let receipts = filing.receipts_16.amount();
     let receipts_state = match receipts {
         Some(value) if value.is_positive() => ReceiptsState::Positive,

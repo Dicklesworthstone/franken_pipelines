@@ -1,0 +1,571 @@
+# Form 2 Page 520, current-year column, on FERC's taxonomy form-2-2024-04-01.
+# Written by scripts/ferc_concept_map.py from FERC's files; do not edit by hand.
+# package_sha256 covers the documents listed in form2-2024-04-01.sha256.
+
+schema_version = 1
+id = "ferc-form2-p520-2024-04-01"
+package_id = "ferc-form2-taxonomy"
+taxonomy_version = "2024-04-01"
+entrypoint = "https://eCollection.ferc.gov/taxonomy/form2/2024-04-01/form/form2/form-2_2024-04-01.xsd"
+package_sha256 = "sha256:d5ed75d92b27f63bbd518c83a6c3e1304e740aed30fd6b7568dce2720c005417"
+entrypoint_sha256 = "sha256:2f5b5f1495087bb1584b1b7d2ec4f22d970a09fa9cede15d70649071607787cc"
+effective_from = "2024-01-01"
+effective_to = "2025-01-01"
+
+[[concepts]]
+id = "f2.p520.l03.purchases"
+form = "2"
+page = "520"
+line = "3"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasPurchases"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Purchases" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l04.gathering_in"
+form = "2"
+page = "520"
+line = "4"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasOfOthersReceivedForGathering"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Received for Gathering" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l05.transmission_in"
+form = "2"
+page = "520"
+line = "5"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasOfOthersReceivedForTransmission"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Received for Transmission" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l06.distribution_in"
+form = "2"
+page = "520"
+line = "6"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasOfOthersReceivedForDistribution"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Received for Distribution" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l07.contract_storage_in"
+form = "2"
+page = "520"
+line = "7"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasOfOthersReceivedForContractStorage"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Received for Contract Storage" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l08.processing_in"
+form = "2"
+page = "520"
+line = "8"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasOfOthersReceivedForProductionExtractionProcessing"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Received for Production, Extraction or Processing" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l09.exchange_in"
+form = "2"
+page = "520"
+line = "9"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityExchangedGasReceivedFromOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Exchanged Gas Received from Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l10.imbalance_in"
+form = "2"
+page = "520"
+line = "10"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasReceivedAsImbalances"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Received as Imbalances" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l11.by_others_in"
+form = "2"
+page = "520"
+line = "11"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityReceiptsOfUtilitysGasTransportedByOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Receipts of the Filer's Gas Transported by Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l12.storage_withdrawal"
+form = "2"
+page = "520"
+line = "12"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityOtherGasWithdrawnFromStorage"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Gas Withdrawn from Storage" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l13.shipper_fuel"
+form = "2"
+page = "520"
+line = "13"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasReceivedFromShippersAsCompressorStationFuel"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Received from Shippers as Compressor Station Fuel" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l14.shipper_lauf"
+form = "2"
+page = "520"
+line = "14"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityGasReceivedFromShippersAsLostAndUnaccountedFor"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Received from Shippers as Lost and Unaccounted For" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l15.other_in"
+form = "2"
+page = "520"
+line = "15"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityOther"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Receipts" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l15n.other_in_item"
+form = "2"
+page = "520"
+line = "15.n"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtilityOther"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }, { axis = "{http://ferc.gov/form/2024-04-01/ferc}TypeOfGasUsagesReceivedFromOtherOperationsAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}TypeOfGasUsagesReceivedFromOtherOperationsDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Receipts, one type" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l16.receipts"
+form = "2"
+page = "520"
+line = "16"
+column = "c"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasReceivedByUtility"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Total Receipts" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l18.sales"
+form = "2"
+page = "520"
+line = "18"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityGasSales"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Sales" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l19.gathering_out"
+form = "2"
+page = "520"
+line = "19"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityDeliveriesOfGasGatheredForOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Deliveries of Gas Gathered for Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l20.transmission_out"
+form = "2"
+page = "520"
+line = "20"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityDeliveriesOfGasTransportedForOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Deliveries of Gas Transported for Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l21.distribution_out"
+form = "2"
+page = "520"
+line = "21"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityDeliveriesOfGasDistributedForOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Deliveries of Gas Distributed for Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l22.contract_storage_out"
+form = "2"
+page = "520"
+line = "22"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityDeliveriesOfContractStorageGas"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Deliveries of Contract Storage Gas" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l23.processing_out"
+form = "2"
+page = "520"
+line = "23"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityGasOfOthersDeliveredForProductionExtractionProcessing"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas of Others Delivered for Production, Extraction or Processing" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l24.exchange_out"
+form = "2"
+page = "520"
+line = "24"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityExchangeGasDeliveredToOthers"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Exchange Gas Delivered to Others" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l25.imbalance_out"
+form = "2"
+page = "520"
+line = "25"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityGasDeliveredAsImbalances"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Delivered as Imbalances" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l26.to_others_out"
+form = "2"
+page = "520"
+line = "26"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityDeliveriesOfGasToOthersForTransportation"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Deliveries of Gas to Others for Transportation" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l27.storage_injection"
+form = "2"
+page = "520"
+line = "27"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityOtherGasDeliveredToStorage"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Gas Delivered to Storage" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l28.station_fuel"
+form = "2"
+page = "520"
+line = "28"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Used for Compressor Station Fuel" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l29.other_out"
+form = "2"
+page = "520"
+line = "29"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}GasUsedForOtherDeliveriesAndGasUsedForOtherOperations"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Deliveries and Gas Used for Other Operations" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l29n.other_out_item"
+form = "2"
+page = "520"
+line = "29.n"
+column = "c"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}GasUsedForOtherDeliveriesAndGasUsedForOtherOperations"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }, { axis = "{http://ferc.gov/form/2024-04-01/ferc}TypeOfGasUsagesForOtherOperationsAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}TypeOfGasUsagesForOtherOperationsDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Other Deliveries and Gas Used for Other Operations, one type" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l30.deliveries"
+form = "2"
+page = "520"
+line = "30"
+column = "c"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Total Deliveries" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l32.lauf"
+form = "2"
+page = "520"
+line = "32"
+column = "c"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Gas Losses and Gas Unaccounted For" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"
+
+[[concepts]]
+id = "f2.p520.l34.total"
+form = "2"
+page = "520"
+line = "34"
+column = "c"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{http://ferc.gov/form/2024-04-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount"
+declared_type = "{http://www.xbrl.org/dtr/type/numeric}energyItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2009/utr}dth"], output = "Dth", basis = "BTU-IT" }
+dimensions = [{ axis = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameAxis", container = "segment", domain = "{http://ferc.gov/form/2024-04-01/ferc}SystemNameDomain" }]
+role = "reported"
+attributes = { sign = "+", scale = "0", caption = "Total Deliveries, Gas Losses and Unaccounted For" }
+authority = "18 CFR 260.1; FERC Form No. 2, page 520, Gas Account - Natural Gas; FERC taxonomy form-2-2024-04-01"

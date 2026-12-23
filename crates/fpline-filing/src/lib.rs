@@ -6,13 +6,13 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod annual;
 pub mod bls;
 pub mod boundary_coverage;
 pub mod dbf;
 pub mod ecfr;
 pub mod etariff;
 pub mod extract;
-pub mod form6;
 pub mod ingest_codec;
 pub mod lexical;
 pub mod mapping;

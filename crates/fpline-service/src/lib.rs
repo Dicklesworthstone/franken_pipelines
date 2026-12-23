@@ -36,6 +36,12 @@ mod ratebase_closure;
 #[cfg(feature = "m0")]
 pub mod harvester;
 mod filing_page;
+#[cfg(feature = "m0")]
+mod page520_filings;
+#[cfg(feature = "m0")]
+mod page700_filings;
+#[cfg(feature = "m0")]
+mod stored_filings;
 mod filing_read;
 #[cfg(feature = "m0")]
 mod filing_query;

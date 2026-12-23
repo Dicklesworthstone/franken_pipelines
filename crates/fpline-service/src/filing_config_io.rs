@@ -120,18 +120,27 @@ pub(crate) fn read_staged_ecollection(
     data_dir: &Path,
     source: fpline_claim::SourceSha256,
 ) -> Result<Vec<u8>> {
+    read_staged(data_dir, "ecollection", &format!("{}.xml", source.to_hex()), fpline_harvest::ecollection::MAX_FEED_BYTES)
+}
+
+/// A filed XBRL instance, up to the size the decoder accepts.
+pub(crate) fn read_staged_filing(
+    data_dir: &Path,
+    source: fpline_claim::SourceSha256,
+) -> Result<Vec<u8>> {
+    let bound = fpline_xbrl::xbrl::XbrlLimits::default().xml.max_input_bytes;
+    read_staged(data_dir, "filings", &format!("{}.xbrl", source.to_hex()), bound)
+}
+
+fn read_staged(data_dir: &Path, folder: &str, name: &str, bound: usize) -> Result<Vec<u8>> {
     let mut dir = data_dir.to_path_buf();
-    for part in ["ops", "ecollection"] {
+    for part in ["ops", folder] {
         dir.push(part);
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            return Err(owner_error("missing or linked eCollection staging directory"));
+            return Err(owner_error("missing or linked staging directory"));
         }
     }
-    read_owned_file(
-        &dir.join(format!("{}.xml", source.to_hex())),
-        current_uid()?,
-        fpline_harvest::ecollection::MAX_FEED_BYTES,
-    )
+    read_owned_file(&dir.join(name), current_uid()?, bound)
 }
 
 fn read_owned_file(path: &Path, uid: u32, bound: usize) -> Result<Vec<u8>> {

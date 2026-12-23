@@ -1944,18 +1944,22 @@ impl ServiceNode {
     fn handle_filing_ingest(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         // Authorize BEFORE dedup (§44.4)!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("filing.ingest", &e); }
-        if args.contains_key("staged_rss_sha256") {
+        for (staged, record_kind, inline, title, why) in [
+            ("staged_rss_sha256", "ecollection_rss", "raw_rss", "InvalidStagedRss",
+                "Staged RSS requires keyed ecollection_rss ingest without raw_rss on a Shadow or Live Unix m0 daemon."),
+            ("staged_xbrl_sha256", "xbrl_instance", "raw_xbrl", "InvalidStagedFiling",
+                "A staged filing requires keyed xbrl_instance ingest without raw_xbrl on a Shadow or Live Unix m0 daemon."),
+        ] {
+            if !args.contains_key(staged) { continue; }
             if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
                 return self.reply_auth_err("filing.ingest", &e);
             }
             if !cfg!(all(feature = "m0", unix))
-                || args.get("record_kind").and_then(JsonValue::as_str) != Some("ecollection_rss")
-                || args.contains_key("raw_rss") || idem_key.is_none()
+                || args.get("record_kind").and_then(JsonValue::as_str) != Some(record_kind)
+                || args.contains_key(inline) || idem_key.is_none()
                 || matches!(session.world, WorldId::Sim { .. })
             {
-                return self.reply_refusal("filing.ingest", 201, "InvalidStagedRss",
-                    "Staged RSS requires keyed ecollection_rss ingest without raw_rss on a Shadow or Live Unix m0 daemon.",
-                    ExitCode::Usage, vec![]);
+                return self.reply_refusal("filing.ingest", 201, title, why, ExitCode::Usage, vec![]);
             }
         }
 

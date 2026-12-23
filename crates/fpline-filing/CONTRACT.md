@@ -22,9 +22,10 @@ local `TaxonomySet`, a pinned `ConceptMap`, explicit entity and reporting-period
 selectors, and resource limits. No filesystem, network, wall clock, global state
 or automatic taxonomy download is used by these APIs.
 
-`form6::Page700::for_year(year)` picks the reviewed map and document list for an
-annual Form 6 of 2021 to 2025, and `read` extracts that year's Page 700 column for
-one company from the filing and the caller's taxonomy files.
+`annual::AnnualSchedule` picks the reviewed map and document list for a filing of
+2021 to 2025: Page 700 for a Form 6, Page 520 for a Form 2. `read` extracts that
+year's column for one company from the filing and the caller's taxonomy files, and
+`typed_members` gives the names the filer typed for a fact, such as its system.
 
 `ConceptMap::load(text, expected_sha256)` reads the existing bounded registry TOML
 profile. Each map names its exact taxonomy package/version/entrypoint and both

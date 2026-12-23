@@ -1444,6 +1444,7 @@ impl ServiceNode {
             "basis_review" => self.run_rev_cos_source_screen(session, args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
+            "page520" => self.run_page520_from_filings(session, args, "ratebase.screen"),
             "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
             "ror_stability" | "ror-stability" =>
                 self.run_ror_interval_screen(session, args, "ratebase.screen"),
@@ -1474,7 +1475,7 @@ impl ServiceNode {
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|page520|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1732,6 +1733,13 @@ impl ServiceNode {
     fn run_page700_cos_screen(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         if args.get("rules_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
             return self.run_admitted_page700_cos(session, args, verb);
+        }
+        // No amounts typed in: read them from the filings already stored.
+        let given = |key: &str| args.get(key).is_some_and(|v| !matches!(v, JsonValue::Null));
+        if (given("year") || given("company_id"))
+            && !args.keys().any(|key| key.starts_with("line") && key.ends_with("_cents") && given(key))
+        {
+            return self.run_page700_from_filings(session, args, verb);
         }
         use fpline_cos::Page700Line;
         use fpline_money::{Ccy, Money};

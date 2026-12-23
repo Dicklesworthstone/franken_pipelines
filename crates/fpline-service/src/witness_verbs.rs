@@ -788,6 +788,24 @@ impl ServiceNode {
         Ok(self.reply_ok(v, Some(anc), data, format!("prepared Form 6 Page 700 draft {draft_id} ({})", draft.assurance.disposition.as_str())))
     }
 
+    /// A filing too large for a request, left by the operator as `ops/filings/<sha256>.xbrl`.
+    fn staged_filing(&self, hex: &str) -> Result<String, &'static str> {
+        let source = fpline_claim::SourceSha256::parse_hex(hex).ok().filter(|sha| sha.to_hex() == hex)
+            .ok_or("staged_xbrl_sha256 must be a nonzero lowercase 64-digit SHA-256.")?;
+        #[cfg(unix)]
+        {
+            let bytes = crate::filing_config_io::read_staged_filing(&self.data_dir, source)
+                .map_err(|_| "Cannot read ops/filings/<sha256>.xbrl: it must be a regular file of the daemon's owner, inside the size limit.")?;
+            if fpline_core::hash::sha256_bytes(&bytes) != *source.as_bytes() { return Err("The staged file does not match its SHA-256 name."); }
+            String::from_utf8(bytes).map_err(|_| "The staged filing is not UTF-8.")
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = source;
+            Err("Staged filings need a Unix daemon.")
+        }
+    }
+
     pub(crate) fn ingest_xbrl_instance(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
         self.ingest_xbrl_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
     }
@@ -796,7 +814,13 @@ impl ServiceNode {
         use fpline_projection::{DEFAULT_AMOUNT_SCALE, RegisteredScale};
         use fpline_xbrl::sha256::sha256_bytes;
         let v = "filing.ingest";
-        let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidXbrl", "xbrl_instance requires `raw_xbrl` string.")); };
+        let given = |k: &str| args.get(k).filter(|value| !matches!(value, JsonValue::Null));
+        let staged;
+        let raw_xbrl = match (given("raw_xbrl"), given("staged_xbrl_sha256")) {
+            (Some(JsonValue::String(text)), None) => text.as_str(),
+            (None, Some(JsonValue::String(hex))) => { staged = self.staged_filing(hex).map_err(|why| self.w_usage(s, "CELL-FIL", v, "InvalidStagedFiling", why))?; staged.as_str() }
+            _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidXbrl", "xbrl_instance requires either `raw_xbrl` or `staged_xbrl_sha256`.")),
+        };
         let opt_sha = |k: &str, def: [u8; 32]| -> Result<[u8; 32], ServiceReply> {
             match optional_opt_str_arg(args, k).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidSha256", m))? {
                 None => Ok(def),
@@ -805,7 +829,8 @@ impl ServiceNode {
         };
         let exp_sha = opt_sha("expected_sha256", sha256_bytes(raw_xbrl.as_bytes()))?;
         let req_comp = optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?;
-        // A caller who names no map, taxonomy or request is asking for Page 700 of a Form 6, read with FERC's taxonomy.
+        // A caller who names no map, taxonomy or request is asking for the reviewed schedule of a Form 6 or
+        // Form 2, read with FERC's taxonomy.
         let own = ["concept_map_toml", "expected_concept_map_sha256", "taxonomy_package", "request"];
         let inline = if own.iter().any(|k| args.get(*k).is_some_and(|value| !matches!(value, JsonValue::Null))) {
             let Some(cmap_toml) = args.get("concept_map_toml").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidConceptMap", "xbrl_instance requires `concept_map_toml` string.")); };
@@ -819,15 +844,17 @@ impl ServiceNode {
             let req_b = json::encode(rq).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", e))?;
             fpline_filing::ingest_codec::decode_xbrl_ingest_json(raw_xbrl, cmap_toml, exp_sha, cmap_sha, &tax_b, &req_b, req_comp)
         } else {
-            let Some(company) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| !id.trim().is_empty()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidCompanyId", "Reading Page 700 requires `company_id`, the company's FERC identifier, such as C010477.")); };
-            let Some(year) = args.get("report_year").and_then(json_u64).and_then(|year| i32::try_from(year).ok()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidReportYear", "Reading Page 700 requires `report_year`.")); };
-            fpline_filing::form6::Page700::for_year(year).and_then(|page| {
-                let folder = self.data_dir.join("taxonomies").join(format!("form6-{}", page.taxonomy_version()));
+            let Some(company) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| !id.trim().is_empty()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidCompanyId", "Reading an annual filing requires `company_id`, the company's FERC identifier, such as C010477.")); };
+            let Some(year) = args.get("report_year").and_then(json_u64).and_then(|year| i32::try_from(year).ok()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidReportYear", "Reading an annual filing requires `report_year`.")); };
+            fpline_filing::annual::AnnualSchedule::for_filing(raw_xbrl, year).and_then(|schedule| {
+                let folder = self.data_dir.join("taxonomies").join(schedule.taxonomy_name());
                 let files = files_under(&folder).map_err(|e| fpline_filing::ingest_codec::XbrlIngestError {
                     code: Some(242), title: "TaxonomyNotInstalled", is_usage: false,
-                    message: format!("FERC's Form 6 taxonomy {} is read from {}: {e}", page.taxonomy_version(), folder.display()),
+                    message: format!("FERC's taxonomy {} is read from {}: {e}", schedule.taxonomy_name(), folder.display()),
                 })?;
-                page.read(raw_xbrl, exp_sha, company, &files, req_comp)
+                let documents = schedule.documents(&files)?;
+                let taxonomy = schedule.taxonomy(&documents)?;
+                schedule.read(&taxonomy, raw_xbrl, exp_sha, company, req_comp)
             })
         };
         let dec = dec
@@ -893,16 +920,21 @@ impl ServiceNode {
             let unusable = cell.facts().iter().filter_map(|fact| fact.require_usable().err()).map(|e| JsonValue::string(e.detail)).collect();
             for (fi, ef) in cell.facts().iter().enumerate() {
                 if let Ok(mv) = ef.require_usable() {
+                    let members = rule.map(|r| fpline_filing::annual::typed_members(&batch, r, ef)).unwrap_or_default();
+                    let members = (!members.is_empty()).then(|| JsonValue::Object(members.into_iter().map(|(axis, text)| (axis.to_owned(), JsonValue::string(text))).collect()));
                     match mv {
                         MappedValue::Decimal(dec) | MappedValue::DurationHours(dec) => {
                             let fid = format!("ff_{}", &hash(format!("xbrl:{}:{}:{fi}", cas_m.root.to_hex(), cell.rule_id()).as_bytes()).to_hex()[..16]);
                             let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: eid.to_owned(), form_kind: form_kind.to_owned(), report_year: ryear, schedule: sched.to_owned(), line_code: line_c.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: unit_s.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
-                            let fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(eid)), ("form_kind".into(), JsonValue::string(form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(sched)), ("line_code".into(), JsonValue::string(line_c)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(unit_s))]);
+                            let mut fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(eid)), ("form_kind".into(), JsonValue::string(form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(sched)), ("line_code".into(), JsonValue::string(line_c)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(unit_s))]);
+                            if let Some(members) = &members { fm.insert("members".into(), members.clone()); }
                             let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
                             deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
                             events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
                             fact_ids.push(fid.clone());
-                            vals_j.push(JsonValue::Object(BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("scale".into(), JsonValue::unsigned(u64::from(dec.scale)))])));
+                            let mut value = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("scale".into(), JsonValue::unsigned(u64::from(dec.scale)))]);
+                            if let Some(members) = members { value.insert("members".into(), members); }
+                            vals_j.push(JsonValue::Object(value));
                         }
                         MappedValue::Text(t) => vals_j.push(JsonValue::Object(BTreeMap::from([("text".into(), JsonValue::string(t))]))),
                         MappedValue::DateSupport(ds) => vals_j.push(JsonValue::Object(BTreeMap::from([("date_support".into(), JsonValue::string(format!("{ds:?}")))]))),

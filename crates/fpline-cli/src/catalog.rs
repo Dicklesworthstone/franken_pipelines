@@ -533,10 +533,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|rev_cos_persistence|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery or rev_cos_persistence use --year and --vintage latest-at-cut.",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|pct_discovery|kahn|keystone|census|rev_cos|rev_cos_persistence|basis_review|basis_coverage|page700|page520|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay). For pct_discovery or rev_cos_persistence use --year and --vintage latest-at-cut.",
         vec![
             str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence. Read-only basis_review checks retained tariff clauses against owner declarations. Use movement and index_year for ceiling evidence or company_id, year and vintage for revenue/COS. Use basis_coverage with year and vintage for all installed carriers. Use ror_stability with company_id, year and vintage for C1–C3 deciles and membership changes.", false),
-            str_arg("company_id", "Canonical FERC CID for individual screens. Omit for rev_cos_persistence to rank recurring USD gaps over the visible two-year roster. Keystone requires C001060.", false),
+            str_arg("company_id", "Canonical FERC CID for individual screens. Omit for rev_cos_persistence to rank recurring USD gaps over the visible two-year roster, and for page700 or page520 with year to add up every stored Form 6 or Form 2. Keystone requires C001060.", false),
             number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
             str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
             number_arg("index_year", "Ceiling index period beginning July 1; any supplied year must agree."),
@@ -546,7 +546,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             choice_arg("purpose", "Fuel and Keystone screening support reported arithmetic; physical attribution requests refuse 104.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity", "measurement-quality", "hydraulics", "analysis"]),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             str_arg("oracle", "Expected SHA-256 of the independently captured Page 520 comparison panel.", false),
-            number_arg("limit", "Maximum Page 520 evidence keys, 1 to 100 eCollection filings or 1 to 16 PCT movements. Tallies span the full selection."),
+            number_arg("limit", "Maximum Page 520 evidence keys, 1 to 100 eCollection filings, page700 companies or page520 systems, or 1 to 16 PCT movements. Tallies span the full selection."),
             str_arg("cursor", "Continue ecollection_feed or pct_discovery with the original filters using next_cursor.", false),
             str_arg("form_filter", "Filter ecollection_feed by form, for example 3q-gas, 2a or 6q.", false),
             bool_arg("only_eligible_downloads", "Show eCollection filings with public in-scope XBRL or HTML descriptors."),
@@ -2052,7 +2052,7 @@ mod tests {
         }
 
         for recipe in [
-            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "rev_cos_persistence", "basis_review", "basis_coverage", "page700", "cos_cohort",
+            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "rev_cos_persistence", "basis_review", "basis_coverage", "page700", "page520", "cos_cohort",
             "ror_interval", "ror_stability", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
             "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
             "rm26_report", "crosswalk_candidates", "crosswalk_em", "staff_roe_replay",

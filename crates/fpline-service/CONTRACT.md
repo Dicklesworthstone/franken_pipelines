@@ -202,24 +202,75 @@ metadata only. A missing version is a domain refusal, a busy writer returns
 a conflict and an unverifiable store or pin returns `ReplayMismatch`.
 This read has no ledger anchor and creates no gate witness.
 
-## Form 6 Page 700 from a filing (BD-055)
+## Annual filings from FERC's own files (BD-055)
 
-`filing.ingest` with `record_kind=xbrl_instance` and only `raw_xbrl`,
+`filing.ingest` with `record_kind=xbrl_instance` and only the filing,
 `company_id` (the FERC identifier, such as `C010477`) and `report_year` reads
-Page 700 with the taxonomy FERC published for that year. Years 2021 to 2025
-are covered. The operator unpacks that taxonomy, with the XBRL International
-schemas it imports, anywhere under `taxonomies/form6-<version>/` in the data
+Page 700 of a Form 6 or Page 520, the gas account, of a Form 2. The filing
+itself says which form it is. It is read with the taxonomy FERC published for
+that form and year; years 2021 to 2025 are covered. The operator unpacks that
+taxonomy, with the standard schemas it imports, anywhere under
+`taxonomies/form6-<version>/` or `taxonomies/form2-<version>/` in the data
 directory. Documents are recognised by SHA-256, so names and folders do not
 matter, links are not followed, and a missing or altered document is refused
 by its address. Lines the filer left out are absent, never zero, and
 `require_complete=true` refuses them. A line that was filed but cannot be used,
 for example in the wrong unit, stores nothing and gives its reason under
-`unusable`.
+`unusable`. Where the filer types a name, such as the pipeline system or what an
+itemized entry is for, the stored fact and the reply keep it under `members`.
 
-The filing travels inside the request, so it must fit the 1 MiB RPC limit.
-Other forms still need `concept_map_toml`, `taxonomy_package` and `request`, and
-so does `admission_context`, because the admitted record holds its own taxonomy
-for replay.
+The filing travels inside the request as `raw_xbrl`, which must fit the 1 MiB
+RPC limit, or waits in the data directory. For a waiting file the operator sends
+`staged_xbrl_sha256` with an idempotency key, on a Unix m0 Shadow or Live node
+and with both FilingWrite and OperatorRead. Only
+`ops/filings/<lowercase-sha256>.xbrl` is read, under the ownership, permission
+and link rules of a staged eCollection feed, up to the size the decoder accepts,
+and only if its bytes match that name.
+
+Other forms and schedules still need `concept_map_toml`, `taxonomy_package` and
+`request`, and so does `admission_context`, because the admitted record holds
+its own taxonomy for replay.
+
+## Adding up stored Page 700 filings (BD-074)
+
+`ratebase.screen` with `recipe=page700`, `year` and `company_id` adds lines 1
+to 4, 7c and 8 of the stored filing and takes away filed line 9. It reads the
+amounts `filing.ingest` stored, at `as_of` or the current cut, and nothing is
+typed in. A blank line is refused with 270 and named; it is never read as zero.
+Sums are exact. Amounts are shown in cents, half to even, and
+`rounded_to_cents` says when a filed amount was finer than that.
+
+Without `company_id` the reply covers every company with stored Page 700
+amounts for the year. Those that do not add up within one dollar come first,
+largest difference first, then those with a blank line. The counts span the
+whole year; `limit` and `row_offset` page the rows, and a later page must repeat
+the first reply's anchor as `as_of`. A company that filed again counts once, by
+the filing stored last, and the reply for one company lists its other stored
+filings. A filing with no Page 700 amounts at all stores nothing, so it is in
+neither count.
+
+Line 10, revenue, is shown as filed. The reply makes no comparison of revenue
+with cost, which needs the rate basis and stays with `rev_cos`. Every reply is
+`screen-only`. Amounts typed in as `line1_cents` to `line9_cents` are still
+accepted and take precedence.
+
+## Comparing stored gas accounts (BD-055, BD-083)
+
+`ratebase.screen` with `recipe=page520` and `year` compares, for each pipeline
+system, gas received (Page 520 line 16) with gas delivered and line 32 (lines 30
+and 32), and the same sum with filed line 34. It uses the census rule of BD-083:
+within 1 Dth or one millionth of the receipts. It reads the amounts
+`filing.ingest` stored, at `as_of` or the current cut. A blank line leaves its
+comparison null and is never read as zero; `blank_totals` names it. Line 32 is
+shown as filed and is not described as a measured loss or as a balancing entry.
+
+With `company_id` the reply gives every line the company filed for each of its
+systems. Without it the reply covers every company with stored Page 520 amounts
+for the year: accounts that do not match come first, largest difference first,
+then those with a blank line, then the rest. Each count carries its own
+denominator and spans the whole year. Paging and refiled years work as for
+Page 700. Every reply is `screen-only`. It is not the KA-RB-04 census, which
+fixes its population, vintages and evidence in advance.
 
 ## eCollection inventory (BD-052)
 
