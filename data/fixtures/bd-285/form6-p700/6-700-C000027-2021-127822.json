@@ -2,23 +2,63 @@
  "bead": "BD-285",
  "cid": "C000027",
  "company": "MOEM Pipeline LLC",
+ "contexts": {
+  "c-00": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000027",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-00",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-01-01"
+   }
+  },
+  "c-12": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000027",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-12",
+   "period": {
+    "date": "2021-12-31",
+    "kind": "instant"
+   }
+  },
+  "c-13": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000027",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-13",
+   "period": {
+    "date": "2020-12-31",
+    "kind": "instant"
+   }
+  },
+  "c-14": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000027",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-14",
+   "period": {
+    "end": "2020-12-31",
+    "kind": "duration",
+    "start": "2020-01-01"
+   }
+  }
+ },
  "facts": [
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}OperatingAndMaintenanceExpenses",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "1",
    "locator": {
@@ -46,19 +86,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}OperatingAndMaintenanceExpenses",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "1",
    "locator": {
@@ -86,19 +114,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}DepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "2",
    "locator": {
@@ -126,19 +142,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}DepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "2",
    "locator": {
@@ -166,19 +170,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AfudcDepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "3",
    "locator": {
@@ -206,19 +198,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AfudcDepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "3",
    "locator": {
@@ -246,19 +226,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AmortizationOfDeferredEarnings",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "4",
    "locator": {
@@ -286,18 +254,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}ReturnOnRateBase",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-12",
-    "period": {
-     "date": "2021-12-31",
-     "kind": "instant"
-    }
-   },
+   "context": "c-12",
    "decimals": "INF",
    "line": "7c",
    "locator": {
@@ -325,18 +282,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}ReturnOnRateBase",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-13",
-    "period": {
-     "date": "2020-12-31",
-     "kind": "instant"
-    }
-   },
+   "context": "c-13",
    "decimals": "INF",
    "line": "7c",
    "locator": {
@@ -364,19 +310,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}CostOfService",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "9",
    "locator": {
@@ -404,19 +338,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}CostOfService",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "9",
    "locator": {
@@ -444,19 +366,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}InterstateOperatingRevenues",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "10",
    "locator": {
@@ -484,19 +394,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}InterstateOperatingRevenues",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "10",
    "locator": {
@@ -524,19 +422,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "11",
    "locator": {
@@ -564,19 +450,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "11",
    "locator": {
@@ -604,19 +478,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "12",
    "locator": {
@@ -644,19 +506,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "12",
    "locator": {
@@ -684,19 +534,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}OperatingAndMaintenanceExpenses",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "1",
    "locator": {
@@ -724,19 +562,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}OperatingAndMaintenanceExpenses",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "1",
    "locator": {
@@ -764,19 +590,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}DepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "2",
    "locator": {
@@ -804,19 +618,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}DepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "2",
    "locator": {
@@ -844,19 +646,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AfudcDepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "3",
    "locator": {
@@ -884,19 +674,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AfudcDepreciationExpense",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "3",
    "locator": {
@@ -924,19 +702,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}AmortizationOfDeferredEarnings",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "4",
    "locator": {
@@ -964,18 +730,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}ReturnOnRateBase",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-12",
-    "period": {
-     "date": "2021-12-31",
-     "kind": "instant"
-    }
-   },
+   "context": "c-12",
    "decimals": "INF",
    "line": "7c",
    "locator": {
@@ -1003,18 +758,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}ReturnOnRateBase",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-13",
-    "period": {
-     "date": "2020-12-31",
-     "kind": "instant"
-    }
-   },
+   "context": "c-13",
    "decimals": "INF",
    "line": "7c",
    "locator": {
@@ -1042,19 +786,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}CostOfService",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "9",
    "locator": {
@@ -1082,19 +814,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}CostOfService",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "9",
    "locator": {
@@ -1122,19 +842,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}InterstateOperatingRevenues",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "10",
    "locator": {
@@ -1162,19 +870,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}InterstateOperatingRevenues",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "10",
    "locator": {
@@ -1202,19 +898,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "11",
    "locator": {
@@ -1242,19 +926,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "11",
    "locator": {
@@ -1282,19 +954,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-00",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "c-00",
    "decimals": "INF",
    "line": "12",
    "locator": {
@@ -1322,19 +982,7 @@
   {
    "column": "prior_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000027",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "c-14",
-    "period": {
-     "end": "2020-12-31",
-     "kind": "duration",
-     "start": "2020-01-01"
-    }
-   },
+   "context": "c-14",
    "decimals": "INF",
    "line": "12",
    "locator": {
@@ -1368,14 +1016,14 @@
   "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
   "selection_sha256": "0d99e24f29624a75bbe254baebde0aa56d1608688596e5f281bfc3433ab2e785",
   "tool": "scripts/oracle_p700_handcheck.py",
-  "tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2"
+  "tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
  },
  "report_year": 2021,
  "report_year_lines_absent": [
   "4",
   "8"
  ],
- "schema": "fpline.filing-handcheck/1",
+ "schema": "fpline.filing-handcheck/2",
  "selected_by": [
   "H5-duplicate"
  ],

@@ -244,8 +244,9 @@ def main(archive_dir, out_dir):
         stem = f"2-520-{cid}-{year}-{doc}"
         oracle_id = f"filing-handcheck/{stem}"
         report_lines = {f["line"] for f in filing["facts"] if f["column"] == "report_year"}
+        contexts, facts = h.tabulate(filing["facts"])
         fixture = {
-            "schema": "fpline.filing-handcheck/1",
+            "schema": "fpline.filing-handcheck/2",
             "oracle_id": oracle_id,
             "bead": "BD-285",
             "selected_by": reasons,
@@ -268,7 +269,8 @@ def main(archive_dir, out_dir):
                 "vintage": meta["vintage"],
                 "schema_refs": filing["reading"]["schema_refs"],
             },
-            "facts": sorted(filing["facts"], key=lambda f: f["locator"]["byte_offset"]),
+            "contexts": contexts,
+            "facts": facts,
             "report_year_lines_absent": [c["line"] for c in selection["page"]["concepts"] if c["line"] not in report_lines],
             "reading": {
                 "tool": "scripts/oracle_p520_handcheck.py",

@@ -36,7 +36,7 @@
   {
    "fixture": "form6-p700/6-700-C000025-2025-402536.json",
    "oracle_id": "filing-handcheck/6-700-C000025-2025-402536",
-   "outputs_digest": "blake3:08b63b0934f54c0d85d3bfd988483387f4fe43ed7f0ab8120c3fb1d29e940473",
+   "outputs_digest": "blake3:3ae4889e0644c18f835dd54b50f38e5e4e9f22d4b8962aef975d7ea4d813979e",
    "selected_by": [
     "H4-negative"
    ]
@@ -44,7 +44,7 @@
   {
    "fixture": "form6-p700/6-700-C000027-2021-127822.json",
    "oracle_id": "filing-handcheck/6-700-C000027-2021-127822",
-   "outputs_digest": "blake3:0605c8b933dd1033765dae6a345b049632f69f47fa1e79cbc7266fd666702f09",
+   "outputs_digest": "blake3:fab0c1360b650503899d48c2788eac22277d1201a6a7b005225c3fbb0685455f",
    "selected_by": [
     "H5-duplicate"
    ]
@@ -52,7 +52,7 @@
   {
    "fixture": "form6-p700/6-700-C001060-2021-129014.json",
    "oracle_id": "filing-handcheck/6-700-C001060-2021-129014",
-   "outputs_digest": "blake3:0739402a67b4f66a10a6885a1767e359edb28d63115eaae9e758a5e7dca741f1",
+   "outputs_digest": "blake3:440969cbe440d11ad6bd56ee839c888ead2294c37eafa634009f694887cf69b0",
    "selected_by": [
     "R1-keystone"
    ]
@@ -60,7 +60,7 @@
   {
    "fixture": "form6-p700/6-700-C001060-2022-162482.json",
    "oracle_id": "filing-handcheck/6-700-C001060-2022-162482",
-   "outputs_digest": "blake3:1d1b9d37835fe59ccfcc99ea440ab35c165cc3f951e49ec55150edfca21c1da6",
+   "outputs_digest": "blake3:a982795faa87e40837f8efb4b682c89c1a872a2ed87b905ea06dfa91cd8f2de6",
    "selected_by": [
     "R1-keystone"
    ]
@@ -68,7 +68,7 @@
   {
    "fixture": "form6-p700/6-700-C001060-2023-221673.json",
    "oracle_id": "filing-handcheck/6-700-C001060-2023-221673",
-   "outputs_digest": "blake3:4bae30f67869f3abc5b65ef32d55bc87a241936f73de249219edfca9f4a7f3a4",
+   "outputs_digest": "blake3:fa617c667cd4da31290fe5425fdc4492d9364daf6b2440bcbcf17c77e836d829",
    "selected_by": [
     "R1-keystone"
    ]
@@ -76,7 +76,7 @@
   {
    "fixture": "form6-p700/6-700-C001060-2024-321529.json",
    "oracle_id": "filing-handcheck/6-700-C001060-2024-321529",
-   "outputs_digest": "blake3:11a2c4670bbdcd42bb7be10bd3d85dc05b4186880582df285e135944c36e24f2",
+   "outputs_digest": "blake3:831cb77ed556b68570f4fd46bef4159974a3b4d39103edd97e10fb5a327fcfb0",
    "selected_by": [
     "R1-keystone"
    ]
@@ -84,7 +84,7 @@
   {
    "fixture": "form6-p700/6-700-C001060-2025-401841.json",
    "oracle_id": "filing-handcheck/6-700-C001060-2025-401841",
-   "outputs_digest": "blake3:83497a35ae3422ebd3e52279eda5a6d69f979bb18bbf51161fee76ad10605661",
+   "outputs_digest": "blake3:50b0786fa9f26ba5f72eeb5b2d4718be8c86d2dc859dd87a05349c1fd8cc784a",
    "selected_by": [
     "R1-keystone"
    ]
@@ -92,7 +92,7 @@
   {
    "fixture": "form6-p700/6-700-C001137-2025-402326.json",
    "oracle_id": "filing-handcheck/6-700-C001137-2025-402326",
-   "outputs_digest": "blake3:63412e04d710fd30c4c738149855e32cbc9fa26778808a14f95790635060dfa2",
+   "outputs_digest": "blake3:5ad36fb7d5a7e4ca34a626263571fb0f4c85549ff11f85a4f510e6de71dff6b7",
    "selected_by": [
     "H1-blank-line"
    ]
@@ -100,7 +100,7 @@
   {
    "fixture": "form6-p700/6-700-C001329-2024-325911.json",
    "oracle_id": "filing-handcheck/6-700-C001329-2024-325911",
-   "outputs_digest": "blake3:112eb83d06facb9803eeeb27e9a4a59e753b9a642acf40ec091a4be0ad3f57e6",
+   "outputs_digest": "blake3:3ec9f5cbe30404ef52580f507c6dfc33ab6fc63b20d2626911ae93a2b235b091",
    "selected_by": [
     "H7-restated-prior-year"
    ]
@@ -108,7 +108,7 @@
   {
    "fixture": "form6-p700/6-700-C001329-2025-415537.json",
    "oracle_id": "filing-handcheck/6-700-C001329-2025-415537",
-   "outputs_digest": "blake3:8dc3671b469f9302300231c2491b21ced0d4dd2c4d8d2877523e69f4d59a75bc",
+   "outputs_digest": "blake3:eb2acbb66f91dbd237503cb46380e5ed9094198deb01c5ff87c87dfe39ce56eb",
    "selected_by": [
     "H7-restated-prior-year"
    ]
@@ -116,7 +116,7 @@
   {
    "fixture": "form6-p700/6-700-C005217-2025-402984.json",
    "oracle_id": "filing-handcheck/6-700-C005217-2025-402984",
-   "outputs_digest": "blake3:6525befff09b01ad09a41870792163fd255b97ddd4fab8b1e434e8e28952021e",
+   "outputs_digest": "blake3:fdb36bc53efe63dc6c6f4b40f96583781ffbed2d4f5cac4d7700cc5ea27fbb76",
    "selected_by": [
     "R2-controls"
    ]
@@ -124,7 +124,7 @@
   {
    "fixture": "form6-p700/6-700-C005287-2025-404143.json",
    "oracle_id": "filing-handcheck/6-700-C005287-2025-404143",
-   "outputs_digest": "blake3:774bc262eba0d1c8a08e976eed8f22b0deab5cf64fc64e8e1ff30c8ffd32fee8",
+   "outputs_digest": "blake3:b26ac1a32e859476c3b194262273fdd468d3d5496cbc3eb62f5f29944d5fcb78",
    "selected_by": [
     "H6-resubmitted"
    ]
@@ -132,7 +132,7 @@
   {
    "fixture": "form6-p700/6-700-C005287-2025-428995.json",
    "oracle_id": "filing-handcheck/6-700-C005287-2025-428995",
-   "outputs_digest": "blake3:68dc5906febb3592b4a38f27b041b22a50de8501e6f72fb2aeba7a1075dc9d52",
+   "outputs_digest": "blake3:60964fa38fb779f84a3866c1be16812b7c7282b624b28121f8428615e57be638",
    "selected_by": [
     "H6-resubmitted"
    ]
@@ -140,7 +140,7 @@
   {
    "fixture": "form6-p700/6-700-C010598-2025-404148.json",
    "oracle_id": "filing-handcheck/6-700-C010598-2025-404148",
-   "outputs_digest": "blake3:38cde9ba736ac2ccd75aa2d145ea92c339f2e375d4e9993f0915a588e91c0a55",
+   "outputs_digest": "blake3:da9705634669170ec3d8c56b490052763516f241c9e3deae35e5015bd41cca4f",
    "selected_by": [
     "H3-finer-than-stated"
    ]
@@ -148,7 +148,7 @@
   {
    "fixture": "form6-p700/6-700-C011792-2025-404826.json",
    "oracle_id": "filing-handcheck/6-700-C011792-2025-404826",
-   "outputs_digest": "blake3:b0f7bf1c6064f3d2b852b6253d97525d876127adbdaa8fff7dd191ef498750e2",
+   "outputs_digest": "blake3:4d10f75c32d6263deb31bfc60b8701f4439ef238193dae0736a02dfb5be276c3",
    "selected_by": [
     "H2-nil"
    ]
@@ -156,7 +156,7 @@
   {
    "fixture": "form6-p700/6-700-C012474-2025-404887.json",
    "oracle_id": "filing-handcheck/6-700-C012474-2025-404887",
-   "outputs_digest": "blake3:73e67015a1b52adfb352608d46a368902236376dda04c4a1fbff2ee238e092f8",
+   "outputs_digest": "blake3:fcb9a4b90661d9d8817ccf38c012df767609628dd6e6acfe05037c651ac1182e",
    "selected_by": [
     "R2-controls"
    ]
@@ -261,5 +261,5 @@
  ],
  "schema": "fpline.filing-handcheck-manifest/1",
  "selection_sha256": "0d99e24f29624a75bbe254baebde0aa56d1608688596e5f281bfc3433ab2e785",
- "tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2"
+ "tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
 }

@@ -2,34 +2,292 @@
  "bead": "BD-285",
  "cid": "C000118",
  "company": "Alliance Pipeline L.P.",
+ "contexts": {
+  "i1ee66f1aceb542a2bb819fefef4bf409_D20211201-20211231": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
+      "raw": "ferc:DiscountedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i1ee66f1aceb542a2bb819fefef4bf409_D20211201-20211231",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-12-01"
+   }
+  },
+  "i2a6fdbd71d084ec0bf58146ce30f6998_D20211001-20211031": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
+      "raw": "ferc:DiscountedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i2a6fdbd71d084ec0bf58146ce30f6998_D20211001-20211031",
+   "period": {
+    "end": "2021-10-31",
+    "kind": "duration",
+    "start": "2021-10-01"
+   }
+  },
+  "i2f511cac484b45ffb46964df8d3c6ee4_D20211201-20211231": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
+      "raw": "ferc:RecourseRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i2f511cac484b45ffb46964df8d3c6ee4_D20211201-20211231",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-12-01"
+   }
+  },
+  "i370f1359f40b470190b3b7e3af8ab74b_D20211001-20211031": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
+      "raw": "ferc:RecourseRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i370f1359f40b470190b3b7e3af8ab74b_D20211001-20211031",
+   "period": {
+    "end": "2021-10-31",
+    "kind": "duration",
+    "start": "2021-10-01"
+   }
+  },
+  "i48f45c65a59b4e2db8750cef275ef954_D20211101-20211130": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i48f45c65a59b4e2db8750cef275ef954_D20211101-20211130",
+   "period": {
+    "end": "2021-11-30",
+    "kind": "duration",
+    "start": "2021-11-01"
+   }
+  },
+  "i4e1722406ca9442289c0e1e9a6fd592d_D20211101-20211130": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
+      "raw": "ferc:DiscountedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i4e1722406ca9442289c0e1e9a6fd592d_D20211101-20211130",
+   "period": {
+    "end": "2021-11-30",
+    "kind": "duration",
+    "start": "2021-11-01"
+   }
+  },
+  "i63262de722ee4d0ca5eb9843f5384add_D20211101-20211130": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
+      "raw": "ferc:NegotiatedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i63262de722ee4d0ca5eb9843f5384add_D20211101-20211130",
+   "period": {
+    "end": "2021-11-30",
+    "kind": "duration",
+    "start": "2021-11-01"
+   }
+  },
+  "i75b479e09647452eb8899a82067bc678_D20211001-20211031": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i75b479e09647452eb8899a82067bc678_D20211001-20211031",
+   "period": {
+    "end": "2021-10-31",
+    "kind": "duration",
+    "start": "2021-10-01"
+   }
+  },
+  "i848e7b83b5e24f209d8c91e0391fdc01_D20211101-20211130": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
+      "raw": "ferc:RecourseRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "i848e7b83b5e24f209d8c91e0391fdc01_D20211101-20211130",
+   "period": {
+    "end": "2021-11-30",
+    "kind": "duration",
+    "start": "2021-11-01"
+   }
+  },
+  "idfb1a99bfed747179e6aa053966440d9_D20211001-20211031": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
+      "raw": "ferc:NegotiatedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "idfb1a99bfed747179e6aa053966440d9_D20211001-20211031",
+   "period": {
+    "end": "2021-10-31",
+    "kind": "duration",
+    "start": "2021-10-01"
+   }
+  },
+  "ie2077a5ad7154fd8a1459653ac75e8fc_D20211201-20211231": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:AppliedRateTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
+      "raw": "ferc:NegotiatedRateMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "ie2077a5ad7154fd8a1459653ac75e8fc_D20211201-20211231",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-12-01"
+   }
+  },
+  "iec36d50add004633870c15986adf2744_D20211201-20211231": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "iec36d50add004633870c15986adf2744_D20211201-20211231",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-12-01"
+   }
+  },
+  "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:SystemNameAxis",
+     "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameAxis",
+     "member": {
+      "element": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameDomain",
+      "kind": "typed",
+      "text": "0"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C000118",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
+   "period": {
+    "end": "2021-12-31",
+    "kind": "duration",
+    "start": "2021-01-01"
+   }
+  }
+ },
  "facts": [
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}QuantityOfNaturalGasReceivedByUtility",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:SystemNameAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameAxis",
-      "member": {
-       "element": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameDomain",
-       "kind": "typed",
-       "text": "0"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
    "decimals": "0",
    "line": "16",
    "locator": {
@@ -57,30 +315,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:SystemNameAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameAxis",
-      "member": {
-       "element": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameDomain",
-       "kind": "typed",
-       "text": "0"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
    "decimals": "0",
    "line": "30",
    "locator": {
@@ -108,30 +343,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:SystemNameAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameAxis",
-      "member": {
-       "element": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameDomain",
-       "kind": "typed",
-       "text": "0"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -159,30 +371,7 @@
   {
    "column": "report_year",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:SystemNameAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameAxis",
-      "member": {
-       "element": "{http://ferc.gov/form/2022-01-01/ferc}SystemNameDomain",
-       "kind": "typed",
-       "text": "0"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-01-01"
-    }
-   },
+   "context": "ief45fc5b04d2412f86be2458e5f4f376_D20210101-20211231",
    "decimals": "0",
    "line": "34",
    "locator": {
@@ -210,30 +399,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
-       "raw": "ferc:DiscountedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i2a6fdbd71d084ec0bf58146ce30f6998_D20211001-20211031",
-    "period": {
-     "end": "2021-10-31",
-     "kind": "duration",
-     "start": "2021-10-01"
-    }
-   },
+   "context": "i2a6fdbd71d084ec0bf58146ce30f6998_D20211001-20211031",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -261,30 +427,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
-       "raw": "ferc:NegotiatedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "idfb1a99bfed747179e6aa053966440d9_D20211001-20211031",
-    "period": {
-     "end": "2021-10-31",
-     "kind": "duration",
-     "start": "2021-10-01"
-    }
-   },
+   "context": "idfb1a99bfed747179e6aa053966440d9_D20211001-20211031",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -312,30 +455,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
-       "raw": "ferc:RecourseRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i370f1359f40b470190b3b7e3af8ab74b_D20211001-20211031",
-    "period": {
-     "end": "2021-10-31",
-     "kind": "duration",
-     "start": "2021-10-01"
-    }
-   },
+   "context": "i370f1359f40b470190b3b7e3af8ab74b_D20211001-20211031",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -363,19 +483,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i75b479e09647452eb8899a82067bc678_D20211001-20211031",
-    "period": {
-     "end": "2021-10-31",
-     "kind": "duration",
-     "start": "2021-10-01"
-    }
-   },
+   "context": "i75b479e09647452eb8899a82067bc678_D20211001-20211031",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -403,30 +511,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
-       "raw": "ferc:DiscountedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i4e1722406ca9442289c0e1e9a6fd592d_D20211101-20211130",
-    "period": {
-     "end": "2021-11-30",
-     "kind": "duration",
-     "start": "2021-11-01"
-    }
-   },
+   "context": "i4e1722406ca9442289c0e1e9a6fd592d_D20211101-20211130",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -454,30 +539,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
-       "raw": "ferc:NegotiatedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i63262de722ee4d0ca5eb9843f5384add_D20211101-20211130",
-    "period": {
-     "end": "2021-11-30",
-     "kind": "duration",
-     "start": "2021-11-01"
-    }
-   },
+   "context": "i63262de722ee4d0ca5eb9843f5384add_D20211101-20211130",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -505,30 +567,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
-       "raw": "ferc:RecourseRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i848e7b83b5e24f209d8c91e0391fdc01_D20211101-20211130",
-    "period": {
-     "end": "2021-11-30",
-     "kind": "duration",
-     "start": "2021-11-01"
-    }
-   },
+   "context": "i848e7b83b5e24f209d8c91e0391fdc01_D20211101-20211130",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -556,19 +595,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i48f45c65a59b4e2db8750cef275ef954_D20211101-20211130",
-    "period": {
-     "end": "2021-11-30",
-     "kind": "duration",
-     "start": "2021-11-01"
-    }
-   },
+   "context": "i48f45c65a59b4e2db8750cef275ef954_D20211101-20211130",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -596,30 +623,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}DiscountedRateMember",
-       "raw": "ferc:DiscountedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i1ee66f1aceb542a2bb819fefef4bf409_D20211201-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-12-01"
-    }
-   },
+   "context": "i1ee66f1aceb542a2bb819fefef4bf409_D20211201-20211231",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -647,30 +651,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}NegotiatedRateMember",
-       "raw": "ferc:NegotiatedRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "ie2077a5ad7154fd8a1459653ac75e8fc_D20211201-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-12-01"
-    }
-   },
+   "context": "ie2077a5ad7154fd8a1459653ac75e8fc_D20211201-20211231",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -698,30 +679,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [
-     {
-      "container": "segment",
-      "dimension": "ferc:AppliedRateTypeAxis",
-      "dimension_qname": "{http://ferc.gov/form/2022-01-01/ferc}AppliedRateTypeAxis",
-      "member": {
-       "kind": "explicit",
-       "qname": "{http://ferc.gov/form/2022-01-01/ferc}RecourseRateMember",
-       "raw": "ferc:RecourseRateMember"
-      }
-     }
-    ],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "i2f511cac484b45ffb46964df8d3c6ee4_D20211201-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-12-01"
-    }
-   },
+   "context": "i2f511cac484b45ffb46964df8d3c6ee4_D20211201-20211231",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -749,19 +707,7 @@
   {
    "column": "other",
    "concept": "{http://ferc.gov/form/2022-01-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
-   "context": {
-    "dimensions": [],
-    "entity": {
-     "identifier": "C000118",
-     "scheme": "http://www.ferc.gov/CID"
-    },
-    "id": "iec36d50add004633870c15986adf2744_D20211201-20211231",
-    "period": {
-     "end": "2021-12-31",
-     "kind": "duration",
-     "start": "2021-12-01"
-    }
-   },
+   "context": "iec36d50add004633870c15986adf2744_D20211201-20211231",
    "decimals": "0",
    "line": "32",
    "locator": {
@@ -795,13 +741,13 @@
   "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
   "selection_sha256": "ad0a26fef020487d73411244a2fcc67169158411c5f8ccd8b79dc7f89342d1de",
   "shared_tool": "scripts/oracle_p700_handcheck.py",
-  "shared_tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2",
+  "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
   "tool": "scripts/oracle_p520_handcheck.py",
-  "tool_sha256": "8678a18195646c1f6f00be5bb489ad48557db348992cbe46316501a9d9d6bd20"
+  "tool_sha256": "f476f8aef11baf306a903d17855b7ee93743f39135caa063436101d860f044fc"
  },
  "report_year": 2021,
  "report_year_lines_absent": [],
- "schema": "fpline.filing-handcheck/1",
+ "schema": "fpline.filing-handcheck/2",
  "selected_by": [
   "R1-cohort"
  ],

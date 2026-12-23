@@ -2,6 +2,7 @@
  "bead": "BD-285",
  "cid": "C001137",
  "company": "Alpine Transportation Company",
+ "contexts": {},
  "facts": [],
  "filing_id": "402326",
  "form": "6",
@@ -11,7 +12,7 @@
   "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
   "selection_sha256": "0d99e24f29624a75bbe254baebde0aa56d1608688596e5f281bfc3433ab2e785",
   "tool": "scripts/oracle_p700_handcheck.py",
-  "tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2"
+  "tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
  },
  "report_year": 2025,
  "report_year_lines_absent": [
@@ -26,7 +27,7 @@
   "11",
   "12"
  ],
- "schema": "fpline.filing-handcheck/1",
+ "schema": "fpline.filing-handcheck/2",
  "selected_by": [
   "H1-blank-line"
  ],

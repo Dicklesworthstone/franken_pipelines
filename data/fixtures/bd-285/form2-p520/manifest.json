@@ -36,7 +36,7 @@
   {
    "fixture": "form2-p520/2-520-C000118-2021-131072.json",
    "oracle_id": "filing-handcheck/2-520-C000118-2021-131072",
-   "outputs_digest": "blake3:7fc34b7bb1924c1df06a8ee2a2731e251cf588787b43dbc469b6f8f43243cf60",
+   "outputs_digest": "blake3:ef4caf60f1db1c616bcd1a54c5aa391a81a6be28ea07e6b3307c16049f67fa29",
    "selected_by": [
     "R1-cohort"
    ]
@@ -44,7 +44,7 @@
   {
    "fixture": "form2-p520/2-520-C000118-2022-174060.json",
    "oracle_id": "filing-handcheck/2-520-C000118-2022-174060",
-   "outputs_digest": "blake3:7172f790ebe3b3394e97d0a1c78d81fc5761130f0098014d4b31933e1539438f",
+   "outputs_digest": "blake3:55625623d226f494293fffc42260d64416b986ef3154dd47d798539f4b6239a9",
    "selected_by": [
     "R1-cohort"
    ]
@@ -52,7 +52,7 @@
   {
    "fixture": "form2-p520/2-520-C000118-2023-244922.json",
    "oracle_id": "filing-handcheck/2-520-C000118-2023-244922",
-   "outputs_digest": "blake3:a46dc1a430873b02fddcbe367be76cb4fbf3916619546d5d2aeddeadd63af172",
+   "outputs_digest": "blake3:32891c1b74b0a15b2a17e56c22efa94da5cd794375bfdef0db93612927638f42",
    "selected_by": [
     "R1-cohort"
    ]
@@ -60,7 +60,7 @@
   {
    "fixture": "form2-p520/2-520-C000118-2024-325583.json",
    "oracle_id": "filing-handcheck/2-520-C000118-2024-325583",
-   "outputs_digest": "blake3:37721eb4bcaec65f63ac313061552a5b6b8b17dbe4001d242fb215e49a1e1e61",
+   "outputs_digest": "blake3:db8d2bcd9736acf51abc3534a6cd594e3263452ceb93e2b6a0a73849d5c3d69b",
    "selected_by": [
     "R1-cohort"
    ]
@@ -68,7 +68,7 @@
   {
    "fixture": "form2-p520/2-520-C000118-2025-404639.json",
    "oracle_id": "filing-handcheck/2-520-C000118-2025-404639",
-   "outputs_digest": "blake3:2a3d15b1c20b62d0af731b245eb40cf705019d311d3a8e64b48ff8eba1dcaf3f",
+   "outputs_digest": "blake3:baf3702edd634885269c6a653962d81d12887c44461e53a5e790c56a95eb4cb7",
    "selected_by": [
     "R1-cohort"
    ]
@@ -76,7 +76,7 @@
   {
    "fixture": "form2-p520/2-520-C000306-2025-390705.json",
    "oracle_id": "filing-handcheck/2-520-C000306-2025-390705",
-   "outputs_digest": "blake3:af8821cfe34366e5b02289dee325f1e69c7395b1c554679e4828bec78bc6d78a",
+   "outputs_digest": "blake3:f61022ce65c604332417617a4e7c37cb25354994f83d516073dbe15f10a72963",
    "selected_by": [
     "G7-resubmitted"
    ]
@@ -84,7 +84,7 @@
   {
    "fixture": "form2-p520/2-520-C000306-2025-400797.json",
    "oracle_id": "filing-handcheck/2-520-C000306-2025-400797",
-   "outputs_digest": "blake3:c7d4c96c1a12033ff0c10322231a3360d9992add7e1974a24757e3b31d1c87fc",
+   "outputs_digest": "blake3:89e4dbd0e36ac1ef46a5ab5b091e2fedd08329965f68bdb747bece7f53f61966",
    "selected_by": [
     "G7-resubmitted"
    ]
@@ -92,7 +92,7 @@
   {
    "fixture": "form2-p520/2-520-C000581-2021-128329.json",
    "oracle_id": "filing-handcheck/2-520-C000581-2021-128329",
-   "outputs_digest": "blake3:7ae458664dfd8947c39743888afaee283c7bae690f1e5faf9c38b598c904b23c",
+   "outputs_digest": "blake3:0f9349c0980fb61a639071050458b34f571bc687f1ebfba8eb263f63dfbc6b7f",
    "selected_by": [
     "R1-cohort"
    ]
@@ -100,7 +100,7 @@
   {
    "fixture": "form2-p520/2-520-C000581-2022-161521.json",
    "oracle_id": "filing-handcheck/2-520-C000581-2022-161521",
-   "outputs_digest": "blake3:b60c0d8f7690940fce02c1ce85a139ff5197a2c37d0ed1c653ea99538ac734e7",
+   "outputs_digest": "blake3:006f5cf823e3b8fce9cdf26e11812662deb45b92075154cff7bd2b3f2ace7a78",
    "selected_by": [
     "R1-cohort"
    ]
@@ -108,7 +108,7 @@
   {
    "fixture": "form2-p520/2-520-C000581-2023-232372.json",
    "oracle_id": "filing-handcheck/2-520-C000581-2023-232372",
-   "outputs_digest": "blake3:cf6f6e7de9515999587df5bb0791b6846067b8c485fa9fb29c3038ea0104e6e1",
+   "outputs_digest": "blake3:b311088a8e401631436f624e2db4b668ffac56bb090450652177b5e96ec48a54",
    "selected_by": [
     "R1-cohort"
    ]
@@ -116,7 +116,7 @@
   {
    "fixture": "form2-p520/2-520-C000581-2024-363102.json",
    "oracle_id": "filing-handcheck/2-520-C000581-2024-363102",
-   "outputs_digest": "blake3:a0a42a60db5c4d861044045ec08d1c5ffebd12da4c018a68ff35800c68db8820",
+   "outputs_digest": "blake3:91651966aa5b4eb9b83ca57420a5460e73914fcfd83915ce881bd5445e4fc4e2",
    "selected_by": [
     "R1-cohort"
    ]
@@ -124,7 +124,7 @@
   {
    "fixture": "form2-p520/2-520-C000581-2025-405200.json",
    "oracle_id": "filing-handcheck/2-520-C000581-2025-405200",
-   "outputs_digest": "blake3:8cc277c5286ccff1efdfe1f42ccdd8872abcbedd9b8daf1ceb4b285be2d3d0ad",
+   "outputs_digest": "blake3:42ca62434687f668f6558654c9c4d325ec5ab4a2d7651bc06fe7209e58430402",
    "selected_by": [
     "R1-cohort"
    ]
@@ -132,7 +132,7 @@
   {
    "fixture": "form2-p520/2-520-C000623-2025-402856.json",
    "oracle_id": "filing-handcheck/2-520-C000623-2025-402856",
-   "outputs_digest": "blake3:c568a0eedf66e51b5410c9ccf76c7290ea644eec649dbdd242aa1087770dfdff",
+   "outputs_digest": "blake3:783379708275d52bc03d440bc063248ad73aefcd91b7b21fbd0fa69977fd6b24",
    "selected_by": [
     "R2-controls"
    ]
@@ -140,7 +140,7 @@
   {
    "fixture": "form2-p520/2-520-C000624-2025-401126.json",
    "oracle_id": "filing-handcheck/2-520-C000624-2025-401126",
-   "outputs_digest": "blake3:2e3d9b270e1684ffb65fc789da01bb7bd5d54be9db0fdcad32a91bb16c1e6a8c",
+   "outputs_digest": "blake3:f78352b0146a0e46e3bb01aa4eb7b40ae1a73862d68c8be77e55c5bbd5ec3cad",
    "selected_by": [
     "R2-controls"
    ]
@@ -148,7 +148,7 @@
   {
    "fixture": "form2-p520/2-520-C000962-2025-415587.json",
    "oracle_id": "filing-handcheck/2-520-C000962-2025-415587",
-   "outputs_digest": "blake3:52b7c7f0a892896a5ea5ead4a9d350d37e85cf89395937af40c4125b97cb1666",
+   "outputs_digest": "blake3:7ef955345f0aae33bdcbd062c905f2312ee75e1b1dc61d3959491d468dd7cc39",
    "selected_by": [
     "G3-several-systems"
    ]
@@ -156,7 +156,7 @@
   {
    "fixture": "form2-p520/2-520-C003234-2025-401452.json",
    "oracle_id": "filing-handcheck/2-520-C003234-2025-401452",
-   "outputs_digest": "blake3:0abea8ba96238da8cd2cae277a7498b649598bf149f7e109e4eba7ceeaf5b00c",
+   "outputs_digest": "blake3:6381ea72a9d9041f06640a56e53c6ad327ab832ebc49f02c3c2de81442d0a7e6",
    "selected_by": [
     "G4-no-lauf"
    ]
@@ -164,7 +164,7 @@
   {
    "fixture": "form2-p520/2-520-C010476-2025-401713.json",
    "oracle_id": "filing-handcheck/2-520-C010476-2025-401713",
-   "outputs_digest": "blake3:fbb658075325eea6b72ccc64fdd7c881017e5c3f097c295658083593931e2757",
+   "outputs_digest": "blake3:e018915b94a28a9e588c614d979195b2554b9325b71ddcd732726b44e876c5dd",
    "selected_by": [
     "G1-negative-lauf"
    ]
@@ -271,6 +271,6 @@
  ],
  "schema": "fpline.filing-handcheck-manifest/1",
  "selection_sha256": "ad0a26fef020487d73411244a2fcc67169158411c5f8ccd8b79dc7f89342d1de",
- "shared_tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2",
- "tool_sha256": "8678a18195646c1f6f00be5bb489ad48557db348992cbe46316501a9d9d6bd20"
+ "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
+ "tool_sha256": "f476f8aef11baf306a903d17855b7ee93743f39135caa063436101d860f044fc"
 }

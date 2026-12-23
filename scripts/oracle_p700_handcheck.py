@@ -59,6 +59,17 @@ def spill(path, data):
         handle.write(data)
 
 
+def tabulate(facts):
+    """Each context once, by id, and the facts in byte order naming their context by id."""
+    contexts, out = {}, []
+    for fact in sorted(facts, key=lambda f: f["locator"]["byte_offset"]):
+        ctx = fact["context"]
+        if contexts.setdefault(ctx["id"], ctx) != ctx:
+            raise Refused(f"context {ctx['id']} was read two ways")
+        out.append(dict(fact, context=ctx["id"]))
+    return dict(sorted(contexts.items())), out
+
+
 def canonical(obj):
     return (json.dumps(obj, indent=1, sort_keys=True, ensure_ascii=True) + "\n").encode()
 
@@ -453,8 +464,9 @@ def main(archive_dir, out_dir):
         oracle_id = f"filing-handcheck/6-700-{cid}-{year}-{doc}"
         stem = f"6-700-{cid}-{year}-{doc}"
         report_lines = {f["line"] for f in filing["facts"] if f["column"] == "report_year"}
+        contexts, facts = tabulate(filing["facts"])
         fixture = {
-            "schema": "fpline.filing-handcheck/1",
+            "schema": "fpline.filing-handcheck/2",
             "oracle_id": oracle_id,
             "bead": "BD-285",
             "selected_by": reasons,
@@ -477,7 +489,8 @@ def main(archive_dir, out_dir):
                 "vintage": meta["vintage"],
                 "schema_refs": filing["reading"]["schema_refs"],
             },
-            "facts": sorted(filing["facts"], key=lambda f: (f["locator"]["byte_offset"])),
+            "contexts": contexts,
+            "facts": facts,
             "report_year_lines_absent": [c["line"] for c in selection["page"]["concepts"]
                                          if c["line"] not in report_lines],
             "reading": {
