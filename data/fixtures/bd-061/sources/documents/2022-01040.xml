@@ -1,0 +1,320 @@
+<NOTICE>
+            <PREAMB>
+                <AGENCY TYPE="S">DEPARTMENT OF ENERGY</AGENCY>
+                <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+                <SUBJECT>Sunshine Act Meetings</SUBJECT>
+                <PREAMHD>
+                    <HD SOURCE="HED">TIME AND DATE: </HD>
+                    <P>January 20, 2022, 10 a.m.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">PLACE: </HD>
+                    <P>
+                        Open to the public via audio Webcast only. Join FERC online to listen live at 
+                        <E T="03">http://ferc.capitolconnection.org/.</E>
+                    </P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">STATUS: </HD>
+                    <P>Open.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">MATTERS TO BE CONSIDERED: </HD>
+                    <P>Agenda.</P>
+                    <P>
+                        * 
+                        <E T="03">Note</E>
+                        —Items listed on the agenda may be deleted without further notice.
+                    </P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">CONTACT PERSON FOR MORE INFORMATION:</HD>
+                    <P>Kimberly D. Bose, Secretary, Telephone (202) 502-8400.</P>
+                    <P>For a recorded message listing items struck from or added to the meeting, call (202) 502-8627.</P>
+                    <P>
+                        This is a list of matters to be considered by the Commission. It does not include a listing of all documents relevant to the items on the agenda. All public documents, however, may be viewed on line at the Commission's website at 
+                        <E T="03">https://elibrary.ferc.gov/eLibrary/search</E>
+                         using the eLibrary link.
+                    </P>
+                </PREAMHD>
+                <GPOTABLE COLS="3" OPTS="L2,i1" CDEF="xs35,r100,r200">
+                    <TTITLE>1086th—Meeting</TTITLE>
+                    <TDESC>[Open Meeting; January 20, 2022, 10 a.m.]</TDESC>
+                    <BOXHD>
+                        <CHED H="1">Item No.</CHED>
+                        <CHED H="1">Docket No.</CHED>
+                        <CHED H="1">Company</CHED>
+                    </BOXHD>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Administrative</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">A-1</ENT>
+                        <ENT>AD22-1-000</ENT>
+                        <ENT>Agency Administrative Matters.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">A-2</ENT>
+                        <ENT>AD22-2-000</ENT>
+                        <ENT>Customer Matters, Reliability, Security and Market Operations.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Electric</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">E-1</ENT>
+                        <ENT>RM22-3-000</ENT>
+                        <ENT>Internal Network Security Monitoring for High and Medium Impact Bulk Electric System Cyber Systems.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-2</ENT>
+                        <ENT>ER19-105-005</ENT>
+                        <ENT>PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-3</ENT>
+                        <ENT>ER22-461-000; ER22-462-000</ENT>
+                        <ENT>Midcontinent Independent System Operator, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-4</ENT>
+                        <ENT>ER22-474-000</ENT>
+                        <ENT>Talen Energy Marketing, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-539-000</ENT>
+                        <ENT>EF Kenilworth LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-550-000</ENT>
+                        <ENT>Chambersburg Energy, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-551-000</ENT>
+                        <ENT>Rockford Power, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-552-000</ENT>
+                        <ENT>Rockford Power II, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-553-000</ENT>
+                        <ENT>Troy Energy, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-554-000</ENT>
+                        <ENT>LSP University Park, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-555-000</ENT>
+                        <ENT>University Park Energy, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-681-000</ENT>
+                        <ENT>Exelon Generation Company, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <PRTPAGE P="2775"/>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-704-000 (not consolidated)</ENT>
+                        <ENT>Energy Center Dover, LLC and Monitoring Analytics, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>EL22-22-000</ENT>
+                        <ENT>PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-5</ENT>
+                        <ENT>ER20-1828-000; ER20-1828-001; ER20-1828-002</ENT>
+                        <ENT>PacifiCorp.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-6</ENT>
+                        <ENT>ER21-2778-000</ENT>
+                        <ENT>UGI Corporation.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-7</ENT>
+                        <ENT>ER20-1832-001</ENT>
+                        <ENT>PJM Interconnection, L.L.C., Duke Energy Ohio, Inc., and Duke Energy Kentucky, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-8</ENT>
+                        <ENT>ER21-1215-002</ENT>
+                        <ENT>Assembly Solar I, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-9</ENT>
+                        <ENT>ER20-2541-001</ENT>
+                        <ENT>Entergy Louisiana, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-10</ENT>
+                        <ENT>ER22-448-000</ENT>
+                        <ENT>Northern Indiana Public Service Company LLC, Indiana Crossroads Solar Generation LLC, and Meadow Lake Solar Park LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER22-449-000</ENT>
+                        <ENT>Northern Indiana Public Service Company LLC, Dunn's Bridge I Solar Generation LLC, and Dunns Bridge Solar Center, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-11</ENT>
+                        <ENT>ER20-1090-000; ER20-1961-000; ER20-1961-001</ENT>
+                        <ENT>
+                            NorthWestern Corporation.
+                            <LI>Southwest Power Pool, Inc.</LI>
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-12</ENT>
+                        <ENT>EC21-56-000</ENT>
+                        <ENT>Duke Energy Indiana, LLC, and GIC Infra Holdings Pte. Ltd.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-13</ENT>
+                        <ENT>EL21-79-000</ENT>
+                        <ENT>
+                            <E T="03">Illinois Municipal Electric Agency</E>
+                             v. 
+                            <E T="03">PJM Interconnection, L.L.C.</E>
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-14</ENT>
+                        <ENT>EL21-90-000</ENT>
+                        <ENT>
+                            <E T="03">Basin Electric Power Cooperative and North Iowa Municipal Electric Cooperative Association</E>
+                             v. 
+                            <E T="03">Southwest Power Pool, Inc.</E>
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-15</ENT>
+                        <ENT>EL21-47-001</ENT>
+                        <ENT>
+                            <E T="03">Green Development, LLC</E>
+                             v. 
+                            <E T="03">New England Power Company and Narragansett Electric Company.</E>
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-16</ENT>
+                        <ENT>EL22-12-000</ENT>
+                        <ENT>Persimmon Creek Wind Farm 1, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-17</ENT>
+                        <ENT>EL19-47-000</ENT>
+                        <ENT>
+                            <E T="03">Independent Market Monitor for PJM</E>
+                             v. 
+                            <E T="03">PJM Interconnection, L.L.C.</E>
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>EL19-63-000</ENT>
+                        <ENT>
+                            <E T="03">Office of the People's Counsel for the District of Columbia, Delaware Division of the Public Advocate, Citizens Utility Board, Indiana Office of Utility Consumer Counselor, Maryland Office of People's Counsel, Pennsylvania Office of Consumer Advocate, West Virginia Consumer Advocate Division, and PJM Industrial Customer Coalition</E>
+                             v. 
+                            <E T="03">PJM Interconnection, L.L.C.</E>
+                        </ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="22"> </ENT>
+                        <ENT>ER21-2444-000; ER21-2877-000</ENT>
+                        <ENT>PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Gas</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">G-1</ENT>
+                        <ENT>RM20-14-001</ENT>
+                        <ENT>Five-Year Review of the Oil Pipeline Index.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">G-2</ENT>
+                        <ENT>RP21-1001-001; RP21-1001-000</ENT>
+                        <ENT>Texas Eastern Transmission, LP.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Hydro</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">H-1</ENT>
+                        <ENT>P-2883-009</ENT>
+                        <ENT>Aquenergy Systems, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">H-2</ENT>
+                        <ENT>P-3023-014</ENT>
+                        <ENT>Blackstone Hydro, Inc.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">H-3</ENT>
+                        <ENT>P-9985-033</ENT>
+                        <ENT>Rivers Electric Company, Inc. and Rivers Electric LLC.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Certificates</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">C-1</ENT>
+                        <ENT>IN19-4-000</ENT>
+                        <ENT>Rover Pipeline, LLC and Energy Transfer Partners, L.P.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-2</ENT>
+                        <ENT>CP16-9-011; CP16-9-012</ENT>
+                        <ENT>Algonguin Gas Transmission, LLC and Maritimes &amp; Northeast Pipeline, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-3</ENT>
+                        <ENT>CP18-46-004</ENT>
+                        <ENT>Adelphia Gateway, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-4</ENT>
+                        <ENT>CP15-490-002</ENT>
+                        <ENT>Delfin LNG LLC.</ENT>
+                    </ROW>
+                </GPOTABLE>
+                <P>
+                    The public is invited to listen to the meeting live at 
+                    <E T="03">http://ferc.capitolconnection.org/.</E>
+                     Anyone with internet access who desires to hear this event can do so by navigating to 
+                    <E T="03">www.ferc.gov</E>
+                    's Calendar of Events and locating this event in the Calendar. The event will contain a link to its audio webcast. The Capitol Connection provides technical support for this free audio webcast. It will also offer access to this event via phone bridge for a fee. If you have any questions, visit 
+                    <E T="03">http://ferc.capitolconnection.org/</E>
+                     or contact Shirley Al-Jarani at 703-993-3104.
+                </P>
+                <SIG>
+                    <DATED>Issued: January 13, 2022.</DATED>
+                    <NAME>Kimberly D. Bose,</NAME>
+                    <TITLE>Secretary.</TITLE>
+                </SIG>
+            </PREAMB>
+            <FRDOC>[FR Doc. 2022-01040 Filed 1-14-22; 4:15 pm]</FRDOC>
+            <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+        </NOTICE>

@@ -1,0 +1,204 @@
+<NOTICE>
+      <PREAMB>
+        <AGENCY TYPE="S">DEPARTMENT OF ENERGY</AGENCY>
+        <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+        <SUBJECT>Sunshine Act Meetings</SUBJECT>
+        <PREAMHD>
+          <HD SOURCE="HED">TIME AND DATE: </HD>
+          <P>July 15, 2021, 10:00 a.m.</P>
+        </PREAMHD>
+        <PREAMHD>
+          <HD SOURCE="HED">PLACE: </HD>
+
+          <P>Open to the public via audio Web­cast only. Join FERC online to listen live at <E T="03">http://ferc.capitolconnection.org/.</E>
+          </P>
+        </PREAMHD>
+        <PREAMHD>
+          <HD SOURCE="HED">STATUS: </HD>
+          <P>Open.</P>
+        </PREAMHD>
+        <PREAMHD>
+          <HD SOURCE="HED">MATTERS TO BE CONSIDERED: </HD>
+          <P>Agenda.</P>
+          <P>* <E T="03">Note</E>—Items listed on the agenda may be deleted without further notice.</P>
+
+          <P>This is a list of matters to be considered by the Commission. It does <PRTPAGE P="36744"/>not include a listing of all documents relevant to the items on the agenda. All public documents, however, may be viewed on line at the Commission's website at <E T="03">https://elibrary.ferc.gov/eLibrary/search</E> using the eLibrary link.</P>
+        </PREAMHD>
+        <GPOTABLE CDEF="s25,r50,r100" COLS="3" OPTS="L2,i1">
+          <TTITLE>1081st—Meeting—Open Meeting</TTITLE>
+          <TDESC>[July 15, 2021, 10:00 a.m.]</TDESC>
+          <BOXHD>
+            <CHED H="1">Item No.</CHED>
+            <CHED H="1">Docket No.</CHED>
+            <CHED H="1">Company</CHED>
+          </BOXHD>
+          <ROW EXPSTB="02" RUL="s">
+            <ENT I="21">
+              <E T="02">Administrative</E>
+            </ENT>
+          </ROW>
+          <ROW EXPSTB="00">
+            <ENT I="01">A-1</ENT>
+            <ENT>AD21-1-000</ENT>
+            <ENT>Agency Administrative Matters.</ENT>
+          </ROW>
+          <ROW RUL="s">
+            <ENT I="01">A-2</ENT>
+            <ENT>AD21-2-000</ENT>
+            <ENT>Customer Matters, Reliability, Security and Market Operations.</ENT>
+          </ROW>
+          <ROW EXPSTB="02" RUL="s">
+            <ENT I="21">
+              <E T="02">Electric</E>
+            </ENT>
+          </ROW>
+          <ROW EXPSTB="00">
+            <ENT I="01">E-1</ENT>
+            <ENT>RM21-17-000</ENT>
+            <ENT>Building for the Future Through Electric Regional Transmission Planning and Cost Allocation and Generator Interconnection.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-2</ENT>
+            <ENT>ER18-1639-000</ENT>
+            <ENT>Constellation Mystic Power, LLC.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-3</ENT>
+            <ENT>EL20-59-000</ENT>
+            <ENT>Duquesne Light Company v. PJM Interconnection, L.L.C.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-4</ENT>
+            <ENT>ER20-2308-001</ENT>
+            <ENT>PJM Interconnection, L.L.C.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-5</ENT>
+            <ENT>EL21-74-000</ENT>
+            <ENT>Nevada Power Company and Sierra Pacific Power Company v. California Independent System Operator Corporation.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-6</ENT>
+            <ENT>ER20-2878-010</ENT>
+            <ENT>Pacific Gas and Electric Company.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-7</ENT>
+            <ENT>EC21-77-000</ENT>
+            <ENT>FirstEnergy Corp.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-8</ENT>
+            <ENT>EL21-49-000</ENT>
+            <ENT>Hecate Energy Greene County 3 LLC v. Central Hudson Gas &amp; Electric Corporation and New York Independent System Operator, Inc.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-9</ENT>
+            <ENT>EL21-42-000</ENT>
+            <ENT>Quincy-Columbia Basin Irrigation District and<LI>East Columbia Basin Irrigation District.</LI>
+            </ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-10</ENT>
+            <ENT>ER20-1068-000</ENT>
+            <ENT>The Dayton Power and Light Company.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">E-11</ENT>
+            <ENT>EL20-63-000</ENT>
+            <ENT>City of Alameda, California v. Pacific Gas and Electric Company.</ENT>
+          </ROW>
+          <ROW RUL="s">
+            <ENT I="01">E-12</ENT>
+            <ENT>EL21-65-000</ENT>
+            <ENT>Holy Cross Electric Association, Inc.</ENT>
+          </ROW>
+          <ROW EXPSTB="02" RUL="s">
+            <ENT I="21">
+              <E T="02">Gas</E>
+            </ENT>
+          </ROW>
+          <ROW EXPSTB="00">
+            <ENT I="01">G-1</ENT>
+            <ENT>IN12-17-000</ENT>
+            <ENT>Total Gas &amp; Power North America, Inc., Total, S.A., Total Gas &amp; Power, Ltd., Aaron Hall and Therese Tran f/k/a/Nguyen.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">G-2</ENT>
+            <ENT>RM20-14-001</ENT>
+            <ENT>Five-Year Review of the Oil Pipeline Index.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">G-3</ENT>
+            <ENT>RM96-1-042</ENT>
+            <ENT>Standards for Business Practices of Interstate Natural Gas Pipelines.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">G-4</ENT>
+            <ENT>RP21-741-000</ENT>
+            <ENT>DCP South Central Texas LLC.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">G-5</ENT>
+            <ENT>RP21-722-000</ENT>
+            <ENT>Hartree Partners, LP v. Northern Natural Gas Company.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">G-6</ENT>
+            <ENT>Omitted</ENT>
+          </ROW>
+          <ROW RUL="s">
+            <ENT I="01">G-7</ENT>
+            <ENT>RP20-908-003</ENT>
+            <ENT>Alliance Pipeline L.P.</ENT>
+          </ROW>
+          <ROW EXPSTB="02" RUL="s">
+            <ENT I="21">
+              <E T="02">Hydro</E>
+            </ENT>
+          </ROW>
+          <ROW EXPSTB="00">
+            <ENT I="01">H-1</ENT>
+            <ENT>P-405-129</ENT>
+            <ENT>Exelon Generation Company, LLC.</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">H-2</ENT>
+            <ENT>RM20-21-000</ENT>
+            <ENT>Removing Profile Drawing Requirement for Qualifying Conduit Notices of Intent and Revising Filing Requirements for Major Hydroelectric Projects 10 MW or Less.</ENT>
+          </ROW>
+          <ROW RUL="s">
+            <ENT I="01">H-3</ENT>
+            <ENT>P-2444-028</ENT>
+            <ENT>Northern States Power Company—Wisconsin.</ENT>
+          </ROW>
+          <ROW EXPSTB="02" RUL="s">
+            <ENT I="21">
+              <E T="02">Certificates</E>
+            </ENT>
+          </ROW>
+          <ROW EXPSTB="00">
+            <ENT I="01">C-1</ENT>
+            <ENT>Omitted</ENT>
+          </ROW>
+          <ROW>
+            <ENT I="01">C-2</ENT>
+            <ENT>CP20-466-001</ENT>
+            <ENT>New Fortress Energy LLC.</ENT>
+          </ROW>
+        </GPOTABLE>
+        <PREAMHD>
+          <HD SOURCE="HED">CONTACT PERSON FOR MORE INFORMATION:</HD>
+          <P> Kimberly D. Bose, Secretary, Telephone (202) 502-8400.</P>
+          <P>For a recorded message listing items struck from or added to the meeting, call (202) 502-8627.</P>
+          <P>The public is invited to listen to the meeting live at <E T="03">http://ferc.capitolconnection.org/.</E> Anyone with internet access who desires to hear this event can do so by navigating to <E T="03">www.ferc.gov'</E>s Calendar of Events and locating this event in the Calendar. The event will contain a link to its audio webcast. The Capitol Connection provides technical support for this free audio webcast. It will also offer access to this event via phone bridge for a fee. If you have any questions, visit <E T="03">http://ferc.capitolconnection.org/</E> or contact Shirley Al-Jarani at 703-993-3104.</P>
+        </PREAMHD>
+        <SIG>
+          <DATED>Issued: July 8, 2021.</DATED>
+          <NAME>Kimberly D. Bose,</NAME>
+          <TITLE>Secretary.</TITLE>
+        </SIG>
+      </PREAMB>
+      <FRDOC>[FR Doc. 2021-14948 Filed 7-9-21; 11:15 am]</FRDOC>
+      <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+    </NOTICE>

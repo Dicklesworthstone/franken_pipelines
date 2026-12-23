@@ -1,0 +1,193 @@
+<NOTICE>
+            <PREAMB>
+                <AGENCY TYPE="S">DEPARTMENT OF ENERGY</AGENCY>
+                <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+                <SUBJECT>Sunshine Act Meeting Notice</SUBJECT>
+                <P>The following notice of meeting is published pursuant to section 3(a) of the government in the Sunshine Act (Pub. L. 94-409), 5 U.S.C. 552b:</P>
+                <PREAMHD>
+                    <HD SOURCE="HED">Agency Holding Meeting:</HD>
+                    <P>Federal Energy Regulatory Commission.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">TIME AND DATE:</HD>
+                    <P>October 15, 2026, 10:00 a.m.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">PLACE:</HD>
+                    <P>Room 2C, 888 First Street NE, Washington, DC 20426. Open to the public.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">STATUS:</HD>
+                    <P>Open.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">MATTERS TO BE CONSIDERED:</HD>
+                    <P>Agenda</P>
+                    <P>* Note—Items listed on the agenda may be deleted without further notice.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">CONTACT PERSON FOR MORE INFORMATION:</HD>
+                    <P>Debbie-Anne A. Reese, Secretary, Telephone (202) 502-8400, for a recorded message listing items stricken from or added to the meeting, call (202) 502-8627.</P>
+                    <P>
+                        This is a list of matters to be considered by the Commission. It does not include a listing of all documents relevant to the items on the agenda. All public documents, however, may be viewed online at the Commission's website at 
+                        <E T="03">https://elibrary.ferc.gov/eLibrary/search</E>
+                         using the eLibrary link.
+                    </P>
+                </PREAMHD>
+                <GPOTABLE COLS="3" OPTS="L2,nj,i1" CDEF="xs35,r100,r200">
+                    <TTITLE>1140th—Meeting Open</TTITLE>
+                    <TDESC>[October 15, 2026, 10:00 a.m.]</TDESC>
+                    <BOXHD>
+                        <CHED H="1">Item No.</CHED>
+                        <CHED H="1">Docket No.</CHED>
+                        <CHED H="1">Company</CHED>
+                    </BOXHD>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Administrative</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">A-1</ENT>
+                        <ENT>AD27-1-000</ENT>
+                        <ENT>Agency Administrative Matters.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">A-2</ENT>
+                        <ENT>AD27-2-000</ENT>
+                        <ENT>Customer Matters, Reliability, Security and Market Operations.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Electric</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">E-1</ENT>
+                        <ENT>EL25-92-001</ENT>
+                        <ENT>
+                            <E T="03">McKenzie Electric Cooperative, Inc.</E>
+                             v. 
+                            <E T="03">Basin Electric Power Cooperative</E>
+                            .
+                        </ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-2</ENT>
+                        <ENT>RR26-3-000</ENT>
+                        <ENT>North American Electric Reliability Corporation.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-3</ENT>
+                        <ENT>EL26-84-000, QF26-1177-001</ENT>
+                        <ENT>IGS CTS, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-4</ENT>
+                        <ENT>EC26-110-000</ENT>
+                        <ENT>FirstLight Power Management LLC, FirstLight CT Housatonic LLC, FirstLight MA Hydro LLC, Northfield Mountain LLC and Hull Street Energy, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-5</ENT>
+                        <ENT>ER24-2045-005</ENT>
+                        <ENT>PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-6</ENT>
+                        <ENT>ER26-2932-000, TS26-5-000</ENT>
+                        <ENT>Mammoth Central LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-7</ENT>
+                        <ENT>ER26-2949-000, TS26-6-000</ENT>
+                        <ENT>Mammoth South LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-8</ENT>
+                        <ENT>ER26-3431-000</ENT>
+                        <ENT>Lost Island Wind Energy, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-9</ENT>
+                        <ENT>ER26-3333-000</ENT>
+                        <ENT>Deseret Generation &amp; Transmission Co-operative, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-10</ENT>
+                        <ENT>ER23-2595-001, ER23-2595-000, EL23-98-000</ENT>
+                        <ENT>Stony Creek Wind Farm, LLC.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">E-11</ENT>
+                        <ENT>EL26-80-000, QF14-355-003</ENT>
+                        <ENT>Conyers Renewable Power, LLC.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Gas</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">G-1</ENT>
+                        <ENT>RM93-11-004</ENT>
+                        <ENT>Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="22"> </ENT>
+                        <ENT>RM20-14-005</ENT>
+                        <ENT>Five-Year Review of the Oil Pipeline Index.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Certificates</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">C-1</ENT>
+                        <ENT>RM26-2-001</ENT>
+                        <ENT>Authorizations for Certain Activities at Liquefied Natural Gas Plants.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-2</ENT>
+                        <ENT>PL26-3-000</ENT>
+                        <ENT>Environmental Review of Natural Gas Act Applications.</ENT>
+                    </ROW>
+                    <ROW>
+                        <PRTPAGE P="65207"/>
+                        <ENT I="01">C-3</ENT>
+                        <ENT>CP26-11-000</ENT>
+                        <ENT>Columbia Gulf Transmission, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-4</ENT>
+                        <ENT>CP26-537-000</ENT>
+                        <ENT>Louisiana LNG Infrastructure LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>CP17-118-000</ENT>
+                        <ENT>Driftwood Pipeline LLC.</ENT>
+                    </ROW>
+                </GPOTABLE>
+                <P>
+                    A free webcast of this event is available through the Commission's website. Anyone with internet access who desires to view this event can do so by navigating to 
+                    <E T="03">www.ferc.gov'</E>
+                    s Calendar of Events and locating this event in the Calendar. The Federal Energy Regulatory Commission provides technical support for the free webcasts. Please call (202) 502-8680 or email 
+                    <E T="03">customer@ferc.gov</E>
+                     if you have any questions.
+                </P>
+                <P>
+                    Commission Open Meetings are accessible under section 508 of the Rehabilitation Act of 1973. For accessibility accommodations, please send an email to 
+                    <E T="03">accessibility@ferc.gov</E>
+                     or call toll free 1-866-208-3372 (voice) or (202) 208-8659 (TTY) or send a fax to (202) 208-2106 with the required accommodations.
+                </P>
+                <P>Immediately following the conclusion of the Commission Meeting, a press briefing will be held in the Commission Meeting Room. Members of the public may view this briefing in the designated overflow room. This statement is intended to notify the public that the press briefings that follow Commission meetings may now be viewed remotely at Commission headquarters but will not be telecast.</P>
+                <SIG>
+                    <DATED>Dated: October 8, 2026.</DATED>
+                    <NAME>Debbie-Anne A. Reese,</NAME>
+                    <TITLE>Secretary.</TITLE>
+                </SIG>
+            </PREAMB>
+            <FRDOC>[FR Doc. 2026-20998 Filed 10-9-26; 4:15 pm]</FRDOC>
+            <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+        </NOTICE>

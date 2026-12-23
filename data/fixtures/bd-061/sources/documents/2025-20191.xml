@@ -1,0 +1,209 @@
+<NOTICE>
+            <PREAMB>
+                <AGENCY TYPE="S">DEPARTMENT OF ENERGY</AGENCY>
+                <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+                <SUBJECT>Sunshine Act Meetings</SUBJECT>
+                <P>The following notice of meeting is published pursuant to section 3(a) of the government in the Sunshine Act (Pub. L. 94-409), 5 U.S.C. 552b:</P>
+                <PREAMHD>
+                    <HD SOURCE="HED">AGENCY HOLDING MEETING: </HD>
+                    <P>Federal Energy Regulatory Commission.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">TIME AND DATE: </HD>
+                    <P>November 20, 2025, 10:00 a.m.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">PLACE: </HD>
+                    <P>Room 2C. 888 First Street NE, Washington, DC 20426.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">STATUS: </HD>
+                    <P>Open to the public.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">MATTERS TO BE CONSIDERED: </HD>
+                    <P>Agenda</P>
+                    <P>* Note—Items listed on the agenda may be deleted without further notice.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">CONTACT PERSON FOR MORE INFORMATION: </HD>
+                    <P>Debbie-Anne A. Reese, Secretary. Telephone (202) 502-8400.</P>
+                    <P>For a recorded message listing items Stricken from or added to the meeting, call (202) 502-8627.</P>
+                    <P>
+                        This is a list of matters to be considered by the Commission. It does not include a listing of all documents relevant to the items on the agenda. All public documents, however, may be viewed online at the Commission's website at 
+                        <E T="03">https://elibrary.ferc.gov/eLibrary/search</E>
+                         using the eLibrary link.
+                    </P>
+                </PREAMHD>
+                <GPOTABLE COLS="03" OPTS="L2,nj,i1" CDEF="xs36,r100,r150">
+                    <TTITLE>1130th—Meeting</TTITLE>
+                    <TDESC>[Open; November 20, 2025, 10:00 a.m.]</TDESC>
+                    <BOXHD>
+                        <CHED H="1">Item No.</CHED>
+                        <CHED H="1">Docket No.</CHED>
+                        <CHED H="1">Company</CHED>
+                    </BOXHD>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Administrative</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">A-1</ENT>
+                        <ENT>AD26-1-000</ENT>
+                        <ENT>Agency Administrative Matters</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">A-2</ENT>
+                        <ENT>AD26-2-000</ENT>
+                        <ENT>Customer Matters, Reliability, Security and Market Operations</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">A-3</ENT>
+                        <ENT>AD06-3-000</ENT>
+                        <ENT>Market Update</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">A-4</ENT>
+                        <ENT>AD07-13-019</ENT>
+                        <ENT>FY2025 Report on Enforcement</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Electric</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">E-1</ENT>
+                        <ENT>ER25-2258-001</ENT>
+                        <ENT>System Energy Resources, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-2</ENT>
+                        <ENT>ER22-24-002</ENT>
+                        <ENT>System Energy Resources, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-3</ENT>
+                        <ENT>ER24-3032-000</ENT>
+                        <ENT>Pacific Gas and Electric Company</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-4</ENT>
+                        <ENT>ER10-1391-003</ENT>
+                        <ENT>San Diego Gas &amp; Electric Company</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-5</ENT>
+                        <ENT>ER24-2776-000 ER24-2776-001</ENT>
+                        <ENT>Southern California Edison Company</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">E-6</ENT>
+                        <ENT>EL25-111-000</ENT>
+                        <ENT>EDF power solutions Development, Inc.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <PRTPAGE P="51734"/>
+                        <ENT I="21">
+                            <E T="02">Miscellaneous</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">M-1</ENT>
+                        <ENT>RM22-20-000</ENT>
+                        <ENT>Duty of Candor</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">M-2</ENT>
+                        <ENT>PL20-7-000</ENT>
+                        <ENT>Waiver of Tariff Requirements</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Gas</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">G-1</ENT>
+                        <ENT>RM25-2-000</ENT>
+                        <ENT>Supplemental Review of the Oil Pipeline Index Level</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">G-2</ENT>
+                        <ENT>RM93-11-003</ENT>
+                        <ENT>Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>RM20-14-003 RM20-14-004</ENT>
+                        <ENT>Five-Year Review of the Oil Pipeline Index</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">G-3</ENT>
+                        <ENT>RM18-10-000</ENT>
+                        <ENT>Airlines for America and National Propane Gas Association</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">G-4</ENT>
+                        <ENT>RM20-7-000</ENT>
+                        <ENT>Safe Harbor Policy for Data Providers to Price Index Developers</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Hydro</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00" RUL="s">
+                        <ENT I="01">H-1</ENT>
+                        <ENT>RM26-3-000</ENT>
+                        <ENT>Authorizations for Certain Post-Licensing Activities at Hydroelectric Projects</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">Certificates</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">C-1</ENT>
+                        <ENT>RM26-2-000</ENT>
+                        <ENT>Authorizations for Certain Activities at Liquefied Natural Gas Plants</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-2</ENT>
+                        <ENT>CP25-89-000</ENT>
+                        <ENT>Northwest Pipeline LLC</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>CP25-90-000</ENT>
+                        <ENT>Portland General Electric Company, B-R Pipeline, LLC and KB Pipeline Company</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-3</ENT>
+                        <ENT>CP25-207-000</ENT>
+                        <ENT>Distrigas of Massachusetts LLC</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-4</ENT>
+                        <ENT>CP25-29-000</ENT>
+                        <ENT>Eastern Gas Transmission and Storage, Inc.</ENT>
+                    </ROW>
+                </GPOTABLE>
+                <P>
+                    A free webcast of this event is available through the Commission's website. Anyone with internet access who desires to view this event can do so by navigating to 
+                    <E T="03">www.ferc.gov'</E>
+                    s Calendar of Events and locating this event in the Calendar. The Federal Energy Regulatory Commission provides technical support for the free webcasts. Please call (202) 502-8680 or email 
+                    <E T="03">customer@ferc.gov</E>
+                     if you have any questions.
+                </P>
+                <P>Immediately following the conclusion of the Commission Meeting, a press briefing will be held in the Commission Meeting Room. Members of the public may view this briefing in the designated overflow room. This statement is intended to notify the public that the press briefings that follow Commission meetings may now be viewed remotely at Commission headquarters but will not be telecast.</P>
+                <SIG>
+                    <DATED>Issued: November 13, 2025.</DATED>
+                    <NAME>Carlos D. Clay,</NAME>
+                    <TITLE>Deputy Secretary.</TITLE>
+                </SIG>
+            </PREAMB>
+            <FRDOC>[FR Doc. 2025-20191 Filed 11-14-25; 4:15 pm]</FRDOC>
+            <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+        </NOTICE>

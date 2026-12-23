@@ -1,0 +1,1433 @@
+{
+ "candidates": {
+  "2016-12423": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2016/05/26/2016-12423.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2016-05-26/pdf/2016-12423.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2016-26227": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2016/11/02/2016-26227.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2016-11-02/pdf/2016-26227.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2017-10125": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2017/05/19/2017-10125.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2017-05-19/pdf/2017-10125.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2018-05668": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05668.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2018-03-21/pdf/2018-05668.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2018-05670": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05670.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2018-03-21/pdf/2018-05670.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2018-10756": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2018/05/21/2018-10756.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2018-05-21/pdf/2018-10756.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2019-10297": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2019/05/17/2019-10297.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2019-05-17/pdf/2019-10297.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2020-04069": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/02/28/2020-04069.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-02-28/pdf/2020-04069.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2020-08178": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/04/17/2020-08178.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-04-17/pdf/2020-08178.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2020-10968": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/21/2020-10968.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-21/pdf/2020-10968.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2020-11406": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/27/2020-11406.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-27/pdf/2020-11406.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2020-13038": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/06/16/2020-13038.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-06-16/pdf/2020-13038.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2020-13623": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/02/2020-13623.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-07-02/pdf/2020-13623.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2020-14422": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/06/2020-14422.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-07-06/pdf/2020-14422.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2020-15045": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/14/2020-15045.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-07-14/pdf/2020-15045.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2020-27656": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2020/12/15/2020-27656.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2020-12-15/pdf/2020-27656.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2021-03120": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2021/02/16/2021-03120.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2021-02-16/pdf/2021-03120.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2021-07683": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2021/04/14/2021-07683.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2021-04-14/pdf/2021-07683.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2021-10860": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2021/05/24/2021-10860.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2021-05-24/pdf/2021-10860.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2021-14948": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2021/07/13/2021-14948.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2021-07-13/pdf/2021-14948.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2022-01040": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/19/2022-01040.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-01-19/pdf/2022-01040.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2022-01521": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/26/2022-01521.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-01-26/pdf/2022-01521.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2022-01544": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/28/2022-01544.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-01-28/pdf/2022-01544.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2022-11037": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/05/23/2022-11037.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-05-23/pdf/2022-11037.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2022-22773": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/19/2022-22773.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-10-19/pdf/2022-22773.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2022-23343": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/28/2022-23343.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2022-10-28/pdf/2022-23343.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2023-10832": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2023/05/22/2023-10832.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2023-05-22/pdf/2023-10832.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2024-11147": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2024/05/21/2024-11147.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2024-05-21/pdf/2024-11147.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2024-23947": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/16/2024-23947.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2024-10-16/pdf/2024-23947.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2024-24518": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/23/2024-24518.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2024-10-23/pdf/2024-24518.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2024-27472": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2024/11/25/2024-27472.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2024-11-25/pdf/2024-27472.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2025-09243": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2025/05/22/2025-09243.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2025-05-22/pdf/2025-09243.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2025-20191": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/18/2025-20191.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2025-11-18/pdf/2025-20191.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2025-20762": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/24/2025-20762.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2025-11-24/pdf/2025-20762.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2025-20900": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/25/2025-20900.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2025-11-25/pdf/2025-20900.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2025-23488": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2025/12/19/2025-23488.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2025-12-19/pdf/2025-23488.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  },
+  "2026-08264": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2026/04/28/2026-08264.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2026-04-28/pdf/2026-08264.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2026-09998": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2026/05/19/2026-09998.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2026-05-19/pdf/2026-09998.pdf",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ]
+  },
+  "2026-16616": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2026/08/14/2026-16616.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2026-08-14/pdf/2026-16616.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ]
+  },
+  "2026-20998": {
+   "full_text_xml_url": "https://www.federalregister.gov/documents/full_text/xml/2026/10/14/2026-20998.xml",
+   "pdf_url": "https://www.govinfo.gov/content/pkg/FR-2026-10-14/pdf/2026-20998.pdf",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ]
+  }
+ },
+ "named_not_returned": [],
+ "plan": "data/fixtures/bd-061/search_plan.toml",
+ "plan_sha256": "f7386cbd5f77c37178dc84238269f258ce9b8d875fa8010cee62b47bb7dbc73a",
+ "requests": [
+  {
+   "bytes": 14721,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[docket_id]=RM93-11&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23",
+   "kind": "search",
+   "path": "queries/Q1-docket-p1.json",
+   "query": "Q1-docket",
+   "sha256": "a6903156dc5de5472b6464af01fee8264b8c3096a6756d767fbb24e7a86d68c2",
+   "status": 200,
+   "time": "2026-12-23T21:55:20Z",
+   "url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[docket_id]=RM93-11&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+  },
+  {
+   "bytes": 69236,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22oil+pipeline+index%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23",
+   "kind": "search",
+   "path": "queries/Q2-oil-pipeline-index-p1.json",
+   "query": "Q2-oil-pipeline-index",
+   "sha256": "8da5c01f526192a0bed00c0b7fd105ff1fef886acd0e7ec4da371a928ff8ec77",
+   "status": 200,
+   "time": "2026-12-23T21:55:21Z",
+   "url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22oil+pipeline+index%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+  },
+  {
+   "bytes": 41377,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22Producer+Price+Index+for+Finished+Goods%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23",
+   "kind": "search",
+   "path": "queries/Q3-ppi-finished-goods-p1.json",
+   "query": "Q3-ppi-finished-goods",
+   "sha256": "a176c3c909f08f1ee7e0b0ef6323848e2ca649f12b02e3a469a25118c191a43c",
+   "status": 200,
+   "time": "2026-12-23T21:55:23Z",
+   "url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22Producer+Price+Index+for+Finished+Goods%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+  },
+  {
+   "bytes": 22269,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22index+ceiling+levels%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23",
+   "kind": "search",
+   "path": "queries/Q4-index-ceiling-levels-p1.json",
+   "query": "Q4-index-ceiling-levels",
+   "sha256": "d9c99d4fc17c344a3b81828d12c62d89684e4e1827f645299a6ec6378bf1313c",
+   "status": 200,
+   "time": "2026-12-23T21:55:24Z",
+   "url": "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22index+ceiling+levels%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+  },
+  {
+   "bytes": 2597,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2016-12423.json",
+   "kind": "document_json",
+   "path": "documents/2016-12423.json",
+   "sha256": "ef8998cbf526d456f59549303f8d256bce26b2bddc9d689511a38c040bd5716e",
+   "status": 200,
+   "time": "2026-12-23T21:55:25Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2016-12423.json"
+  },
+  {
+   "bytes": 6168,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2016/05/26/2016-12423.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2016-12423.xml",
+   "sha256": "de44738b55b02ddd02d86d30a66ad7c504d449f2c4d77802c8bc3bc430a2496e",
+   "status": 200,
+   "time": "2026-12-23T21:55:26Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2016/05/26/2016-12423.xml"
+  },
+  {
+   "bytes": 3178,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2016-26227.json",
+   "kind": "document_json",
+   "path": "documents/2016-26227.json",
+   "sha256": "1e598b3c9e4f918d33fe53ce9f09367ca99fa31df5c0e71911acc5c7c6b6d445",
+   "status": 200,
+   "time": "2026-12-23T21:55:28Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2016-26227.json"
+  },
+  {
+   "bytes": 92082,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2016/11/02/2016-26227.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2016-26227.xml",
+   "sha256": "f7e1e588af9e1071ca2304dbe99c916df582a24641ffeac826826a4bb62f6c82",
+   "status": 200,
+   "time": "2026-12-23T21:55:29Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2016/11/02/2016-26227.xml"
+  },
+  {
+   "bytes": 2597,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2017-10125.json",
+   "kind": "document_json",
+   "path": "documents/2017-10125.json",
+   "sha256": "d2eafc25397de0315a795991e0ec189c2c5405f15dae2759507e07ec5c3fd2ea",
+   "status": 200,
+   "time": "2026-12-23T21:55:30Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2017-10125.json"
+  },
+  {
+   "bytes": 6084,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2017/05/19/2017-10125.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2017-10125.xml",
+   "sha256": "570efaa594c1c46262a685da898224889ce8f543deebe8d9d8f61c8df8f78cb6",
+   "status": 200,
+   "time": "2026-12-23T21:55:31Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2017/05/19/2017-10125.xml"
+  },
+  {
+   "bytes": 3578,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2018-05668.json",
+   "kind": "document_json",
+   "path": "documents/2018-05668.json",
+   "sha256": "b3be773e59a899304e75dc723f98807103df0acd51ec4236409aaaecc6a8e31b",
+   "status": 200,
+   "time": "2026-12-23T21:55:32Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2018-05668.json"
+  },
+  {
+   "bytes": 98457,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05668.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2018-05668.xml",
+   "sha256": "32c2fcea03177c58c56cc4e64134f941e1efb7758605c2fb2b875d1c8cb22c41",
+   "status": 200,
+   "time": "2026-12-23T21:55:34Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05668.xml"
+  },
+  {
+   "bytes": 2983,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2018-05670.json",
+   "kind": "document_json",
+   "path": "documents/2018-05670.json",
+   "sha256": "e8af983e0959be604209317896c4ab48d1c7acc4868a91bba86e74ffb255e9a8",
+   "status": 200,
+   "time": "2026-12-23T21:55:35Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2018-05670.json"
+  },
+  {
+   "bytes": 44743,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05670.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2018-05670.xml",
+   "sha256": "acd192bdc02abe6eac01f459818261534fceeea6366a64f81308132dc0c40a2a",
+   "status": 200,
+   "time": "2026-12-23T21:55:36Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2018/03/21/2018-05670.xml"
+  },
+  {
+   "bytes": 2598,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2018-10756.json",
+   "kind": "document_json",
+   "path": "documents/2018-10756.json",
+   "sha256": "0c6c7f3fbda094571359c7e68da006bcd53b9b16836b7b2d7d176f833eb7a56b",
+   "status": 200,
+   "time": "2026-12-23T21:55:37Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2018-10756.json"
+  },
+  {
+   "bytes": 6085,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2018/05/21/2018-10756.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2018-10756.xml",
+   "sha256": "b7b8f9ad80a1f6e09dd7879c3d405b801af67c5da829e6ec3218025f1dee3122",
+   "status": 200,
+   "time": "2026-12-23T21:55:39Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2018/05/21/2018-10756.xml"
+  },
+  {
+   "bytes": 2676,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2019-10297.json",
+   "kind": "document_json",
+   "path": "documents/2019-10297.json",
+   "sha256": "f810ff63d28d3141d59a898dd38d88b5fa2eb6cc73a20fc76937e11fe15b37fa",
+   "status": 200,
+   "time": "2026-12-23T21:55:40Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2019-10297.json"
+  },
+  {
+   "bytes": 6042,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2019/05/17/2019-10297.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2019-10297.xml",
+   "sha256": "2f1e9b808d58cfd599d8799cb14f17971826c26856ba887fed35b141ceb989b8",
+   "status": 200,
+   "time": "2026-12-23T21:55:41Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2019/05/17/2019-10297.xml"
+  },
+  {
+   "bytes": 3532,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-04069.json",
+   "kind": "document_json",
+   "path": "documents/2020-04069.json",
+   "sha256": "de3adad064d5687e82d3328b3c6f9a0d079afdb325685528cde89ac2c9a3f3b3",
+   "status": 200,
+   "time": "2026-12-23T21:55:42Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-04069.json"
+  },
+  {
+   "bytes": 40385,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/02/28/2020-04069.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-04069.xml",
+   "sha256": "194f7bc9035be8807f7561e999b38eccd844391b920f7711075ff92c30dc6c5e",
+   "status": 200,
+   "time": "2026-12-23T21:55:43Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/02/28/2020-04069.xml"
+  },
+  {
+   "bytes": 3189,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-08178.json",
+   "kind": "document_json",
+   "path": "documents/2020-08178.json",
+   "sha256": "76091b9ca552586f97eb2b5412d97b063a725bfa712b42b17565be9d77297f50",
+   "status": 200,
+   "time": "2026-12-23T21:55:45Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-08178.json"
+  },
+  {
+   "bytes": 32925,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/04/17/2020-08178.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-08178.xml",
+   "sha256": "ad5a467ddbc1c05f6affb43f2780ce5a9afe0decd241b47cae2be9234068aad4",
+   "status": 200,
+   "time": "2026-12-23T21:55:46Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/04/17/2020-08178.xml"
+  },
+  {
+   "bytes": 2541,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-10968.json",
+   "kind": "document_json",
+   "path": "documents/2020-10968.json",
+   "sha256": "20508f1e625c036b0665c8d9c3e960eb508075faa39bfedb386620776d3b3fd6",
+   "status": 200,
+   "time": "2026-12-23T21:55:47Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-10968.json"
+  },
+  {
+   "bytes": 6080,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/21/2020-10968.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-10968.xml",
+   "sha256": "4cf1c4d9f8b4ead192846b6093a581266d6372fec6352e55a7361a5d2d57ba2d",
+   "status": 200,
+   "time": "2026-12-23T21:55:48Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/21/2020-10968.xml"
+  },
+  {
+   "bytes": 4457,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-11406.json",
+   "kind": "document_json",
+   "path": "documents/2020-11406.json",
+   "sha256": "284e9f5c8341f9546626673282bc3df3c54e4fb86a2dbbedb72515f2dcaf1ffb",
+   "status": 200,
+   "time": "2026-12-23T21:55:49Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-11406.json"
+  },
+  {
+   "bytes": 174244,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/27/2020-11406.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-11406.xml",
+   "sha256": "23a60b41df12a9af9baf0b29ac382a78471706e1445ab55ed02f6a1eae59ac25",
+   "status": 200,
+   "time": "2026-12-23T21:55:51Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/05/27/2020-11406.xml"
+  },
+  {
+   "bytes": 2366,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-13038.json",
+   "kind": "document_json",
+   "path": "documents/2020-13038.json",
+   "sha256": "4a8f6b31afbea31f255b5c1fe6f4cc1e14a2dac5fcb6db01e55041ef35206d36",
+   "status": 200,
+   "time": "2026-12-23T21:55:52Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-13038.json"
+  },
+  {
+   "bytes": 16607,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/06/16/2020-13038.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-13038.xml",
+   "sha256": "3ad31887522152b576dd1effa0b7baf174b8c764c32b244b9b5863dae84ebaf4",
+   "status": 200,
+   "time": "2026-12-23T21:55:53Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/06/16/2020-13038.xml"
+  },
+  {
+   "bytes": 3170,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-13623.json",
+   "kind": "document_json",
+   "path": "documents/2020-13623.json",
+   "sha256": "00cc13154c3e16a195e238cc921f7a712f0a41ec06ecd5ea0cb958f99b804115",
+   "status": 200,
+   "time": "2026-12-23T21:55:54Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-13623.json"
+  },
+  {
+   "bytes": 29990,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/02/2020-13623.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-13623.xml",
+   "sha256": "31b304f520853f06e5686047f82217b8d5232831fb2a088022db177033d88969",
+   "status": 200,
+   "time": "2026-12-23T21:55:55Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/02/2020-13623.xml"
+  },
+  {
+   "bytes": 3029,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-14422.json",
+   "kind": "document_json",
+   "path": "documents/2020-14422.json",
+   "sha256": "a9867948c51bcb2ba7aa24777b82fd82acbbf8807ee4c107eb572c143642f039",
+   "status": 200,
+   "time": "2026-12-23T21:55:57Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-14422.json"
+  },
+  {
+   "bytes": 14459,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/06/2020-14422.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-14422.xml",
+   "sha256": "a04033fc611f41b0e2d6fdae50a7133bc13d5ee276a5e709cbea57ea4a257ec2",
+   "status": 200,
+   "time": "2026-12-23T21:55:58Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/06/2020-14422.xml"
+  },
+  {
+   "bytes": 2680,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-15045.json",
+   "kind": "document_json",
+   "path": "documents/2020-15045.json",
+   "sha256": "ddb59d3647cf931427251a6991a8002b919781abfeb63f3212ff93ca9c6be6f9",
+   "status": 200,
+   "time": "2026-12-23T21:55:59Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-15045.json"
+  },
+  {
+   "bytes": 4218,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/14/2020-15045.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-15045.xml",
+   "sha256": "c93acd05a6cba58520245a2820b2f02f287f48737dbb5b242aa1b5c00491a0a4",
+   "status": 200,
+   "time": "2026-12-23T21:56:00Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/07/14/2020-15045.xml"
+  },
+  {
+   "bytes": 2444,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2020-27656.json",
+   "kind": "document_json",
+   "path": "documents/2020-27656.json",
+   "sha256": "3abfafe5277c7c2677423a325a5179a3893e5aa4bfda78ed2c2480857c9bdfc7",
+   "status": 200,
+   "time": "2026-12-23T21:56:01Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2020-27656.json"
+  },
+  {
+   "bytes": 15701,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2020/12/15/2020-27656.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2020-27656.xml",
+   "sha256": "0cfeae80cd8ed9329634911f313a5c2e48becb84df237ef4000bd0f929dea29a",
+   "status": 200,
+   "time": "2026-12-23T21:56:03Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2020/12/15/2020-27656.xml"
+  },
+  {
+   "bytes": 3636,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2021-03120.json",
+   "kind": "document_json",
+   "path": "documents/2021-03120.json",
+   "sha256": "f28c9b49c6f1ddf21342fb1c45431fd8524b5a56258dc4607c93105d0c4031cb",
+   "status": 200,
+   "time": "2026-12-23T21:56:04Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2021-03120.json"
+  },
+  {
+   "bytes": 156737,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2021/02/16/2021-03120.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2021-03120.xml",
+   "sha256": "24b709e7e7248f0005f137e6404e29831d6c262e1e8707be0f960a387f345075",
+   "status": 200,
+   "time": "2026-12-23T21:56:05Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2021/02/16/2021-03120.xml"
+  },
+  {
+   "bytes": 2429,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2021-07683.json",
+   "kind": "document_json",
+   "path": "documents/2021-07683.json",
+   "sha256": "dde842a20ffe8f725f196537447a5013c7a15a85755adc8d0f7379e9c218e056",
+   "status": 200,
+   "time": "2026-12-23T21:56:06Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2021-07683.json"
+  },
+  {
+   "bytes": 14849,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2021/04/14/2021-07683.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2021-07683.xml",
+   "sha256": "6687b0e369ad6da0caa3215ebf6d9ea2b4aea99ac3477e8197f7e9995353861d",
+   "status": 200,
+   "time": "2026-12-23T21:56:08Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2021/04/14/2021-07683.xml"
+  },
+  {
+   "bytes": 2753,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2021-10860.json",
+   "kind": "document_json",
+   "path": "documents/2021-10860.json",
+   "sha256": "a08623f412540a73f5bc4d2f2a7f380c5ebf31f3b65a1ac8e171512d1d65698b",
+   "status": 200,
+   "time": "2026-12-23T21:56:09Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2021-10860.json"
+  },
+  {
+   "bytes": 6290,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2021/05/24/2021-10860.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2021-10860.xml",
+   "sha256": "0d66fa4656b1a48f62b185f26f8603631bf67ec9790ef57d18517ce90771926d",
+   "status": 200,
+   "time": "2026-12-23T21:56:10Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2021/05/24/2021-10860.xml"
+  },
+  {
+   "bytes": 2428,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2021-14948.json",
+   "kind": "document_json",
+   "path": "documents/2021-14948.json",
+   "sha256": "9a9563bb4f04cac40c3a9cd77cd6aaf92d805b0c6a4f6648abad6ce5c3aab735",
+   "status": 200,
+   "time": "2026-12-23T21:56:11Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2021-14948.json"
+  },
+  {
+   "bytes": 8268,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2021/07/13/2021-14948.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2021-14948.xml",
+   "sha256": "5fcbd264184eae92b208e70bcd4eb2b163220e9161208c783914ab5ac95faec3",
+   "status": 200,
+   "time": "2026-12-23T21:56:12Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2021/07/13/2021-14948.xml"
+  },
+  {
+   "bytes": 2425,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-01040.json",
+   "kind": "document_json",
+   "path": "documents/2022-01040.json",
+   "sha256": "56ab73a295daf9ab09b0fd284bc82d195545344b1ef664c770b4af7fb2c5270d",
+   "status": 200,
+   "time": "2026-12-23T21:56:14Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-01040.json"
+  },
+  {
+   "bytes": 15299,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/19/2022-01040.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-01040.xml",
+   "sha256": "40fd6fdb27c2efeb428fb169d8605e1c8c46d5f2f8f4f586bf4bd47e79e6ac3e",
+   "status": 200,
+   "time": "2026-12-23T21:56:15Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/19/2022-01040.xml"
+  },
+  {
+   "bytes": 2630,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-01521.json",
+   "kind": "document_json",
+   "path": "documents/2022-01521.json",
+   "sha256": "b7e454286d692c27709f7a672a2dea1727a2c2a24afcc8164a3ae45dc3f530fe",
+   "status": 200,
+   "time": "2026-12-23T21:56:16Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-01521.json"
+  },
+  {
+   "bytes": 5184,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/26/2022-01521.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-01521.xml",
+   "sha256": "7975ed20b2fd9b1ee8f022a6ae9bc0b54282d265f881e23ab1a8aa9a4c8df630",
+   "status": 200,
+   "time": "2026-12-23T21:56:17Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/26/2022-01521.xml"
+  },
+  {
+   "bytes": 4568,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-01544.json",
+   "kind": "document_json",
+   "path": "documents/2022-01544.json",
+   "sha256": "0ec5ea17c11e2615afe2f641d2da829cde4bd8530eb83d68609e0508cadacfb8",
+   "status": 200,
+   "time": "2026-12-23T21:56:19Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-01544.json"
+  },
+  {
+   "bytes": 288208,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/28/2022-01544.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-01544.xml",
+   "sha256": "867d62d6b7ee1904cf7a0afcf9c73c25903e9a36d1773107e71f4d669e9285f5",
+   "status": 200,
+   "time": "2026-12-23T21:56:20Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/01/28/2022-01544.xml"
+  },
+  {
+   "bytes": 2752,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-11037.json",
+   "kind": "document_json",
+   "path": "documents/2022-11037.json",
+   "sha256": "83a42f4ddf10f46f35d9d9efd6db260e89fa7a48338342ba38aeed6bd1f67fe8",
+   "status": 200,
+   "time": "2026-12-23T21:56:21Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-11037.json"
+  },
+  {
+   "bytes": 6797,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/05/23/2022-11037.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-11037.xml",
+   "sha256": "406dfe53ae11778a6985fe6472078b67a6d90b915810cb40e853458952290114",
+   "status": 200,
+   "time": "2026-12-23T21:56:22Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/05/23/2022-11037.xml"
+  },
+  {
+   "bytes": 2428,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-22773.json",
+   "kind": "document_json",
+   "path": "documents/2022-22773.json",
+   "sha256": "b0b77bb1fd0d142ea2a5d12efb53e85591ebc3e942f7ffd18329e037e4fb8457",
+   "status": 200,
+   "time": "2026-12-23T21:56:24Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-22773.json"
+  },
+  {
+   "bytes": 12851,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/19/2022-22773.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-22773.xml",
+   "sha256": "bc6ef9568609cdd4e66027f7a729c106239e618b860400b3d5fa0996b53966fa",
+   "status": 200,
+   "time": "2026-12-23T21:56:25Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/19/2022-22773.xml"
+  },
+  {
+   "bytes": 5005,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2022-23343.json",
+   "kind": "document_json",
+   "path": "documents/2022-23343.json",
+   "sha256": "6d2826782049bd26d3065e28e650065837c60c79d123205f156881c1386a5699",
+   "status": 200,
+   "time": "2026-12-23T21:56:26Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2022-23343.json"
+  },
+  {
+   "bytes": 143170,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/28/2022-23343.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2022-23343.xml",
+   "sha256": "8912ee9345cb2b5b1272e3437655ca139a0f0f8fac8133cb823bc055b0fb39fd",
+   "status": 200,
+   "time": "2026-12-23T21:56:27Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2022/10/28/2022-23343.xml"
+  },
+  {
+   "bytes": 2731,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2023-10832.json",
+   "kind": "document_json",
+   "path": "documents/2023-10832.json",
+   "sha256": "6f3bc382785da647c773c7a337d55e430701e542f674290acc33a8ca9ddeeb4b",
+   "status": 200,
+   "time": "2026-12-23T21:56:28Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2023-10832.json"
+  },
+  {
+   "bytes": 6827,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2023/05/22/2023-10832.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2023-10832.xml",
+   "sha256": "5e0478ea44f36646204ab6a348c311bc54f7ed572ff61b056b31686f436f30da",
+   "status": 200,
+   "time": "2026-12-23T21:56:30Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2023/05/22/2023-10832.xml"
+  },
+  {
+   "bytes": 2672,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2024-11147.json",
+   "kind": "document_json",
+   "path": "documents/2024-11147.json",
+   "sha256": "09708e06a69c7a5ef4ba44eaad7c027f7264af34e1df9f72879a49f6e7e13250",
+   "status": 200,
+   "time": "2026-12-23T21:56:31Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2024-11147.json"
+  },
+  {
+   "bytes": 6708,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2024/05/21/2024-11147.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2024-11147.xml",
+   "sha256": "78a59843f0e26416aab4d17700beb622fe5ea55803a1fa00fabb97173b862f20",
+   "status": 200,
+   "time": "2026-12-23T21:56:32Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2024/05/21/2024-11147.xml"
+  },
+  {
+   "bytes": 2430,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2024-23947.json",
+   "kind": "document_json",
+   "path": "documents/2024-23947.json",
+   "sha256": "3c58426c08d4cd11e74862be2cab1fe3ad0ead5a0e2fdc11cf3b9645e310c279",
+   "status": 200,
+   "time": "2026-12-23T21:56:33Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2024-23947.json"
+  },
+  {
+   "bytes": 14409,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/16/2024-23947.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2024-23947.xml",
+   "sha256": "8534d243e0247b7724413bf1cfa0d0eae0e28881d412f850a276c9e33cc31719",
+   "status": 200,
+   "time": "2026-12-23T21:56:34Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/16/2024-23947.xml"
+  },
+  {
+   "bytes": 5322,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2024-24518.json",
+   "kind": "document_json",
+   "path": "documents/2024-24518.json",
+   "sha256": "0494f0c9b1c54fc2394aab704511e21808221d66fc96c4d62eb04f985035be28",
+   "status": 200,
+   "time": "2026-12-23T21:56:36Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2024-24518.json"
+  },
+  {
+   "bytes": 86315,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/23/2024-24518.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2024-24518.xml",
+   "sha256": "6ecf9fbb4ba1c1d0ebcda7036e3dbacff64e8710b3c29c0529b2f8677d1be107",
+   "status": 200,
+   "time": "2026-12-23T21:56:37Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2024/10/23/2024-24518.xml"
+  },
+  {
+   "bytes": 2528,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2024-27472.json",
+   "kind": "document_json",
+   "path": "documents/2024-27472.json",
+   "sha256": "210880b59666d1b161ec824878d1370cc44aa2477daae72745a3745cb0494650",
+   "status": 200,
+   "time": "2026-12-23T21:56:38Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2024-27472.json"
+  },
+  {
+   "bytes": 4571,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2024/11/25/2024-27472.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2024-27472.xml",
+   "sha256": "409b621bb57b4c09916112bf1b53c9eb7164033aa4daeef44ccaadcf886bca20",
+   "status": 200,
+   "time": "2026-12-23T21:56:39Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2024/11/25/2024-27472.xml"
+  },
+  {
+   "bytes": 2748,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2025-09243.json",
+   "kind": "document_json",
+   "path": "documents/2025-09243.json",
+   "sha256": "745b771664c0d50fde35feeae941994d54e4d474f58b5725b1d298626b793190",
+   "status": 200,
+   "time": "2026-12-23T21:56:40Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2025-09243.json"
+  },
+  {
+   "bytes": 6310,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2025/05/22/2025-09243.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2025-09243.xml",
+   "sha256": "6cf18b0210c9f5b0d51f4f5c459523db39a0e7d6f35d9891015378945db04bfe",
+   "status": 200,
+   "time": "2026-12-23T21:56:42Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2025/05/22/2025-09243.xml"
+  },
+  {
+   "bytes": 2432,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2025-20191.json",
+   "kind": "document_json",
+   "path": "documents/2025-20191.json",
+   "sha256": "71809548decd90cdb7731ee55fbcefdaee37ae2616d01f1869f182916e70de80",
+   "status": 200,
+   "time": "2026-12-23T21:56:43Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2025-20191.json"
+  },
+  {
+   "bytes": 10459,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/18/2025-20191.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2025-20191.xml",
+   "sha256": "2924f4219dd22870e818a19b098ecf7a3831c49139514f514899f85cbb94e6ba",
+   "status": 200,
+   "time": "2026-12-23T21:56:44Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/18/2025-20191.xml"
+  },
+  {
+   "bytes": 3144,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2025-20762.json",
+   "kind": "document_json",
+   "path": "documents/2025-20762.json",
+   "sha256": "e78ab76dccf916f324e4344605676acc6e692d40f5be126e34134fc16c8537ae",
+   "status": 200,
+   "time": "2026-12-23T21:56:45Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2025-20762.json"
+  },
+  {
+   "bytes": 73288,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/24/2025-20762.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2025-20762.xml",
+   "sha256": "fec70c739e4781a0431516e9fddeddda22f314fe0a1bb46f58eb710dbf4e9a98",
+   "status": 200,
+   "time": "2026-12-23T21:56:46Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/24/2025-20762.xml"
+  },
+  {
+   "bytes": 3126,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2025-20900.json",
+   "kind": "document_json",
+   "path": "documents/2025-20900.json",
+   "sha256": "470a12bcf9edcef646f3a224fb2bb67e638ba9136d115e05515daca046e8a250",
+   "status": 200,
+   "time": "2026-12-23T21:56:48Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2025-20900.json"
+  },
+  {
+   "bytes": 83513,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/25/2025-20900.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2025-20900.xml",
+   "sha256": "f7b60e67bdc16fdd275f40bb7de9252082aa2d32f164d306f8eb0cdaac8a4a09",
+   "status": 200,
+   "time": "2026-12-23T21:56:49Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2025/11/25/2025-20900.xml"
+  },
+  {
+   "bytes": 2987,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2025-23488.json",
+   "kind": "document_json",
+   "path": "documents/2025-23488.json",
+   "sha256": "347e299becdbf2bc52742ba5f2753305f6da9ca08d228f919bb84b97b4e3e735",
+   "status": 200,
+   "time": "2026-12-23T21:56:50Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2025-23488.json"
+  },
+  {
+   "bytes": 3790,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2025/12/19/2025-23488.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2025-23488.xml",
+   "sha256": "8cecaf5ac854f9f10108179b72664fa6cc051805065d83df6a554828a514e2bd",
+   "status": 200,
+   "time": "2026-12-23T21:56:51Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2025/12/19/2025-23488.xml"
+  },
+  {
+   "bytes": 5866,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2026-08264.json",
+   "kind": "document_json",
+   "path": "documents/2026-08264.json",
+   "sha256": "f17e86bad71cd8d53ea0220b08bbb726fbd3abe5eea50828ceaec728348a4381",
+   "status": 200,
+   "time": "2026-12-23T21:56:52Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2026-08264.json"
+  },
+  {
+   "bytes": 364887,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2026/04/28/2026-08264.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2026-08264.xml",
+   "sha256": "a9e7bc287da73947eca5533b27688158d07c969dda935ad2da65f9bcc2079bac",
+   "status": 200,
+   "time": "2026-12-23T21:56:54Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2026/04/28/2026-08264.xml"
+  },
+  {
+   "bytes": 2743,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2026-09998.json",
+   "kind": "document_json",
+   "path": "documents/2026-09998.json",
+   "sha256": "c5bd7c69288a812cb96d0d0f689b62f70f8c6e564b8d64c76d1954031f95c0c6",
+   "status": 200,
+   "time": "2026-12-23T21:56:55Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2026-09998.json"
+  },
+  {
+   "bytes": 5845,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2026/05/19/2026-09998.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2026-09998.xml",
+   "sha256": "784856181d64969353e52e6bd7a80012bcb92237bc0c0408ffff5744b9328216",
+   "status": 200,
+   "time": "2026-12-23T21:56:56Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2026/05/19/2026-09998.xml"
+  },
+  {
+   "bytes": 3479,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2026-16616.json",
+   "kind": "document_json",
+   "path": "documents/2026-16616.json",
+   "sha256": "757720af219db122e66eedcd5ba10a681747190276be2cc0706256711926d7e5",
+   "status": 200,
+   "time": "2026-12-23T21:56:57Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2026-16616.json"
+  },
+  {
+   "bytes": 54395,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2026/08/14/2026-16616.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2026-16616.xml",
+   "sha256": "d8a4f286925d9475ee6871545292fdb6168c0867e4d445f5e70857674813c5e4",
+   "status": 200,
+   "time": "2026-12-23T21:56:58Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2026/08/14/2026-16616.xml"
+  },
+  {
+   "bytes": 2443,
+   "content_type": "application/json; charset=utf-8",
+   "final_url": "https://www.federalregister.gov/api/v1/documents/2026-20998.json",
+   "kind": "document_json",
+   "path": "documents/2026-20998.json",
+   "sha256": "f93b611824ad4631b4e43844fe9129bcc53208a462caa43489528bd4e26ead34",
+   "status": 200,
+   "time": "2026-12-23T21:57:00Z",
+   "url": "https://www.federalregister.gov/api/v1/documents/2026-20998.json"
+  },
+  {
+   "bytes": 10026,
+   "content_type": "text/xml",
+   "final_url": "https://www.federalregister.gov/documents/full_text/xml/2026/10/14/2026-20998.xml",
+   "kind": "full_text_xml",
+   "path": "documents/2026-20998.xml",
+   "sha256": "083692bea546a93b1567939b8adecacb96d12a67b0b6cc427b4c2b6199e49ab6",
+   "status": 200,
+   "time": "2026-12-23T21:57:01Z",
+   "url": "https://www.federalregister.gov/documents/full_text/xml/2026/10/14/2026-20998.xml"
+  },
+  {
+   "bytes": 199483,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2016-05-26/pdf/2016-12423.pdf",
+   "kind": "pdf",
+   "path": "documents/2016-12423.pdf",
+   "sha256": "20be804659291765c47b3083e03768c13bc445ee9d814df31321688dc240c60b",
+   "status": 200,
+   "time": "2026-12-23T22:00:35Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2016-05-26/pdf/2016-12423.pdf"
+  },
+  {
+   "bytes": 212479,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2017-05-19/pdf/2017-10125.pdf",
+   "kind": "pdf",
+   "path": "documents/2017-10125.pdf",
+   "sha256": "3684d8d5548c6491fa74370b625d3a2c10af483572f66493dfe5d56aafdbfec6",
+   "status": 200,
+   "time": "2026-12-23T22:00:37Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2017-05-19/pdf/2017-10125.pdf"
+  },
+  {
+   "bytes": 221140,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2018-05-21/pdf/2018-10756.pdf",
+   "kind": "pdf",
+   "path": "documents/2018-10756.pdf",
+   "sha256": "f46a84df4cc3dc800d7035b513b518b0e3590b354059dd752865b93ce50acffb",
+   "status": 200,
+   "time": "2026-12-23T22:00:39Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2018-05-21/pdf/2018-10756.pdf"
+  },
+  {
+   "bytes": 195426,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2019-05-17/pdf/2019-10297.pdf",
+   "kind": "pdf",
+   "path": "documents/2019-10297.pdf",
+   "sha256": "6870e86d017b7c89104d560bba2a8e7b6200c3012fb74aedfe8b4b75deb3d89f",
+   "status": 200,
+   "time": "2026-12-23T22:00:41Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2019-05-17/pdf/2019-10297.pdf"
+  },
+  {
+   "bytes": 194358,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-21/pdf/2020-10968.pdf",
+   "kind": "pdf",
+   "path": "documents/2020-10968.pdf",
+   "sha256": "0d07078cf0e6aeff235f88c9dba6b2982c1a8f4e8a0913f50cbad46fff7ce31c",
+   "status": 200,
+   "time": "2026-12-23T22:00:43Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2020-05-21/pdf/2020-10968.pdf"
+  },
+  {
+   "bytes": 207745,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2021-05-24/pdf/2021-10860.pdf",
+   "kind": "pdf",
+   "path": "documents/2021-10860.pdf",
+   "sha256": "b5242d0862f5cf363927e9cb5a149e5794a207407e9511d1e6d4dac9b289ce37",
+   "status": 200,
+   "time": "2026-12-23T22:00:45Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2021-05-24/pdf/2021-10860.pdf"
+  },
+  {
+   "bytes": 212052,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2022-01-26/pdf/2022-01521.pdf",
+   "kind": "pdf",
+   "path": "documents/2022-01521.pdf",
+   "sha256": "51f175c07b6921d52518c1f7048ea80e9e93ba8399904afbbfb8379570dabc50",
+   "status": 200,
+   "time": "2026-12-23T22:00:46Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2022-01-26/pdf/2022-01521.pdf"
+  },
+  {
+   "bytes": 211754,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2022-05-23/pdf/2022-11037.pdf",
+   "kind": "pdf",
+   "path": "documents/2022-11037.pdf",
+   "sha256": "87acb14f265b6a524c2df5e8203db9386a40539a428efab073138da8669262e6",
+   "status": 200,
+   "time": "2026-12-23T22:00:48Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2022-05-23/pdf/2022-11037.pdf"
+  },
+  {
+   "bytes": 195151,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2023-05-22/pdf/2023-10832.pdf",
+   "kind": "pdf",
+   "path": "documents/2023-10832.pdf",
+   "sha256": "fabb9ac94f49c5fc6a7c1c1003e491bdcfe61a5e49403dde407964eb366c9e4a",
+   "status": 200,
+   "time": "2026-12-23T22:00:50Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2023-05-22/pdf/2023-10832.pdf"
+  },
+  {
+   "bytes": 194110,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2024-05-21/pdf/2024-11147.pdf",
+   "kind": "pdf",
+   "path": "documents/2024-11147.pdf",
+   "sha256": "cb9f35aff8b6341e2b0a82036ee704e58ce1c21a831fc6366fe4b3a4b7d05bab",
+   "status": 200,
+   "time": "2026-12-23T22:00:51Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2024-05-21/pdf/2024-11147.pdf"
+  },
+  {
+   "bytes": 196544,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2025-05-22/pdf/2025-09243.pdf",
+   "kind": "pdf",
+   "path": "documents/2025-09243.pdf",
+   "sha256": "abf152a622440675438964d4cde0d2ec8c996cbc2aaaef77371fc8536bdb4dc8",
+   "status": 200,
+   "time": "2026-12-23T22:00:53Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2025-05-22/pdf/2025-09243.pdf"
+  },
+  {
+   "bytes": 210450,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2026-05-19/pdf/2026-09998.pdf",
+   "kind": "pdf",
+   "path": "documents/2026-09998.pdf",
+   "sha256": "21d257f173b55a41ba1ba6fddd92144f1e618df968b1594f0bac9cd9f8f12810",
+   "status": 200,
+   "time": "2026-12-23T22:00:54Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2026-05-19/pdf/2026-09998.pdf"
+  },
+  {
+   "bytes": 280659,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2021-02-16/pdf/2021-03120.pdf",
+   "kind": "pdf",
+   "path": "documents/2021-03120.pdf",
+   "sha256": "6cebaac607c5635413409012f3c7296cdb3789bce5ef50190111aa5555503b36",
+   "status": 200,
+   "time": "2026-12-23T22:00:56Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2021-02-16/pdf/2021-03120.pdf"
+  },
+  {
+   "bytes": 1149872,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2022-01-28/pdf/2022-01544.pdf",
+   "kind": "pdf",
+   "path": "documents/2022-01544.pdf",
+   "sha256": "1b1d837bd807c9850c352d6c41f1e83e0c4cd37d7c06b4a5d615e787d6baa47f",
+   "status": 200,
+   "time": "2026-12-23T22:00:59Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2022-01-28/pdf/2022-01544.pdf"
+  },
+  {
+   "bytes": 309232,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2025-11-25/pdf/2025-20900.pdf",
+   "kind": "pdf",
+   "path": "documents/2025-20900.pdf",
+   "sha256": "40cd626aff6bf5ec0b6afbb9c5d47493d609e056efb82611e4854a3e5055e8a5",
+   "status": 200,
+   "time": "2026-12-23T22:01:05Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2025-11-25/pdf/2025-20900.pdf"
+  },
+  {
+   "bytes": 782410,
+   "content_type": "application/pdf",
+   "final_url": "https://www.govinfo.gov/content/pkg/FR-2026-04-28/pdf/2026-08264.pdf",
+   "kind": "pdf",
+   "path": "documents/2026-08264.pdf",
+   "sha256": "504d3f2dfecbb2afe761d40fa99dccbd0e49942bb43ad1a7df9fbfaf59119cc1",
+   "status": 200,
+   "time": "2026-12-23T22:01:08Z",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2026-04-28/pdf/2026-08264.pdf"
+  }
+ ]
+}

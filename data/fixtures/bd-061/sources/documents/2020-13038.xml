@@ -1,0 +1,362 @@
+<NOTICE>
+            <PREAMB>
+                <AGENCY TYPE="S">DEPARTMENT OF ENERGY</AGENCY>
+                <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+                <SUBJECT>Sunshine Act Meeting Notice</SUBJECT>
+                <P>The following notice of meeting is published pursuant to section 3(a) of the government in the Sunshine Act (Pub. L. 94-409), 5 U.S.C. 552b:</P>
+                <PREAMHD>
+                    <HD SOURCE="HED">Agency Holding Meeting: </HD>
+                    <P>Federal Energy Regulatory Commission.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">TIME AND DATE: </HD>
+                    <P>June 18, 2020, 10:00 a.m.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">PLACE: </HD>
+                    <P>
+                        Open to the public via audio Webcast only.
+                        <SU>1</SU>
+                        <FTREF/>
+                    </P>
+                </PREAMHD>
+                <FTNT>
+                    <P>
+                        <SU>1</SU>
+                         Join FERC online to listen live at 
+                        <E T="03">http://ferc.capitolconnection.org/.</E>
+                    </P>
+                </FTNT>
+                <PREAMHD>
+                    <HD SOURCE="HED">STATUS: </HD>
+                    <P>OPEN.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">MATTERS TO BE CONSIDERED: </HD>
+                    <P>Agenda.</P>
+                    <P>* NOTE—Items listed on the agenda may be deleted without further notice.</P>
+                </PREAMHD>
+                <PREAMHD>
+                    <HD SOURCE="HED">CONTACT PERSON FOR MORE INFORMATION:</HD>
+                    <P>Kimberly D. Bose, Secretary, Telephone (202) 502-8400.</P>
+                    <P>For a recorded message listing items struck from or added to the meeting, call (202) 502-8627.</P>
+                    <P>
+                        This is a list of matters to be considered by the Commission. It does not include a listing of all documents relevant to the items on the agenda. All public documents, however, may be viewed on line at the Commission's website at 
+                        <E T="03">http://ferc.capitolconnection.org/</E>
+                         using the eLibrary link.
+                    </P>
+                </PREAMHD>
+                <GPOTABLE COLS="3" OPTS="L2,nj,i1" CDEF="xs36,xs144,r100">
+                    <TTITLE>1068th Meeting—Open Meeting</TTITLE>
+                    <TDESC>[June 18, 2020, 10:00 a.m.]</TDESC>
+                    <BOXHD>
+                        <CHED H="1">Item No.</CHED>
+                        <CHED H="1">Docket No.</CHED>
+                        <CHED H="1">Company</CHED>
+                    </BOXHD>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">ADMINISTRATIVE</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">A-1</ENT>
+                        <ENT>AD20-1-000</ENT>
+                        <ENT>Agency Administrative Matters.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">A-2</ENT>
+                        <ENT>AD20-2-000</ENT>
+                        <ENT>Customer Matters, Reliability, Security and Market Operations.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">ELECTRIC</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">E-1</ENT>
+                        <ENT>EL19-90-000</ENT>
+                        <ENT>ISO New England Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-2</ENT>
+                        <ENT>EL19-91-000</ENT>
+                        <ENT>PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-3</ENT>
+                        <ENT>EL19-92-000</ENT>
+                        <ENT>Southwest Power Pool, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-4</ENT>
+                        <ENT>RM01-8-000</ENT>
+                        <ENT>Filing Requirements for Electric Utility Service Agreements.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>RM10-12-000</ENT>
+                        <ENT>Electricity Market Transparency Provisions of Section 220 of the Federal Power Act.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>RM12-3-000</ENT>
+                        <ENT>Revisions to Electric Quarterly Report Filing Process.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER02-2001-000</ENT>
+                        <ENT>Electric Quarterly Reports.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-5</ENT>
+                        <ENT>RM20-12-000</ENT>
+                        <ENT>Potential Enhancements to the Critical Infrastructure Protection Reliability Standards.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-6</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-7</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-8</ENT>
+                        <ENT>ER19-1428-003</ENT>
+                        <ENT>ISO New England Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-9</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-10</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <PRTPAGE P="36398"/>
+                        <ENT I="01">E-11</ENT>
+                        <ENT>ER11-3658-001, ER12-1920-001, ER13-1595-001, ER14-2085-001</ENT>
+                        <ENT>Entergy Services, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-12</ENT>
+                        <ENT>ER18-899-002</ENT>
+                        <ENT>Commonwealth Edison Company.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER18-903-002</ENT>
+                        <ENT>Delmarva Power &amp; Light Company.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER18-904-002</ENT>
+                        <ENT>Atlantic City Electric Company.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER18-905-002</ENT>
+                        <ENT>Potomac Electric Power Company; PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-13</ENT>
+                        <ENT>ER19-1823-002, ER19-1960-001, ER19-1960-002</ENT>
+                        <ENT>Midcontinent Independent System Operator, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-14</ENT>
+                        <ENT>ER19-1943-002</ENT>
+                        <ENT>NorthWestern Corporation.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-15</ENT>
+                        <ENT>ER20-1313-000, ER19-1357-000 </ENT>
+                        <ENT>GridLiance High Plains LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="22"> </ENT>
+                        <ENT>ER18-2358-001 (consolidated)</ENT>
+                        <ENT>Southwest Power Pool, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-16</ENT>
+                        <ENT>ER19-1954-001</ENT>
+                        <ENT>Southwest Power Pool, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-17</ENT>
+                        <ENT>ER19-2347-001</ENT>
+                        <ENT>California Independent System Operator Corporation.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-18</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-19</ENT>
+                        <ENT>EL20-10-000</ENT>
+                        <ENT>Anbaric Development Partners, LLC v. PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-20</ENT>
+                        <ENT>EL19-82-001</ENT>
+                        <ENT>Harbor Cogeneration Company, LLC v. Southern California Edison Company.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-21</ENT>
+                        <ENT>EL19-78-000</ENT>
+                        <ENT>National Railroad Passenger Corporation v. PPL Electric Utilities Corporation and PJM Interconnection, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-22</ENT>
+                        <ENT>EL20-29-000</ENT>
+                        <ENT>LS Power Grid California, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-23</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-24</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-25</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-26</ENT>
+                        <ENT>ER19-1931-001</ENT>
+                        <ENT>Electric Energy, Inc.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">E-27</ENT>
+                        <ENT>ER19-1934-003</ENT>
+                        <ENT>Tucson Electric Power Company.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">E-28</ENT>
+                        <ENT>ER19-1935-002</ENT>
+                        <ENT>UNS Electric, Inc.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">GAS</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">G-1</ENT>
+                        <ENT>RM20-14-000</ENT>
+                        <ENT>Five-Year Review of the Oil Pipeline Index.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">G-2</ENT>
+                        <ENT>AC19-95-000</ENT>
+                        <ENT>Alliance Pipeline L.P.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">G-3</ENT>
+                        <ENT>RP20-521-000</ENT>
+                        <ENT>Betelgeuse Energy, LLC v. El Paso Natural Gas Company, L.L.C.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">G-4</ENT>
+                        <ENT>RP19-1523-003, RP19-1523-000, RP19-78-005, RP19-78-001, RP19-78-000</ENT>
+                        <ENT>Panhandle Eastern Pipe Line Company, LP.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="22"> </ENT>
+                        <ENT>RP19-257-007, RP19-257-005</ENT>
+                        <ENT>Southwest Gas Storage Company.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">HYDRO</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">H-1</ENT>
+                        <ENT>P-2467-020, P-2179-043</ENT>
+                        <ENT>Merced Irrigation District.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">H-2</ENT>
+                        <ENT>P-2088-068</ENT>
+                        <ENT>South Feather Water and Power Agency.</ENT>
+                    </ROW>
+                    <ROW RUL="s">
+                        <ENT I="01">H-3</ENT>
+                        <ENT>P-1971-129</ENT>
+                        <ENT>Idaho Power Company.</ENT>
+                    </ROW>
+                    <ROW EXPSTB="02" RUL="s">
+                        <ENT I="21">
+                            <E T="02">CERTIFICATES</E>
+                        </ENT>
+                    </ROW>
+                    <ROW EXPSTB="00">
+                        <ENT I="01">C-1</ENT>
+                        <ENT>CP19-512-000</ENT>
+                        <ENT>Texas Eastern Transmission, LP.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-2</ENT>
+                        <ENT>CP19-517-000</ENT>
+                        <ENT>Gulf South Pipeline Company, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-3</ENT>
+                        <ENT>CP19-78-001</ENT>
+                        <ENT>PennEast Pipeline Company, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-4</ENT>
+                        <ENT>CP20-466-000</ENT>
+                        <ENT>New Fortress Energy LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-5</ENT>
+                        <ENT>CP19-19-000</ENT>
+                        <ENT>Magnolia LNG LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-6</ENT>
+                        <ENT>CP19-14-000</ENT>
+                        <ENT>Mountain Valley Pipeline, LLC.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-7</ENT>
+                        <ENT>CP20-8-000</ENT>
+                        <ENT>ANR Pipeline Company.</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-8</ENT>
+                        <ENT>OMITTED</ENT>
+                    </ROW>
+                    <ROW>
+                        <ENT I="01">C-9</ENT>
+                        <ENT>CP20-16-000</ENT>
+                        <ENT>Portland Natural Gas Transmission System.</ENT>
+                    </ROW>
+                </GPOTABLE>
+                <SIG>
+                    <DATED>Issued: June 11, 2020.</DATED>
+                    <NAME>Kimberly D. Bose,</NAME>
+                    <TITLE>Secretary.</TITLE>
+                </SIG>
+                <P>
+                    The public is invited to listen to the meeting live at 
+                    <E T="03">http://ferc.capitolconnection.org/.</E>
+                     Anyone with internet access who desires to hear this event can do so by navigating to 
+                    <E T="03">www.ferc.gov</E>
+                    's Calendar of Events and locating this event in the Calendar. The event will contain a link to its audio webcast. The Capitol Connection provides technical support for this free audio webcast. It will also offer access to this event via phone bridge for a fee. If you have any questions, visit 
+                    <E T="03">http://ferc.capitolconnection.org/</E>
+                     or contact Shirley Al-Jarani at 703-993-3104.
+                </P>
+            </PREAMB>
+            <FRDOC>[FR Doc. 2020-13038 Filed 6-12-20; 4:15 pm]</FRDOC>
+            <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+        </NOTICE>

@@ -1,0 +1,63 @@
+<PRORULE>
+            <PREAMB>
+                <AGENCY TYPE="N">DEPARTMENT OF ENERGY</AGENCY>
+                <SUBAGY>Federal Energy Regulatory Commission</SUBAGY>
+                <CFR>18 CFR Part 342</CFR>
+                <DEPDOC>[Docket No. RM26-6-000]</DEPDOC>
+                <SUBJECT>Five-Year Review of the Oil Pipeline Index; Correction</SUBJECT>
+                <AGY>
+                    <HD SOURCE="HED">AGENCY:</HD>
+                    <P>Federal Energy Regulatory Commission</P>
+                </AGY>
+                <ACT>
+                    <HD SOURCE="HED">ACTION:</HD>
+                    <P>Notice of proposed rulemaking; correction.</P>
+                </ACT>
+                <SUM>
+                    <HD SOURCE="HED">SUMMARY:</HD>
+                    <P>
+                        The Federal Energy Regulatory Commission published a document in the 
+                        <E T="04">Federal Register</E>
+                         of November 24, 2025, concerning a notice of proposed rulemaking seeking comment on the Commission's proposed index level used to determine annual changes to oil pipeline rate ceilings. The document contained an error.
+                    </P>
+                </SUM>
+                <DATES>
+                    <HD SOURCE="HED">DATES:</HD>
+                    <P>This correction is effective December 19, 2025.</P>
+                </DATES>
+                <FURINF>
+                    <HD SOURCE="HED">FOR FURTHER INFORMATION CONTACT:</HD>
+                    <P/>
+                    <FP SOURCE="FP-1">
+                        Monil Patel (Technical Information), Office of Energy Market Regulation, Federal Energy Regulatory Commission, 888 First Street NE, Washington, DC 20426, (202) 502-8296. 
+                        <E T="03">Monil.Patel@ferc.gov</E>
+                    </FP>
+                    <FP SOURCE="FP-1">
+                        Evan Steiner (Legal Information), Office of the General Counsel, Federal Energy Regulatory Commission, 888 First Street NE, Washington, DC 20426, (202) 502-8792. 
+                        <E T="03">Evan.Steiner@ferc.gov</E>
+                    </FP>
+                </FURINF>
+            </PREAMB>
+            <SUPLINF>
+                <HD SOURCE="HED">SUPPLEMENTARY INFORMATION:</HD>
+                <HD SOURCE="HD1">Correction</HD>
+                <P>In FR Doc. 2025-20762 (193 FERC ¶ 61,045) beginning on page 52902 in the issue of Monday, November 24, 2025, make the following corrections: </P>
+                <P>
+                    On page 52904, in the second column, footnote 22, “The Regulatory Impact Analysis (RIA) supporting this rulemaking can be found as a supporting document at 
+                    <E T="03">www.regulations.gov.”</E>
+                     should read “The Regulatory Impact Analysis (RIA) supporting this rulemaking can be found in this docket on the Commission's eLibrary system.”
+                </P>
+                <P>
+                    On page 52906, in the first column, lines 60-63, and the second column, line 1, “The regulatory impact analysis associated with this rulemaking can be found as a supporting document at 
+                    <E T="03">www.regulations.gov.”</E>
+                     should read “The regulatory impact analysis associated with this rulemaking can be found in this docket on the Commission's eLibrary system.”
+                </P>
+                <SIG>
+                    <DATED>Issued: December 17, 2025.</DATED>
+                    <NAME>Debbie-Anne A. Reese,</NAME>
+                    <TITLE>Secretary.</TITLE>
+                </SIG>
+            </SUPLINF>
+            <FRDOC>[FR Doc. 2025-23488 Filed 12-18-25; 8:45 am]</FRDOC>
+            <BILCOD>BILLING CODE 6717-01-P</BILCOD>
+        </PRORULE>
