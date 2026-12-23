@@ -1,5 +1,10 @@
 /** Chapter 02: one rate under two indexes, the freight bill and the refund reserve. */
+import type { Engine, RefundInput, RefundRow } from "../client/engine";
+import type { Answered, Asked } from "../client/engine-worker";
 import { attempt, coalesce, crates, finding, fmt, onWidth, path, range, read, Refused, refusedCard, slot, toggle, usd } from "../client/lib";
+
+declare const ENGINE_URL: string;
+declare const REFUND_URL: string;
 
 /* ---------- One rate, two indexes ---------- */
 
@@ -176,20 +181,100 @@ const day = (iso: string) => (Date.parse(iso) - Date.parse(START)) / 86_400_000;
 const long = (iso: string) => new Date(iso + "T12:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
 const short = (iso: string) => new Date(iso + "T12:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
+/**
+ * Refund answers from web/engine, worked out in a thread of their own: one takes the engine about 60 ms on a fast
+ * computer and several times that on a phone, and the slider and the page keep moving meanwhile. `told` hears each
+ * answer with the settings it answers. An answer once given is kept, and only the latest question waits its turn.
+ * Where no worker starts, the answers are worked out on the page's own thread instead.
+ */
+function refunds(told: (input: RefundInput, rows: RefundRow[]) => void, broke: (why: unknown) => void) {
+  const kept = new Map<string, RefundRow[]>();
+  let next: [key: string, input: RefundInput] | undefined;
+  let flight: [key: string, input: RefundInput] | undefined;
+  let worker: Worker | undefined;
+  let here: Promise<Engine> | undefined;
+  const answered = (data: Answered) => {
+    const asked = flight!;
+    flight = undefined;
+    if ("rows" in data) {
+      kept.set(data.id, data.rows);
+      // Plenty for a reader's back and forth, without growing for as long as the page stays open.
+      if (kept.size > 400) kept.delete(kept.keys().next().value!);
+      told(asked[1], data.rows);
+    } else broke("refused" in data ? data.refused : data.failed);
+    send();
+  };
+  const alone = ([id, input]: [string, RefundInput]) =>
+    (here ??= crates())
+      .then((engine): Answered => {
+        const got = attempt(() => engine.refund(input));
+        return got instanceof Refused ? { id, refused: { code: got.code, why: got.message } } : { id, rows: got };
+      })
+      .catch((e): Answered => ({ id, failed: String(e) }))
+      .then(answered);
+  const send = () => {
+    if (flight || !next) return;
+    [flight, next] = [next, undefined];
+    if (worker) worker.postMessage({ id: flight[0], wasm: ENGINE_URL, refund: flight[1] } satisfies Asked);
+    else void alone(flight);
+  };
+  try {
+    worker = new Worker(REFUND_URL, { type: "module" });
+    worker.onmessage = ({ data }: MessageEvent<Answered>) => answered(data);
+    worker.onerror = (e) => {
+      console.warn("The refund reserve is worked out on the page's own thread", e.message);
+      worker?.terminate();
+      worker = undefined;
+      if (flight) void alone(flight);
+    };
+  } catch (e) {
+    console.warn("The refund reserve is worked out on the page's own thread", e);
+  }
+  return (input: RefundInput): RefundRow[] | undefined => {
+    const key = JSON.stringify(input);
+    const rows = kept.get(key);
+    if (!rows && flight?.[0] !== key) {
+      next = [key, input];
+      send();
+    }
+    return rows;
+  };
+}
+
 export async function refund(fig: HTMLElement) {
-  const engine = await crates();
   const plot = slot(fig, "plot");
   const [showLow, showHigh, showDay] = [read(fig, "low"), read(fig, "high"), read(fig, "day")];
   let width = 0;
-  const draw = coalesce(() => {
-    if (!width) return;
+  /** The latest answer, with the settings it answers: the chart and its words always show one question. */
+  let shown: { input: RefundInput; rows: RefundRow[] } | undefined;
+  let drawn: [typeof shown, number] | undefined;
+  const ask = refunds(
+    (input, rows) => {
+      shown = { input, rows };
+      draw();
+    },
+    (why) => {
+      console.error("The refund reserve did not work out", why);
+      if (!shown) plot.innerHTML = `<p class="fallback">This figure didn’t load. Reloading the page usually fixes it.</p>`;
+    },
+  );
+  const wanted = (): RefundInput => {
     const top = collected.value;
     if (final.value > top) final.set(top);
     // The high end of the settlement range sits halfway back to the collected rate.
     const [low, high] = [final.value, Math.round((final.value + top) / 2)];
-    const rows = engine.refund({ collected: top, low, high, daily: DAILY, bps: bps.value, reserve: Math.round(reserve.value * 1e6), from: START, days: DAYS, cuts: CUTS });
+    return { collected: top, low, high, daily: DAILY, bps: bps.value, reserve: Math.round(reserve.value * 1e6), from: START, days: DAYS, cuts: CUTS };
+  };
+  const draw = coalesce(() => {
+    if (!width) return;
+    const input = wanted();
+    const answer = ask(input);
+    if (answer) shown = { input, rows: answer };
+    if (!shown || (drawn?.[0] === shown && drawn[1] === width)) return;
+    drawn = [shown, width];
+    const { input: { low, high, reserve: micro }, rows } = shown;
     const last = rows.at(-1)!;
-    const cash = reserve.value * 1e8;
+    const cash = micro * 100;
     const max = Math.max(cash * 1.25, last.total_high * 1.12, 4e8);
     const narrow = width < 560;
     const [h, l, r, b, t] = [narrow ? 280 : 360, narrow ? 40 : 50, 12, 30, 20];

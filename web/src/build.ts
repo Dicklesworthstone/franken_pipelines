@@ -63,6 +63,7 @@ const script = async (entry: string) => {
   return made.outputs[0]!.text();
 };
 emit("assets/world.js", await script("src/client/world-worker.ts"));
+emit("assets/refund.js", await script("src/client/engine-worker.ts"));
 // Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
 const bundle = await Bun.build({
   entrypoints: [join(root, "src/client/home.ts")],
@@ -76,6 +77,7 @@ const bundle = await Bun.build({
     TERMINAL_URL: JSON.stringify(version("/wasm/terminal.wasm")),
     SEARCH_URL: JSON.stringify(version("/search.json")),
     WORLD_URL: JSON.stringify(version("/assets/world.js")),
+    REFUND_URL: JSON.stringify(version("/assets/refund.js")),
     SOLVER_URL: JSON.stringify(version("/wasm/machines.wasm")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),
   },
