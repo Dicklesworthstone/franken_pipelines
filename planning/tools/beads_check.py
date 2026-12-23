@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Quality check for the franken_pipelines beads (read-only).
 
-Usage (project root):  python3 planning/tools/beads_check.py [--tag NAME] [--bead BD-nnn ...] [--quiet]
+Usage (project root):  python3 planning/tools/beads_check.py [--tag NAME] [BD-nnn ...] [--quiet]
 Reads .beads/issues.jsonl (br's export), planning/beads/BD_TO_BR.json and the assembled plan. Never writes to br.
 With --tag, writes planning/beads/checks/check-<tag>.json (refuses to overwrite).
 
@@ -27,20 +27,27 @@ SECTIONS = [('purpose', r'purpose'), ('background', r'background'), ('scope', r'
             ('tests', r'test'), ('dependencies', r'dependenc'), ('risks', r'risk|kill|open'),
             ('provenance', r'provenance')]
 IDRE = re.compile(r'\b((?:GATE|KA|KILL|OPEN)-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b')
+# Plan ids have three digits up to BD-999 and four from BD-1000 (2026-12-17); allow more.
+PID = r'BD-\d{3,}'
+PID_RE = re.compile(r'\b' + PID + r'\b')
+BRID_RE = re.compile(r'\bfpl-bd-\d{3,}-[a-z0-9]+\b')
 
 
 def load():
-    issues = [json.loads(l) for l in open(JSONL, encoding='utf-8') if l.strip()]
-    m = json.load(open(MAP))  # import map; beads created later are found by external_ref
+    with open(JSONL, encoding='utf-8') as fh:
+        issues = [json.loads(l) for l in fh if l.strip()]
+    with open(MAP, encoding='utf-8') as fh:
+        m = json.load(fh)  # import map; beads created later are found by external_ref
     for x in issues:
-        if re.fullmatch(r'BD-\d{3}', x.get('external_ref') or ''):
+        if re.fullmatch(PID, x.get('external_ref') or ''):
             m.setdefault(x['external_ref'], x['id'])
     return issues, m, {v: k for k, v in m.items()}
 
 
 def plan_ids():
     """Ids in the plan, expanding the shorthand 'KA-SUB-02, -05 and -07' / 'GATE-CORE-13/-16' to full ids."""
-    s = open(PLAN, encoding='utf-8').read()
+    with open(PLAN, encoding='utf-8') as fh:
+        s = fh.read()
     ids = set(IDRE.findall(s))
     for mm in re.finditer(r'\b((?:GATE|KA|KILL|OPEN)-[A-Z0-9]+(?:-[A-Z]+[A-Z0-9]*)*)-(\d+)((?:\s*(?:,|/|and|or|to|–|,\s*and)\s*-\d+)+)', s):
         stem = mm.group(1)
@@ -69,7 +76,7 @@ def section_text(desc, key):
 
 def check(x, m, inv, known, deps_of):
     desc = x.get('description') or ''
-    pid = x.get('external_ref') or inv.get(x['id'], '?')
+    pid = x.get('external_ref') or inv.get(x['id'], x['id'])
     typ = x.get('issue_type')
     out = []
     if '<!-- ENRICH' in desc:
@@ -99,11 +106,12 @@ def check(x, m, inv, known, deps_of):
         out.append('F acceptance_criteria empty')
     if not (x.get('notes') or '').strip():
         out.append('F notes empty')
-    bad = sorted({b for b in re.findall(r'\bBD-\d{3}\b', desc) if b not in m})
-    badbr = sorted({b for b in re.findall(r'\bfpl-bd-\d{3}-[a-z0-9]+\b', desc) if b not in inv})
+    bad = sorted({b for b in PID_RE.findall(desc) if b not in m})
+    badbr = sorted({b for b in BRID_RE.findall(desc) if b not in inv})
     if bad or badbr:
         out.append('X unknown ' + ','.join(bad + badbr))
-    undeclared = [inv[d] for d in deps_of[x['id']] if inv[d] not in desc and d not in desc]
+    # A bead without a plan id is named by its br id.
+    undeclared = [inv.get(d, d) for d in deps_of[x['id']] if inv.get(d, d) not in desc and d not in desc]
     if undeclared:
         out.append('X upstream not named ' + ','.join(sorted(undeclared)))
     unk = sorted(i for i in set(IDRE.findall(desc)) - known if not any(k.startswith(i + '-') for k in known))
@@ -135,7 +143,7 @@ def graph(issues):
 def main():
     args = sys.argv[1:]
     tag = args[args.index('--tag') + 1] if '--tag' in args else None
-    only = {a for a in args if re.fullmatch(r'BD-\d{3}', a)}
+    only = {a for a in args if re.fullmatch(PID, a)}
     issues, m, inv = load()
     known = plan_ids()
     deps_of, users, cyc = graph(issues)
@@ -161,7 +169,7 @@ def main():
     if tag:
         d = os.path.join(ROOT, 'planning', 'beads', 'checks')
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, 'check-%s.json' % tag), 'x') as fh:
+        with open(os.path.join(d, 'check-%s.json' % tag), 'x', encoding='utf-8') as fh:
             json.dump(dict(summary=summary, beads=res), fh, indent=1)
 
 
