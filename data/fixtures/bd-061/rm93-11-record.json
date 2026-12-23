@@ -1,0 +1,3922 @@
+{
+ "bead": "BD-061",
+ "bead_expectations_2026": {
+  "authority_195_FERC_61062": true,
+  "offset": true,
+  "published_annual_figures": true,
+  "published_annual_figures_decimals": true,
+  "series_id": true,
+  "signed_adjustment": true,
+  "value": true
+ },
+ "candidates": [
+  {
+   "citation": "81 FR 33521",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2016-12423",
+   "formula_tokens": [
+    "PPI-FG + 1.23"
+   ],
+   "multiplier_tokens": [
+    "0.020135",
+    "0.032435",
+    "0.979865"
+   ],
+   "publication_date": "2016-05-26",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "81 FR 76315",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM17-1-000"
+   ],
+   "document_number": "2016-26227",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2016-11-02",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Revisions to Indexing Policies and Page 700 of FERC Form No. 6",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "82 FR 22995",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2017-10125",
+   "formula_tokens": [
+    "PPI-FG + 1.23"
+   ],
+   "multiplier_tokens": [
+    "0.001985",
+    "0.010315",
+    "1.001985"
+   ],
+   "publication_date": "2017-05-19",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "83 FR 12362",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. PL17-1-000"
+   ],
+   "document_number": "2018-05668",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2018-03-21",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Inquiry Regarding the Commission's Policy for Recovery of Income Tax Costs",
+   "type": "Notice"
+  },
+  {
+   "citation": "83 FR 12371",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM18-12-000"
+   ],
+   "document_number": "2018-05670",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2018-03-21",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Inquiry Regarding the Effect of the Tax Cuts and Jobs Act on Commission-Jurisdictional Rates",
+   "type": "Notice"
+  },
+  {
+   "citation": "83 FR 23450",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2018-10756",
+   "formula_tokens": [
+    "PPI-FG + 1.23"
+   ],
+   "multiplier_tokens": [
+    "0.031787",
+    "0.044087",
+    "1.044087"
+   ],
+   "publication_date": "2018-05-21",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Notice of Annual Change in the Producer Price Index for Finished Goods; Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992",
+   "type": "Notice"
+  },
+  {
+   "citation": "84 FR 22482",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2019-10297",
+   "formula_tokens": [
+    "PPI-FG + 1.23"
+   ],
+   "multiplier_tokens": [
+    "0.030808",
+    "0.043108",
+    "1.043108"
+   ],
+   "publication_date": "2019-05-17",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Notice of Annual Change in the Producer Price Index for Finished Goods: Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 11890",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM17-1-000",
+    "Docket No. RM15-19-000"
+   ],
+   "document_number": "2020-04069",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-02-28",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Petition for a Rulemaking of the Liquids Shippers Group, Airlines for America, and the National Propane Gas Association; Revisions to Indexing Policies and Page 700 of FERC Form No. 6",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "85 FR 21420",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. AD20-10-000"
+   ],
+   "document_number": "2020-08178",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-04-17",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Standard Applied to Complaints Against Oil Pipeline Index Rate Changes",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 30951",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2020-10968",
+   "formula_tokens": [
+    "PPI-FG + 1.23"
+   ],
+   "multiplier_tokens": [
+    "0.020139",
+    "1.020139"
+   ],
+   "publication_date": "2020-05-21",
+   "queries": [
+    "Q1-docket",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations, Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 31760",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. PL19-4-000"
+   ],
+   "document_number": "2020-11406",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-05-27",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Inquiry Regarding the Commission's Policy for Determining Return on Equity",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 36397",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2020-13038",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-06-16",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meeting Notice",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 39854",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM20-14-000"
+   ],
+   "document_number": "2020-13623",
+   "formula_tokens": [
+    "PPI-FG plus 0.09%"
+   ],
+   "judgment_evidence": {
+    "occurrence": 0,
+    "quote": "PPI-FG plus 0.09%",
+    "text_offset": 10707,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 19511
+   },
+   "multiplier_tokens": [],
+   "publication_date": "2020-07-02",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "proposed_only",
+   "rule": null,
+   "title": "Five-Year Review of the Oil Pipeline Index",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "85 FR 40283",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. PL19-4-000"
+   ],
+   "document_number": "2020-14422",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-07-06",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Commission Information Collection Activities; Request for Emergency Processing for FERC-6(PL)",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 42380",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket Nos. PL19-4-000",
+    "RM20-14-000"
+   ],
+   "document_number": "2020-15045",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-07-14",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Inquiry Regarding the Commission's Policy for Determining Return on Equity; Five-Year Review of the Oil Pipeline Index",
+   "type": "Notice"
+  },
+  {
+   "citation": "85 FR 81193",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2020-27656",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2020-12-15",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meeting Notice",
+   "type": "Notice"
+  },
+  {
+   "citation": "86 FR 9448",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM20-14-000"
+   ],
+   "document_number": "2021-03120",
+   "formula_tokens": [
+    "PPI-FG+0.09",
+    "PPI-FG+0.09%",
+    "PPI-FG+0.78",
+    "PPI-FG+0.78%",
+    "PPI-FG+0.79%",
+    "PPI-FG+0.82%",
+    "PPI-FG+1.23%",
+    "PPI-FG+1.27%",
+    "PPI-FG-0.19%",
+    "PPI-FG-1.58%"
+   ],
+   "multiplier_tokens": [],
+   "publication_date": "2021-02-16",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "a Rule that states a multiplier or index formula",
+   "rule": "K2",
+   "title": "Five-Year Review of the Oil Pipeline Index",
+   "type": "Rule"
+  },
+  {
+   "citation": "86 FR 19616",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2021-07683",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2021-04-14",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "86 FR 27847",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2021-10860",
+   "formula_tokens": [
+    "PPI-FG + 0.78"
+   ],
+   "multiplier_tokens": [
+    "0.005812",
+    "0.013612",
+    "0.994188"
+   ],
+   "publication_date": "2021-05-24",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations, Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "86 FR 36743",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2021-14948",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2021-07-13",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "87 FR 2774",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2022-01040",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2022-01-19",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "87 FR 4008",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2022-01521",
+   "formula_tokens": [
+    "PPI-FG-0.21%"
+   ],
+   "multiplier_tokens": [
+    "0.013612",
+    "0.015712",
+    "0.984288"
+   ],
+   "publication_date": "2022-01-26",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Change in Oil Pipeline Index Figure",
+   "type": "Notice"
+  },
+  {
+   "citation": "87 FR 4476",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM20-14-001"
+   ],
+   "document_number": "2022-01544",
+   "formula_tokens": [
+    "PPI-FG+0.09%",
+    "PPI-FG+0.78%",
+    "PPI-FG+1.23%",
+    "PPI-FG+2.65%",
+    "PPI-FG-0.14%",
+    "PPI-FG-0.20%",
+    "PPI-FG-0.21%",
+    "PPI-FG-0.23%",
+    "PPI-FG-0.32%",
+    "PPI-FG-0.34%",
+    "PPI-FG-0.65%",
+    "PPI-FG-0.76%"
+   ],
+   "multiplier_tokens": [
+    "0.984288"
+   ],
+   "publication_date": "2022-01-28",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "a Rule that states a multiplier or index formula",
+   "rule": "K2",
+   "title": "Five-Year Review of the Oil Pipeline Index",
+   "type": "Rule"
+  },
+  {
+   "citation": "87 FR 31232",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2022-11037",
+   "formula_tokens": [
+    "PPI-FG \u22120.21%"
+   ],
+   "multiplier_tokens": [
+    "0.087107",
+    "0.089207",
+    "1.087107"
+   ],
+   "publication_date": "2022-05-23",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "87 FR 63487",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2022-22773",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2022-10-19",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "87 FR 65163",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. AD20-10-000"
+   ],
+   "document_number": "2022-23343",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2022-10-28",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Standard Applied to Complaints Against Oil Pipeline Index Rate Changes",
+   "type": "Rule"
+  },
+  {
+   "citation": "88 FR 32765",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2023-10832",
+   "formula_tokens": [
+    "PPI-FG\u20140.21%"
+   ],
+   "multiplier_tokens": [
+    "0.133194",
+    "0.135294",
+    "1.133194"
+   ],
+   "publication_date": "2023-05-22",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "89 FR 44670",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2024-11147",
+   "formula_tokens": [
+    "PPI-FG\u22120.21%"
+   ],
+   "multiplier_tokens": [
+    "0.012647",
+    "0.014747",
+    "1.012647"
+   ],
+   "publication_date": "2024-05-21",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "89 FR 83472",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2024-23947",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2024-10-16",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "89 FR 84475",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM25-2-000"
+   ],
+   "document_number": "2024-24518",
+   "formula_tokens": [
+    "PPI-FG+0.78%",
+    "PPI-FG-0.21%"
+   ],
+   "judgment_evidence": {
+    "occurrence": 0,
+    "quote": "Under our proposal, if the Commission adopts a revised index level of PPI-FG-0.21% in this proceeding",
+    "text_offset": 48068,
+    "xml_byte_length": 101,
+    "xml_byte_offset": 78385
+   },
+   "multiplier_tokens": [
+    "0.984288",
+    "1.012647",
+    "1.087107",
+    "1.133194"
+   ],
+   "publication_date": "2024-10-23",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "proposed_only: it states the lower-regime multipliers only as the result of its own proposal",
+   "rule": null,
+   "title": "Supplemental Review of the Oil Pipeline Index Level",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "89 FR 92925",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. OR25-2-000"
+   ],
+   "document_number": "2024-27472",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2024-11-25",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Antero Resources Corporation; Notice of Petition",
+   "type": "Notice"
+  },
+  {
+   "citation": "90 FR 21917",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2025-09243",
+   "formula_tokens": [
+    "PPI-FG + 0.78%"
+   ],
+   "multiplier_tokens": [
+    "0.012176",
+    "0.019976",
+    "1.019976"
+   ],
+   "publication_date": "2025-05-22",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Notice of Annual Change in the Producer Price Index for Finished Goods; Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Revisions",
+   "type": "Notice"
+  },
+  {
+   "citation": "90 FR 51733",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2025-20191",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2025-11-18",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meetings",
+   "type": "Notice"
+  },
+  {
+   "citation": "90 FR 52902",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM26-6-000"
+   ],
+   "document_number": "2025-20762",
+   "formula_tokens": [
+    "PPI-FG minus 1.42%",
+    "PPI-FG-1.42%",
+    "PPI-FG\u22121.42%"
+   ],
+   "judgment_evidence": {
+    "occurrence": 0,
+    "quote": "PPI-FG-1.42%",
+    "text_offset": 15145,
+    "xml_byte_length": 12,
+    "xml_byte_offset": 25432
+   },
+   "multiplier_tokens": [],
+   "publication_date": "2025-11-24",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "proposed_only",
+   "rule": null,
+   "title": "Five-Year Review of the Oil Pipeline Index",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "90 FR 53255",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM25-2-000"
+   ],
+   "document_number": "2025-20900",
+   "formula_tokens": [
+    "PPI-FG+0.45%",
+    "PPI-FG+0.78%",
+    "PPI-FG-0.21%"
+   ],
+   "judgment_evidence": {
+    "occurrence": 0,
+    "quote": "Thus, Pipeline A's ceiling level would be $12.748 following the reinstatement of the index level of PPI-FG+0.78% pursuant to LEPA v. FERC (10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748).",
+    "text_offset": 42852,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "multiplier_tokens": [
+    "0.994188",
+    "1.022547",
+    "1.097007",
+    "1.143094"
+   ],
+   "publication_date": "2025-11-25",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "K2: it states the multipliers in force after the Reinstatement Order, as operative facts, not as its proposal",
+   "rule": "K2",
+   "title": "Supplemental Review of the Oil Pipeline Index Level",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "90 FR 59422",
+   "decision": "set_aside",
+   "docket_ids": [
+    "Docket No. RM26-6-000"
+   ],
+   "document_number": "2025-23488",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2025-12-19",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Five-Year Review of the Oil Pipeline Index; Correction",
+   "type": "Proposed Rule"
+  },
+  {
+   "citation": "91 FR 22920",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM26-6-000"
+   ],
+   "document_number": "2026-08264",
+   "formula_tokens": [
+    "PPI-FG + 0.78%",
+    "PPI-FG + 0.83%",
+    "PPI-FG-0.55%",
+    "PPI-FG-1.42%",
+    "PPI-FG\u20140.04%",
+    "PPI-FG\u20140.22%",
+    "PPI-FG\u20140.55%",
+    "PPI-FG\u20141.42%",
+    "PPI-FG\u20141.64%",
+    "PPI-FG\u20141.85%"
+   ],
+   "multiplier_tokens": [
+    "0.994188",
+    "1.097007"
+   ],
+   "publication_date": "2026-04-28",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "a Rule that states a multiplier or index formula",
+   "rule": "K2",
+   "title": "Five-Year Review of the Oil Pipeline Index",
+   "type": "Rule"
+  },
+  {
+   "citation": "91 FR 29125",
+   "decision": "keep",
+   "docket_ids": [
+    "Docket No. RM93-11-000"
+   ],
+   "document_number": "2026-09998",
+   "formula_tokens": [
+    "PPI-FG\u22120.55%"
+   ],
+   "multiplier_tokens": [
+    "0.014290",
+    "0.019790",
+    "1.014290"
+   ],
+   "publication_date": "2026-05-19",
+   "queries": [
+    "Q1-docket",
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods",
+    "Q4-index-ceiling-levels"
+   ],
+   "reason": "docket RM93-11",
+   "rule": "K1",
+   "title": "Revisions to Oil Pipeline Regulations Pursuant to the Energy Policy Act of 1992; Notice of Annual Change in the Producer Price Index for Finished Goods",
+   "type": "Notice"
+  },
+  {
+   "citation": "91 FR 53150",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2026-16616",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2026-08-14",
+   "queries": [
+    "Q2-oil-pipeline-index",
+    "Q3-ppi-finished-goods"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Regulatory Agenda",
+   "type": "Notice"
+  },
+  {
+   "citation": "91 FR 65206",
+   "decision": "set_aside",
+   "docket_ids": [],
+   "document_number": "2026-20998",
+   "formula_tokens": [],
+   "multiplier_tokens": [],
+   "publication_date": "2026-10-14",
+   "queries": [
+    "Q2-oil-pipeline-index"
+   ],
+   "reason": "states no multiplier or index formula",
+   "rule": null,
+   "title": "Sunshine Act Meeting Notice",
+   "type": "Notice"
+  }
+ ],
+ "cohort": {
+  "applicable_or_reinstated": [
+   "2017/2017-10125",
+   "2018/2018-10756",
+   "2019/2019-10297",
+   "2020/2020-10968",
+   "2021/2021-10860",
+   "2022/reinstated",
+   "2023/reinstated",
+   "2024/reinstated",
+   "2025/2025-09243",
+   "2026/2026-09998"
+  ],
+  "lower_regime": [
+   "2021/2022-01521",
+   "2022/2022-11037",
+   "2023/2023-10832",
+   "2024/2024-11147"
+  ]
+ },
+ "notice_basis": [
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2016-07-01",
+    "2017-06-30"
+   ],
+   "index_year": 2016,
+   "input_years": [
+    2015,
+    2014
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "81 FR 33521",
+    "document_number": "2016-12423",
+    "quote": "multiply their July 1, 2015, through June 30, 2016, index ceiling levels by positive 0.979865"
+   },
+   "offset": "-0.0123",
+   "publication_time": "2016-05-26",
+   "published_annual_figures": {
+    "2014": "200.4",
+    "2015": "193.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0123",
+   "supersession_ref": "none_found",
+   "value": "0.979865",
+   "version_id": "2016/2016-12423"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2017-07-01",
+    "2018-06-30"
+   ],
+   "index_year": 2017,
+   "input_years": [
+    2016,
+    2015
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "82 FR 22995",
+    "document_number": "2017-10125",
+    "quote": "multiply their July 1, 2016, through June 30, 2017, index ceiling levels by positive 1.001985"
+   },
+   "offset": "-0.0123",
+   "publication_time": "2017-05-19",
+   "published_annual_figures": {
+    "2015": "193.9",
+    "2016": "191.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0123",
+   "supersession_ref": "none_found",
+   "value": "1.001985",
+   "version_id": "2017/2017-10125"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2018-07-01",
+    "2019-06-30"
+   ],
+   "index_year": 2018,
+   "input_years": [
+    2017,
+    2016
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "83 FR 23450",
+    "document_number": "2018-10756",
+    "quote": "multiply their July 1, 2017, through June 30, 2018, index ceiling levels by positive 1.044087"
+   },
+   "offset": "-0.0123",
+   "publication_time": "2018-05-21",
+   "published_annual_figures": {
+    "2016": "191.9",
+    "2017": "198.0"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0123",
+   "supersession_ref": "none_found",
+   "value": "1.044087",
+   "version_id": "2018/2018-10756"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2019-07-01",
+    "2020-06-30"
+   ],
+   "index_year": 2019,
+   "input_years": [
+    2018,
+    2017
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "84 FR 22482",
+    "document_number": "2019-10297",
+    "quote": "multiply their July 1, 2018, through June 30, 2019, index ceiling levels by positive 1.043108"
+   },
+   "offset": "-0.0123",
+   "publication_time": "2019-05-17",
+   "published_annual_figures": {
+    "2017": "198.0",
+    "2018": "204.1"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0123",
+   "supersession_ref": "none_found",
+   "value": "1.043108",
+   "version_id": "2019/2019-10297"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2020-07-01",
+    "2021-06-30"
+   ],
+   "index_year": 2020,
+   "input_years": [
+    2019,
+    2018
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "85 FR 30951",
+    "document_number": "2020-10968",
+    "quote": "multiply their July 1, 2019, through June 30, 2020, index ceiling levels by positive 1.020139"
+   },
+   "offset": "-0.0123",
+   "publication_time": "2020-05-21",
+   "published_annual_figures": {
+    "2018": "204.1",
+    "2019": "205.7"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0123",
+   "supersession_ref": "none_found",
+   "value": "1.020139",
+   "version_id": "2020/2020-10968"
+  },
+  {
+   "adjustment": "PPI-FG + 0.78",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2021-07-01",
+    "2022-06-30"
+   ],
+   "index_year": 2021,
+   "input_years": [
+    2020,
+    2019
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "86 FR 27847",
+    "document_number": "2021-10860",
+    "quote": "multiply their July 1, 2020, through June 30, 2021, index ceiling levels by positive 0.994188"
+   },
+   "offset": "-0.0078",
+   "publication_time": "2021-05-24",
+   "published_annual_figures": {
+    "2019": "205.7",
+    "2020": "202.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": true,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0078",
+   "supersession_ref": [
+    {
+     "by": "2021/2022-01521",
+     "documents": [
+      "2022-01544"
+     ],
+     "effective": "2022-03-01",
+     "event": "recomputed",
+     "role": "superseded"
+    },
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2021/2022-01521",
+     "role": "replaces"
+    }
+   ],
+   "value": "0.994188",
+   "version_id": "2021/2021-10860"
+  },
+  {
+   "adjustment": "PPI-FG-0.21%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2022-03-01",
+    "2022-06-30"
+   ],
+   "index_year": 2021,
+   "input_years": [
+    2020,
+    2019
+   ],
+   "lower_regime": true,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "87 FR 4008",
+    "document_number": "2022-01521",
+    "quote": "multiply their July 1, 2020 through June 30, 2021 index ceiling levels by positive 0.984288"
+   },
+   "offset": "0.0021",
+   "publication_time": "2022-01-26",
+   "published_annual_figures": {
+    "2019": "205.7",
+    "2020": "202.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "-0.0021",
+   "supersession_ref": [
+    {
+     "documents": [
+      "2022-01544"
+     ],
+     "effective": "2022-03-01",
+     "event": "recomputed",
+     "replaces": "2021/2021-10860",
+     "role": "replaces"
+    },
+    {
+     "by": "2021/2021-10860",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded"
+    }
+   ],
+   "value": "0.984288",
+   "version_id": "2021/2022-01521"
+  },
+  {
+   "adjustment": "PPI-FG \u22120.21%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2022-07-01",
+    "2023-06-30"
+   ],
+   "index_year": 2022,
+   "input_years": [
+    2021,
+    2020
+   ],
+   "lower_regime": true,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "87 FR 31232",
+    "document_number": "2022-11037",
+    "quote": "multiply their July 1, 2021, through June 30, 2022, index ceiling levels 4 by positive 1.087107"
+   },
+   "offset": "0.0021",
+   "publication_time": "2022-05-23",
+   "published_annual_figures": {
+    "2020": "202.9",
+    "2021": "221.0"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "-0.0021",
+   "supersession_ref": [
+    {
+     "by": "2022/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded"
+    }
+   ],
+   "value": "1.087107",
+   "version_id": "2022/2022-11037"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2022-07-01",
+    "2023-06-30"
+   ],
+   "index_year": 2022,
+   "input_years": "unstated",
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "90 FR 53255",
+    "document_number": "2025-20900",
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025)."
+   },
+   "offset": "-0.0078",
+   "publication_time": "2025-11-25",
+   "published_annual_figures": "unstated",
+   "published_annual_figures_decimals": "unstated",
+   "reinstated": true,
+   "series_id": "unstated",
+   "signed_adjustment": "0.0078",
+   "supersession_ref": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2022/2022-11037",
+     "role": "replaces"
+    }
+   ],
+   "value": "1.097007",
+   "version_id": "2022/reinstated"
+  },
+  {
+   "adjustment": "PPI-FG\u20140.21%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2023-07-01",
+    "2024-06-30"
+   ],
+   "index_year": 2023,
+   "input_years": [
+    2022,
+    2021
+   ],
+   "lower_regime": true,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "88 FR 32765",
+    "document_number": "2023-10832",
+    "quote": "multiply their July 1, 2022, through June 30, 2023, index ceiling levels 4 by positive 1.133194"
+   },
+   "offset": "0.0021",
+   "publication_time": "2023-05-22",
+   "published_annual_figures": {
+    "2021": "221.0",
+    "2022": "250.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "-0.0021",
+   "supersession_ref": [
+    {
+     "by": "2023/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded"
+    }
+   ],
+   "value": "1.133194",
+   "version_id": "2023/2023-10832"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2023-07-01",
+    "2024-06-30"
+   ],
+   "index_year": 2023,
+   "input_years": "unstated",
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "90 FR 53255",
+    "document_number": "2025-20900",
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025)."
+   },
+   "offset": "-0.0078",
+   "publication_time": "2025-11-25",
+   "published_annual_figures": "unstated",
+   "published_annual_figures_decimals": "unstated",
+   "reinstated": true,
+   "series_id": "unstated",
+   "signed_adjustment": "0.0078",
+   "supersession_ref": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2023/2023-10832",
+     "role": "replaces"
+    }
+   ],
+   "value": "1.143094",
+   "version_id": "2023/reinstated"
+  },
+  {
+   "adjustment": "PPI-FG\u22120.21%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2024-07-01",
+    "2025-06-30"
+   ],
+   "index_year": 2024,
+   "input_years": [
+    2023,
+    2022
+   ],
+   "lower_regime": true,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "89 FR 44670",
+    "document_number": "2024-11147",
+    "quote": "multiply their July 1, 2023, through June 30, 2024, index ceiling levels 4 by positive 1.012647"
+   },
+   "offset": "0.0021",
+   "publication_time": "2024-05-21",
+   "published_annual_figures": {
+    "2022": "250.9",
+    "2023": "254.6"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "-0.0021",
+   "supersession_ref": [
+    {
+     "by": "2024/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded"
+    }
+   ],
+   "value": "1.012647",
+   "version_id": "2024/2024-11147"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2024-07-01",
+    "2025-06-30"
+   ],
+   "index_year": 2024,
+   "input_years": "unstated",
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "90 FR 53255",
+    "document_number": "2025-20900",
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025)."
+   },
+   "offset": "-0.0078",
+   "publication_time": "2025-11-25",
+   "published_annual_figures": "unstated",
+   "published_annual_figures_decimals": "unstated",
+   "reinstated": true,
+   "series_id": "unstated",
+   "signed_adjustment": "0.0078",
+   "supersession_ref": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2024/2024-11147",
+     "role": "replaces"
+    }
+   ],
+   "value": "1.022547",
+   "version_id": "2024/reinstated"
+  },
+  {
+   "adjustment": "PPI-FG + 0.78%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2025-07-01",
+    "2026-06-30"
+   ],
+   "index_year": 2025,
+   "input_years": [
+    2024,
+    2023
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "90 FR 21917",
+    "document_number": "2025-09243",
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.019976"
+   },
+   "offset": "-0.0078",
+   "publication_time": "2025-05-22",
+   "published_annual_figures": {
+    "2023": "254.6",
+    "2024": "257.7"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "0.0078",
+   "supersession_ref": "none_found",
+   "value": "1.019976",
+   "version_id": "2025/2025-09243"
+  },
+  {
+   "adjustment": "PPI-FG\u22120.55%",
+   "annual_precision": "unstated",
+   "effective_interval": [
+    "2026-07-01",
+    "2027-06-30"
+   ],
+   "index_year": 2026,
+   "input_years": [
+    2025,
+    2024
+   ],
+   "lower_regime": false,
+   "monthly_calendar": "unstated",
+   "notice_locator": {
+    "citation": "91 FR 29125",
+    "document_number": "2026-09998",
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.014290"
+   },
+   "offset": "0.0055",
+   "publication_time": "2026-05-19",
+   "published_annual_figures": {
+    "2024": "257.7",
+    "2025": "262.8"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "reinstated": false,
+   "series_id": "WPUFD49207",
+   "signed_adjustment": "-0.0055",
+   "supersession_ref": "none_found",
+   "value": "1.014290",
+   "version_id": "2026/2026-09998"
+  }
+ ],
+ "notice_defects": [
+  {
+   "check": "base_period_precedes_target",
+   "document_number": "2025-09243"
+  }
+ ],
+ "notices": [
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus one point two three percent (PPI-FG + 1.23)",
+    "text_offset": 545,
+    "xml_byte_length": 48,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "plus one point two three percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "153 FERC \u00b6 61,312",
+    "71 FERC \u00b6 61,416"
+   ],
+   "base_period": [
+    2015,
+    2016
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "81 FR 33521",
+   "dated": "2016-05-19",
+   "document_number": "2016-12423",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 33522,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 200.4 for 2014 and 193.9 for 2015",
+    "text_offset": 1077,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1622
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[193.9 \u2212 200.4]/200.4 =\u22120.032435",
+    "text_offset": 2422,
+    "xml_byte_length": 36,
+    "xml_byte_offset": 3716
+   },
+   "footnote_ratio": "-0.032435",
+   "index_year": 2016,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0123",
+   "publication_date": "2016-05-26",
+   "published_annual_figures": {
+    "2014": "200.4",
+    "2015": "193.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "-0.020135",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is negative 0.020135",
+    "text_offset": 1276,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1900
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2323,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3457
+   },
+   "signed_adjustment": "0.0123",
+   "start_page": 33521,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2016, through June 30, 2017",
+    "text_offset": 1415,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2200
+   },
+   "target_period": [
+    2016,
+    2017
+   ],
+   "value": "0.979865",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2015, through June 30, 2016, index ceiling levels by positive 0.979865",
+    "text_offset": 1319,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2022
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.979865",
+    "text_offset": 1395,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2098
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus one point two three percent (PPI-FG + 1.23)",
+    "text_offset": 545,
+    "xml_byte_length": 48,
+    "xml_byte_offset": 795
+   },
+   "adjustment_words": "plus one point two three percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "153 FERC 61,312",
+    "71 FERC 61,416"
+   ],
+   "base_period": [
+    2016,
+    2017
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "82 FR 22995",
+   "dated": "2017-05-12",
+   "document_number": "2017-10125",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 22995,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 193.9 for 2015 and 191.9 for 2016",
+    "text_offset": 1075,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1656
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[191.9-193.9]/193.9 = \u22120.010315",
+    "text_offset": 2391,
+    "xml_byte_length": 33,
+    "xml_byte_offset": 3700
+   },
+   "footnote_ratio": "-0.010315",
+   "index_year": 2017,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0123",
+   "publication_date": "2017-05-19",
+   "published_annual_figures": {
+    "2015": "193.9",
+    "2016": "191.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.001985",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.001985",
+    "text_offset": 1274,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1934
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2293,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3444
+   },
+   "signed_adjustment": "0.0123",
+   "start_page": 22995,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2017, through June 30, 2018",
+    "text_offset": 1413,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2234
+   },
+   "target_period": [
+    2017,
+    2018
+   ],
+   "value": "1.001985",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2016, through June 30, 2017, index ceiling levels by positive 1.001985",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2056
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.001985",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2132
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus one point two three percent (PPI-FG + 1.23)",
+    "text_offset": 545,
+    "xml_byte_length": 48,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "plus one point two three percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "153 FERC 61,312",
+    "71 FERC 61,416"
+   ],
+   "base_period": [
+    2017,
+    2018
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "83 FR 23450",
+   "dated": "2018-05-11",
+   "document_number": "2018-10756",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 23451,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 191.9 for 2016 and 198.0 for 2017",
+    "text_offset": 1075,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1619
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[198.0\u2212191.9]/191.9 = 0.031787",
+    "text_offset": 2391,
+    "xml_byte_length": 32,
+    "xml_byte_offset": 3663
+   },
+   "footnote_ratio": "0.031787",
+   "index_year": 2018,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0123",
+   "publication_date": "2018-05-21",
+   "published_annual_figures": {
+    "2016": "191.9",
+    "2017": "198.0"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.044087",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.044087",
+    "text_offset": 1274,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1897
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2293,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3407
+   },
+   "signed_adjustment": "0.0123",
+   "start_page": 23450,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2018, through June 30, 2019",
+    "text_offset": 1413,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2197
+   },
+   "target_period": [
+    2018,
+    2019
+   ],
+   "value": "1.044087",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2017, through June 30, 2018, index ceiling levels by positive 1.044087",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2019
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.044087",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2095
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus one point two three percent (PPI-FG + 1.23)",
+    "text_offset": 545,
+    "xml_byte_length": 48,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "plus one point two three percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "153 FERC 61,312",
+    "71 FERC 61,416"
+   ],
+   "base_period": [
+    2018,
+    2019
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "84 FR 22482",
+   "dated": "2019-05-10",
+   "document_number": "2019-10297",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 22482,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 198.0 for 2017 and 204.1 for 2018",
+    "text_offset": 1074,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1618
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[204.1\u2212198.0]/198.0 = 0.030808",
+    "text_offset": 2391,
+    "xml_byte_length": 32,
+    "xml_byte_offset": 3663
+   },
+   "footnote_ratio": "0.030808",
+   "index_year": 2019,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0123",
+   "publication_date": "2019-05-17",
+   "published_annual_figures": {
+    "2017": "198.0",
+    "2018": "204.1"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.043108",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.043108",
+    "text_offset": 1273,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1896
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2293,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3407
+   },
+   "signed_adjustment": "0.0123",
+   "start_page": 22482,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2019, through June 30, 2020",
+    "text_offset": 1412,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2196
+   },
+   "target_period": [
+    2019,
+    2020
+   ],
+   "value": "1.043108",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2018, through June 30, 2019, index ceiling levels by positive 1.043108",
+    "text_offset": 1316,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2018
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.043108",
+    "text_offset": 1392,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2094
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus one point two three percent (PPI-FG + 1.23)",
+    "text_offset": 546,
+    "xml_byte_length": 48,
+    "xml_byte_offset": 759
+   },
+   "adjustment_words": "plus one point two three percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "153 FERC 61,312",
+    "71 FERC 61,416"
+   ],
+   "base_period": [
+    2019,
+    2020
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "85 FR 30951",
+   "dated": "2020-05-15",
+   "document_number": "2020-10968",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 30951,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 204.1 for 2018 and 205.7 for 2019",
+    "text_offset": 1075,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1619
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[205.7-204.1]/204.1 = .007839",
+    "text_offset": 2392,
+    "xml_byte_length": 29,
+    "xml_byte_offset": 3664
+   },
+   "footnote_ratio": "0.007839",
+   "index_year": 2020,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0123",
+   "publication_date": "2020-05-21",
+   "published_annual_figures": {
+    "2018": "204.1",
+    "2019": "205.7"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.020139",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.020139",
+    "text_offset": 1274,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1897
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2294,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3408
+   },
+   "signed_adjustment": "0.0123",
+   "start_page": 30951,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2020, through June 30, 2021",
+    "text_offset": 1413,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2197
+   },
+   "target_period": [
+    2020,
+    2021
+   ],
+   "value": "1.020139",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2019, through June 30, 2020, index ceiling levels by positive 1.020139",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2019
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.020139",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2095
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 0.78",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus point seven eight percent (PPI-FG + 0.78)",
+    "text_offset": 546,
+    "xml_byte_length": 46,
+    "xml_byte_offset": 759
+   },
+   "adjustment_words": "plus point seven eight percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "173 FERC \u00b6 61,245",
+    "71 FERC \u00b6 61,416"
+   ],
+   "base_period": [
+    2020,
+    2021
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "86 FR 27847",
+   "dated": "2021-05-14",
+   "document_number": "2021-10860",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 27848,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 205.7 for 2019 and 202.9 for 2020",
+    "text_offset": 1090,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1738
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[202.9-205.7]/205.7= (\u22120.013612",
+    "text_offset": 2419,
+    "xml_byte_length": 33,
+    "xml_byte_offset": 3818
+   },
+   "footnote_ratio": "-0.013612",
+   "index_year": 2021,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0078",
+   "publication_date": "2021-05-24",
+   "published_annual_figures": {
+    "2019": "205.7",
+    "2020": "202.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "-0.005812",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is negative 0.005812",
+    "text_offset": 1289,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 2016
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2320,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3559
+   },
+   "signed_adjustment": "0.0078",
+   "start_page": 27847,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2021, through June 30, 2022",
+    "text_offset": 1428,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2316
+   },
+   "target_period": [
+    2021,
+    2022
+   ],
+   "value": "0.994188",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2020, through June 30, 2021, index ceiling levels by positive 0.994188",
+    "text_offset": 1332,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2138
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.994188",
+    "text_offset": 1408,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2214
+   }
+  },
+  {
+   "adjustment": "PPI-FG-0.21%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "minus point two one percent (PPI-FG-0.21%)",
+    "text_offset": 400,
+    "xml_byte_length": 42,
+    "xml_byte_offset": 613
+   },
+   "adjustment_words": "minus point two one percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "178 FERC \u00b6 61,023"
+   ],
+   "base_period": [
+    2020,
+    2021
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "87 FR 4008",
+   "dated": "2022-01-20",
+   "document_number": "2022-01521",
+   "effective_locator": {
+    "occurrence": 0,
+    "quote": ", to be effective March 1, 2022",
+    "text_offset": 779,
+    "xml_byte_length": 31,
+    "xml_byte_offset": 1396
+   },
+   "effective_stated": "2022-03-01",
+   "end_page": 4008,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 205.7 for 2019 and 202.9 for 2020",
+    "text_offset": 942,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1559
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[202.9-205.7]/205.7 = (\u22120.013612",
+    "text_offset": 1919,
+    "xml_byte_length": 34,
+    "xml_byte_offset": 3124
+   },
+   "footnote_ratio": "-0.013612",
+   "index_year": 2021,
+   "monthly_calendar": "unstated",
+   "offset": "0.0021",
+   "publication_date": "2022-01-26",
+   "published_annual_figures": {
+    "2019": "205.7",
+    "2020": "202.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": true,
+   "result": "-0.015712",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is negative 0.015712",
+    "text_offset": 1135,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1831
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 1820,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 2865
+   },
+   "signed_adjustment": "-0.0021",
+   "start_page": 4008,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to recompute their July 1, 2021 through June 30, 2022 index ceiling levels",
+    "text_offset": 705,
+    "xml_byte_length": 74,
+    "xml_byte_offset": 1322
+   },
+   "target_period": [
+    2021,
+    2022
+   ],
+   "value": "0.984288",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2020 through June 30, 2021 index ceiling levels by positive 0.984288",
+    "text_offset": 613,
+    "xml_byte_length": 91,
+    "xml_byte_offset": 1230
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.984288",
+    "text_offset": 687,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 1304
+   }
+  },
+  {
+   "adjustment": "PPI-FG \u22120.21%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "minus point two one percent (PPI-FG \u22120.21%)",
+    "text_offset": 545,
+    "xml_byte_length": 45,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "minus point two one percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "178 FERC \u00b6 61,023",
+    "71 FERC \u00b6 61,416",
+    "178 FERC \u00b6 61,023",
+    "179 FERC \u00b6 61,100",
+    "178 FERC \u00b6 61,046"
+   ],
+   "base_period": [
+    2021,
+    2022
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "87 FR 31232",
+   "dated": "2022-05-17",
+   "document_number": "2022-11037",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 31233,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 202.9 for 2020 and 221.0 for 2021",
+    "text_offset": 1064,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1647
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[221.0-202.9]/202.9 = 0.089207",
+    "text_offset": 2397,
+    "xml_byte_length": 30,
+    "xml_byte_offset": 3818
+   },
+   "footnote_ratio": "0.089207",
+   "index_year": 2022,
+   "monthly_calendar": "unstated",
+   "offset": "0.0021",
+   "publication_date": "2022-05-23",
+   "published_annual_figures": {
+    "2020": "202.9",
+    "2021": "221.0"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.087107",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.087107",
+    "text_offset": 1264,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1989
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2298,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3559
+   },
+   "signed_adjustment": "-0.0021",
+   "start_page": 31232,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2022, through June 30, 2023",
+    "text_offset": 1405,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2373
+   },
+   "target_period": [
+    2022,
+    2023
+   ],
+   "value": "1.087107",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2021, through June 30, 2022, index ceiling levels 4 by positive 1.087107",
+    "text_offset": 1307,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.087107",
+    "text_offset": 1385,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2271
+   }
+  },
+  {
+   "adjustment": "PPI-FG\u20140.21%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "minus point two one percent (PPI-FG\u20140.21%)",
+    "text_offset": 545,
+    "xml_byte_length": 44,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "minus point two one percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "178 FERC \u00b6 61,023",
+    "179 FERC \u00b6 61,100",
+    "71 FERC \u00b6 61,416",
+    "178 FERC \u00b6 61,023",
+    "179 FERC \u00b6 61,100",
+    "178 FERC \u00b6 61,046"
+   ],
+   "base_period": [
+    2022,
+    2023
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "88 FR 32765",
+   "dated": "2023-05-16",
+   "document_number": "2023-10832",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 32765,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 221.0 for 2021 and 250.9 for 2022",
+    "text_offset": 1095,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1745
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[250.9\u2212221.0]/221.0 = 0.135294",
+    "text_offset": 2428,
+    "xml_byte_length": 32,
+    "xml_byte_offset": 3910
+   },
+   "footnote_ratio": "0.135294",
+   "index_year": 2023,
+   "monthly_calendar": "unstated",
+   "offset": "0.0021",
+   "publication_date": "2023-05-22",
+   "published_annual_figures": {
+    "2021": "221.0",
+    "2022": "250.9"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.133194",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.133194",
+    "text_offset": 1295,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 2024
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2329,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3651
+   },
+   "signed_adjustment": "-0.0021",
+   "start_page": 32765,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2023, through June 30, 2024",
+    "text_offset": 1436,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2408
+   },
+   "target_period": [
+    2023,
+    2024
+   ],
+   "value": "1.133194",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2022, through June 30, 2023, index ceiling levels 4 by positive 1.133194",
+    "text_offset": 1338,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.133194",
+    "text_offset": 1416,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2306
+   }
+  },
+  {
+   "adjustment": "PPI-FG\u22120.21%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "minus point two one percent (PPI-FG\u22120.21%)",
+    "text_offset": 545,
+    "xml_byte_length": 44,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "minus point two one percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "178 FERC \u00b6 61,023",
+    "179 FERC \u00b6 61,100",
+    "71 FERC \u00b6 61,416",
+    "178 FERC \u00b6 61,023",
+    "179 FERC \u00b6 61,100",
+    "178 FERC \u00b6 61,046"
+   ],
+   "base_period": [
+    2023,
+    2024
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "89 FR 44670",
+   "dated": "2024-05-15",
+   "document_number": "2024-11147",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 44670,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 250.9 for 2022 and 254.6 for 2023",
+    "text_offset": 1095,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1745
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[254.6-250.9]/250.9 = 0.014747",
+    "text_offset": 2357,
+    "xml_byte_length": 30,
+    "xml_byte_offset": 3834
+   },
+   "footnote_ratio": "0.014747",
+   "index_year": 2024,
+   "monthly_calendar": "unstated",
+   "offset": "0.0021",
+   "publication_date": "2024-05-21",
+   "published_annual_figures": {
+    "2022": "250.9",
+    "2023": "254.6"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.012647",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.012647",
+    "text_offset": 1295,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 2024
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "PPI Finished Goods 1982=100 (Unadjusted)",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "PPI Finished Goods 1982=100 (Unadjusted)\u2212WPUFD49207",
+    "text_offset": 2232,
+    "xml_byte_length": 53,
+    "xml_byte_offset": 3549
+   },
+   "signed_adjustment": "-0.0021",
+   "start_page": 44670,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2024, through June 30, 2025",
+    "text_offset": 1436,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2408
+   },
+   "target_period": [
+    2024,
+    2025
+   ],
+   "value": "1.012647",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2023, through June 30, 2024, index ceiling levels 4 by positive 1.012647",
+    "text_offset": 1338,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.012647",
+    "text_offset": 1416,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2306
+   }
+  },
+  {
+   "adjustment": "PPI-FG + 0.78%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "plus zero-point seven eight percent (PPI-FG + 0.78%)",
+    "text_offset": 543,
+    "xml_byte_length": 52,
+    "xml_byte_offset": 756
+   },
+   "adjustment_words": "plus zero-point seven eight percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "173 FERC \u00b6 61,245",
+    "188 FERC \u00b6 61,173",
+    "71 FERC \u00b6 61,416"
+   ],
+   "base_period": [
+    2025,
+    2026
+   ],
+   "checks": {
+    "base_period_precedes_target": false,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "90 FR 21917",
+   "dated": "2025-05-16",
+   "document_number": "2025-09243",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 21918,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 254.6 for 2023 and 257.7 for 2024",
+    "text_offset": 1268,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 2152
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[257.7-254.6] / 254.6 = 0.012176",
+    "text_offset": 2420,
+    "xml_byte_length": 32,
+    "xml_byte_offset": 4121
+   },
+   "footnote_ratio": "0.012176",
+   "index_year": 2025,
+   "monthly_calendar": "unstated",
+   "offset": "-0.0078",
+   "publication_date": "2025-05-22",
+   "published_annual_figures": {
+    "2023": "254.6",
+    "2024": "257.7"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.019976",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.019976",
+    "text_offset": 1460,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 2423
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2321,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3862
+   },
+   "signed_adjustment": "0.0078",
+   "start_page": 21917,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2025, through June 30, 2026",
+    "text_offset": 1598,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2722
+   },
+   "target_period": [
+    2025,
+    2026
+   ],
+   "value": "1.019976",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.019976",
+    "text_offset": 1503,
+    "xml_byte_length": 92,
+    "xml_byte_offset": 2545
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.019976",
+    "text_offset": 1578,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2620
+   }
+  },
+  {
+   "adjustment": "PPI-FG\u22120.55%",
+   "adjustment_locator": {
+    "occurrence": 0,
+    "quote": "minus zero point five five percent (PPI-FG\u22120.55%)",
+    "text_offset": 545,
+    "xml_byte_length": 51,
+    "xml_byte_offset": 758
+   },
+   "adjustment_words": "minus zero point five five percent",
+   "annual_precision": "unstated",
+   "authorities_cited": [
+    "195 FERC \u00b6 61,062",
+    "71 FERC \u00b6 61,416"
+   ],
+   "base_period": [
+    2025,
+    2026
+   ],
+   "checks": {
+    "base_period_precedes_target": true,
+    "footnote_figures_match_text": true,
+    "input_years_precede_index_year": true,
+    "multiplier_is_one_plus_result": true,
+    "ratio_is_rounded_figure_change": true,
+    "result_is_ratio_plus_adjustment": true
+   },
+   "citation": "91 FR 29125",
+   "dated": "2026-05-14",
+   "document_number": "2026-09998",
+   "effective_locator": null,
+   "effective_stated": null,
+   "end_page": 29126,
+   "figures_locator": {
+    "occurrence": 0,
+    "quote": "The annual average PPI-FG index figures were 257.7 for 2024 and 262.8 for 2025",
+    "text_offset": 1106,
+    "xml_byte_length": 78,
+    "xml_byte_offset": 1686
+   },
+   "footnote_locator": {
+    "occurrence": 0,
+    "quote": "[262.8\u2212257.7]/257.7 = 0.019790",
+    "text_offset": 2259,
+    "xml_byte_length": 32,
+    "xml_byte_offset": 3594
+   },
+   "footnote_ratio": "0.019790",
+   "index_year": 2026,
+   "monthly_calendar": "unstated",
+   "offset": "0.0055",
+   "publication_date": "2026-05-19",
+   "published_annual_figures": {
+    "2024": "257.7",
+    "2025": "262.8"
+   },
+   "published_annual_figures_decimals": [
+    1
+   ],
+   "recompute": false,
+   "result": "0.014290",
+   "result_locator": {
+    "occurrence": 0,
+    "quote": "is positive 0.014290",
+    "text_offset": 1299,
+    "xml_byte_length": 20,
+    "xml_byte_offset": 1958
+   },
+   "series_id": "WPUFD49207",
+   "series_label": "Finished goods",
+   "series_locator": {
+    "occurrence": 0,
+    "quote": "Finished goods\u2014WPUFD49207",
+    "text_offset": 2160,
+    "xml_byte_length": 27,
+    "xml_byte_offset": 3335
+   },
+   "signed_adjustment": "-0.0055",
+   "start_page": 29125,
+   "target_locator": {
+    "occurrence": 0,
+    "quote": "to compute their index ceiling levels for July 1, 2026, through June 30, 2027",
+    "text_offset": 1437,
+    "xml_byte_length": 77,
+    "xml_byte_offset": 2257
+   },
+   "target_period": [
+    2026,
+    2027
+   ],
+   "value": "1.014290",
+   "value_locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.014290",
+    "text_offset": 1342,
+    "xml_byte_length": 92,
+    "xml_byte_offset": 2080
+   },
+   "value_token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.014290",
+    "text_offset": 1417,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2155
+   }
+  }
+ ],
+ "oracle_id": "multiplier/rm93-11",
+ "reading": {
+  "capture_tool_sha256": "5b49dc0fa830cbe54b3af0dcbf6f4f5762c717098dd3e91307a225c38e95775a",
+  "judgments_sha256": "82142f1dae0d61e3624471851238ff4c3e96696c1cea10e98b4f77af289cd36e",
+  "method": "Federal Register full-text XML read once with ElementTree; every value is a printed token located by quote",
+  "plan_sha256": "f7386cbd5f77c37178dc84238269f258ce9b8d875fa8010cee62b47bb7dbc73a",
+  "shared_tools": {
+   "scripts/oracle_p700_handcheck.py": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
+  },
+  "tool": "scripts/oracle_rm93_11_record.py",
+  "tool_sha256": "4f9f5ddcd477c56125eb420eed19ab55f241be7f7bf759af679f1204564d5474"
+ },
+ "schema": "fpline.multiplier-record/1",
+ "source": {
+  "manifest_sha256": "591f3d469b1b56f79f8295c18e931ae60bed5c2842468510fe34ca3fbac1a6dc",
+  "pdfs": [
+   {
+    "bytes": 199483,
+    "document_number": "2016-12423",
+    "retrieved_at": "2026-12-23T22:00:35Z",
+    "sha256": "20be804659291765c47b3083e03768c13bc445ee9d814df31321688dc240c60b",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2016-05-26/pdf/2016-12423.pdf"
+   },
+   {
+    "bytes": 212479,
+    "document_number": "2017-10125",
+    "retrieved_at": "2026-12-23T22:00:37Z",
+    "sha256": "3684d8d5548c6491fa74370b625d3a2c10af483572f66493dfe5d56aafdbfec6",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2017-05-19/pdf/2017-10125.pdf"
+   },
+   {
+    "bytes": 221140,
+    "document_number": "2018-10756",
+    "retrieved_at": "2026-12-23T22:00:39Z",
+    "sha256": "f46a84df4cc3dc800d7035b513b518b0e3590b354059dd752865b93ce50acffb",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2018-05-21/pdf/2018-10756.pdf"
+   },
+   {
+    "bytes": 195426,
+    "document_number": "2019-10297",
+    "retrieved_at": "2026-12-23T22:00:41Z",
+    "sha256": "6870e86d017b7c89104d560bba2a8e7b6200c3012fb74aedfe8b4b75deb3d89f",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2019-05-17/pdf/2019-10297.pdf"
+   },
+   {
+    "bytes": 194358,
+    "document_number": "2020-10968",
+    "retrieved_at": "2026-12-23T22:00:43Z",
+    "sha256": "0d07078cf0e6aeff235f88c9dba6b2982c1a8f4e8a0913f50cbad46fff7ce31c",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2020-05-21/pdf/2020-10968.pdf"
+   },
+   {
+    "bytes": 207745,
+    "document_number": "2021-10860",
+    "retrieved_at": "2026-12-23T22:00:45Z",
+    "sha256": "b5242d0862f5cf363927e9cb5a149e5794a207407e9511d1e6d4dac9b289ce37",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2021-05-24/pdf/2021-10860.pdf"
+   },
+   {
+    "bytes": 212052,
+    "document_number": "2022-01521",
+    "retrieved_at": "2026-12-23T22:00:46Z",
+    "sha256": "51f175c07b6921d52518c1f7048ea80e9e93ba8399904afbbfb8379570dabc50",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2022-01-26/pdf/2022-01521.pdf"
+   },
+   {
+    "bytes": 211754,
+    "document_number": "2022-11037",
+    "retrieved_at": "2026-12-23T22:00:48Z",
+    "sha256": "87acb14f265b6a524c2df5e8203db9386a40539a428efab073138da8669262e6",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2022-05-23/pdf/2022-11037.pdf"
+   },
+   {
+    "bytes": 195151,
+    "document_number": "2023-10832",
+    "retrieved_at": "2026-12-23T22:00:50Z",
+    "sha256": "fabb9ac94f49c5fc6a7c1c1003e491bdcfe61a5e49403dde407964eb366c9e4a",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2023-05-22/pdf/2023-10832.pdf"
+   },
+   {
+    "bytes": 194110,
+    "document_number": "2024-11147",
+    "retrieved_at": "2026-12-23T22:00:51Z",
+    "sha256": "cb9f35aff8b6341e2b0a82036ee704e58ce1c21a831fc6366fe4b3a4b7d05bab",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2024-05-21/pdf/2024-11147.pdf"
+   },
+   {
+    "bytes": 196544,
+    "document_number": "2025-09243",
+    "retrieved_at": "2026-12-23T22:00:53Z",
+    "sha256": "abf152a622440675438964d4cde0d2ec8c996cbc2aaaef77371fc8536bdb4dc8",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2025-05-22/pdf/2025-09243.pdf"
+   },
+   {
+    "bytes": 210450,
+    "document_number": "2026-09998",
+    "retrieved_at": "2026-12-23T22:00:54Z",
+    "sha256": "21d257f173b55a41ba1ba6fddd92144f1e618df968b1594f0bac9cd9f8f12810",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2026-05-19/pdf/2026-09998.pdf"
+   },
+   {
+    "bytes": 280659,
+    "document_number": "2021-03120",
+    "retrieved_at": "2026-12-23T22:00:56Z",
+    "sha256": "6cebaac607c5635413409012f3c7296cdb3789bce5ef50190111aa5555503b36",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2021-02-16/pdf/2021-03120.pdf"
+   },
+   {
+    "bytes": 1149872,
+    "document_number": "2022-01544",
+    "retrieved_at": "2026-12-23T22:00:59Z",
+    "sha256": "1b1d837bd807c9850c352d6c41f1e83e0c4cd37d7c06b4a5d615e787d6baa47f",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2022-01-28/pdf/2022-01544.pdf"
+   },
+   {
+    "bytes": 309232,
+    "document_number": "2025-20900",
+    "retrieved_at": "2026-12-23T22:01:05Z",
+    "sha256": "40cd626aff6bf5ec0b6afbb9c5d47493d609e056efb82611e4854a3e5055e8a5",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2025-11-25/pdf/2025-20900.pdf"
+   },
+   {
+    "bytes": 782410,
+    "document_number": "2026-08264",
+    "retrieved_at": "2026-12-23T22:01:08Z",
+    "sha256": "504d3f2dfecbb2afe761d40fa99dccbd0e49942bb43ad1a7df9fbfaf59119cc1",
+    "url": "https://www.govinfo.gov/content/pkg/FR-2026-04-28/pdf/2026-08264.pdf"
+   }
+  ],
+  "requests": 100
+ },
+ "statements": {
+  "index-2021-adopted": {
+   "adjustment": "PPI-FG+0.78%",
+   "citation": "86 FR 9448",
+   "document": "2021-03120",
+   "id": "index-2021-adopted",
+   "locator": {
+    "occurrence": 0,
+    "quote": "The Commission establishes an index level of Producer Price Index for Finished Goods plus 0.78% (PPI-FG+0.78%) for the five-year period commencing July 1, 2021.",
+    "text_offset": 452,
+    "xml_byte_length": 160,
+    "xml_byte_offset": 965
+   },
+   "publication_date": "2021-02-16",
+   "quote": "The Commission establishes an index level of Producer Price Index for Finished Goods plus 0.78% (PPI-FG+0.78%) for the five-year period commencing July 1, 2021.",
+   "role": "index_level"
+  },
+  "index-2021-effective": {
+   "citation": "86 FR 9448",
+   "document": "2021-03120",
+   "id": "index-2021-effective",
+   "locator": {
+    "occurrence": 0,
+    "quote": "This order is effective February 16, 2021.",
+    "text_offset": 620,
+    "xml_byte_length": 42,
+    "xml_byte_offset": 1251
+   },
+   "publication_date": "2021-02-16",
+   "quote": "This order is effective February 16, 2021.",
+   "role": "effective"
+  },
+  "index-2026-adopted": {
+   "adjustment": "PPI-FG-0.55%",
+   "citation": "91 FR 22920",
+   "document": "2026-08264",
+   "id": "index-2026-adopted",
+   "locator": {
+    "occurrence": 0,
+    "quote": "The Commission establishes an index level of Producer Price Index for Finished Goods minus 0.55% (PPI-FG-0.55%) for the five-year period beginning July 1, 2026.",
+    "text_offset": 429,
+    "xml_byte_length": 160,
+    "xml_byte_offset": 1051
+   },
+   "publication_date": "2026-04-28",
+   "quote": "The Commission establishes an index level of Producer Price Index for Finished Goods minus 0.55% (PPI-FG-0.55%) for the five-year period beginning July 1, 2026.",
+   "role": "index_level"
+  },
+  "index-2026-effective": {
+   "citation": "91 FR 22920",
+   "document": "2026-08264",
+   "id": "index-2026-effective",
+   "locator": {
+    "occurrence": 0,
+    "quote": "This order is effective June 29, 2026.",
+    "text_offset": 597,
+    "xml_byte_length": 38,
+    "xml_byte_offset": 1351
+   },
+   "publication_date": "2026-04-28",
+   "quote": "This order is effective June 29, 2026.",
+   "role": "effective"
+  },
+  "rehearing-applicable": {
+   "citation": "87 FR 4476",
+   "document": "2022-01544",
+   "id": "rehearing-applicable",
+   "locator": {
+    "occurrence": 0,
+    "quote": "This order is applicable beginning January 20, 2022.",
+    "text_offset": 861,
+    "xml_byte_length": 52,
+    "xml_byte_offset": 1492
+   },
+   "publication_date": "2022-01-28",
+   "quote": "This order is applicable beginning January 20, 2022.",
+   "role": "effective"
+  },
+  "rehearing-index": {
+   "adjustment": "PPI-FG-0.21%",
+   "citation": "87 FR 4476",
+   "document": "2022-01544",
+   "id": "rehearing-index",
+   "locator": {
+    "occurrence": 0,
+    "quote": "establishes an index level of PPI-FG-0.21%.",
+    "text_offset": 810,
+    "xml_byte_length": 43,
+    "xml_byte_offset": 1323
+   },
+   "publication_date": "2022-01-28",
+   "quote": "establishes an index level of PPI-FG-0.21%.",
+   "role": "index_level"
+  },
+  "rehearing-recompute-2021": {
+   "citation": "87 FR 4476",
+   "document": "2022-01544",
+   "id": "rehearing-recompute-2021",
+   "index_year": 2021,
+   "locator": {
+    "occurrence": 0,
+    "quote": "oil pipelines must recompute their ceiling levels for July 1, 2021 through June 30, 2022 by multiplying their ceiling levels for July 1, 2020 through June 30, 2021 by 0.984288.",
+    "text_offset": 165491,
+    "xml_byte_length": 176,
+    "xml_byte_offset": 266480
+   },
+   "publication_date": "2022-01-28",
+   "quote": "oil pipelines must recompute their ceiling levels for July 1, 2021 through June 30, 2022 by multiplying their ceiling levels for July 1, 2020 through June 30, 2021 by 0.984288.",
+   "role": "multiplier",
+   "value": "0.984288"
+  },
+  "reinstated-chain": {
+   "citation": "90 FR 53255",
+   "document": "2025-20900",
+   "id": "reinstated-chain",
+   "locator": {
+    "occurrence": 0,
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+    "text_offset": 42990,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "note": "The same document cites the order as 188 FERC \u00b6 61,173 elsewhere; this sentence prints 189. Recorded, not corrected.",
+   "publication_date": "2025-11-25",
+   "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+   "role": "multiplier_chain"
+  },
+  "reinstatement-citation": {
+   "citation": "90 FR 53255",
+   "document": "2025-20900",
+   "id": "reinstatement-citation",
+   "locator": {
+    "occurrence": 0,
+    "quote": "188 FERC \u00b6 61,173 (2024) (Reinstatement Order).",
+    "text_offset": 11974,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "publication_date": "2025-11-25",
+   "quote": "188 FERC \u00b6 61,173 (2024) (Reinstatement Order).",
+   "role": "citation"
+  },
+  "reinstatement-issued": {
+   "citation": "90 FR 53255",
+   "document": "2025-20900",
+   "id": "reinstatement-issued",
+   "locator": {
+    "occurrence": 0,
+    "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+    "text_offset": 11412,
+    "xml_byte_length": 124,
+    "xml_byte_offset": 23191
+   },
+   "publication_date": "2025-11-25",
+   "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+   "role": "supersession"
+  },
+  "rm26-6-multiplier-2021": {
+   "citation": "91 FR 22920",
+   "document": "2026-08264",
+   "id": "rm26-6-multiplier-2021",
+   "index_year": 2021,
+   "locator": {
+    "occurrence": 0,
+    "quote": "the multiplier for July 1, 2021-June 30, 2022 (derived during the first year of the COVID pandemic, when inflation was very low) was 0.994188",
+    "text_offset": 168027,
+    "xml_byte_length": 141,
+    "xml_byte_offset": 283129
+   },
+   "publication_date": "2026-04-28",
+   "quote": "the multiplier for July 1, 2021-June 30, 2022 (derived during the first year of the COVID pandemic, when inflation was very low) was 0.994188",
+   "role": "multiplier",
+   "value": "0.994188"
+  },
+  "rm26-6-multiplier-2022": {
+   "citation": "91 FR 22920",
+   "document": "2026-08264",
+   "id": "rm26-6-multiplier-2022",
+   "index_year": 2022,
+   "locator": {
+    "occurrence": 0,
+    "quote": "the multiplier for July 1, 2022-June 20, 2023 ( i.e., derived as the economy emerged from the COVID pandemic, when inflation was high) was 1.097007",
+    "text_offset": 168236,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "note": "The Federal Register text prints June 20, 2023, for the end of the index year. Recorded, not corrected.",
+   "publication_date": "2026-04-28",
+   "quote": "the multiplier for July 1, 2022-June 20, 2023 ( i.e., derived as the economy emerged from the COVID pandemic, when inflation was high) was 1.097007",
+   "role": "multiplier",
+   "value": "1.097007"
+  },
+  "vacatur": {
+   "citation": "90 FR 53255",
+   "document": "2025-20900",
+   "id": "vacatur",
+   "locator": {
+    "occurrence": 0,
+    "quote": "In LEPA v. FERC, the D.C. Circuit vacated the Rehearing Order.",
+    "text_offset": 10313,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "publication_date": "2025-11-25",
+   "quote": "In LEPA v. FERC, the D.C. Circuit vacated the Rehearing Order.",
+   "role": "supersession"
+  }
+ },
+ "unattempted": {
+  "elibrary": [
+   {
+    "accession": "20250516-3070",
+    "named_by": "BD-061 july_2025_erratum_base_period",
+    "role": "July 2025 annual notice as issued"
+   },
+   {
+    "accession": "20250523-3017",
+    "named_by": "BD-061 july_2025_erratum_base_period",
+    "role": "erratum to the July 2025 notice"
+   },
+   {
+    "citation": "188 FERC 61,173",
+    "issued": "2024-09-17",
+    "role": "Reinstatement Order; lists the reinstated multipliers at P 1"
+   }
+  ]
+ },
+ "versions": [
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "citation": "81 FR 33521",
+   "dated": "2016-05-19",
+   "document_number": "2016-12423",
+   "effective_from": "2016-07-01",
+   "effective_to": "2017-06-30",
+   "in_scope": false,
+   "index_year": 2016,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2015, through June 30, 2016, index ceiling levels by positive 0.979865",
+    "text_offset": 1319,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2022
+   },
+   "lower_regime": false,
+   "publication_date": "2016-05-26",
+   "signed_adjustment": "0.0123",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.979865",
+    "text_offset": 1395,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2098
+   },
+   "value": "0.979865",
+   "version_id": "2016/2016-12423"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "citation": "82 FR 22995",
+   "dated": "2017-05-12",
+   "document_number": "2017-10125",
+   "effective_from": "2017-07-01",
+   "effective_to": "2018-06-30",
+   "in_scope": true,
+   "index_year": 2017,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2016, through June 30, 2017, index ceiling levels by positive 1.001985",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2056
+   },
+   "lower_regime": false,
+   "publication_date": "2017-05-19",
+   "signed_adjustment": "0.0123",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.001985",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2132
+   },
+   "value": "1.001985",
+   "version_id": "2017/2017-10125"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "citation": "83 FR 23450",
+   "dated": "2018-05-11",
+   "document_number": "2018-10756",
+   "effective_from": "2018-07-01",
+   "effective_to": "2019-06-30",
+   "in_scope": true,
+   "index_year": 2018,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2017, through June 30, 2018, index ceiling levels by positive 1.044087",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2019
+   },
+   "lower_regime": false,
+   "publication_date": "2018-05-21",
+   "signed_adjustment": "0.0123",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.044087",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2095
+   },
+   "value": "1.044087",
+   "version_id": "2018/2018-10756"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "citation": "84 FR 22482",
+   "dated": "2019-05-10",
+   "document_number": "2019-10297",
+   "effective_from": "2019-07-01",
+   "effective_to": "2020-06-30",
+   "in_scope": true,
+   "index_year": 2019,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2018, through June 30, 2019, index ceiling levels by positive 1.043108",
+    "text_offset": 1316,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2018
+   },
+   "lower_regime": false,
+   "publication_date": "2019-05-17",
+   "signed_adjustment": "0.0123",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.043108",
+    "text_offset": 1392,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2094
+   },
+   "value": "1.043108",
+   "version_id": "2019/2019-10297"
+  },
+  {
+   "adjustment": "PPI-FG + 1.23",
+   "citation": "85 FR 30951",
+   "dated": "2020-05-15",
+   "document_number": "2020-10968",
+   "effective_from": "2020-07-01",
+   "effective_to": "2021-06-30",
+   "in_scope": true,
+   "index_year": 2020,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2019, through June 30, 2020, index ceiling levels by positive 1.020139",
+    "text_offset": 1317,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2019
+   },
+   "lower_regime": false,
+   "publication_date": "2020-05-21",
+   "signed_adjustment": "0.0123",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.020139",
+    "text_offset": 1393,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2095
+   },
+   "value": "1.020139",
+   "version_id": "2020/2020-10968"
+  },
+  {
+   "adjustment": "PPI-FG + 0.78",
+   "citation": "86 FR 27847",
+   "dated": "2021-05-14",
+   "document_number": "2021-10860",
+   "effective_from": "2021-07-01",
+   "effective_to": "2022-06-30",
+   "in_scope": true,
+   "index_year": 2021,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2020, through June 30, 2021, index ceiling levels by positive 0.994188",
+    "text_offset": 1332,
+    "xml_byte_length": 93,
+    "xml_byte_offset": 2138
+   },
+   "lower_regime": false,
+   "publication_date": "2021-05-24",
+   "reinstated": {
+    "chain_position": 1,
+    "corroboration": [
+     {
+      "document_number": "2026-08264",
+      "locator": {
+       "occurrence": 0,
+       "quote": "the multiplier for July 1, 2021-June 30, 2022 (derived during the first year of the COVID pandemic, when inflation was very low) was 0.994188",
+       "text_offset": 168027,
+       "xml_byte_length": 141,
+       "xml_byte_offset": 283129
+      },
+      "statement": "rm26-6-multiplier-2021"
+     }
+    ],
+    "issued": "2024-09-17",
+    "issued_locator": {
+     "occurrence": 0,
+     "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+     "text_offset": 11412,
+     "xml_byte_length": 124,
+     "xml_byte_offset": 23191
+    },
+    "issuing_order": "188 FERC \u00b6 61,173 (eLibrary; unattempted)",
+    "statement_document": "2025-20900",
+    "statement_locator": {
+     "occurrence": 0,
+     "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+     "text_offset": 42990,
+     "xml_byte_length": null,
+     "xml_byte_offset": null
+    }
+   },
+   "signed_adjustment": "0.0078",
+   "source": "annual_notice",
+   "supersession": [
+    {
+     "by": "2021/2022-01521",
+     "documents": [
+      "2022-01544"
+     ],
+     "effective": "2022-03-01",
+     "event": "recomputed",
+     "role": "superseded",
+     "statements": [
+      "rehearing-recompute-2021",
+      "rehearing-applicable",
+      "rehearing-index"
+     ]
+    },
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2021/2022-01521",
+     "role": "replaces",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.994188",
+    "text_offset": 1408,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2214
+   },
+   "value": "0.994188",
+   "version_id": "2021/2021-10860"
+  },
+  {
+   "adjustment": "PPI-FG-0.21%",
+   "citation": "87 FR 4008",
+   "dated": "2022-01-20",
+   "document_number": "2022-01521",
+   "effective_from": "2022-03-01",
+   "effective_to": "2022-06-30",
+   "in_scope": true,
+   "index_year": 2021,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2020 through June 30, 2021 index ceiling levels by positive 0.984288",
+    "text_offset": 613,
+    "xml_byte_length": 91,
+    "xml_byte_offset": 1230
+   },
+   "lower_regime": true,
+   "publication_date": "2022-01-26",
+   "signed_adjustment": "-0.0021",
+   "source": "recomputation_notice",
+   "supersession": [
+    {
+     "documents": [
+      "2022-01544"
+     ],
+     "effective": "2022-03-01",
+     "event": "recomputed",
+     "replaces": "2021/2021-10860",
+     "role": "replaces",
+     "statements": [
+      "rehearing-recompute-2021",
+      "rehearing-applicable",
+      "rehearing-index"
+     ]
+    },
+    {
+     "by": "2021/2021-10860",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 0.984288",
+    "text_offset": 687,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 1304
+   },
+   "value": "0.984288",
+   "version_id": "2021/2022-01521"
+  },
+  {
+   "adjustment": "PPI-FG \u22120.21%",
+   "citation": "87 FR 31232",
+   "dated": "2022-05-17",
+   "document_number": "2022-11037",
+   "effective_from": "2022-07-01",
+   "effective_to": "2023-06-30",
+   "in_scope": true,
+   "index_year": 2022,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2021, through June 30, 2022, index ceiling levels 4 by positive 1.087107",
+    "text_offset": 1307,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": true,
+   "publication_date": "2022-05-23",
+   "signed_adjustment": "-0.0021",
+   "source": "annual_notice",
+   "supersession": [
+    {
+     "by": "2022/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.087107",
+    "text_offset": 1385,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2271
+   },
+   "value": "1.087107",
+   "version_id": "2022/2022-11037"
+  },
+  {
+   "adjustment": "PPI-FG\u20140.21%",
+   "citation": "88 FR 32765",
+   "dated": "2023-05-16",
+   "document_number": "2023-10832",
+   "effective_from": "2023-07-01",
+   "effective_to": "2024-06-30",
+   "in_scope": true,
+   "index_year": 2023,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2022, through June 30, 2023, index ceiling levels 4 by positive 1.133194",
+    "text_offset": 1338,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": true,
+   "publication_date": "2023-05-22",
+   "signed_adjustment": "-0.0021",
+   "source": "annual_notice",
+   "supersession": [
+    {
+     "by": "2023/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.133194",
+    "text_offset": 1416,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2306
+   },
+   "value": "1.133194",
+   "version_id": "2023/2023-10832"
+  },
+  {
+   "adjustment": "PPI-FG\u22120.21%",
+   "citation": "89 FR 44670",
+   "dated": "2024-05-15",
+   "document_number": "2024-11147",
+   "effective_from": "2024-07-01",
+   "effective_to": "2025-06-30",
+   "in_scope": true,
+   "index_year": 2024,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2023, through June 30, 2024, index ceiling levels 4 by positive 1.012647",
+    "text_offset": 1338,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": true,
+   "publication_date": "2024-05-21",
+   "signed_adjustment": "-0.0021",
+   "source": "annual_notice",
+   "supersession": [
+    {
+     "by": "2024/reinstated",
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "role": "superseded",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.012647",
+    "text_offset": 1416,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2306
+   },
+   "value": "1.012647",
+   "version_id": "2024/2024-11147"
+  },
+  {
+   "adjustment": "PPI-FG + 0.78%",
+   "citation": "90 FR 21917",
+   "dated": "2025-05-16",
+   "document_number": "2025-09243",
+   "effective_from": "2025-07-01",
+   "effective_to": "2026-06-30",
+   "in_scope": true,
+   "index_year": 2025,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.019976",
+    "text_offset": 1503,
+    "xml_byte_length": 92,
+    "xml_byte_offset": 2545
+   },
+   "lower_regime": false,
+   "publication_date": "2025-05-22",
+   "signed_adjustment": "0.0078",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.019976",
+    "text_offset": 1578,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2620
+   },
+   "value": "1.019976",
+   "version_id": "2025/2025-09243"
+  },
+  {
+   "adjustment": "PPI-FG\u22120.55%",
+   "citation": "91 FR 29125",
+   "dated": "2026-05-14",
+   "document_number": "2026-09998",
+   "effective_from": "2026-07-01",
+   "effective_to": "2027-06-30",
+   "in_scope": true,
+   "index_year": 2026,
+   "locator": {
+    "occurrence": 0,
+    "quote": "multiply their July 1, 2025, through June 30, 2026 index ceiling levels by positive 1.014290",
+    "text_offset": 1342,
+    "xml_byte_length": 92,
+    "xml_byte_offset": 2080
+   },
+   "lower_regime": false,
+   "publication_date": "2026-05-19",
+   "signed_adjustment": "-0.0055",
+   "source": "annual_notice",
+   "supersession": [],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "positive 1.014290",
+    "text_offset": 1417,
+    "xml_byte_length": 17,
+    "xml_byte_offset": 2155
+   },
+   "value": "1.014290",
+   "version_id": "2026/2026-09998"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "citation": "90 FR 53255",
+   "document_number": "2025-20900",
+   "effective_from": "2022-07-01",
+   "effective_to": "2023-06-30",
+   "in_scope": true,
+   "index_year": 2022,
+   "locator": {
+    "occurrence": 0,
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+    "text_offset": 42990,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": false,
+   "publication_date": "2025-11-25",
+   "reinstated": {
+    "chain_position": 2,
+    "corroboration": [
+     {
+      "document_number": "2026-08264",
+      "locator": {
+       "occurrence": 0,
+       "quote": "the multiplier for July 1, 2022-June 20, 2023 ( i.e., derived as the economy emerged from the COVID pandemic, when inflation was high) was 1.097007",
+       "text_offset": 168236,
+       "xml_byte_length": null,
+       "xml_byte_offset": null
+      },
+      "statement": "rm26-6-multiplier-2022"
+     }
+    ],
+    "issued": "2024-09-17",
+    "issued_locator": {
+     "occurrence": 0,
+     "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+     "text_offset": 11412,
+     "xml_byte_length": 124,
+     "xml_byte_offset": 23191
+    },
+    "issuing_order": "188 FERC \u00b6 61,173 (eLibrary; unattempted)",
+    "statement_document": "2025-20900",
+    "statement_locator": {
+     "occurrence": 0,
+     "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+     "text_offset": 42990,
+     "xml_byte_length": null,
+     "xml_byte_offset": null
+    }
+   },
+   "signed_adjustment": "0.0078",
+   "source": "secondary_statement",
+   "supersession": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2022/2022-11037",
+     "role": "replaces",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "1.097007",
+    "text_offset": 43007,
+    "xml_byte_length": 8,
+    "xml_byte_offset": 75928
+   },
+   "value": "1.097007",
+   "version_id": "2022/reinstated"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "citation": "90 FR 53255",
+   "document_number": "2025-20900",
+   "effective_from": "2023-07-01",
+   "effective_to": "2024-06-30",
+   "in_scope": true,
+   "index_year": 2023,
+   "locator": {
+    "occurrence": 0,
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+    "text_offset": 42990,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": false,
+   "publication_date": "2025-11-25",
+   "reinstated": {
+    "chain_position": 3,
+    "corroboration": [],
+    "issued": "2024-09-17",
+    "issued_locator": {
+     "occurrence": 0,
+     "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+     "text_offset": 11412,
+     "xml_byte_length": 124,
+     "xml_byte_offset": 23191
+    },
+    "issuing_order": "188 FERC \u00b6 61,173 (eLibrary; unattempted)",
+    "statement_document": "2025-20900",
+    "statement_locator": {
+     "occurrence": 0,
+     "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+     "text_offset": 42990,
+     "xml_byte_length": null,
+     "xml_byte_offset": null
+    }
+   },
+   "signed_adjustment": "0.0078",
+   "source": "secondary_statement",
+   "supersession": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2023/2023-10832",
+     "role": "replaces",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "1.143094",
+    "text_offset": 43018,
+    "xml_byte_length": 8,
+    "xml_byte_offset": 75939
+   },
+   "value": "1.143094",
+   "version_id": "2023/reinstated"
+  },
+  {
+   "adjustment": "PPI-FG+0.78%",
+   "citation": "90 FR 53255",
+   "document_number": "2025-20900",
+   "effective_from": "2024-07-01",
+   "effective_to": "2025-06-30",
+   "in_scope": true,
+   "index_year": 2024,
+   "locator": {
+    "occurrence": 0,
+    "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+    "text_offset": 42990,
+    "xml_byte_length": null,
+    "xml_byte_offset": null
+   },
+   "lower_regime": false,
+   "publication_date": "2025-11-25",
+   "reinstated": {
+    "chain_position": 4,
+    "corroboration": [],
+    "issued": "2024-09-17",
+    "issued_locator": {
+     "occurrence": 0,
+     "quote": "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision.",
+     "text_offset": 11412,
+     "xml_byte_length": 124,
+     "xml_byte_offset": 23191
+    },
+    "issuing_order": "188 FERC \u00b6 61,173 (eLibrary; unattempted)",
+    "statement_document": "2025-20900",
+    "statement_locator": {
+     "occurrence": 0,
+     "quote": "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC \u00b6 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025).",
+     "text_offset": 42990,
+     "xml_byte_length": null,
+     "xml_byte_offset": null
+    }
+   },
+   "signed_adjustment": "0.0078",
+   "source": "secondary_statement",
+   "supersession": [
+    {
+     "documents": [
+      "2025-20900"
+     ],
+     "event": "vacated",
+     "issued": "2024-09-17",
+     "replaces": "2024/2024-11147",
+     "role": "replaces",
+     "statements": [
+      "vacatur",
+      "reinstatement-issued",
+      "reinstatement-citation",
+      "reinstated-chain"
+     ]
+    }
+   ],
+   "token_locator": {
+    "occurrence": 0,
+    "quote": "1.022547",
+    "text_offset": 43029,
+    "xml_byte_length": 8,
+    "xml_byte_offset": 75950
+   },
+   "value": "1.022547",
+   "version_id": "2024/reinstated"
+  }
+ ]
+}

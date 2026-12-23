@@ -1,0 +1,177 @@
+schema = "fpline.oracle-judgments/1"
+oracle_id = "multiplier/rm93-11"
+bead = "BD-061"
+written = "2026-12-23"
+author = "NobleForest"
+plan = "data/fixtures/bd-061/search_plan.toml (af877188)"
+note = """Written after the frozen search ran and the candidates' full-text XML was read. It records only the calls the \
+plan's rules leave to judgment: a proposed rule that carries multiplier or formula tokens, the statements read from \
+the kept rulemaking documents, and the reinstated versions whose issuing order is eLibrary-only. Every quote must \
+occur in its document's whitespace-normalised full text; the tool refuses otherwise. A reviewer checks every entry."""
+
+# Proposed rules with tokens: K2 keeps one only when the multipliers it states are operative, not proposed.
+[[proposed]]
+document = "2020-13623"
+decision = "set_aside"
+reason = "proposed_only"
+evidence = "PPI-FG plus 0.09%"
+
+[[proposed]]
+document = "2024-24518"
+decision = "set_aside"
+reason = "proposed_only: it states the lower-regime multipliers only as the result of its own proposal"
+evidence = "Under our proposal, if the Commission adopts a revised index level of PPI-FG-0.21% in this proceeding"
+
+[[proposed]]
+document = "2025-20762"
+decision = "set_aside"
+reason = "proposed_only"
+evidence = "PPI-FG-1.42%"
+
+[[proposed]]
+document = "2025-20900"
+decision = "keep"
+reason = "K2: it states the multipliers in force after the Reinstatement Order, as operative facts, not as its proposal"
+evidence = "Thus, Pipeline A's ceiling level would be $12.748 following the reinstatement of the index level of PPI-FG+0.78% pursuant to LEPA v. FERC (10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748)."
+
+# Statements read from the kept rulemaking documents (K2), with their role.
+[[statement]]
+id = "index-2021-adopted"
+document = "2021-03120"
+role = "index_level"
+quote = "The Commission establishes an index level of Producer Price Index for Finished Goods plus 0.78% (PPI-FG+0.78%) for the five-year period commencing July 1, 2021."
+adjustment = "PPI-FG+0.78%"
+
+[[statement]]
+id = "index-2021-effective"
+document = "2021-03120"
+role = "effective"
+quote = "This order is effective February 16, 2021."
+
+[[statement]]
+id = "rehearing-index"
+document = "2022-01544"
+role = "index_level"
+quote = "establishes an index level of PPI-FG-0.21%."
+adjustment = "PPI-FG-0.21%"
+
+[[statement]]
+id = "rehearing-applicable"
+document = "2022-01544"
+role = "effective"
+quote = "This order is applicable beginning January 20, 2022."
+
+[[statement]]
+id = "rehearing-recompute-2021"
+document = "2022-01544"
+role = "multiplier"
+quote = "oil pipelines must recompute their ceiling levels for July 1, 2021 through June 30, 2022 by multiplying their ceiling levels for July 1, 2020 through June 30, 2021 by 0.984288."
+index_year = 2021
+value = "0.984288"
+
+[[statement]]
+id = "vacatur"
+document = "2025-20900"
+role = "supersession"
+quote = "In LEPA v. FERC, the D.C. Circuit vacated the Rehearing Order."
+
+[[statement]]
+id = "reinstatement-issued"
+document = "2025-20900"
+role = "supersession"
+quote = "On September 17, 2024, the Commission issued an order reinstating the Initial Order in compliance with the court's decision."
+
+[[statement]]
+id = "reinstatement-citation"
+document = "2025-20900"
+role = "citation"
+quote = "188 FERC ¶ 61,173 (2024) (Reinstatement Order)."
+
+[[statement]]
+id = "reinstated-chain"
+document = "2025-20900"
+role = "multiplier_chain"
+quote = "(10 * 0.994188 * 1.097007 * 1.143094 * 1.022547 = 12.748). See Order Reinstating Index, 189 FERC ¶ 61,173 at P 1 (listing index multipliers reflecting PPI-FG+0.78% index level for July 1, 2021-June 30, 2025)."
+note = "The same document cites the order as 188 FERC ¶ 61,173 elsewhere; this sentence prints 189. Recorded, not corrected."
+
+[[statement]]
+id = "index-2026-adopted"
+document = "2026-08264"
+role = "index_level"
+quote = "The Commission establishes an index level of Producer Price Index for Finished Goods minus 0.55% (PPI-FG-0.55%) for the five-year period beginning July 1, 2026."
+adjustment = "PPI-FG-0.55%"
+
+[[statement]]
+id = "index-2026-effective"
+document = "2026-08264"
+role = "effective"
+quote = "This order is effective June 29, 2026."
+
+[[statement]]
+id = "rm26-6-multiplier-2021"
+document = "2026-08264"
+role = "multiplier"
+quote = "the multiplier for July 1, 2021-June 30, 2022 (derived during the first year of the COVID pandemic, when inflation was very low) was 0.994188"
+index_year = 2021
+value = "0.994188"
+
+[[statement]]
+id = "rm26-6-multiplier-2022"
+document = "2026-08264"
+role = "multiplier"
+quote = "the multiplier for July 1, 2022-June 20, 2023 ( i.e., derived as the economy emerged from the COVID pandemic, when inflation was high) was 1.097007"
+index_year = 2022
+value = "1.097007"
+note = "The Federal Register text prints June 20, 2023, for the end of the index year. Recorded, not corrected."
+
+# Reinstated versions. Their issuing order, 188 FERC 61,173 (issued 2024-09-17), is eLibrary-only and unattempted.
+# The value comes from the chain above, by position within July 1, 2021-June 30, 2025 (a judgment), and is
+# corroborated where another kept document states it for its year.
+[[reinstated]]
+index_year = 2021
+value = "0.994188"
+chain_position = 1
+corroboration = ["rm26-6-multiplier-2021"]
+
+[[reinstated]]
+index_year = 2022
+value = "1.097007"
+chain_position = 2
+corroboration = ["rm26-6-multiplier-2022"]
+
+[[reinstated]]
+index_year = 2023
+value = "1.143094"
+chain_position = 3
+corroboration = []
+
+[[reinstated]]
+index_year = 2024
+value = "1.022547"
+chain_position = 4
+corroboration = []
+
+[unattempted]
+elibrary = [
+  { accession = "20250516-3070", named_by = "BD-061 july_2025_erratum_base_period", role = "July 2025 annual notice as issued" },
+  { accession = "20250523-3017", named_by = "BD-061 july_2025_erratum_base_period", role = "erratum to the July 2025 notice" },
+  { citation = "188 FERC 61,173", issued = "2024-09-17", role = "Reinstatement Order; lists the reinstated multipliers at P 1" },
+]
+
+# Supersession and reinstatement events, by version id (index_year/document, or index_year/reinstated). The dates
+# must be printed in a cited statement or notice; the tool checks them. Every lower-regime version must appear.
+[[supersession]]
+event = "recomputed"
+versions = ["2021/2021-10860"]
+replaced_by = ["2021/2022-01521"]
+statements = ["rehearing-recompute-2021", "rehearing-applicable", "rehearing-index"]
+effective = "2022-03-01"
+effective_from_notice = "2022-01521"
+
+[[supersession]]
+event = "vacated"
+versions = ["2021/2022-01521", "2022/2022-11037", "2023/2023-10832", "2024/2024-11147"]
+replaced_by = ["2021/2021-10860", "2022/reinstated", "2023/reinstated", "2024/reinstated"]
+statements = ["vacatur", "reinstatement-issued", "reinstatement-citation", "reinstated-chain"]
+issued = "2024-09-17"
+issued_statement = "reinstatement-issued"
