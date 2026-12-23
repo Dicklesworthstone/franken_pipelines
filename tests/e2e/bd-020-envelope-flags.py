@@ -229,6 +229,8 @@ def main():
     input_pins = pins()
     revision, commit, identity = candidate_identity(input_pins)
     input_pins["commit"] = commit
+    # testlog V-10 checks each fault record's library against this pin; the seeded export names the fixtures.
+    input_pins["mutation_library"] = input_pins["fixtures"]
     writer = tl.TestlogWriter("BD-020", str(ROOT), SCRIPT, BUILD_PROFILE, input_pins,
                               revision or "snapshot")
     started = time.monotonic_ns()
