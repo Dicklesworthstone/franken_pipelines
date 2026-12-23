@@ -76,8 +76,14 @@ only by an external note cannot pass this physical check.
 To also compare the exact attachment, add `--file-list "$LISTING"` and
 `--file-list-sha256 "$LISTING_SHA256"`. The receipt must include `file_id`.
 The saved listing must bind the same accession and docket to a unique public
-entry with the expected name, byte count and file ID. The BD-232 example
-listings are synthetic and cannot supply that evidence.
+entry with the expected name, byte count and file ID. Either form is accepted:
+the raw body of `/eLibraryWebAPI/api/File/GetFileListFromP8/{accession}`
+(`DataList` rows keyed `ID`, `Orig_File_Name`, `File_Size_Num`,
+`Availability_Mode` and `Accession_Number`, with an empty `ErrorList`), or a
+normalized `{accession, docket, files}` listing. The live body carries no
+docket, so every row must name the receipt's accession and the receipt must
+name RM26-6-000. The BD-232 example listings are synthetic and cannot supply
+that evidence.
 
 Success prints a short JSON comparison with the checked hashes, cohort counts
 and `known_answer_qualified: false`. A null `file_list_sha256` means the listing

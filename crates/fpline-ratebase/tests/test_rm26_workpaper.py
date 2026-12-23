@@ -260,6 +260,32 @@ class PhysicalReview(unittest.TestCase):
                 with self.subTest(accession=accession, field=key), self.assertRaises(ValueError):
                     reader.check_listing(json.dumps(dict(listing, files=[{**row, key: other}])), receipt)
 
+    def test_live_elibrary_file_list_binds_the_same_identity(self):
+        # Field names as served by /eLibraryWebAPI/api/File/GetFileListFromP8/{accession} on 2026-12-23: a DataList
+        # of every file in the accession (the order document and the workbook) plus ErrorList, and no docket.
+        for accession in reader.PROFILES:
+            _, receipt, _ = review_fixture(accession)
+            row = dict(ID=receipt["file_id"], Orig_File_Name=receipt["file_name"], File_Size_Num=receipt["byte_size"],
+                       Availability_Mode="P", Accession_Number=accession, File_ID=0, Docket_List=[],
+                       MimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            order = dict(row, ID="8D4DD23A-8B0A-CE59-9714-9AA1AEC00000", Orig_File_Name="order.docx",
+                         File_Size_Num=91_136, MimeType="application/msword")
+            listing = dict(DataList=[order, row], ErrorList=[])
+            reader.check_listing(json.dumps(listing), receipt)
+            reader.check_listing(json.dumps(dict(listing, ErrorList=None)), receipt)
+            for wrong in [dict(listing, ErrorList=["file service unavailable"]), dict(listing, DataList=[order]),
+                          dict(listing, DataList=[order, row, row]), dict(listing, DataList="rows"),
+                          dict(listing, DataList=[dict(order, Accession_Number="20251120-3019"), row]),
+                          dict(listing, _fixture_notice="synthetic")]:
+                with self.subTest(accession=accession, wrong=sorted(wrong)), self.assertRaises(ValueError):
+                    reader.check_listing(json.dumps(wrong), receipt)
+            for key, other in [("ID", "other"), ("Availability_Mode", "C"), ("Orig_File_Name", "replacement.xlsx"),
+                               ("File_Size_Num", row["File_Size_Num"] - 1), ("Accession_Number", "other")]:
+                with self.subTest(accession=accession, field=key), self.assertRaises(ValueError):
+                    reader.check_listing(json.dumps(dict(listing, DataList=[order, {**row, key: other}])), receipt)
+            with self.assertRaises(ValueError):
+                reader.check_listing(json.dumps(listing), dict(receipt, docket="RM26-7-000"))
+
     def test_read_only_cli_refuses_wrong_pin_and_repinned_changed_report(self):
         blob, receipt, mapping = review_fixture("20251120-3018")
         root = Path(tempfile.mkdtemp(prefix="rm26-check-"))

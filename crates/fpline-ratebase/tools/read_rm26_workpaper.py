@@ -70,15 +70,36 @@ def pinned_bytes(path, size, expected, role):
     return data
 
 
+def listing_files(listing, receipt):
+    """Rows of a saved file list in a common shape, from either form a capture can save.
+
+    The live `/eLibraryWebAPI/api/File/GetFileListFromP8/{accession}` body is `{"DataList": [...], "ErrorList": ...}`
+    with rows keyed `ID`, `Orig_File_Name`, `File_Size_Num`, `Availability_Mode` and `Accession_Number`; it carries
+    no docket (each row's `Docket_List` is empty for both RM26-6 accessions), so scope comes from every row's
+    accession, the receipt's RM26-6-000 docket and the pinned PROFILES. The normalized form names `accession`,
+    `docket` and `files` rows keyed `fileId`, `fileName`, `fileSizeBytes` and `availability`.
+    """
+    if "DataList" in listing:
+        require(not listing.get("ErrorList"), "file list reports errors")
+        rows = listing["DataList"]
+        require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "invalid file list")
+        require(receipt["docket"] == "RM26-6-000" and
+                all(row.get("Accession_Number") == receipt["accession"] for row in rows), "file list scope mismatch")
+        return [dict(fileId=row.get("ID"), fileName=row.get("Orig_File_Name"), fileSizeBytes=row.get("File_Size_Num"),
+                     availability=row.get("Availability_Mode")) for row in rows]
+    require(listing.get("accession") == receipt["accession"] and
+            listing.get("docket") == receipt["docket"] == "RM26-6-000", "file list scope mismatch")
+    files = listing.get("files")
+    require(isinstance(files, list) and all(isinstance(row, dict) for row in files), "invalid file list")
+    return files
+
+
 def check_listing(data, receipt):
     """Bind the supplied acquisition receipt to one exact entry in a saved file list."""
     listing = json_object(data)
     require("_fixture_notice" not in listing, "fixture file list cannot establish attachment identity")
-    require(listing["accession"] == receipt["accession"] and
-            listing["docket"] == receipt["docket"] == "RM26-6-000", "file list scope mismatch")
     name, size, *_ = PROFILES[receipt["accession"]]
-    files = listing["files"]
-    require(isinstance(files, list) and all(isinstance(row, dict) for row in files), "invalid file list")
+    files = listing_files(listing, receipt)
     candidates = [row for row in files if row.get("fileName") == name]
     require(len(candidates) == 1, "missing or ambiguous named attachment")
     row = candidates[0]
