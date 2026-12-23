@@ -1,0 +1,25 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000118",
+  "C000581"
+ ],
+ "command": "python3 -I scripts/oracle_crosswalk_2020.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:60ffc963da695d3720d3c783e530775f7cdecb20725ce46541dbc43d1d919904",
+ "licence": "public record (FERC Form 2 DBF archive and XBRL taxonomies); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-crosswalk-2020",
+ "outputs_digest": "blake3:797b959a6b880c81f4c4593654298f9c82eb917b89064924afe597ce78dbbe98",
+ "payload_bytes": 831121,
+ "publisher_version": "ferc2-2020.zip md5 a820971138bfdfb1b74ace408ecff785; taxonomy zips sha256 494078b0123606c3, 70903baf10ae5533, a1e936a80cd52b31, 7ab96b6fcdd638f2",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T20:12:46Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:be03978bc892fb98ab9d7bcffd99fbb79adca77e4e7e5efc447a4355ccbcd866",
+ "source": "zenodo:23296841/ferc2-2020.zip!F2_S0_ROW_LITERALS.DBF; FERC Form 2 taxonomies 2022-01-01, 2023-04-01, 2024-04-01, 2025-04-01",
+ "target_path": "data/fixtures/bd-285/form2-crosswalk/2-crosswalk-2020.json",
+ "version": 1
+}
