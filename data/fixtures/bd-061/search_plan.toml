@@ -1,0 +1,69 @@
+schema = "fpline.oracle-search-plan/1"
+oracle_id = "multiplier/rm93-11"
+bead = "BD-061"
+written = "2026-12-23"
+captured_by = "NobleForest"
+purpose = """Find, keep and seal every Federal Register document that states the oil pipeline index multiplier, or the \
+index formula, for an index year in scope, together with its corrections, reinstatements and supersessions."""
+disclosure = """Written before any search request. The only requests made before this file was committed were two \
+connectivity probes: GET https://www.federalregister.gov/api/v1/agencies/federal-energy-regulatory-commission and \
+HEAD https://www.govinfo.gov/. From general background the author knows that RM93-11 annual notices and the RM20-14 \
+five-year-review orders exist. The queries below find documents by docket and by phrase; they do not name documents. \
+The bead itself names FR Doc 2026-09998 (91 FR 29125), FR Doc 2026-08264 (195 FERC 61,062) and eLibrary accessions \
+20250516-3070 and 20250523-3017; the completeness check below uses those names."""
+
+[access]
+host = "www.federalregister.gov (API v1, keyless) and www.govinfo.gov (official PDF edition, keyless)"
+keyless = "D-12 OPEN-DATA-KEY: no key, account or cookie is sent. A response that demands one is logged as access_control_present and not retried."
+user_agent = "fpline-lab-capture/0.1"
+elibrary = """Not attempted. FERC eLibrary refuses scripted requests (the plan's source table records 403), and the \
+section 47.3 manual route needs an authorized human. Every eLibrary accession the bead names is recorded as \
+unattempted, never as none_found."""
+budget = "At most 6 search requests, then at most 3 requests per candidate (document JSON, full-text XML, PDF). At least 1 second between requests."
+
+[window]
+publication_date = { gte = "2016-01-01", lte = "2026-12-23" }
+index_years = "Index year Y runs 1 July Y to 30 June Y+1. In scope: Y = 2017..2026 (applicable or reinstated) and Y = 2021..2024 (the lower regime)."
+
+[[query]]
+id = "Q1-docket"
+url = "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[docket_id]=RM93-11&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+
+[[query]]
+id = "Q2-oil-pipeline-index"
+url = "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22oil+pipeline+index%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+
+[[query]]
+id = "Q3-ppi-finished-goods"
+url = "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22Producer+Price+Index+for+Finished+Goods%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+
+[[query]]
+id = "Q4-index-ceiling-levels"
+url = "https://www.federalregister.gov/api/v1/documents.json?per_page=1000&order=oldest&conditions[agencies][]=federal-energy-regulatory-commission&conditions[term]=%22index+ceiling+levels%22&conditions[publication_date][gte]=2016-01-01&conditions[publication_date][lte]=2026-12-23"
+
+[query_rules]
+fields = "The default API fields are requested; each document's own JSON (json_url) is fetched for the full field set."
+paging = "If a response reports more results than one page holds, the next page is requested under the same query id, inside the budget."
+failure = "A non-200 response or an API error body is logged with its bytes and status. No substitute query runs without a new version of this plan."
+raw = "Every response body is kept with its sha256, request URL, status and UTC time."
+
+[selection]
+candidates = "The union, by document_number, of every document any query returns."
+keep = [
+  "K1: its docket_ids include RM93-11",
+  "K2: its text states an index multiplier, or the index formula (series and adjustment), for an index year in scope",
+  "K3: it corrects, reinstates or supersedes a kept document, by the API's correction_of field or by its own text",
+]
+set_aside = "Every other candidate is set aside with one stated reason. A proposed rule that states no operative multiplier is set aside as proposed_only."
+judging = "K2 and K3 are judged from the candidate's full-text XML, so that XML is fetched for every candidate the docket test K1 does not already keep."
+log = "Every candidate is listed with the queries that returned it, the rule that kept it or the reason it was set aside."
+
+[completeness]
+named = ["2026-09998", "2026-08264"]
+check = """Each FR document number the bead names must appear among the candidates. One that does not is fetched by its \
+document number, logged as named_not_returned, and judged by the same rules. The eLibrary accessions 20250516-3070 and \
+20250523-3017 are recorded as unattempted, and their Federal Register counterparts, if any, are found only by the queries."""
+
+[capture]
+per_document = "The document JSON, the full-text XML and the govinfo PDF, each with sha256 and retrieval time. The XML and JSON are committed; the PDF is pinned by sha256 and URL."
+reading = "Values are read from the full-text XML by exact byte span. The PDF is not parsed."
