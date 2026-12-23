@@ -1,0 +1,25 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000118",
+  "C000581"
+ ],
+ "command": "python3 -I scripts/oracle_form2_dbf_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:ab0697d3367559a424777fb9cedb4c10bd5b4bd978758c94838ad80ce0c7a7d7",
+ "licence": "public record (FERC Form 2 DBF archive); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-dbf-2020",
+ "outputs_digest": "blake3:a3cf4829886fb9155eaf3311f21e8d2cea392f518e83eb6c52946ffdaae77fae",
+ "payload_bytes": 6747532,
+ "publisher_version": "ferc2-2020.zip md5 a820971138bfdfb1b74ace408ecff785",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T20:12:46Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:1799801b7cd38a50676043a1da4c5fe67c5fab56fa1e57ce0e46a5c24a49cab3",
+ "source": "zenodo:23296841/ferc2-2020.zip!F2_110_COMP_BAL_DEBIT.DBF,F2_112_COMP_BAL_CREDIT.DBF,F2_114_STMT_INCOME.DBF,F2_313_DISC_NEG_RATE_SERV.DBF,F2_508_COMP_STATIONS.DBF,F2_518_TRANS_PEAK.DBF,F2_520_NAT_GAS.DBF",
+ "target_path": "data/fixtures/bd-285/form2-dbf/2-dbf-2020.json",
+ "version": 1
+}
