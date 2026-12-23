@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C003234"
+ ],
+ "command": "python3 -I scripts/oracle_p110_p114_p313_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:f114e57ee72fa1114e4be50cfc4e65c57be220febeaff79cd9beabed1e9db5c1",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-110-114-313-C003234-2025-401452",
+ "outputs_digest": "blake3:515dbe9ce6275fe5ac781bbcf4bdbab1f9b3282209cecc5af8ebfc747b67c26e",
+ "payload_bytes": 105671,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:8664e918e2adabe25ac817699f362ba554d7eb85dcfb59753a064719c284b84d",
+ "source": "ecollection:401452 via zenodo:23296841/ferc2-xbrl-2025.zip!Bear_Creek_Storage_Company,_L.L.C._form2_Q4_1774481955.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C003234-2025-401452.json",
+ "version": 1
+}

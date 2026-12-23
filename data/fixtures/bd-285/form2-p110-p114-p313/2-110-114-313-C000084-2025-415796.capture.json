@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000084"
+ ],
+ "command": "python3 -I scripts/oracle_p110_p114_p313_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:847b87146aa02ce3659c2177cf52ac701b00941db40482353b37952eb78c9024",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-110-114-313-C000084-2025-415796",
+ "outputs_digest": "blake3:aac79ef121c4b8faa308fa9023231daa85413b3aac094563ab5d9911ccba5f22",
+ "payload_bytes": 297770,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:43d133c88bfd12cad63cd97bb9927135ccc9263498c79cc01deee1b5019c36bd",
+ "source": "ecollection:415796 via zenodo:23296841/ferc2-xbrl-2025.zip!Algonquin_Gas_Transmission,_LLC_form2_Q4_1776780781.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C000084-2025-415796.json",
+ "version": 1
+}

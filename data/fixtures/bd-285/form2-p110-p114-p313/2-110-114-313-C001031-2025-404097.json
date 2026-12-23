@@ -1,0 +1,6800 @@
+{
+ "bead": "BD-285",
+ "cid": "C001031",
+ "company": "Discovery Gas Transmission LLC",
+ "contexts": {
+  "c-1": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-1",
+   "locator": {
+    "byte_length": 305,
+    "byte_offset": 1181,
+    "sha256": "94f673c19da753b7bf355eed98ba9145f49740daa8220ebe8e8f6558449ab358"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-164": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-164",
+   "locator": {
+    "byte_length": 307,
+    "byte_offset": 94605,
+    "sha256": "bf43b1c1f15d4fc9da7bbc8a3ce3f142e46f78d3de547ad31c291b7f437a8870"
+   },
+   "period": {
+    "end": "2025-10-31",
+    "kind": "duration",
+    "start": "2025-10-01"
+   }
+  },
+  "c-165": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-165",
+   "locator": {
+    "byte_length": 307,
+    "byte_offset": 94915,
+    "sha256": "1a1a6c27d86c1964b7cbc84d4a841c215391969d10908126594e8e1f22fa242f"
+   },
+   "period": {
+    "end": "2025-11-30",
+    "kind": "duration",
+    "start": "2025-11-01"
+   }
+  },
+  "c-166": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-166",
+   "locator": {
+    "byte_length": 307,
+    "byte_offset": 95225,
+    "sha256": "3dbf1b248b06eb497c6d5a5258e7d4cc00cf24620f4f0eb1ab4a49eb0979903b"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-12-01"
+   }
+  },
+  "c-195": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "Account 489.1, Revenues from transportation of gas of others through gathering facilities."
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-195",
+   "locator": {
+    "byte_length": 702,
+    "byte_offset": 111649,
+    "sha256": "e44cddaa1b26ff2926a311e5fe95df030bcf3d340d2d4d8fef6d45f271570269"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-196": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "Account 489.2, Revenues from transportation of gas of others through transmission facilities."
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-196",
+   "locator": {
+    "byte_length": 705,
+    "byte_offset": 112354,
+    "sha256": "e0bdfbbd49dae767dfdee2f7d1c37ae0cf0312f984990aa83bc73a24b7625f0b"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-197": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "Account 489.4, Revenues from storing gas of others."
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-197",
+   "locator": {
+    "byte_length": 663,
+    "byte_offset": 113062,
+    "sha256": "5b80f90407c553b9f79525506112375819ba9b00fe0491386b445eaf9b151d85"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-198": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "Account 495, Other gas revenues."
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-198",
+   "locator": {
+    "byte_length": 644,
+    "byte_offset": 113728,
+    "sha256": "9cb92cf1b4eda7b3fe97a37f1ef9be15fc42e2003a84023d15e8cf475a2851c3"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-36": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-36",
+   "locator": {
+    "byte_length": 254,
+    "byte_offset": 20671,
+    "sha256": "986c4efe105a42326509d85d148b5640a05a362406e366cce7bc896a8afdfb42"
+   },
+   "period": {
+    "date": "2025-12-31",
+    "kind": "instant"
+   }
+  },
+  "c-37": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-37",
+   "locator": {
+    "byte_length": 254,
+    "byte_offset": 20928,
+    "sha256": "3372b9d1fc8475923d257ecd640a7c9cb20ae183479fdd9973e109c3c508586b"
+   },
+   "period": {
+    "date": "2024-12-31",
+    "kind": "instant"
+   }
+  },
+  "c-38": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-38",
+   "locator": {
+    "byte_length": 306,
+    "byte_offset": 21185,
+    "sha256": "996bde541482e1ac18426a711dd87d75a47de83639323cc78fb776309a1f82c5"
+   },
+   "period": {
+    "end": "2024-12-31",
+    "kind": "duration",
+    "start": "2024-01-01"
+   }
+  },
+  "c-39": {
+   "dimensions": [],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-39",
+   "locator": {
+    "byte_length": 306,
+    "byte_offset": 21494,
+    "sha256": "4ea03bad9880623962e042a393cfd5caff20d693405673153e4bb978d747aacb"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-10-01"
+   }
+  },
+  "c-40": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:UtilityTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}UtilityTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}ElectricUtilityMember",
+      "raw": "ferc:ElectricUtilityMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-40",
+   "locator": {
+    "byte_length": 466,
+    "byte_offset": 21803,
+    "sha256": "bdd3bdb9424f358e09370df58a291de2d689b2580efc7b28825f08b2fe62d479"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-41": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:UtilityTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}UtilityTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}GasUtilityMember",
+      "raw": "ferc:GasUtilityMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-41",
+   "locator": {
+    "byte_length": 461,
+    "byte_offset": 22272,
+    "sha256": "c232228fb57e61b9b276c4f170249845b95cf1bb59399eb5fc5211cd714d56d1"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-42": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:UtilityTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}UtilityTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}GasUtilityMember",
+      "raw": "ferc:GasUtilityMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-42",
+   "locator": {
+    "byte_length": 461,
+    "byte_offset": 22736,
+    "sha256": "f2da1088c5e8178521a14bc173539add2f1d615248bd4c1797e1e411d669c44b"
+   },
+   "period": {
+    "end": "2024-12-31",
+    "kind": "duration",
+    "start": "2024-01-01"
+   }
+  },
+  "c-43": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:UtilityTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}UtilityTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherUtilityMember",
+      "raw": "ferc:OtherUtilityMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001031",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-43",
+   "locator": {
+    "byte_length": 463,
+    "byte_offset": 23200,
+    "sha256": "b63662b4625601685366642fa76e5a16b050eb0391c5afb5522087a8770c5ba6"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  }
+ },
+ "facts": [
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlant",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlant",
+   "locator": {
+    "byte_length": 103,
+    "byte_offset": 282975,
+    "element_id": "f-76"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "397705256",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "397705256"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlant",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlant",
+   "locator": {
+    "byte_length": 103,
+    "byte_offset": 283081,
+    "element_id": "f-77"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "398520461",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "398520461"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ConstructionWorkInProgress",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.ConstructionWorkInProgress",
+   "locator": {
+    "byte_length": 128,
+    "byte_offset": 283187,
+    "element_id": "f-78"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "101901",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "101901"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantAndConstructionWorkInProgress",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantAndConstructionWorkInProgress",
+   "locator": {
+    "byte_length": 161,
+    "byte_offset": 283318,
+    "element_id": "f-79"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "397705256",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "397705256"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantAndConstructionWorkInProgress",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantAndConstructionWorkInProgress",
+   "locator": {
+    "byte_length": 161,
+    "byte_offset": 283482,
+    "element_id": "f-80"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "398622362",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "398622362"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility",
+   "locator": {
+    "byte_length": 225,
+    "byte_offset": 283646,
+    "element_id": "f-81"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "231625164",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "231625164"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility",
+   "locator": {
+    "byte_length": 225,
+    "byte_offset": 283874,
+    "element_id": "f-82"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "224032970",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "224032970"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantNet",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantNet",
+   "locator": {
+    "byte_length": 109,
+    "byte_offset": 284102,
+    "element_id": "f-83"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "166080092",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "166080092"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantNet",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantNet",
+   "locator": {
+    "byte_length": 109,
+    "byte_offset": 284214,
+    "element_id": "f-84"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "174589392",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "174589392"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantAndNuclearFuelNet",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantAndNuclearFuelNet",
+   "locator": {
+    "byte_length": 137,
+    "byte_offset": 284326,
+    "element_id": "f-85"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "166080092",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "166080092"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityPlantAndNuclearFuelNet",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.UtilityPlantAndNuclearFuelNet",
+   "locator": {
+    "byte_length": 137,
+    "byte_offset": 284466,
+    "element_id": "f-86"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "174589392",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "174589392"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NotesReceivable",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.NotesReceivable",
+   "locator": {
+    "byte_length": 107,
+    "byte_offset": 284606,
+    "element_id": "f-87"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "9717032",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "9717032"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NotesReceivable",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.NotesReceivable",
+   "locator": {
+    "byte_length": 107,
+    "byte_offset": 284716,
+    "element_id": "f-88"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4551614",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4551614"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CustomerAccountsReceivable",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.CustomerAccountsReceivable",
+   "locator": {
+    "byte_length": 129,
+    "byte_offset": 284826,
+    "element_id": "f-89"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5313633",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "5313633"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CustomerAccountsReceivable",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.CustomerAccountsReceivable",
+   "locator": {
+    "byte_length": 129,
+    "byte_offset": 284958,
+    "element_id": "f-90"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4499362",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4499362"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}Prepayments",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.Prepayments",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 285090,
+    "element_id": "f-91"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "249634",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "249634"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}Prepayments",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.Prepayments",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 285191,
+    "element_id": "f-92"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "252415",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "252415"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CurrentAndAccruedAssets",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.CurrentAndAccruedAssets",
+   "locator": {
+    "byte_length": 124,
+    "byte_offset": 285292,
+    "element_id": "f-93"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "15280299",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "15280299"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CurrentAndAccruedAssets",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.CurrentAndAccruedAssets",
+   "locator": {
+    "byte_length": 123,
+    "byte_offset": 285419,
+    "element_id": "f-94"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "9303391",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "9303391"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssets",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.OtherRegulatoryAssets",
+   "locator": {
+    "byte_length": 120,
+    "byte_offset": 285545,
+    "element_id": "f-95"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "47322623",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "47322623"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssets",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.OtherRegulatoryAssets",
+   "locator": {
+    "byte_length": 120,
+    "byte_offset": 285668,
+    "element_id": "f-96"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "44182938",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "44182938"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousDeferredDebits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.MiscellaneousDeferredDebits",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 285791,
+    "element_id": "f-97"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2543802",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2543802"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousDeferredDebits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.MiscellaneousDeferredDebits",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 285925,
+    "element_id": "f-98"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1508039",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1508039"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxes",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AccumulatedDeferredIncomeTaxes",
+   "locator": {
+    "byte_length": 138,
+    "byte_offset": 286059,
+    "element_id": "f-99"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "14544000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "14544000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxes",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AccumulatedDeferredIncomeTaxes",
+   "locator": {
+    "byte_length": 139,
+    "byte_offset": 286200,
+    "element_id": "f-100"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "13187000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "13187000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeferredDebits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.DeferredDebits",
+   "locator": {
+    "byte_length": 107,
+    "byte_offset": 286342,
+    "element_id": "f-101"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "64410425",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "64410425"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeferredDebits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.DeferredDebits",
+   "locator": {
+    "byte_length": 107,
+    "byte_offset": 286452,
+    "element_id": "f-102"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "58877977",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "58877977"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AssetsAndOtherDebits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AssetsAndOtherDebits",
+   "locator": {
+    "byte_length": 120,
+    "byte_offset": 286562,
+    "element_id": "f-103"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "245770816",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "245770816"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AssetsAndOtherDebits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110A.AssetsAndOtherDebits",
+   "locator": {
+    "byte_length": 120,
+    "byte_offset": 286685,
+    "element_id": "f-104"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "242770760",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "242770760"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherPaidInCapital",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherPaidInCapital",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 286808,
+    "element_id": "f-105"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "160330136",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "160330136"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherPaidInCapital",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherPaidInCapital",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 286927,
+    "element_id": "f-106"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "160330140",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "160330140"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RetainedEarnings",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.RetainedEarnings",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 287046,
+    "element_id": "f-107"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-14072909",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-14072909"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RetainedEarnings",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.RetainedEarnings",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 287161,
+    "element_id": "f-108"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-10150960",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-10150960"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProprietaryCapital",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.ProprietaryCapital",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 287276,
+    "element_id": "f-109"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "146257227",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "146257227"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProprietaryCapital",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.ProprietaryCapital",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 287395,
+    "element_id": "f-110"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "150179180",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "150179180"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AssetRetirementObligations",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AssetRetirementObligations",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 287514,
+    "element_id": "f-111"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "39052460",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "39052460"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AssetRetirementObligations",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AssetRetirementObligations",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 287648,
+    "element_id": "f-112"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "36904962",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "36904962"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherNoncurrentLiabilities",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherNoncurrentLiabilities",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 287782,
+    "element_id": "f-113"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "39052460",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "39052460"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherNoncurrentLiabilities",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherNoncurrentLiabilities",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 287916,
+    "element_id": "f-114"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "36904962",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "36904962"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountsPayable",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccountsPayable",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 288050,
+    "element_id": "f-115"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1773089",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1773089"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountsPayable",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccountsPayable",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 288161,
+    "element_id": "f-116"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2526314",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2526314"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountsPayableToAssociatedCompanies",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccountsPayableToAssociatedCompanies",
+   "locator": {
+    "byte_length": 150,
+    "byte_offset": 288272,
+    "element_id": "f-117"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2978219",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2978219"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountsPayableToAssociatedCompanies",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccountsPayableToAssociatedCompanies",
+   "locator": {
+    "byte_length": 150,
+    "byte_offset": 288425,
+    "element_id": "f-118"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1309101",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1309101"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CustomerDeposits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.CustomerDeposits",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 288578,
+    "element_id": "f-119"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2829313",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2829313"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CustomerDeposits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.CustomerDeposits",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 288691,
+    "element_id": "f-120"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1024000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1024000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccrued",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.TaxesAccrued",
+   "locator": {
+    "byte_length": 99,
+    "byte_offset": 288804,
+    "element_id": "f-121"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2854",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2854"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccrued",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.TaxesAccrued",
+   "locator": {
+    "byte_length": 99,
+    "byte_offset": 288906,
+    "element_id": "f-122"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2130",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2130"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilities",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.MiscellaneousCurrentAndAccruedLiabilities",
+   "locator": {
+    "byte_length": 160,
+    "byte_offset": 289008,
+    "element_id": "f-123"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1518963",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1518963"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilities",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.MiscellaneousCurrentAndAccruedLiabilities",
+   "locator": {
+    "byte_length": 160,
+    "byte_offset": 289171,
+    "element_id": "f-124"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1169238",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1169238"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CurrentAndAccruedLiabilities",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.CurrentAndAccruedLiabilities",
+   "locator": {
+    "byte_length": 134,
+    "byte_offset": 289334,
+    "element_id": "f-125"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "9102438",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "9102438"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CurrentAndAccruedLiabilities",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.CurrentAndAccruedLiabilities",
+   "locator": {
+    "byte_length": 134,
+    "byte_offset": 289471,
+    "element_id": "f-126"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "6030783",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "6030783"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherDeferredCredits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherDeferredCredits",
+   "locator": {
+    "byte_length": 117,
+    "byte_offset": 289608,
+    "element_id": "f-127"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "278692",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "278692"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherDeferredCredits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherDeferredCredits",
+   "locator": {
+    "byte_length": 117,
+    "byte_offset": 289728,
+    "element_id": "f-128"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "278692",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "278692"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilities",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherRegulatoryLiabilities",
+   "locator": {
+    "byte_length": 130,
+    "byte_offset": 289848,
+    "element_id": "f-129"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1650001",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1650001"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilities",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.OtherRegulatoryLiabilities",
+   "locator": {
+    "byte_length": 130,
+    "byte_offset": 289981,
+    "element_id": "f-130"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1825143",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1825143"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxesOtherProperty",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccumulatedDeferredIncomeTaxesOtherProperty",
+   "locator": {
+    "byte_length": 165,
+    "byte_offset": 290114,
+    "element_id": "f-131"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "48693000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "48693000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxesOtherProperty",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccumulatedDeferredIncomeTaxesOtherProperty",
+   "locator": {
+    "byte_length": 165,
+    "byte_offset": 290282,
+    "element_id": "f-132"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "47035000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "47035000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxesOther",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccumulatedDeferredIncomeTaxesOther",
+   "locator": {
+    "byte_length": 147,
+    "byte_offset": 290450,
+    "element_id": "f-133"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "737000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "737000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccumulatedDeferredIncomeTaxesOther",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.AccumulatedDeferredIncomeTaxesOther",
+   "locator": {
+    "byte_length": 147,
+    "byte_offset": 290600,
+    "element_id": "f-134"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "517000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "517000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeferredCredits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.DeferredCredits",
+   "locator": {
+    "byte_length": 109,
+    "byte_offset": 290750,
+    "element_id": "f-135"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "51358693",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "51358693"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeferredCredits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.DeferredCredits",
+   "locator": {
+    "byte_length": 109,
+    "byte_offset": 290862,
+    "element_id": "f-136"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "49655835",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "49655835"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LiabilitiesAndOtherCredits",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.LiabilitiesAndOtherCredits",
+   "locator": {
+    "byte_length": 132,
+    "byte_offset": 290974,
+    "element_id": "f-137"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "245770818",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "245770818"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LiabilitiesAndOtherCredits",
+   "context": "c-37",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.LiabilitiesAndOtherCredits",
+   "locator": {
+    "byte_length": 132,
+    "byte_offset": 291109,
+    "element_id": "f-138"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "242770760",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "242770760"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 291244,
+    "element_id": "f-139"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "30558819",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "30558819"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 291359,
+    "element_id": "f-140"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "27074674",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "27074674"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 291475,
+    "element_id": "f-141"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 291584,
+    "element_id": "f-142"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 291693,
+    "element_id": "f-143"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "30558819",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "30558819"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 291809,
+    "element_id": "f-144"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "27074674",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "27074674"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 291925,
+    "element_id": "f-145"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 292034,
+    "element_id": "f-146"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "18556397",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "18556397"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 111,
+    "byte_offset": 292147,
+    "element_id": "f-147"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "16335376",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "16335376"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 292261,
+    "element_id": "f-148"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 292368,
+    "element_id": "f-149"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 111,
+    "byte_offset": 292475,
+    "element_id": "f-150"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "18556397",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "18556397"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 111,
+    "byte_offset": 292589,
+    "element_id": "f-151"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "16335376",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "16335376"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperationExpense",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperationExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 292703,
+    "element_id": "f-152"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 292810,
+    "element_id": "f-153"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1613788",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1613788"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 114,
+    "byte_offset": 292926,
+    "element_id": "f-154"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1130117",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1130117"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 293043,
+    "element_id": "f-155"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 293154,
+    "element_id": "f-156"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 114,
+    "byte_offset": 293265,
+    "element_id": "f-157"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1613788",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1613788"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 114,
+    "byte_offset": 293382,
+    "element_id": "f-158"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1130117",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1130117"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}MaintenanceExpense",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.MaintenanceExpense",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 293499,
+    "element_id": "f-159"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 115,
+    "byte_offset": 293610,
+    "element_id": "f-160"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "7967918",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "7967918"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 293728,
+    "element_id": "f-161"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8042522",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "8042522"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 293847,
+    "element_id": "f-162"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 293960,
+    "element_id": "f-163"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 294073,
+    "element_id": "f-164"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "7967918",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "7967918"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 116,
+    "byte_offset": 294192,
+    "element_id": "f-165"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8042522",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "8042522"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 294311,
+    "element_id": "f-166"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 160,
+    "byte_offset": 294424,
+    "element_id": "f-167"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "394765",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "394765"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 161,
+    "byte_offset": 294587,
+    "element_id": "f-168"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "476155",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "476155"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 156,
+    "byte_offset": 294751,
+    "element_id": "f-169"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 156,
+    "byte_offset": 294910,
+    "element_id": "f-170"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 161,
+    "byte_offset": 295069,
+    "element_id": "f-171"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "394765",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "394765"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 161,
+    "byte_offset": 295233,
+    "element_id": "f-172"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "476155",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "476155"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpenseForAssetRetirementCosts",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.DepreciationExpenseForAssetRetirementCosts",
+   "locator": {
+    "byte_length": 156,
+    "byte_offset": 295397,
+    "element_id": "f-173"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationAndDepletionOfUtilityPlant",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationAndDepletionOfUtilityPlant",
+   "locator": {
+    "byte_length": 152,
+    "byte_offset": 295556,
+    "element_id": "f-174"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "31697",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "31697"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationAndDepletionOfUtilityPlant",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationAndDepletionOfUtilityPlant",
+   "locator": {
+    "byte_length": 148,
+    "byte_offset": 295711,
+    "element_id": "f-175"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationAndDepletionOfUtilityPlant",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationAndDepletionOfUtilityPlant",
+   "locator": {
+    "byte_length": 152,
+    "byte_offset": 295862,
+    "element_id": "f-176"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "31697",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "31697"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationAndDepletionOfUtilityPlant",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationAndDepletionOfUtilityPlant",
+   "locator": {
+    "byte_length": 148,
+    "byte_offset": 296017,
+    "element_id": "f-177"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfGasPlantAcquisitionAdjustments",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfGasPlantAcquisitionAdjustments",
+   "locator": {
+    "byte_length": 160,
+    "byte_offset": 296168,
+    "element_id": "f-178"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfGasPlantAcquisitionAdjustments",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfGasPlantAcquisitionAdjustments",
+   "locator": {
+    "byte_length": 160,
+    "byte_offset": 296331,
+    "element_id": "f-179"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts",
+   "locator": {
+    "byte_length": 206,
+    "byte_offset": 296494,
+    "element_id": "f-180"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts",
+   "locator": {
+    "byte_length": 206,
+    "byte_offset": 296703,
+    "element_id": "f-181"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfConversionExpenses",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfConversionExpenses",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 296912,
+    "element_id": "f-182"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfConversionExpenses",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AmortizationOfConversionExpenses",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 297051,
+    "element_id": "f-183"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 107,
+    "byte_offset": 297190,
+    "element_id": "f-184"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "90741",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "90741"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 297300,
+    "element_id": "f-185"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "90741",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "90741"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 297411,
+    "element_id": "f-186"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 297518,
+    "element_id": "f-187"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 297625,
+    "element_id": "f-188"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "90741",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "90741"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 108,
+    "byte_offset": 297736,
+    "element_id": "f-189"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "90741",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "90741"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryDebits",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryDebits",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 297847,
+    "element_id": "f-190"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 111,
+    "byte_offset": 297954,
+    "element_id": "f-191"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3345922",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3345922"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 298068,
+    "element_id": "f-192"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4062183",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4062183"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 298183,
+    "element_id": "f-193"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 298292,
+    "element_id": "f-194"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 298401,
+    "element_id": "f-195"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3345922",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3345922"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 298516,
+    "element_id": "f-196"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4062183",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4062183"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCredits",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RegulatoryCredits",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 298631,
+    "element_id": "f-197"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 171,
+    "byte_offset": 298740,
+    "element_id": "f-198"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2165319",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2165319"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 172,
+    "byte_offset": 298914,
+    "element_id": "f-199"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1640205",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1640205"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 166,
+    "byte_offset": 299089,
+    "element_id": "f-200"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 166,
+    "byte_offset": 299258,
+    "element_id": "f-201"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 172,
+    "byte_offset": 299427,
+    "element_id": "f-202"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2165319",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2165319"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 172,
+    "byte_offset": 299602,
+    "element_id": "f-203"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1640205",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1640205"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 166,
+    "byte_offset": 299777,
+    "element_id": "f-204"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncome",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 138,
+    "byte_offset": 299946,
+    "element_id": "f-205"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncome",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 138,
+    "byte_offset": 300087,
+    "element_id": "f-206"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 152,
+    "byte_offset": 300228,
+    "element_id": "f-207"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-29265",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-29265"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 151,
+    "byte_offset": 300383,
+    "element_id": "f-208"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4863",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4863"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 148,
+    "byte_offset": 300537,
+    "element_id": "f-209"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 148,
+    "byte_offset": 300688,
+    "element_id": "f-210"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 153,
+    "byte_offset": 300839,
+    "element_id": "f-211"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-29265",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-29265"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 151,
+    "byte_offset": 300995,
+    "element_id": "f-212"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4863",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4863"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxesUtilityOperatingIncomeOther",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeTaxesUtilityOperatingIncomeOther",
+   "locator": {
+    "byte_length": 148,
+    "byte_offset": 301149,
+    "element_id": "f-213"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 185,
+    "byte_offset": 301300,
+    "element_id": "f-214"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1878000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1878000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 186,
+    "byte_offset": 301488,
+    "element_id": "f-215"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3763000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3763000"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 180,
+    "byte_offset": 301677,
+    "element_id": "f-216"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 180,
+    "byte_offset": 301860,
+    "element_id": "f-217"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 186,
+    "byte_offset": 302043,
+    "element_id": "f-218"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1878000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1878000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 186,
+    "byte_offset": 302232,
+    "element_id": "f-219"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3763000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3763000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 180,
+    "byte_offset": 302421,
+    "element_id": "f-220"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 195,
+    "byte_offset": 302604,
+    "element_id": "f-221"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1357000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1357000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 196,
+    "byte_offset": 302802,
+    "element_id": "f-222"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3085000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3085000"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 190,
+    "byte_offset": 303001,
+    "element_id": "f-223"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 190,
+    "byte_offset": 303194,
+    "element_id": "f-224"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 196,
+    "byte_offset": 303387,
+    "element_id": "f-225"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1357000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1357000"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 196,
+    "byte_offset": 303586,
+    "element_id": "f-226"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3085000",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "3085000"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 190,
+    "byte_offset": 303785,
+    "element_id": "f-227"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InvestmentTaxCreditAdjustments",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.InvestmentTaxCreditAdjustments",
+   "locator": {
+    "byte_length": 132,
+    "byte_offset": 303978,
+    "element_id": "f-228"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InvestmentTaxCreditAdjustments",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.InvestmentTaxCreditAdjustments",
+   "locator": {
+    "byte_length": 132,
+    "byte_offset": 304113,
+    "element_id": "f-229"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GainsFromDispositionOfPlant",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.GainsFromDispositionOfPlant",
+   "locator": {
+    "byte_length": 126,
+    "byte_offset": 304248,
+    "element_id": "f-230"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GainsFromDispositionOfPlant",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.GainsFromDispositionOfPlant",
+   "locator": {
+    "byte_length": 126,
+    "byte_offset": 304377,
+    "element_id": "f-231"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LossesFromDispositionOfUtilityPlant",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.LossesFromDispositionOfUtilityPlant",
+   "locator": {
+    "byte_length": 142,
+    "byte_offset": 304506,
+    "element_id": "f-232"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LossesFromDispositionOfUtilityPlant",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.LossesFromDispositionOfUtilityPlant",
+   "locator": {
+    "byte_length": 142,
+    "byte_offset": 304651,
+    "element_id": "f-233"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GainsFromDispositionOfAllowances",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.GainsFromDispositionOfAllowances",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 304796,
+    "element_id": "f-234"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GainsFromDispositionOfAllowances",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.GainsFromDispositionOfAllowances",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 304935,
+    "element_id": "f-235"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LossesFromDispositionOfAllowances",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.LossesFromDispositionOfAllowances",
+   "locator": {
+    "byte_length": 138,
+    "byte_offset": 305074,
+    "element_id": "f-236"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}LossesFromDispositionOfAllowances",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.LossesFromDispositionOfAllowances",
+   "locator": {
+    "byte_length": 138,
+    "byte_offset": 305215,
+    "element_id": "f-237"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 109,
+    "byte_offset": 305356,
+    "element_id": "f-238"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2147498",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2147498"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 305468,
+    "element_id": "f-239"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2172062",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2172062"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-39",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 305581,
+    "element_id": "f-240"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-40",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 305688,
+    "element_id": "f-241"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 305795,
+    "element_id": "f-242"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2147498",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2147498"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 305908,
+    "element_id": "f-243"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2172062",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2172062"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccretionExpense",
+   "context": "c-43",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.AccretionExpense",
+   "locator": {
+    "byte_length": 104,
+    "byte_offset": 306021,
+    "element_id": "f-244"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityOperatingExpenses",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.UtilityOperatingExpenses",
+   "locator": {
+    "byte_length": 126,
+    "byte_offset": 306128,
+    "element_id": "f-245"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "30082239",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "30082239"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityOperatingExpenses",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.UtilityOperatingExpenses",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 306257,
+    "element_id": "f-246"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "26539555",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "26539555"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityOperatingExpenses",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.UtilityOperatingExpenses",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 306387,
+    "element_id": "f-247"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "30082239",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "30082239"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}UtilityOperatingExpenses",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.UtilityOperatingExpenses",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 306517,
+    "element_id": "f-248"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "26539555",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "26539555"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetUtilityOperatingIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 126,
+    "byte_offset": 306647,
+    "element_id": "f-249"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "476580",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "476580"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetUtilityOperatingIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 306776,
+    "element_id": "f-250"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "535119",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "535119"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetUtilityOperatingIncome",
+   "context": "c-41",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 306906,
+    "element_id": "f-251"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "476580",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "476580"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetUtilityOperatingIncome",
+   "context": "c-42",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetUtilityOperatingIncome",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 307036,
+    "element_id": "f-252"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "535119",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "535119"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenuesFromNonutilityOperations",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RevenuesFromNonutilityOperations",
+   "locator": {
+    "byte_length": 140,
+    "byte_offset": 307166,
+    "element_id": "f-253"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-12363",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-12363"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenuesFromNonutilityOperations",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.RevenuesFromNonutilityOperations",
+   "locator": {
+    "byte_length": 141,
+    "byte_offset": 307309,
+    "element_id": "f-254"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-52925",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "-52925"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InterestAndDividendIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.InterestAndDividendIncome",
+   "locator": {
+    "byte_length": 126,
+    "byte_offset": 307453,
+    "element_id": "f-255"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "431707",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "431707"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InterestAndDividendIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.InterestAndDividendIncome",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 307582,
+    "element_id": "f-256"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "473544",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "473544"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherIncome",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OtherIncome",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 307712,
+    "element_id": "f-257"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "419344",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "419344"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherIncome",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OtherIncome",
+   "locator": {
+    "byte_length": 99,
+    "byte_offset": 307813,
+    "element_id": "f-258"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "420619",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "420619"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}Donations",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.Donations",
+   "locator": {
+    "byte_length": 93,
+    "byte_offset": 307915,
+    "element_id": "f-259"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "14588",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "14588"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}Donations",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.Donations",
+   "locator": {
+    "byte_length": 94,
+    "byte_offset": 308011,
+    "element_id": "f-260"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "48490",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "48490"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ExpendituresForCertainCivicPoliticalAndRelatedActivities",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ExpendituresForCertainCivicPoliticalAndRelatedActivities",
+   "locator": {
+    "byte_length": 187,
+    "byte_offset": 308108,
+    "element_id": "f-261"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "11980",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "11980"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ExpendituresForCertainCivicPoliticalAndRelatedActivities",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.ExpendituresForCertainCivicPoliticalAndRelatedActivities",
+   "locator": {
+    "byte_length": 188,
+    "byte_offset": 308298,
+    "element_id": "f-262"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "10207",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "10207"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherIncomeDeductions",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OtherIncomeDeductions",
+   "locator": {
+    "byte_length": 117,
+    "byte_offset": 308489,
+    "element_id": "f-263"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "26568",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "26568"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherIncomeDeductions",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OtherIncomeDeductions",
+   "locator": {
+    "byte_length": 118,
+    "byte_offset": 308609,
+    "element_id": "f-264"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "58697",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "58697"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetOtherIncomeAndDeductions",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetOtherIncomeAndDeductions",
+   "locator": {
+    "byte_length": 130,
+    "byte_offset": 308730,
+    "element_id": "f-265"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "392776",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "392776"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetOtherIncomeAndDeductions",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetOtherIncomeAndDeductions",
+   "locator": {
+    "byte_length": 131,
+    "byte_offset": 308863,
+    "element_id": "f-266"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "361922",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "361922"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeBeforeExtraordinaryItems",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeBeforeExtraordinaryItems",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 308997,
+    "element_id": "f-267"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "869356",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "869356"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeBeforeExtraordinaryItems",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.IncomeBeforeExtraordinaryItems",
+   "locator": {
+    "byte_length": 137,
+    "byte_offset": 309136,
+    "element_id": "f-268"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "897041",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "897041"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetIncomeLoss",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetIncomeLoss",
+   "locator": {
+    "byte_length": 102,
+    "byte_offset": 309276,
+    "element_id": "f-269"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "869356",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "869356"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NetIncomeLoss",
+   "context": "c-38",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.NetIncomeLoss",
+   "locator": {
+    "byte_length": 103,
+    "byte_offset": 309381,
+    "element_id": "f-270"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "897041",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "897041"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CommonStockIssued",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.CommonStockIssued",
+   "locator": {
+    "byte_length": 106,
+    "byte_offset": 345707,
+    "element_id": "f-489"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}PreferredStockIssued",
+   "context": "c-36",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "110L.PreferredStockIssued",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 346088,
+    "element_id": "f-492"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "0",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "0"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-164",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 392011,
+    "element_id": "f-780"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2670631",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2670631"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-165",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 392502,
+    "element_id": "f-784"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2535220",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2535220"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingRevenues",
+   "context": "c-166",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "114.OperatingRevenues",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 392993,
+    "element_id": "f-788"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2685880",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2685880"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountDescription",
+   "context": "c-195",
+   "decimals": null,
+   "kind": "string",
+   "line": "313.AccountDescription",
+   "locator": {
+    "byte_length": 171,
+    "byte_offset": 420884,
+    "element_id": "f-927"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "Account 489.1, Revenues from transportation of gas of others through gathering facilities.",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "Account 489.1, Revenues from transportation of gas of others through gathering facilities."
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountDescription",
+   "context": "c-196",
+   "decimals": null,
+   "kind": "string",
+   "line": "313.AccountDescription",
+   "locator": {
+    "byte_length": 174,
+    "byte_offset": 421058,
+    "element_id": "f-928"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "Account 489.2, Revenues from transportation of gas of others through transmission facilities.",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "Account 489.2, Revenues from transportation of gas of others through transmission facilities."
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountDescription",
+   "context": "c-197",
+   "decimals": null,
+   "kind": "string",
+   "line": "313.AccountDescription",
+   "locator": {
+    "byte_length": 132,
+    "byte_offset": 421435,
+    "element_id": "f-931"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "Account 489.4, Revenues from storing gas of others.",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "Account 489.4, Revenues from storing gas of others."
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AccountDescription",
+   "context": "c-198",
+   "decimals": null,
+   "kind": "string",
+   "line": "313.AccountDescription",
+   "locator": {
+    "byte_length": 113,
+    "byte_offset": 421670,
+    "element_id": "f-933"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "Account 495, Other gas revenues.",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "Account 495, Other gas revenues."
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenueFromDiscountedRateServices",
+   "context": "c-195",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenueFromDiscountedRateServices",
+   "locator": {
+    "byte_length": 145,
+    "byte_offset": 421886,
+    "element_id": "f-935"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1808479",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1808479"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenueFromDiscountedRateServices",
+   "context": "c-196",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenueFromDiscountedRateServices",
+   "locator": {
+    "byte_length": 146,
+    "byte_offset": 422034,
+    "element_id": "f-936"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "21741496",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "21741496"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfDiscountedRateServices",
+   "context": "c-195",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfDiscountedRateServices",
+   "locator": {
+    "byte_length": 142,
+    "byte_offset": 422183,
+    "element_id": "f-937"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "50080947",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "50080947"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfDiscountedRateServices",
+   "context": "c-196",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfDiscountedRateServices",
+   "locator": {
+    "byte_length": 143,
+    "byte_offset": 422328,
+    "element_id": "f-938"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "188106718",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "188106718"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenuesFromNegotiatedRateServices",
+   "context": "c-195",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenuesFromNegotiatedRateServices",
+   "locator": {
+    "byte_length": 145,
+    "byte_offset": 422474,
+    "element_id": "f-939"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "10890",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "10890"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenuesFromNegotiatedRateServices",
+   "context": "c-196",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenuesFromNegotiatedRateServices",
+   "locator": {
+    "byte_length": 147,
+    "byte_offset": 422622,
+    "element_id": "f-940"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5497492",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "5497492"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfNegotiatedRateServices",
+   "context": "c-195",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfNegotiatedRateServices",
+   "locator": {
+    "byte_length": 140,
+    "byte_offset": 422772,
+    "element_id": "f-941"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "605011",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "605011"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfNegotiatedRateServices",
+   "context": "c-196",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfNegotiatedRateServices",
+   "locator": {
+    "byte_length": 142,
+    "byte_offset": 422915,
+    "element_id": "f-942"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "73672432",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "73672432"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenueFromDiscountedRateServices",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenueFromDiscountedRateServices",
+   "locator": {
+    "byte_length": 144,
+    "byte_offset": 423060,
+    "element_id": "f-943"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "23549975",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "23549975"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfDiscountedRateServices",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfDiscountedRateServices",
+   "locator": {
+    "byte_length": 141,
+    "byte_offset": 423207,
+    "element_id": "f-944"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "238187665",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "238187665"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}RevenuesFromNegotiatedRateServices",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.RevenuesFromNegotiatedRateServices",
+   "locator": {
+    "byte_length": 145,
+    "byte_offset": 423351,
+    "element_id": "f-945"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5508382",
+   "unit": {
+    "id": "u-2",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "5508382"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfNegotiatedRateServices",
+   "context": "c-1",
+   "decimals": "0",
+   "kind": "decimal",
+   "line": "313.VolumesOfNegotiatedRateServices",
+   "locator": {
+    "byte_length": 140,
+    "byte_offset": 423499,
+    "element_id": "f-946"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "74277443",
+   "unit": {
+    "id": "u-4",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "74277443"
+   }
+  }
+ ],
+ "filing_id": "404097",
+ "flags": {
+  "B6-out-of-balance": true,
+  "B8-utility-type-columns": true,
+  "B9-quarter-column": true
+ },
+ "form": "2",
+ "oracle_id": "filing-handcheck/2-110-114-313-C001031-2025-404097",
+ "page": "110+114+313",
+ "reading": {
+  "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact; each context also located in the bytes; a fact kept only in a context whose dimensions are its page's own axes",
+  "selection_sha256": "1f57233961c97247fb22a5c24241cbed403d0e30526e8e3f484e89079130bc23",
+  "shared_tools": {
+   "scripts/oracle_p508_p518_handcheck.py": "8d47ffd3e7091a9cb65f9edd44ed19365d48c16250092ec468df9bd17eeae657",
+   "scripts/oracle_p700_handcheck.py": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
+  },
+  "tool": "scripts/oracle_p110_p114_p313_handcheck.py",
+  "tool_sha256": "ef44ba8bf6023752e117bbec3a3ead819bada6b056a03824802d6c1447c10e51"
+ },
+ "report_year": 2025,
+ "report_year_elements_absent": [
+  "110A.ConstructionWorkInProgress",
+  "110A.NuclearFuel",
+  "110A.AccumulatedProvisionForAmortizationOfNuclearFuelAssemblies",
+  "110A.NuclearFuelNet",
+  "110A.OtherGasPlantAdjustments",
+  "110A.GasStoredBaseGas",
+  "110A.SystemBalancingGas",
+  "110A.GasStoredInReservoirsAndPipelinesNoncurrent",
+  "110A.GasOwedToSystemGas",
+  "110A.NonutilityProperty",
+  "110A.AccumulatedProvisionForDepreciationAndAmortizationOfNonutilityProperty",
+  "110A.InvestmentInAssociatedCompanies",
+  "110A.InvestmentInSubsidiaryCompanies",
+  "110A.NoncurrentPortionOfAllowances",
+  "110A.OtherInvestments",
+  "110A.SinkingFunds",
+  "110A.DepreciationFund",
+  "110A.AmortizationFundFederal",
+  "110A.OtherSpecialFunds",
+  "110A.DerivativeInstrumentAssetsLongTerm",
+  "110A.DerivativeInstrumentAssetsHedgesLongTerm",
+  "110A.OtherPropertyAndInvestments",
+  "110A.Cash",
+  "110A.SpecialDeposits",
+  "110A.WorkingFunds",
+  "110A.TemporaryCashInvestments",
+  "110A.OtherAccountsReceivable",
+  "110A.AccumulatedProvisionForUncollectibleAccountsCredit",
+  "110A.NotesReceivableFromAssociatedCompanies",
+  "110A.AccountsReceivableFromAssociatedCompanies",
+  "110A.FuelStock",
+  "110A.FuelStockExpensesUndistributed",
+  "110A.ResidualsAndExtractedProducts",
+  "110A.PlantMaterialsAndOperatingSupplies",
+  "110A.Merchandise",
+  "110A.OtherMaterialsAndSupplies",
+  "110A.NuclearMaterialsHeldForSale",
+  "110A.AllowanceInventoryAndWithheld",
+  "110A.StoresExpenseUndistributed",
+  "110A.GasStoredCurrent",
+  "110A.LiquefiedNaturalGasStoredAndHeldForProcessing",
+  "110A.AdvancesForGas",
+  "110A.InterestAndDividendsReceivable",
+  "110A.RentsReceivable",
+  "110A.AccruedUtilityRevenues",
+  "110A.MiscellaneousCurrentAndAccruedAssets",
+  "110A.DerivativeInstrumentAssets",
+  "110A.DerivativeInstrumentAssetsHedges",
+  "110A.UnamortizedDebtExpense",
+  "110A.ExtraordinaryPropertyLosses",
+  "110A.UnrecoveredPlantAndRegulatoryStudyCosts",
+  "110A.PreliminarySurveyAndInvestigationCharges",
+  "110A.PreliminaryNaturalGasSurveyAndInvestigationChargesAndOtherPreliminarySurveyAndInvestigationCharges",
+  "110A.ClearingAccounts",
+  "110A.TemporaryFacilities",
+  "110A.DeferredLossesFromDispositionOfUtilityPlant",
+  "110A.ResearchDevelopmentAndDemonstrationExpenditures",
+  "110A.UnamortizedLossOnReacquiredDebt",
+  "110A.UnrecoveredPurchasedGasCosts",
+  "110L.CapitalStockSubscribed",
+  "110L.StockLiabilityForConversion",
+  "110L.PremiumOnCapitalStock",
+  "110L.InstallmentsReceivedOnCapitalStock",
+  "110L.DiscountOnCapitalStock",
+  "110L.CapitalStockExpense",
+  "110L.UnappropriatedUndistributedSubsidiaryEarnings",
+  "110L.ReacquiredCapitalStock",
+  "110L.AccumulatedOtherComprehensiveIncome",
+  "110L.Bonds",
+  "110L.ReacquiredBonds",
+  "110L.AdvancesFromAssociatedCompanies",
+  "110L.OtherLongTermDebt",
+  "110L.UnamortizedPremiumOnLongTermDebt",
+  "110L.UnamortizedDiscountOnLongTermDebtDebit",
+  "110L.CurrentPortionOfLongTermDebt",
+  "110L.LongTermDebt",
+  "110L.ObligationsUnderCapitalLeaseNoncurrent",
+  "110L.AccumulatedProvisionForPropertyInsurance",
+  "110L.AccumulatedProvisionForInjuriesAndDamages",
+  "110L.AccumulatedProvisionForPensionsAndBenefits",
+  "110L.AccumulatedMiscellaneousOperatingProvisions",
+  "110L.AccumulatedProvisionForRateRefunds",
+  "110L.LongTermPortionOfDerivativeInstrumentLiabilities",
+  "110L.LongTermPortionOfDerivativeInstrumentLiabilitiesHedges",
+  "110L.NotesPayable",
+  "110L.NotesPayableToAssociatedCompanies",
+  "110L.InterestAccrued",
+  "110L.DividendsDeclared",
+  "110L.MaturedLongTermDebt",
+  "110L.MaturedInterest",
+  "110L.TaxCollectionsPayable",
+  "110L.ObligationsUnderCapitalLeasesCurrent",
+  "110L.DerivativesInstrumentLiabilities",
+  "110L.DerivativeInstrumentLiabilitiesHedges",
+  "110L.CustomerAdvancesForConstruction",
+  "110L.AccumulatedDeferredInvestmentTaxCredits",
+  "110L.DeferredGainsFromDispositionOfUtilityPlant",
+  "110L.UnamortizedGainOnReacquiredDebt",
+  "110L.AccumulatedDeferredIncomeTaxesAcceleratedAmortizationProperty",
+  "114.RevenuesFromMerchandisingJobbingAndContractWork",
+  "114.CostsAndExpensesOfMerchandisingJobbingAndContractWork",
+  "114.ExpensesOfNonutilityOperations",
+  "114.NonoperatingRentalIncome",
+  "114.EquityInEarningsOfSubsidiaryCompanies",
+  "114.AllowanceForOtherFundsUsedDuringConstruction",
+  "114.MiscellaneousNonoperatingIncome",
+  "114.GainOnDispositionOfProperty",
+  "114.LossOnDispositionOfProperty",
+  "114.MiscellaneousAmortization",
+  "114.LifeInsurance",
+  "114.Penalties",
+  "114.OtherDeductions",
+  "114.TaxesOtherThanIncomeTaxesOtherIncomeAndDeductions",
+  "114.IncomeTaxesFederal",
+  "114.IncomeTaxesOther",
+  "114.ProvisionForDeferredIncomeTaxesOtherIncomeAndDeductions",
+  "114.ProvisionForDeferredIncomeTaxesCreditOtherIncomeAndDeductions",
+  "114.InvestmentTaxCreditAdjustmentsNonutilityOperations",
+  "114.InvestmentTaxCredits",
+  "114.TaxesOnOtherIncomeAndDeductions",
+  "114.InterestOnLongTermDebt",
+  "114.AmortizationOfDebtDiscountAndExpense",
+  "114.AmortizationOfLossOnReacquiredDebt",
+  "114.AmortizationOfPremiumOnDebtCredit",
+  "114.AmortizationOfGainOnReacquiredDebtCredit",
+  "114.InterestOnDebtToAssociatedCompanies",
+  "114.OtherInterestExpense",
+  "114.AllowanceForBorrowedFundsUsedDuringConstructionCredit",
+  "114.NetInterestCharges",
+  "114.ExtraordinaryIncome",
+  "114.ExtraordinaryDeductions",
+  "114.NetExtraordinaryItems",
+  "114.IncomeTaxesExtraordinaryItems",
+  "114.ExtraordinaryItemsAfterTaxes"
+ ],
+ "schema": "fpline.filing-handcheck/2",
+ "selected_by": [
+  "B6-out-of-balance"
+ ],
+ "source": {
+  "archive": "ferc2-xbrl-2025.zip",
+  "archive_md5": "cd63b3b76df7d6e24257a826b9b1e913",
+  "ecollection_document_id": "404097",
+  "ecollection_url": "https://ecollection.ferc.gov/api/DownloadDocument/404097/1?filename=306993-C001031-Form_2-2025-Q4.xbrl",
+  "filed_bytes": 500001,
+  "filed_sha256": "7a81870fc726181836ce485d649e37fe79244b7c950fd8602cd0581174aab374",
+  "member": "Discovery_Gas_Transmission_LLC_form2_Q4_1776266771.xbrl",
+  "publication_time": "2026-04-15 15:26:11+00:00",
+  "schema_refs": [
+   "https://eCollection.ferc.gov/taxonomy/form2/2025-04-01/form/form2/form-2_2025-04-01.xsd"
+  ],
+  "vintage": {
+   "index": 1,
+   "of": 1
+  }
+ },
+ "vintage": {
+  "index": 1,
+  "of": 1
+ }
+}

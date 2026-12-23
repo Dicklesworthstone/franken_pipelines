@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C001700"
+ ],
+ "command": "python3 -I scripts/oracle_p110_p114_p313_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:68b7e13ef38d211cf95ff09884f8758446675fff900efc98cfa6be99b5b60117",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-110-114-313-C001700-2025-451225",
+ "outputs_digest": "blake3:0384c3a49e0a2aa6677eea9c63dc926c3c5a21cc4fe8d97c74561e4fbf0ef689",
+ "payload_bytes": 116203,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:8634b8f5443765dd87fafc3c1e9a927a80e79375eb2162c7f5154686d4be0151",
+ "source": "ecollection:451225 via zenodo:23296841/ferc2-xbrl-2025.zip!BBT_Trans-Union_Interstate_Pipeline,_L.P._form2_Q4_1786137857.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C001700-2025-451225.json",
+ "version": 1
+}

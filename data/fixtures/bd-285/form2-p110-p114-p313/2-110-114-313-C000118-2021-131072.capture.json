@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000118"
+ ],
+ "command": "python3 -I scripts/oracle_p110_p114_p313_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:7433c68548fdf61996013d68990c15d79bd0a6748ec0e0f6df13899d0b8bc272",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-110-114-313-C000118-2021-131072",
+ "outputs_digest": "blake3:bc03c142eced00de8256cb104827c09ceb1c610ed144abd9c1c5d23758724eb3",
+ "payload_bytes": 211005,
+ "publisher_version": "ferc2-xbrl-2021.zip md5 6767786aa71295f29e9045b77c6d1fc9",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:06:55Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:ac454b2a8fd5b6e10d8b3a3a089d9a88754f53663307f661f4f9b3c30125bb70",
+ "source": "ecollection:131072 via zenodo:23296841/ferc2-xbrl-2021.zip!Alliance_Pipeline_L.P._form2_Q4_1650049960.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C000118-2021-131072.json",
+ "version": 1
+}
