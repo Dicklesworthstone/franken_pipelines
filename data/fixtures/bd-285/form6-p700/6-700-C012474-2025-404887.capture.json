@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C012474"
+ ],
+ "command": "python3 -I scripts/oracle_p700_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:7aeac288df33bf9aaef9c44e4d3d35e2db317785cccecb62a0ee03d9b03b3695",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 21965243)",
+ "oracle_id": "filing-handcheck/6-700-C012474-2025-404887",
+ "outputs_digest": "blake3:73e67015a1b52adfb352608d46a368902236376dda04c4a1fbff2ee238e092f8",
+ "payload_bytes": 9634,
+ "publisher_version": "ferc6-xbrl-2025.zip md5 8bc90b2b18b900bc52bd347df643ee6d",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T03:05:33Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:35796b3b17310dc95d1d71601b575b1f6882f18766a327077d75bc44c8b84d89",
+ "source": "ecollection:404887 via zenodo:21965243/ferc6-xbrl-2025.zip!Alpha_Crude_Holdings_LLC_form6_Q4_1776387123.xbrl",
+ "target_path": "data/fixtures/bd-285/form6-p700/6-700-C012474-2025-404887.json",
+ "version": 1
+}

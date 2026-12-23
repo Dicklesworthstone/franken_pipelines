@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C001329"
+ ],
+ "command": "python3 -I scripts/oracle_p700_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:248b269d780855d92072e1598bb48a9f3f9c7b05ff024d79e1629a191ddbbb82",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 21965243)",
+ "oracle_id": "filing-handcheck/6-700-C001329-2024-325911",
+ "outputs_digest": "blake3:112eb83d06facb9803eeeb27e9a4a59e753b9a642acf40ec091a4be0ad3f57e6",
+ "payload_bytes": 17898,
+ "publisher_version": "ferc6-xbrl-2024.zip md5 c5fba161b6675b3c15affe52625ab618",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T03:05:24Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:96b1bbcf298fd446e641e2ca452b38839cf4b538de82433ed84d2a95ae6c2b97",
+ "source": "ecollection:325911 via zenodo:21965243/ferc6-xbrl-2024.zip!CCPS_Transportation,_LLC_form6_Q4_1744929711.xbrl",
+ "target_path": "data/fixtures/bd-285/form6-p700/6-700-C001329-2024-325911.json",
+ "version": 1
+}

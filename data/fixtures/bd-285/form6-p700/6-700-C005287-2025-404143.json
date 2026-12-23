@@ -1,0 +1,840 @@
+{
+ "bead": "BD-285",
+ "cid": "C005287",
+ "company": "Sacagawea Pipeline Company, LLC",
+ "facts": [
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CostOfService",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "9",
+   "locator": {
+    "byte_length": 101,
+    "byte_offset": 65976,
+    "element_id": "f321"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "21042165",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "21042165"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InterstateOperatingRevenues",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "10",
+   "locator": {
+    "byte_length": 129,
+    "byte_offset": 66081,
+    "element_id": "f322"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "13683910",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "13683910"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "11",
+   "locator": {
+    "byte_length": 171,
+    "byte_offset": 66214,
+    "element_id": "f323"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "18026172",
+   "unit": {
+    "id": "u3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}bbl"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}bbl",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "18026172"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "12",
+   "locator": {
+    "byte_length": 180,
+    "byte_offset": 66389,
+    "element_id": "f324"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "523492188",
+   "unit": {
+    "id": "u2",
+    "measures": [
+     null
+    ]
+   },
+   "value": {
+    "basis": "unresolved",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "523492188"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingAndMaintenanceExpenses",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "1",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 66573,
+    "element_id": "f325"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1932065",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "1932065"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "2",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 66713,
+    "element_id": "f326"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4616078",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4616078"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AfudcDepreciationExpense",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "3",
+   "locator": {
+    "byte_length": 121,
+    "byte_offset": 66829,
+    "element_id": "f327"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "225272",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "225272"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfDeferredEarnings",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c1",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "4",
+   "locator": {
+    "byte_length": 133,
+    "byte_offset": 66954,
+    "element_id": "f328"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "736965",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "736965"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ReturnOnRateBase",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c2",
+    "period": {
+     "date": "2025-12-31",
+     "kind": "instant"
+    }
+   },
+   "decimals": "0",
+   "line": "7c",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 92376,
+    "element_id": "f491"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "11030206.36",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 2,
+    "t": "exact",
+    "v": "1103020636"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxAllowance",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c2",
+    "period": {
+     "date": "2025-12-31",
+     "kind": "instant"
+    }
+   },
+   "decimals": "0",
+   "line": "8",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 92490,
+    "element_id": "f492"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2501579",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2501579"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}ReturnOnRateBase",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c3",
+    "period": {
+     "date": "2024-12-31",
+     "kind": "instant"
+    }
+   },
+   "decimals": "0",
+   "line": "7c",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 109464,
+    "element_id": "f607"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "11980595.75",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 2,
+    "t": "exact",
+    "v": "1198059575"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}IncomeTaxAllowance",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c3",
+    "period": {
+     "date": "2024-12-31",
+     "kind": "instant"
+    }
+   },
+   "decimals": "0",
+   "line": "8",
+   "locator": {
+    "byte_length": 110,
+    "byte_offset": 109578,
+    "element_id": "f608"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2750638",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2750638"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}CostOfService",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "9",
+   "locator": {
+    "byte_length": 101,
+    "byte_offset": 121998,
+    "element_id": "f689"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "23195652",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "23195652"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}InterstateOperatingRevenues",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "10",
+   "locator": {
+    "byte_length": 129,
+    "byte_offset": 122103,
+    "element_id": "f690"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "16242269",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "16242269"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "11",
+   "locator": {
+    "byte_length": 171,
+    "byte_offset": 122236,
+    "element_id": "f691"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "24232667",
+   "unit": {
+    "id": "u3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}bbl"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}bbl",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "24232667"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}NumberOfBarrelMilesReceivedAndDeliveredOutInterstate",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "12",
+   "locator": {
+    "byte_length": 180,
+    "byte_offset": 122411,
+    "element_id": "f692"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "591493334",
+   "unit": {
+    "id": "u2",
+    "measures": [
+     null
+    ]
+   },
+   "value": {
+    "basis": "unresolved",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "591493334"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OperatingAndMaintenanceExpenses",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "1",
+   "locator": {
+    "byte_length": 136,
+    "byte_offset": 122595,
+    "element_id": "f693"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2670931",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "2670931"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DepreciationExpense",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "2",
+   "locator": {
+    "byte_length": 112,
+    "byte_offset": 122735,
+    "element_id": "f694"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4891476",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "4891476"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AfudcDepreciationExpense",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "3",
+   "locator": {
+    "byte_length": 121,
+    "byte_offset": 122851,
+    "element_id": "f695"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "238463",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "238463"
+   }
+  },
+  {
+   "column": "prior_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}AmortizationOfDeferredEarnings",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C005287",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c4",
+    "period": {
+     "end": "2024-12-31",
+     "kind": "duration",
+     "start": "2024-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "4",
+   "locator": {
+    "byte_length": 133,
+    "byte_offset": 122976,
+    "element_id": "f696"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "657983",
+   "unit": {
+    "id": "u1",
+    "measures": [
+     "{http://www.xbrl.org/2003/iso4217}USD"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/iso4217}USD",
+    "kind": "money",
+    "scale": 0,
+    "t": "exact",
+    "v": "657983"
+   }
+  }
+ ],
+ "filing_id": "404143",
+ "form": "6",
+ "oracle_id": "filing-handcheck/6-700-C005287-2025-404143",
+ "page": "700",
+ "reading": {
+  "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
+  "selection_sha256": "0d99e24f29624a75bbe254baebde0aa56d1608688596e5f281bfc3433ab2e785",
+  "tool": "scripts/oracle_p700_handcheck.py",
+  "tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2"
+ },
+ "report_year": 2025,
+ "report_year_lines_absent": [],
+ "schema": "fpline.filing-handcheck/1",
+ "selected_by": [
+  "H6-resubmitted"
+ ],
+ "source": {
+  "archive": "ferc6-xbrl-2025.zip",
+  "archive_md5": "8bc90b2b18b900bc52bd347df643ee6d",
+  "ecollection_document_id": "404143",
+  "ecollection_url": "https://ecollection.ferc.gov/api/DownloadDocument/404143/1?filename=307012-C005287-Form_6-2025-Q4.xbrl",
+  "filed_bytes": 202019,
+  "filed_sha256": "b6524d0b120447fea56e87511a160f419832267880b74dc271eb2b79fadb9f23",
+  "member": "Sacagawea_Pipeline_Company,_LLC_form6_Q4_1776270663.xbrl",
+  "publication_time": "2026-04-15 16:31:03+00:00",
+  "schema_refs": [
+   "https://eCollection.ferc.gov/taxonomy/form6/2025-04-01/form/form6/form-6_2025-04-01.xsd"
+  ],
+  "vintage": {
+   "index": 1,
+   "of": 2
+  }
+ },
+ "vintage": {
+  "index": 1,
+  "of": 2
+ }
+}

@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C001060"
+ ],
+ "command": "python3 -I scripts/oracle_p700_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:ca31484fa6fecbbf3f4108c3ce6438ec283b09be5da638699b0e5ded4402fe25",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 21965243)",
+ "oracle_id": "filing-handcheck/6-700-C001060-2023-221673",
+ "outputs_digest": "blake3:4bae30f67869f3abc5b65ef32d55bc87a241936f73de249219edfca9f4a7f3a4",
+ "payload_bytes": 17919,
+ "publisher_version": "ferc6-xbrl-2023.zip md5 4728e3850d2d23c1ff16e9578a684346",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T03:05:16Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:abb49b145ab8e7e6c3037a4d389e1ba3273e406047e13aeb4145ec39bc95bd42",
+ "source": "ecollection:221673 via zenodo:21965243/ferc6-xbrl-2023.zip!South_Bow_(USA)_LP_form6_Q4_1712071699.xbrl",
+ "target_path": "data/fixtures/bd-285/form6-p700/6-700-C001060-2023-221673.json",
+ "version": 1
+}

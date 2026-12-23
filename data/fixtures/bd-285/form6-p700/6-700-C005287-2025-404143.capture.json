@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C005287"
+ ],
+ "command": "python3 -I scripts/oracle_p700_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:51a3f04e5fed0d824904faaf1e948c8475fc14c40d5b6f3fd5ee52b102a59e97",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 21965243)",
+ "oracle_id": "filing-handcheck/6-700-C005287-2025-404143",
+ "outputs_digest": "blake3:774bc262eba0d1c8a08e976eed8f22b0deab5cf64fc64e8e1ff30c8ffd32fee8",
+ "payload_bytes": 17687,
+ "publisher_version": "ferc6-xbrl-2025.zip md5 8bc90b2b18b900bc52bd347df643ee6d",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T03:05:33Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:fb5a2ee6abcb86d6b2101eec4d14f812b15252b492836a63de0eb309a52ed557",
+ "source": "ecollection:404143 via zenodo:21965243/ferc6-xbrl-2025.zip!Sacagawea_Pipeline_Company,_LLC_form6_Q4_1776270663.xbrl",
+ "target_path": "data/fixtures/bd-285/form6-p700/6-700-C005287-2025-404143.json",
+ "version": 1
+}
