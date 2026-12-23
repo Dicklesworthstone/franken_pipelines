@@ -1,0 +1,25 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000118",
+  "C000581"
+ ],
+ "command": "python3 -I scripts/oracle_scope_2020.py data/fixtures/bd-285",
+ "inputs_digest": "blake3:6d644f0c3500050e474f3d15e5e12ee5a7a500d294822bdb7bf77c50ffc9dfe3",
+ "licence": "public record (FERC Form 2 DBF archive); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-scope-2020",
+ "outputs_digest": "blake3:29475455d115af176ebefe0ada40d111e07bd67f934be58ab3f4c4ff72229f9f",
+ "payload_bytes": 217432,
+ "publisher_version": "ferc2-2020.zip md5 a820971138bfdfb1b74ace408ecff785; taxonomy zip sha256 494078b0123606c3",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T20:12:46Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:a5ab5e9042088e9bc8e06c4741696f882ea7a213d0a90e38c33e43f2bc4364bf",
+ "source": "committed BD-285 oracles: data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C000118-2021-131072.json, data/fixtures/bd-285/form2-p110-p114-p313/2-110-114-313-C000581-2021-128329.json, data/fixtures/bd-285/form2-crosswalk/2-crosswalk-2020.json, data/fixtures/bd-285/form2-dbf/2-dbf-2020.json; FERC Form 2 taxonomy 2022-01-01 (taxonomy/form2/2022-01-01/schedules/ScheduleStatementOfIncome/sched-114_2022-01-01_def.xml)",
+ "target_path": "data/fixtures/bd-285/form2-scope/2-scope-2020.json",
+ "version": 1
+}
