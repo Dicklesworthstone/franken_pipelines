@@ -169,8 +169,13 @@ def select(manifest, docs, judgments):
                          judgment_evidence=locate(text, docs[n]["xml"], norm(j["evidence"])))
         else:
             entry.update(decision="keep", rule="K2", reason=f"a {doc['type']} that states a multiplier or index formula")
-        if doc.get("correction_of"):
-            entry["correction_of"] = doc["correction_of"]
+        # The API's correction_of is often empty; a correction names what it corrects as "In FR Doc. NNNN-NNNNN".
+        named = sorted(set(re.findall(r"\bIn FR Doc\.? (\d{4}-\d{5})", text))) if "orrection" in doc["title"] else []
+        corrects = sorted(set(doc.get("correction_of") or []) | set(named))
+        if "orrection" in doc["title"] and not corrects:
+            raise Refused(f"{n}: a correction that names no corrected document")
+        if corrects:
+            entry["correction_of"] = corrects
         log.append(entry)
     extra = set(proposed) - used
     if extra:

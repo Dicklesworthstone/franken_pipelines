@@ -805,6 +805,9 @@
   },
   {
    "citation": "90 FR 59422",
+   "correction_of": [
+    "2025-20762"
+   ],
    "decision": "set_aside",
    "docket_ids": [
     "Docket No. RM26-6-000"
@@ -2843,7 +2846,7 @@
    "scripts/oracle_p700_handcheck.py": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7"
   },
   "tool": "scripts/oracle_rm93_11_record.py",
-  "tool_sha256": "4f9f5ddcd477c56125eb420eed19ab55f241be7f7bf759af679f1204564d5474"
+  "tool_sha256": "e3f3c83e2a4721e0d88e64341439ffd470e7b7bc2ed4faea5bb134ee12a27dd2"
  },
  "schema": "fpline.multiplier-record/1",
  "source": {
