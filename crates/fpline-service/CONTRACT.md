@@ -218,6 +218,9 @@ by its address. Lines the filer left out are absent, never zero, and
 for example in the wrong unit, stores nothing and gives its reason under
 `unusable`. Where the filer types a name, such as the pipeline system or what an
 itemized entry is for, the stored fact and the reply keep it under `members`.
+Amounts are stored to six decimals. A finer one is rounded, half to even, if the
+filer's `decimals` claims no finer accuracy, and the filed text is kept under
+`rounded_from`; if it does claim more, the filing is refused with 101.
 
 The filing travels inside the request as `raw_xbrl`, which must fit the 1 MiB
 RPC limit, or waits in the data directory. For a waiting file the operator sends
@@ -238,7 +241,7 @@ to 4, 7c and 8 of the stored filing and takes away filed line 9. It reads the
 amounts `filing.ingest` stored, at `as_of` or the current cut, and nothing is
 typed in. A blank line is refused with 270 and named; it is never read as zero.
 Sums are exact. Amounts are shown in cents, half to even, and
-`rounded_to_cents` says when a filed amount was finer than that.
+`rounded_to_cents` says when a stored amount was finer than that.
 
 Without `company_id` the reply covers every company with stored Page 700
 amounts for the year. Those that do not add up within one dollar come first,

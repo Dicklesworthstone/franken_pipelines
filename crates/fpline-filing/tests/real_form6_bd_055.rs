@@ -205,6 +205,39 @@ fn a_line_left_out_of_the_filing_is_absent_and_never_zero() {
 }
 
 #[test]
+fn a_finer_amount_is_rounded_only_as_far_as_its_filer_vouches_for() {
+    let text = std::str::from_utf8(FILING).unwrap();
+    let line = r#"decimals="0">39788.07</ferc:ReturnOnRateBase>"#;
+    assert_eq!(text.matches(line).count(), 1);
+    // Amounts as other companies filed them for this line, every one with decimals="0".
+    for (decimals, filed, expected) in [
+        ("0", "2718480.61468844", Some("2718480.614688")),
+        ("0", "557089.0268265", Some("557089.026826")),
+        ("0", "-690.4730952", Some("-690.473095")),
+        ("-3", "28869.0107125", Some("28869.010712")),
+        ("6", "0.0000005", Some("0.000000")),
+        ("6", "0.0000015", Some("0.000002")),
+        ("7", "2718480.6146884", None),
+        ("INF", "2718480.6146884", None),
+    ] {
+        let changed = text.replace(
+            line,
+            &format!(r#"decimals="{decimals}">{filed}</ferc:ReturnOnRateBase>"#),
+        );
+        let batch = extract(changed.as_bytes(), &map(MAP_2025), &request(2025)).unwrap();
+        let exact = amount(&batch, "f6.p700.l07c.total_return");
+        assert_eq!(exact, parse_decimal(filed).unwrap(), "{filed}");
+        let fact = &batch.cell("f6.p700.l07c.total_return").unwrap().facts()[0];
+        let rounded = batch.at_stated_accuracy(fact, exact, 6);
+        assert_eq!(
+            rounded.map(|(value, text)| (value.mantissa, value.scale, text)),
+            expected.map(|text| (parse_decimal(text).unwrap().mantissa, 6, filed)),
+            "{filed} with decimals={decimals}"
+        );
+    }
+}
+
+#[test]
 fn another_company_year_or_map_is_refused() {
     let current = map(MAP_2025);
     let mut other = request(2025);

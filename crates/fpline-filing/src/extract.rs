@@ -8,6 +8,7 @@ use crate::lexical::{DateSupport, Decimal, parse_decimal, parse_duration_hours, 
 use crate::mapping::{ConceptMap, DimensionContainer, DimensionMatch, MappingRule, ValueTransform};
 use fpline_claim::FilingForm;
 use fpline_time::CivilDate;
+use fpline_units::RoundingMode;
 use fpline_xbrl::sha256::sha256_bytes;
 use fpline_xbrl::taxonomy::{PeriodType, TaxonomySet};
 use fpline_xbrl::xbrl::{ContextMember, DuplicateStatus, UnitMeasures, XbrlContext, XbrlDocument, XbrlError, XbrlErrorKind, XbrlFact, XbrlLimits, XbrlPeriod, XbrlValue};
@@ -196,6 +197,16 @@ impl<'a> ExtractionBatch<'a> {
         self.cells.binary_search_by(|c| c.rule_id.as_str().cmp(rule_id)).ok().map(|i| &self.cells[i])
     }
     pub fn unmapped(&self) -> &[UnmappedFact] { &self.unmapped }
+    /// `value` rounded half to even to `places` decimals, with the text as filed, if the
+    /// filer's own `decimals` claims no finer accuracy than that. `None` if it claims more,
+    /// or says nothing. The extracted fact itself keeps every digit.
+    pub fn at_stated_accuracy(&self, fact: &ExtractedFact, value: Decimal, places: u8) -> Option<(Decimal, &str)> {
+        let filed = self.document.facts.get(fact.fact_index())?;
+        let stated: i64 = filed.decimals.as_deref()?.trim().parse().ok()?;
+        if stated > i64::from(places) { return None; }
+        let rounded = value.as_rational().ok()?.round_scaled(places, RoundingMode::HalfEven).ok()?;
+        Some((Decimal { mantissa: rounded.value, scale: places, source_scale: value.source_scale }, filed.text.trim()))
+    }
     /// Completeness is relative to the map's explicitly required cells. Other
     /// source concepts remain separately quarantined; this is no full-form gate.
     pub fn require_complete(&self) -> Result<(), ExtractionUseError> {

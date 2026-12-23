@@ -864,11 +864,17 @@ impl ServiceNode {
         // Pre-validate every projected decimal against ProjectionStore's registered amount scale BEFORE CAS/ledger writes.
         let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
             .map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
+        // An amount finer than that is stored at that scale when its filer claims no finer accuracy, with the filed text beside it.
+        let mut rounded = BTreeMap::new();
         for cell in batch.cells() {
             for ef in cell.facts() {
                 if let Ok(MappedValue::Decimal(dec) | MappedValue::DurationHours(dec)) = ef.require_usable()
                     && let Err(e) = check_scale.encode_exact(dec.mantissa, dec.scale)
                 {
+                    if let Some((at_scale, filed)) = batch.at_stated_accuracy(ef, *dec, DEFAULT_AMOUNT_SCALE) {
+                        rounded.insert(ef.fact_index(), (at_scale, filed.to_owned()));
+                        continue;
+                    }
                     return Err(self.reply_refusal_for(Some(s), Some("CELL-FIL"), v, 101, "ProjectionAdmissionRefused", &format!("extracted fact `{}` exceeds registered amount scale {DEFAULT_AMOUNT_SCALE}: {e}", cell.rule_id()), ExitCode::DomainLaw, vec![]));
                 }
             }
@@ -924,16 +930,19 @@ impl ServiceNode {
                     let members = (!members.is_empty()).then(|| JsonValue::Object(members.into_iter().map(|(axis, text)| (axis.to_owned(), JsonValue::string(text))).collect()));
                     match mv {
                         MappedValue::Decimal(dec) | MappedValue::DurationHours(dec) => {
+                            let (dec, rounded_from) = rounded.get(&ef.fact_index()).map_or((dec, None), |(at_scale, filed)| (at_scale, Some(filed)));
                             let fid = format!("ff_{}", &hash(format!("xbrl:{}:{}:{fi}", cas_m.root.to_hex(), cell.rule_id()).as_bytes()).to_hex()[..16]);
                             let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: eid.to_owned(), form_kind: form_kind.to_owned(), report_year: ryear, schedule: sched.to_owned(), line_code: line_c.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: unit_s.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
                             let mut fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(eid)), ("form_kind".into(), JsonValue::string(form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(sched)), ("line_code".into(), JsonValue::string(line_c)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(unit_s))]);
                             if let Some(members) = &members { fm.insert("members".into(), members.clone()); }
+                            if let Some(filed) = rounded_from { fm.insert("rounded_from".into(), JsonValue::string(filed)); }
                             let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
                             deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
                             events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
                             fact_ids.push(fid.clone());
                             let mut value = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("scale".into(), JsonValue::unsigned(u64::from(dec.scale)))]);
                             if let Some(members) = members { value.insert("members".into(), members); }
+                            if let Some(filed) = rounded_from { value.insert("rounded_from".into(), JsonValue::string(filed)); }
                             vals_j.push(JsonValue::Object(value));
                         }
                         MappedValue::Text(t) => vals_j.push(JsonValue::Object(BTreeMap::from([("text".into(), JsonValue::string(t))]))),

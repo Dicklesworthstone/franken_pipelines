@@ -142,6 +142,8 @@ Tables, source credits, footnotes and appendices remain in the original tree.
   minor units refuse instead of rounding. An admitted XBRL decimal retains its
   exact `decimals` or `precision` attribute in the FilingFact; no declaration
   rescales or rounds the source value. Unknown precision remains explicit.
+  `ExtractionBatch::at_stated_accuracy` gives a caller a rounded copy together
+  with the filed text, and only where `decimals` claims no finer accuracy.
 
 ## Refusals
 

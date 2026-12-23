@@ -351,6 +351,81 @@ fn a_stored_filing_is_added_up_without_typing_in_any_amounts() {
 }
 
 #[test]
+fn an_amount_finer_than_six_decimals_does_not_cost_the_whole_filing() {
+    let mut daemon = Daemon::open("finer");
+    daemon.install_taxonomy();
+    // About one Form 6 filing in eighty has such an amount on Page 700.
+    let filed = "39788.0699999999997";
+    let finer = variant("C010477", "ReturnOnRateBase", "39788.07", Some(filed));
+
+    // A filer who claims every digit is not rounded, and nothing is stored.
+    let claimed: String = finer
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.contains(filed) {
+                line.replace("decimals=\"0\"", "decimals=\"INF\"")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_ne!(claimed, finer);
+    let (exit, reply) = daemon.ingest(&claimed, "C010477", 2025, &[]);
+    assert_eq!(exit, ExitCode::DomainLaw, "{reply:?}");
+    let why = refusal(&reply);
+    assert!(
+        why.contains("ProjectionAdmissionRefused") && why.contains("f6.p700.l07c.total_return"),
+        "{why}"
+    );
+    let query = BTreeMap::from([
+        ("company_id".into(), text("C010477")),
+        ("limit".into(), number(50)),
+    ]);
+    let (exit, stored) = daemon.call("filing.query", query.clone());
+    assert_eq!(exit, ExitCode::Ok, "{stored:?}");
+    assert!(
+        list(at(&stored, &["data", "rows"])).is_empty(),
+        "{stored:?}"
+    );
+
+    // As filed, to the dollar, all ten lines are stored and the reply shows what was rounded.
+    let (exit, reply) = daemon.ingest(&finer, "C010477", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let rounded: Vec<_> = list(at(&reply, &["data", "cells"]))
+        .iter()
+        .flat_map(|cell| {
+            list(at(cell, &["values"]))
+                .iter()
+                .filter_map(|value| value.get("rounded_from"))
+                .map(move |from| (at(cell, &["rule_id"]).clone(), from.clone()))
+        })
+        .collect();
+    assert_eq!(
+        rounded,
+        [(text("f6.p700.l07c.total_return"), text(filed))],
+        "{reply:?}"
+    );
+    let (exit, stored) = daemon.call("filing.query", query);
+    assert_eq!(exit, ExitCode::Ok, "{stored:?}");
+    let rows = list(at(&stored, &["data", "rows"]));
+    assert_eq!(rows.len(), 10, "{stored:?}");
+    let total_return = rows
+        .iter()
+        .find(|row| at(row, &["account"]) == &text("f6.p700.l07c.total_return"))
+        .unwrap();
+    assert_eq!(millionths(total_return), 39_788_070_000);
+
+    let (exit, reply) = screen(
+        &mut daemon,
+        &[("company_id", text("C010477")), ("year", number(2025))],
+    );
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(at(&reply, &["data", "residual_cents"]), &text("7"));
+    let (exit, replay) = daemon.call("replay.verify", BTreeMap::new());
+    assert_eq!(exit, ExitCode::Ok, "{replay:?}");
+}
+
+#[test]
 fn a_whole_year_counts_blanks_and_puts_the_largest_difference_first() {
     let mut daemon = Daemon::open("screen-year");
     daemon.install_taxonomy();
