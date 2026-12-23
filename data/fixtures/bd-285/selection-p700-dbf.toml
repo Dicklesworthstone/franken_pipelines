@@ -1,0 +1,51 @@
+# BD-285: selection rule for the Form 6 Page 700 DBF oracle (Keystone 2020, fifth tranche).
+#
+# Written and committed before this tranche's reader ran. Looked at before writing it: the
+# archive's member list and the field descriptors of the two tables named below (structure, no
+# record). Earlier in this session, reviewing BD-080, I downloaded ferc6-2019.zip and
+# ferc6-2020.zip and read Keystone's 2020 line 11 (row 110), so I make no claim that the row-110
+# values were unseen. The selection below does not depend on any value. fpline's own DBF decoder
+# (fpline_xbrl::decode_dbf) is not used or read; this reader follows the dBase / Visual FoxPro
+# table layout only.
+# Not in this tranche: pre-2021 Form 2 DBF pages.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+code_authors = ["PeachKite", "SagePine"]
+named_oracle = "oracle:keystone-dbf-2020-row110"
+
+[source]
+record = "https://zenodo.org/records/21965243"
+archive = "ferc6-2020.zip"
+archive_md5 = "35b63993fe73385d2d5df7a63f0c7989"
+table = "UPLOADERS/FORM6/working/F6_ANNUAL_COST_SERV.DBF"
+respondent_table = "UPLOADERS/FORM6/working/F6_S0_RESPONDENT_ID.DBF"
+
+# Every record of the table is decoded; each record kept carries its record number, byte offset,
+# deletion flag, raw bytes, and each field's raw bytes with its value: I (four-byte
+# little-endian integer), N (the ASCII number exactly, blank kept as blank), C (text as bytes and
+# latin-1), L. A field's decoded value must re-encode to its exact bytes, or the reader refuses.
+
+# Rule 1. Keystone: every record (deleted or not, every SPPLMNT_NUM and REPORT_PRD) with
+# RESPONDENT 286 and REPORT_YEAR 2020. Row 110 is the bead's named oracle.
+[[rule]]
+id = "R1-keystone"
+respondent = 286
+report_year = 2020
+
+# Rule 2. DBF hazards, one respondent each, scanning respondents in ascending number and
+# skipping 286: the first whose REPORT_YEAR 2020 records have the property; every 2020 record
+# of that respondent is kept.
+[[rule]]
+id = "R2-hazards"
+report_year = 2020
+hazards = [
+    { id = "D1-supplement", what = "a record with SPPLMNT_NUM above zero" },
+    { id = "D2-deleted", what = "a record marked deleted" },
+    { id = "D3-two-records-one-row", what = "two records, not deleted, with the same SPPLMNT_NUM, REPORT_PRD and ROW_NUMBER" },
+    { id = "D4-blank-number", what = "a record, not deleted, whose CURR_YR field is blank" },
+]
+
+# The fixture is data/fixtures/bd-285/form6-p700-dbf/6-700-dbf-2020.json with a FMT-ORACLE-1
+# capture record beside it; oracle id filing-handcheck/6-700-dbf-2020.
