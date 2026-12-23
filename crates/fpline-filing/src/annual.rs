@@ -177,7 +177,49 @@ impl AnnualSchedule {
         require_complete: bool,
     ) -> Result<DecodedXbrlIngest<'a>, XbrlIngestError> {
         let year = self.report_year;
-        let effective_on = CivilDate::new(year, 12, 31)
+        let batch = self.column(taxonomy, filing, filing_sha256, company, year)?;
+        if require_complete {
+            batch
+                .require_complete()
+                .map_err(|e| refused(e.refusal_code, "XbrlIncomplete", e.to_string()))?;
+        }
+        Ok(DecodedXbrlIngest {
+            cmap: self.map.clone(),
+            batch,
+            entity_identifier: company.to_owned(),
+            form_kind: dbf_form_kind_label(&self.form),
+            report_year: year.unsigned_abs(),
+        })
+    }
+
+    /// Reads the column that repeats the year before, where a company may give
+    /// other figures than it filed for that year. Page 700 has one, Page 520 does not.
+    pub fn read_year_before<'a>(
+        &self,
+        taxonomy: &TaxonomySet<'_>,
+        filing: &'a str,
+        filing_sha256: [u8; 32],
+        company: &str,
+    ) -> Result<Option<ExtractionBatch<'a>>, XbrlIngestError> {
+        if self.form != FilingForm::Form6 {
+            return Ok(None);
+        }
+        let year = self.report_year - 1;
+        self.column(taxonomy, filing, filing_sha256, company, year)
+            .map(Some)
+    }
+
+    /// The amounts this filing gives for one calendar year. Its taxonomy and map
+    /// are always those of the report year.
+    fn column<'a>(
+        &self,
+        taxonomy: &TaxonomySet<'_>,
+        filing: &'a str,
+        filing_sha256: [u8; 32],
+        company: &str,
+        year: i32,
+    ) -> Result<ExtractionBatch<'a>, XbrlIngestError> {
+        let effective_on = CivilDate::new(self.report_year, 12, 31)
             .map_err(|e| refused(201, "InvalidReportYear", e.to_string()))?;
         let date = |month_day: &str| PeriodDate {
             lexical: format!("{year:04}-{month_day}"),
@@ -202,7 +244,7 @@ impl AnnualSchedule {
                 ),
             ]),
         };
-        let batch = extract_xbrl(
+        extract_xbrl(
             filing.as_bytes(),
             filing_sha256,
             taxonomy,
@@ -214,18 +256,6 @@ impl AnnualSchedule {
             title: "XbrlExtractionRefused",
             message: e.to_string(),
             is_usage: false,
-        })?;
-        if require_complete {
-            batch
-                .require_complete()
-                .map_err(|e| refused(e.refusal_code, "XbrlIncomplete", e.to_string()))?;
-        }
-        Ok(DecodedXbrlIngest {
-            cmap: self.map.clone(),
-            batch,
-            entity_identifier: company.to_owned(),
-            form_kind: dbf_form_kind_label(&self.form),
-            report_year: year.unsigned_abs(),
         })
     }
 }

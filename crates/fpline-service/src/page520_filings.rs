@@ -19,24 +19,10 @@ use fpline_units::Rational;
 
 use crate::daemon::{ServiceNode, ServiceReply, hex_bytes};
 use crate::session::VerifiedSession;
-use crate::stored_filings::{Args, Selection, page_of, take_page};
+use crate::stored_filings::{Args, Selection, decimal as dth, page_of, take_page};
 
 const DTH: i128 = 1_000_000;
 const TOTALS: [&str; 4] = ["16", "30", "32", "34"];
-
-/// Millionths of a dekatherm as a plain decimal.
-fn dth(millionths: i128) -> String {
-    let (whole, part) = (
-        millionths.unsigned_abs() / DTH.unsigned_abs(),
-        millionths.unsigned_abs() % DTH.unsigned_abs(),
-    );
-    let sign = if millionths < 0 { "-" } else { "" };
-    if part == 0 {
-        return format!("{sign}{whole}");
-    }
-    let part = format!("{part:06}");
-    format!("{sign}{whole}.{}", part.trim_end_matches('0'))
-}
 
 fn dth_json(millionths: Option<i128>) -> JsonValue {
     millionths.map_or(JsonValue::Null, |v| JsonValue::string(dth(v)))

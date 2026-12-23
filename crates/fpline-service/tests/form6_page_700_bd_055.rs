@@ -7,6 +7,8 @@
 //! separate extract of the same filing.
 
 mod filing_daemon_common;
+#[path = "../../fpline-filing/tests/support/form2.rs"]
+mod form2;
 
 use filing_daemon_common::{Daemon, at, copy_folder, list, number, refusal, text};
 use fpline_envelope::{ExitCode, JsonValue, json};
@@ -15,6 +17,9 @@ use std::fs;
 use std::path::PathBuf;
 
 const FILING: &str = include_str!("../../../data/fixtures/bd-055/kpl-northern-states-2025.xbrl");
+/// Page 700 of NuStar's filings for two years. The later one changes 2024.
+const NUSTAR_2024: &str = include_str!("../../../data/fixtures/bd-055/nustar-2024.xbrl");
+const NUSTAR_2025: &str = include_str!("../../../data/fixtures/bd-055/nustar-2025.xbrl");
 
 impl Daemon {
     fn install_taxonomy(&self) {
@@ -25,6 +30,15 @@ impl Daemon {
         .iter()
         .collect();
         copy_folder(&package, &self.folder.join("taxonomies/form6-2025-04-01"));
+    }
+    fn install_taxonomy_of_2024(&self) {
+        let to = self.folder.join("taxonomies/form6-2024-04-01");
+        copy_folder(
+            form2::Unpacked::open("../form-6-2024-04-01.zip").path(),
+            &to,
+        );
+        let standards = self.folder.join("taxonomies/form6-2025-04-01/www.xbrl.org");
+        copy_folder(&standards, &to.join("www.xbrl.org"));
     }
     fn ingest(
         &mut self,
@@ -76,8 +90,11 @@ fn a_real_filing_needs_only_the_company_and_the_year() {
     );
     assert_eq!(
         at(&reply, &["data", "projected_fact_count"]),
-        &JsonValue::unsigned(10)
+        &JsonValue::unsigned(20)
     );
+    let before = at(&reply, &["data", "year_before"]);
+    assert_eq!(list(at(before, &["amounts"])).len(), 10, "{before:?}");
+    assert!(list(at(before, &["unusable"])).is_empty(), "{before:?}");
 
     // Read every line back through the ordinary query, not from the ingest reply.
     let (exit, stored) = daemon.call(
@@ -89,7 +106,16 @@ fn a_real_filing_needs_only_the_company_and_the_year() {
     );
     assert_eq!(exit, ExitCode::Ok, "{stored:?}");
     let rows = list(at(&stored, &["data", "rows"]));
-    assert_eq!(rows.len(), 10, "{stored:?}");
+    assert_eq!(rows.len(), 20, "{stored:?}");
+    // The other ten are what this filing says 2024 was, under a schedule of their own.
+    let year_before: BTreeMap<_, _> = rows
+        .iter()
+        .filter(|row| at(row, &["schedule"]) == &text("700(c)"))
+        .map(|row| (at(row, &["line_code"]).as_str().unwrap(), millionths(row)))
+        .collect();
+    assert_eq!(year_before.len(), 10);
+    assert_eq!(year_before["7c"], 41_984_260_000);
+    assert_eq!(year_before["9"], 329_432_000_000);
     for (rule, filed) in [
         ("f6.p700.l01.om", 166_044_000_000_i128),
         ("f6.p700.l02.depr", 22_173_000_000_i128),
@@ -162,10 +188,14 @@ fn a_line_in_the_wrong_unit_says_so_and_stores_nothing() {
     assert_ne!(filing, FILING);
     let (exit, reply) = daemon.ingest(&filing, "C010477", 2025, &[]);
     assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    // Nine lines for 2025 and nine for 2024; line 12 of both columns is named.
     assert_eq!(
         at(&reply, &["data", "projected_fact_count"]),
-        &JsonValue::unsigned(9)
+        &JsonValue::unsigned(18)
     );
+    let unusable = list(at(&reply, &["data", "year_before", "unusable"]));
+    assert_eq!(unusable.len(), 1, "{unusable:?}");
+    assert_eq!(at(&unusable[0], &["line"]), &text("12"));
     let cells = list(at(&reply, &["data", "cells"]));
     for cell in cells {
         let is_line_12 = at(cell, &["rule_id"]) == &JsonValue::string("f6.p700.l12.barrel_miles");
@@ -408,7 +438,8 @@ fn an_amount_finer_than_six_decimals_does_not_cost_the_whole_filing() {
     let (exit, stored) = daemon.call("filing.query", query);
     assert_eq!(exit, ExitCode::Ok, "{stored:?}");
     let rows = list(at(&stored, &["data", "rows"]));
-    assert_eq!(rows.len(), 10, "{stored:?}");
+    // Ten for 2025 and the ten this filing gives for 2024.
+    assert_eq!(rows.len(), 20, "{stored:?}");
     let total_return = rows
         .iter()
         .find(|row| at(row, &["account"]) == &text("f6.p700.l07c.total_return"))
@@ -551,4 +582,178 @@ fn a_whole_year_counts_blanks_and_puts_the_largest_difference_first() {
         assert!(paged.len() <= 4);
     }
     assert_eq!(paged, order(&reply));
+}
+
+fn restated(daemon: &mut Daemon, args: &[(&str, JsonValue)]) -> (ExitCode, JsonValue) {
+    let mut all = vec![("recipe", text("page700_restated")), ("year", number(2024))];
+    all.extend_from_slice(args);
+    screen(daemon, &all)
+}
+/// NuStar's filing under another company's name, with some amounts changed.
+fn nustar(filing: &str, company: &str, changes: &[(&str, &str)]) -> String {
+    let mut filing = filing.replace("C000069", company);
+    for (filed, instead) in changes {
+        assert_eq!(filing.matches(&format!(">{filed}<")).count(), 1, "{filed}");
+        filing = filing.replace(&format!(">{filed}<"), &format!(">{instead}<"));
+    }
+    filing
+}
+type LineRow = (String, JsonValue, JsonValue, JsonValue);
+fn lines(row: &JsonValue) -> Vec<LineRow> {
+    list(at(row, &["lines"]))
+        .iter()
+        .map(|line| {
+            (
+                at(line, &["line"]).as_str().unwrap().to_owned(),
+                at(line, &["filed"]).clone(),
+                at(line, &["next_filing"]).clone(),
+                at(line, &["change"]).clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_next_filing_shows_what_a_company_changed_about_the_year_before() {
+    let mut daemon = Daemon::open("restated-one");
+    daemon.install_taxonomy();
+    daemon.install_taxonomy_of_2024();
+    let nustar_only = [("company_id", text("C000069"))];
+    // The later filing first: the order they are stored in does not matter.
+    let (exit, reply) = daemon.ingest(NUSTAR_2025, "C000069", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let (exit, reply) = restated(&mut daemon, &nustar_only);
+    assert_ne!(exit, ExitCode::Ok);
+    assert!(refusal(&reply).contains("NoStoredPage700"), "{reply:?}");
+    let (exit, reply) = daemon.ingest(NUSTAR_2024, "C000069", 2024, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+
+    // Both sides are from Catalyst's separate extract of the two filings.
+    let expected: Vec<LineRow> = [
+        ("1", "91882725", "87070573", "-4812152"),
+        ("2", "14046189", "15560150", "1513961"),
+        ("3", "655041", "488855", "-166186"),
+        ("4", "2885625", "4999820", "2114195"),
+        ("7c", "26676280", "48942333", "22266053"),
+        ("9", "136152809", "157061731", "20908922"),
+        ("10", "171526160", "171526160", "0"),
+        ("11", "61822055", "61822055", "0"),
+        ("12", "18680008015", "18680008015", "0"),
+    ]
+    .map(|(line, filed, next, change)| (line.to_owned(), text(filed), text(next), text(change)))
+    .into();
+    let (exit, reply) = restated(&mut daemon, &nustar_only);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let data = at(&reply, &["data"]);
+    assert_eq!(lines(data), expected);
+    assert_eq!(at(data, &["changed_lines"]), &number(6));
+    assert_eq!(at(data, &["status"]), &text("screen-only"));
+
+    // What the company filed for 2024 is still what the other screen and the next year read.
+    let (_, reply) = screen(
+        &mut daemon,
+        &[nustar_only[0].clone(), ("year", number(2024))],
+    );
+    assert_eq!(
+        at(&reply, &["data", "filed_line9_cents"]),
+        &text("13615280900")
+    );
+    let (exit, reply) = screen(&mut daemon, &[("year", number(2025))]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(at(&reply, &["data", "filings"]), &number(1));
+    assert_eq!(
+        at(
+            &list(at(&reply, &["data", "rows"]))[0],
+            &["filed_line9_cents"]
+        ),
+        &text("14587272900")
+    );
+
+    // A corrected filing for 2025 that takes back the new cost of service is the one that counts.
+    let corrected = nustar(NUSTAR_2025, "C000069", &[("157061731", "136152809")]);
+    let (exit, reply) = daemon.ingest(&corrected, "C000069", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let (exit, reply) = restated(&mut daemon, &nustar_only);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(at(&reply, &["data", "changed_lines"]), &number(5));
+    let (exit, replay) = daemon.call("replay.verify", BTreeMap::new());
+    assert_eq!(exit, ExitCode::Ok, "{replay:?}");
+}
+
+#[test]
+fn a_whole_year_lists_only_companies_whose_next_filing_changed_it() {
+    let mut daemon = Daemon::open("restated-year");
+    daemon.install_taxonomy();
+    daemon.install_taxonomy_of_2024();
+    let back = [
+        ("87070573", "91882725"),
+        ("15560150", "14046189"),
+        ("488855", "655041"),
+        ("4999820", "2885625"),
+        ("48942333", "26676280"),
+        ("157061731", "136152809"),
+    ];
+    // C000071 repeats 2024 unchanged but for 40 cents. C000072 changes only its revenue.
+    let mut cents = back;
+    cents[0].1 = "91882725.4";
+    let mut revenue = back.to_vec();
+    revenue.push(("171526160", "171526100"));
+    let next = [
+        ("C000069", NUSTAR_2025.to_owned()),
+        ("C000071", nustar(NUSTAR_2025, "C000071", &cents)),
+        ("C000072", nustar(NUSTAR_2025, "C000072", &revenue)),
+    ];
+    for company in ["C000069", "C000070", "C000071", "C000072"] {
+        let filing = nustar(NUSTAR_2024, company, &[]);
+        let (exit, reply) = daemon.ingest(&filing, company, 2024, &[]);
+        assert_eq!(exit, ExitCode::Ok, "{company}: {reply:?}");
+    }
+    for (company, filing) in &next {
+        let (exit, reply) = daemon.ingest(filing, company, 2025, &[]);
+        assert_eq!(exit, ExitCode::Ok, "{company}: {reply:?}");
+    }
+    // A company with nothing stored for 2024 is not in the year at all.
+    let (exit, reply) = daemon.ingest(FILING, "C010477", 2025, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+
+    let (exit, reply) = restated(&mut daemon, &[]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    let data = at(&reply, &["data"]);
+    let counts = ["companies", "without_next_filing", "compared", "changed"];
+    assert_eq!(
+        counts.map(|key| at(data, &[key]).clone()),
+        [4, 1, 3, 2].map(number)
+    );
+    let tally = |line: &str| {
+        ["compared", "changed"].map(|key| at(data, &["line_counts", line, key]).clone())
+    };
+    assert_eq!(tally("L9"), [3, 1].map(number));
+    assert_eq!(tally("L10"), [3, 1].map(number));
+    assert_eq!(tally("L8"), [0, 0].map(number));
+    let rows = list(at(data, &["rows"]));
+    let companies: Vec<_> = rows.iter().map(|row| at(row, &["company_id"])).collect();
+    assert_eq!(companies, [&text("C000069"), &text("C000072")]);
+    assert_eq!(lines(&rows[0]).len(), 6);
+    assert_eq!(
+        lines(&rows[1]),
+        [(
+            "10".to_owned(),
+            text("171526160"),
+            text("171526100"),
+            text("-60")
+        )]
+    );
+
+    let (exit, reply) = restated(&mut daemon, &[("limit", number(1))]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(at(&reply, &["data", "next_offset"]), &number(1));
+    for (company, title) in [("C000070", "NoNextFiling"), ("C010477", "NoStoredPage700")] {
+        let (exit, reply) = restated(&mut daemon, &[("company_id", text(company))]);
+        assert_ne!(exit, ExitCode::Ok);
+        assert!(refusal(&reply).contains(title), "{company}: {reply:?}");
+    }
+    let (exit, reply) = restated(&mut daemon, &[("company_id", text("C000071"))]);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(at(&reply, &["data", "changed_lines"]), &number(0));
+    assert_eq!(lines(at(&reply, &["data"]))[0].3, text("0.4"));
 }

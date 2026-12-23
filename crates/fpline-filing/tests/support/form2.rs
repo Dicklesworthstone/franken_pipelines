@@ -15,7 +15,8 @@ fn fixture() -> PathBuf {
     .collect()
 }
 
-/// One archive, unpacked by Python's standard library into a folder of its own.
+/// One archive, named from the `form2` folder, unpacked by Python's standard
+/// library into a folder of its own.
 pub struct Unpacked(PathBuf);
 
 impl Unpacked {
@@ -24,7 +25,8 @@ impl Unpacked {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let folder = std::env::temp_dir().join(format!("{archive}-{}-{nanos}", std::process::id()));
+        let name = Path::new(archive).file_name().unwrap().to_str().unwrap();
+        let folder = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         let unpacked = Self(folder);
         let out = Command::new("python3")

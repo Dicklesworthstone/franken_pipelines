@@ -222,6 +222,12 @@ Amounts are stored to six decimals. A finer one is rounded, half to even, if the
 filer's `decimals` claims no finer accuracy, and the filed text is kept under
 `rounded_from`; if it does claim more, the filing is refused with 101.
 
+Column (c) of Page 700 repeats the year before. Those amounts are stored under
+schedule `700(c)`, with the report year of the filing that gave them, so they
+never replace or mix with what the company filed for that year. The reply lists
+them under `year_before`. One that cannot be stored is listed there with its
+reason and does not stop the filing.
+
 The filing travels inside the request as `raw_xbrl`, which must fit the 1 MiB
 RPC limit, or waits in the data directory. For a waiting file the operator sends
 `staged_xbrl_sha256` with an idempotency key, on a Unix m0 Shadow or Live node
@@ -256,6 +262,26 @@ Line 10, revenue, is shown as filed. The reply makes no comparison of revenue
 with cost, which needs the rate basis and stays with `rev_cos`. Every reply is
 `screen-only`. Amounts typed in as `line1_cents` to `line9_cents` are still
 accepted and take precedence.
+
+## What a company's next filing changed (BD-074)
+
+`ratebase.screen` with `recipe=page700_restated`, `year` and `company_id` sets
+each Page 700 line the company filed for `year` beside column (c) of its filing
+for the year after. `change` is the second less the first, exact to six
+decimals. A line that only one of them gives has a null on the other side and no
+change. A line counts as changed when it differs by more than one dollar, barrel
+or barrel-mile, because filers round. Without a stored filing for either year,
+or without a line in common, the reply is refused with 270 and says which.
+
+Without `company_id` the reply lists the companies with a changed line and only
+those lines, largest change in cost of service first, then largest change in any
+dollar line. `compared` and `line_counts` give the denominators. Companies that
+filed the year but not yet the next are counted in `without_next_filing`. When a
+company filed a year more than once, the filing stored last is used. Paging works
+as for Page 700.
+
+The reply shows that two filings differ. It does not say why, or which is right.
+Every other screen keeps using what was filed for the year.
 
 ## Comparing stored gas accounts (BD-055, BD-083)
 

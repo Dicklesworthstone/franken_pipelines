@@ -41,6 +41,8 @@ mod page520_filings;
 #[cfg(feature = "m0")]
 mod page700_filings;
 #[cfg(feature = "m0")]
+mod page700_restated;
+#[cfg(feature = "m0")]
 mod stored_filings;
 mod filing_read;
 #[cfg(feature = "m0")]

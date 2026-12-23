@@ -1444,6 +1444,7 @@ impl ServiceNode {
             "basis_review" => self.run_rev_cos_source_screen(session, args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
+            "page700_restated" | "page700-restated" => self.run_page700_restated(session, args, "ratebase.screen"),
             "page520" => self.run_page520_from_filings(session, args, "ratebase.screen"),
             "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
             "ror_stability" | "ror-stability" =>
@@ -1475,7 +1476,7 @@ impl ServiceNode {
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|page520|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|pct_discovery|rev_cos_persistence|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|page700_restated|page520|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }

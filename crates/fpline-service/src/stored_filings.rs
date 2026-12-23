@@ -18,6 +18,8 @@ const MAX_FACTS: u32 = 50_000;
 /// The filings a request asks about, and the ledger cut to read them at.
 pub(crate) struct Selection {
     pub(crate) year: u32,
+    /// The last year to read, for a screen that also needs later filings.
+    pub(crate) last_year: u32,
     /// `None` for every company.
     pub(crate) company: Option<String>,
     pub(crate) cut: ProjectionCut,
@@ -76,7 +78,12 @@ impl ServiceNode {
         let allow_older = optional_bool_arg(args, "allow_older_cut", false)
             .map_err(|why| usage("InvalidFlag", why))?;
         let cut = self.filing_read_cut(session, verb, args, allow_older)?;
-        Ok(Selection { year, company, cut })
+        Ok(Selection {
+            year,
+            last_year: year,
+            company,
+            cut,
+        })
     }
 
     /// The selected amounts of one form, checked against the filings they came from.
@@ -101,7 +108,7 @@ impl ServiceNode {
             form_kind: Some(form_kind.into()),
             company_id: selection.company.clone(),
             report_year_min: Some(selection.year),
-            report_year_max: Some(selection.year),
+            report_year_max: Some(selection.last_year),
             min_amount: None,
             max_amount: None,
             required_cut: None,
@@ -150,6 +157,43 @@ impl ServiceNode {
         }
         found
     }
+}
+
+/// The ledger's record of one stored amount.
+pub(crate) fn fact_record(row: &FilingFactRow) -> Args {
+    BTreeMap::from([
+        ("fact_id".into(), JsonValue::string(&row.fact_id)),
+        ("company_id".into(), JsonValue::string(&row.company_id)),
+        ("form_kind".into(), JsonValue::string(&row.form_kind)),
+        (
+            "report_year".into(),
+            JsonValue::unsigned(u64::from(row.report_year)),
+        ),
+        ("schedule".into(), JsonValue::string(&row.schedule)),
+        ("line_code".into(), JsonValue::string(&row.line_code)),
+        ("account".into(), JsonValue::string(&row.account)),
+        (
+            "amount_mantissa".into(),
+            JsonValue::string(row.amount_mantissa.to_string()),
+        ),
+        (
+            "amount_scale".into(),
+            JsonValue::unsigned(u64::from(row.amount_scale)),
+        ),
+        ("amount_unit".into(), JsonValue::string(&row.amount_unit)),
+    ])
+}
+
+/// An amount in millionths as a plain decimal.
+pub(crate) fn decimal(millionths: i128) -> String {
+    let size = millionths.unsigned_abs();
+    let (whole, part) = (size / 1_000_000, size % 1_000_000);
+    let sign = if millionths < 0 { "-" } else { "" };
+    if part == 0 {
+        return format!("{sign}{whole}");
+    }
+    let part = format!("{part:06}");
+    format!("{sign}{whole}.{}", part.trim_end_matches('0'))
 }
 
 /// `--limit` and `--row-offset`, or why they cannot be used.

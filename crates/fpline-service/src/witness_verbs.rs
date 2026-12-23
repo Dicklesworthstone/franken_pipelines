@@ -839,6 +839,7 @@ impl ServiceNode {
             let Some(rq @ JsonValue::Object(_)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
             Some((cmap_toml, cmap_sha, tp, rq))
         } else { None };
+        let mut year_before = None;
         let dec = if let Some((cmap_toml, cmap_sha, tp, rq)) = inline {
             let tax_b = json::encode(tp).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?;
             let req_b = json::encode(rq).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", e))?;
@@ -854,7 +855,9 @@ impl ServiceNode {
                 })?;
                 let documents = schedule.documents(&files)?;
                 let taxonomy = schedule.taxonomy(&documents)?;
-                schedule.read(&taxonomy, raw_xbrl, exp_sha, company, req_comp)
+                let decoded = schedule.read(&taxonomy, raw_xbrl, exp_sha, company, req_comp)?;
+                year_before = schedule.read_year_before(&taxonomy, raw_xbrl, exp_sha, company)?;
+                Ok(decoded)
             })
         };
         let dec = dec
@@ -933,7 +936,7 @@ impl ServiceNode {
                             let (dec, rounded_from) = rounded.get(&ef.fact_index()).map_or((dec, None), |(at_scale, filed)| (at_scale, Some(filed)));
                             let fid = format!("ff_{}", &hash(format!("xbrl:{}:{}:{fi}", cas_m.root.to_hex(), cell.rule_id()).as_bytes()).to_hex()[..16]);
                             let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: eid.to_owned(), form_kind: form_kind.to_owned(), report_year: ryear, schedule: sched.to_owned(), line_code: line_c.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: unit_s.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
-                            let mut fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(eid)), ("form_kind".into(), JsonValue::string(form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(sched)), ("line_code".into(), JsonValue::string(line_c)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(unit_s))]);
+                            let mut fm = crate::stored_filings::fact_record(&frow);
                             if let Some(members) = &members { fm.insert("members".into(), members.clone()); }
                             if let Some(filed) = rounded_from { fm.insert("rounded_from".into(), JsonValue::string(filed)); }
                             let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
@@ -955,6 +958,27 @@ impl ServiceNode {
             let st_s = match cell.status() { CellStatus::Present => "present", CellStatus::Absent => "absent", CellStatus::NotCollected => "not_collected" };
             cells_j.push(JsonValue::Object(BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("status".into(), JsonValue::string(st_s)), ("fact_count".into(), JsonValue::unsigned(cell.facts().len() as u64)), ("values".into(), JsonValue::Array(vals_j)), ("unusable".into(), JsonValue::Array(unusable))])));
         }
+        // Column (c) of Page 700 says what the year before was. It is stored apart from that year's own filing.
+        let mut year_before_j = None;
+        if let Some(batch) = &year_before {
+            let found = crate::page700_restated::year_before(batch, eid, ryear, next_seq, cas_m.root)
+                .map_err(|why| self.reply_refusal(v, 500, "ScaleError", &why, ExitCode::FoundationIo, vec![]))?;
+            let mut amounts = Vec::with_capacity(found.amounts.len());
+            for (row, rounded_from) in found.amounts {
+                let mut record = crate::stored_filings::fact_record(&row);
+                if let Some(filed) = rounded_from { record.insert("rounded_from".into(), JsonValue::string(filed)); }
+                let record = JsonValue::Object(record);
+                let payload = json::encode(&record).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
+                deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: row.fact_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload });
+                fact_ids.push(row.fact_id.clone());
+                events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(row));
+                amounts.push(record);
+            }
+            let unusable = found.unusable.into_iter()
+                .map(|(line, why)| JsonValue::Object(BTreeMap::from([("line".into(), JsonValue::string(line)), ("why".into(), JsonValue::string(why))])))
+                .collect();
+            year_before_j = Some(JsonValue::Object(BTreeMap::from([("amounts".into(), JsonValue::Array(amounts)), ("unusable".into(), JsonValue::Array(unusable))])));
+        }
         let mut data = BTreeMap::from([
             ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("xbrl_instance")),
             ("engine".into(), JsonValue::string("fpline-filing::extract::extract_xbrl_with_limits")),
@@ -964,6 +988,7 @@ impl ServiceNode {
             ("projected_fact_ids".into(), JsonValue::Array(fact_ids.iter().map(JsonValue::string).collect())),
             ("unmapped_count".into(), JsonValue::unsigned(batch.unmapped().len() as u64)), ("cells".into(), JsonValue::Array(cells_j)),
         ]);
+        if let Some(before) = year_before_j { data.insert("year_before".into(), before); }
         if let Some((ref asubj, aroot, ref afid)) = adm_committed {
             let wm = BTreeMap::from([("record_kind".into(), JsonValue::string("admitted_xbrl_extraction")), ("subject".into(), JsonValue::string(asubj)), ("canonical_id".into(), JsonValue::string(afid))]);
             let wb = json::encode(&JsonValue::Object(wm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode admitted_xbrl_extraction delta.", ExitCode::FoundationIo, vec![]))?;

@@ -95,6 +95,7 @@ python3 scripts/load_annual_filings.py --data-dir "$DATA_DIR" --world sho.deploc
 fpline ratebase screen run --recipe page520 --year 2025
 fpline ratebase screen run --recipe page520 --year 2025 --cid C000962
 fpline ratebase screen run --recipe page700 --year 2025
+fpline ratebase screen run --recipe page700_restated --year 2024
 ```
 
 Run it as the daemon's owner. The company and the year come from each filing.

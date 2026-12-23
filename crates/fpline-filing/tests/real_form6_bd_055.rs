@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use fpline_claim::FilingForm;
+use fpline_filing::annual::AnnualSchedule;
 use fpline_filing::extract::{
     CellStatus, ExtractionBatch, ExtractionError, ExtractionRequest, MappedValue, extract_xbrl,
 };
@@ -179,6 +180,49 @@ fn the_prior_year_column_is_a_different_answer() {
             "{rule}"
         );
     }
+}
+
+#[test]
+fn the_year_before_is_read_with_the_report_years_taxonomy() {
+    // NuStar's filing for 2025. Both columns are from Catalyst's separate extract;
+    // for 2024 the company had filed a cost of service of 136,152,809.
+    let filing = include_str!("../../../data/fixtures/bd-055/nustar-2025.xbrl");
+    let schedule = AnnualSchedule::for_filing(filing, 2025).unwrap();
+    let files = package_files();
+    let documents = schedule.documents(&files).unwrap();
+    let taxonomy = schedule.taxonomy(&documents).unwrap();
+    let digest = sha256_bytes(filing.as_bytes());
+    let own = schedule
+        .read(&taxonomy, filing, digest, "C000069", false)
+        .unwrap();
+    let before = schedule
+        .read_year_before(&taxonomy, filing, digest, "C000069")
+        .unwrap()
+        .unwrap();
+    for (rule, year, year_before) in [
+        ("f6.p700.l01.om", "76821695", "87070573"),
+        ("f6.p700.l02.depr", "16379063", "15560150"),
+        ("f6.p700.l03.afudc_depr", "533234", "488855"),
+        ("f6.p700.l04.def_earn_amort", "5076123", "4999820"),
+        ("f6.p700.l07c.total_return", "47062614", "48942333"),
+        ("f6.p700.l09.total_cos", "145872729", "157061731"),
+        ("f6.p700.l10.total_rev", "189086031", "171526160"),
+        ("f6.p700.l11.barrels", "63694727", "61822055"),
+        ("f6.p700.l12.barrel_miles", "19098049939", "18680008015"),
+    ] {
+        assert_eq!(amount(&own.batch, rule), parse_decimal(year).unwrap());
+        assert_eq!(amount(&before, rule), parse_decimal(year_before).unwrap());
+    }
+    // The company left line 8 blank in both columns.
+    for batch in [&own.batch, &before] {
+        let tax = batch.cell("f6.p700.l08.income_tax").unwrap();
+        assert_eq!(tax.status(), CellStatus::Absent);
+    }
+    assert!(
+        schedule
+            .read_year_before(&taxonomy, filing, digest, "C000070")
+            .is_err()
+    );
 }
 
 #[test]

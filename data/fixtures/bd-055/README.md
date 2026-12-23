@@ -16,6 +16,16 @@ schemas it imports. Folders repeat each document's web address. The bytes are as
 people or give their addresses, telephone numbers and signatures. Nothing else is changed, so it is not the filed
 document and its own SHA-256 differs.
 
+`form-6-2024-04-01.zip` is FERC's taxonomy for 2024, from the same `ferc6-xbrl-taxonomies.zip`, as published. It
+imports the seven schemas above.
+
+`nustar-2024.xbrl` and `nustar-2025.xbrl` are Page 700 of the Form 6 filings of NuStar Pipeline Operating Partnership,
+L.P. (C000069) for those years, from `ferc6-xbrl-2024.zip` and `ferc6-xbrl-2025.zip` in the same record, cut down by
+`scripts/form6_page700_fixture.py`. The second gives other amounts for 2024 than the first. Each keeps its company,
+taxonomy reference and every fact of a Page 700 element, with the contexts and units those facts use. The filed
+documents have SHA-256 598e4e3ad9d3b1ded9b8ce8331231beb835bda6380c387308e532331bd22d797 and
+e89e14aeffacbb77f38e1f9ee6ce47c492b7f1aac1b0feb632e5e7f9b19f6434; these are not those documents.
+
 ## Form 2
 
 `form2/form-2-*.zip` are FERC's four Form 2 taxonomies, each zip as published, from `ferc2-xbrl-taxonomies.zip` in
