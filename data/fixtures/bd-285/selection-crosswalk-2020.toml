@@ -1,0 +1,85 @@
+# BD-285 PR2 (C2/C3 slice): crosswalk rule for the 2020 Form 2 DBF rows and the XBRL concepts on pp.110, 112 and 114.
+# Frozen before any line is classified under it and before any value is compared.
+#
+# Disclosure: this rule was written after viewing FERC layout metadata only, namely the 2020 row literals of
+# F2_S0_ROW_LITERALS for F2_110/F2_112/F2_114, beside the 2022-01-01 taxonomy's form-location elements, labels and
+# account references for the same lines. No amount was read for this rule. The amounts it compares were already
+# captured by earlier BD-285 tranches (form2-dbf/2-dbf-2020.json; form2-p110-p114-p313 2021 fixtures).
+
+schema = "fpline.filing-handcheck-rule/1"
+oracle_id = "filing-handcheck/2-crosswalk-2020"
+bead = "BD-285"
+
+[why]
+text = """
+The 2020 Form 2 is DBF and has no QNames; from 2021 the Form 2 is XBRL. A C1-C3 series that spans the boundary needs
+a mapping from each DBF (table, ROW_NUM) to an XBRL concept per taxonomy vintage (P3b 19.8.5: 'effective
+taxonomy/vintage mappings'; BD-285: 'a missing or renamed concept'). Every DBF row is in effect a renamed concept. This
+rule decides, from FERC's own publications only, which mappings have qualified authority (expected: the concept) and
+which do not (expected: unavailable). No PUDL table, extractor output or label-similarity match is an authority.
+"""
+
+[sources]
+row_literals = "ferc2-2020.zip, UPLOADERS/FORM2/working/F2_S0_ROW_LITERALS.DBF, REPORT_YR 2020 (Zenodo record 23296841)"
+taxonomies = [
+  "data/fixtures/bd-055/form2/form-2-2022-01-01.zip",
+  "data/fixtures/bd-055/form2/form-2-2023-04-01.zip",
+  "data/fixtures/bd-055/form2/form-2-2024-04-01.zip",
+  "data/fixtures/bd-055/form2/form-2-2025-04-01.zip",
+]
+form_location = "ferc-core-ref-form-location_<v>_ref.xml: references with ValueType Value; Schedule, Row"
+accounts = "ferc-core-ref-account_<v>_ref.xml: Account parts of every reference on the element"
+labels = "ferc-core_<v>_lab.xml: the standard label (role .../label)"
+
+[pages]
+# DBF table -> form-location schedule. Schedule 110 has both halves; the half is the schedule title's ending.
+"F2_110_COMP_BAL_DEBIT" = { page = "110A", schedule = "110 - Schedule - Comparative Balance Sheet - Assets And Other Debits" }
+"F2_112_COMP_BAL_CREDIT" = { page = "110L", schedule = "110 - Schedule - Comparative Balance Sheet - Liabilities and Other Credits" }
+"F2_114_STMT_INCOME" = { page = "114", schedule = "114 - Schedule - Statement of Income" }
+
+[line]
+text = "Form line N of a page is DBF ROW_NUM = 100 * N and form-location Row = N (a decimal integer). Other ROW_NUM values are reported, never mapped."
+
+[classify]
+# For each vintage V, page P and line N, with E = elements whose form-location reference in V names P's schedule and
+# row N, and L = the 2020 row literal (ROW_LIT and MORE_TEXT1-3 joined by single spaces, each stripped):
+order = [
+  "skip: L absent and E empty",
+  "no_dbf_row: L absent, E non-empty -> unavailable",
+  "no_element: E empty (header, text or carry-forward line) -> unavailable",
+  "several_elements: |E| > 1 -> unavailable",
+  "account_conflict: both account sets are clean and unequal -> unavailable",
+  "supported: otherwise -> the single element in E",
+]
+dbf_accounts = """
+Account tokens of L: in each parenthesised group, every token matching ^\\d{3}(\\.\\d{1,2})?$ after splitting on
+commas, spaces and the word 'and'. The set is not clean if a group holds a range ('-' between two account numbers, or
+'thru'), or if L has no account token.
+"""
+ferc_accounts = """
+Account tokens of the element: every Account part of every account reference, split on commas, each stripped. The set
+is not clean if any token fails ^\\d{3}(\\.\\d{1,2})?$, or if there is no Account part.
+"""
+note = "An unclean set is never a conflict: it states nothing to compare. A clean, unequal pair is two FERC sources disagreeing."
+
+[flags]
+renamed = "supported, and norm(L) != norm(standard label of the element in V)"
+shared_element = "the element also sits on another line of the same page in V (lines listed)"
+moved_across_vintages = "the element's set of lines on the page differs between any two of the four vintages"
+label_match_without_authority = "not supported, and norm(L) equals norm(standard label) of some element on the page in V (that element named)"
+norm = "drop parenthesised groups; drop trailing page references (^\\d{3}(-\\d{3})?$ tokens at the end); drop a leading '(Less)' or 'TOTAL'; lowercase; keep [a-z0-9] only"
+
+[terms]
+# Construction terms (crates/fpline-regscreen/src/ror_interval/model.rs ReturnTerm) are composed by the source
+# owner's construction card, not by this oracle. The expected outcome of every term here is unavailable.
+C2_working_capital = "unavailable: no FERC form line or account is titled working capital; composition is a card decision"
+C2_regulatory_assets_and_liabilities = "unavailable at the term level: which of 182.1/182.2/182.3 and 254 count is a card decision; the concepts themselves are captured"
+C3_501g = "unavailable: no Form 501-G worksheet line map is in hand from a FERC source; none is invented (model.rs ConstructionCard needs worksheet_501g)"
+
+[agreement]
+# Empirical check of supported mappings under 2022-01-01 (the taxonomy the 2021 filings reference), for the R1 cohort
+# only: Alliance (DBF respondent 176, XBRL C000118) and Viking (82, C000581).
+dbf = "form2-dbf/2-dbf-2020.json records with SPPLMNT_NU 0 and REPORT_PRD 12; 110A/110L field BAL_END_YR; 114 field TOT_YR"
+xbrl = "form2-p110-p114-p313 fixture of the cohort's 2021 filing; facts with column prior_year, in a context with no dimensions, on the line label <page>.<element>; two such facts with different values are reported as differ_within_xbrl"
+outcomes = ["agree", "differ", "differ_within_xbrl", "dbf_only", "xbrl_only", "neither"]
+note = "Exact integer equality. A differ is reported with both values and never reconciled; it may be a restatement."
