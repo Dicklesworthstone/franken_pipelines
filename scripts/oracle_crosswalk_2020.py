@@ -41,6 +41,11 @@ PAGE_REF = re.compile(r"^\d{3}(-\d{3})?$")
 COHORT = {"C000118": ("alliance pipeline", 176), "C000581": ("viking gas transmission", 82)}
 FIELD = {"110A": "BAL_END_YR", "110L": "BAL_END_YR", "114": "TOT_YR"}
 DBF_PAGE = {"110A": "110", "110L": "112", "114": "114"}
+# Typed encoding (BD-042 testlog kinds). The downstream attribution guard names an unqualified concept
+# ConstructionUnavailable::ConceptNotQualified, refusal 270 (crates/fpline-regscreen/src/ror_interval.rs:52,62).
+UNAVAILABLE = {"guard_variant": "ConceptNotQualified", "typed": {"t": "refusal", "code": 270, "title": "FilingIncomplete"}}
+CATEGORY = {"supported": "qualified", "no_element": "missing", "no_dbf_row": "missing",
+            "several_elements": "ambiguous", "account_conflict": "ambiguous"}
 
 
 def parse_xml(raw, what):
@@ -108,11 +113,14 @@ def taxonomy(path, schedules):
     """Per element: lines by page, account parts, the standard label. One ElementTree reading."""
     z = zipfile.ZipFile(path)
     names = z.namelist()
-    decl = {}
+    decl, space = {}, {}
     for n in names:
         if n.endswith(".xsd"):
-            for el in parse_xml(z.read(n), f"{path}!{n}").iter(XS + "element"):
+            schema = parse_xml(z.read(n), f"{path}!{n}")
+            for el in schema.iter(XS + "element"):
                 if el.get("id") and el.get("name"):
+                    if space.setdefault(el.get("name"), schema.get("targetNamespace")) != schema.get("targetNamespace"):
+                        raise Refused(f"{path}: {el.get('name')} is declared in two namespaces")
                     if decl.get(el.get("id"), el.get("name")) != el.get("name"):
                         raise Refused(f"{path}: id {el.get('id')} declares two names")
                     decl[el.get("id")] = el.get("name")
@@ -147,13 +155,13 @@ def taxonomy(path, schedules):
             if label.get(el, text) != text:
                 raise Refused(f"{path}: {el} has two standard labels")
             label[el] = text
-    return lines, accounts, label
+    return lines, accounts, label, space
 
 
 def classify(lits, vintages):
     out = []
     pages = ("110A", "110L", "114")
-    for v, (lines, accounts, label) in vintages.items():
+    for v, (lines, accounts, label, space) in vintages.items():
         at = {}
         for el, by_page in lines.items():
             for page, rows in by_page.items():
@@ -186,6 +194,11 @@ def classify(lits, vintages):
                                             "result": ("agree" if da == fa else "conflict") if dclean and fclean else "not_compared"}
                     row["class"] = "account_conflict" if row["account_check"]["result"] == "conflict" else "supported"
                 row["expected"] = els[0] if row["class"] == "supported" else "unavailable"
+                row["category"] = CATEGORY[row["class"]]
+                if row["class"] == "supported":
+                    row["expected_qname"] = "{" + space[els[0]] + "}" + els[0]
+                else:
+                    row["expected_unavailable"] = UNAVAILABLE
                 if row["class"] == "supported":
                     e = els[0]
                     if e not in label:
@@ -286,10 +299,11 @@ def main(archive_dir, out_dir):
     dbf_path = os.path.join(oracles, "form2-dbf", "2-dbf-2020.json")
     dbf_bytes = h.slurp(dbf_path)
     checks = agreement(rows, h.json.loads(dbf_bytes), oracles)
-    counts = {}
+    counts, denominators = {}, {}
     for row in rows:
         counts.setdefault(row["vintage"], {}).setdefault(row["class"], 0)
         counts[row["vintage"]][row["class"]] += 1
+        denominators.setdefault(row["vintage"], {"qualified": 0, "missing": 0, "ambiguous": 0})[row["category"]] += 1
     tally = {}
     for c in checks:
         tally.setdefault(c["cid"], {}).setdefault(c["outcome"], 0)
@@ -312,7 +326,7 @@ def main(archive_dir, out_dir):
         "lines": rows,
         "terms": rule["terms"],
         "agreement": checks,
-        "counts": {"classes": counts, "agreement": tally},
+        "counts": {"classes": counts, "denominators": denominators, "agreement": tally},
         "reading": {"tool": "scripts/oracle_crosswalk_2020.py", "tool_sha256": tool_sha,
                     "shared_tools": {"scripts/oracle_p700_dbf_handcheck.py": hashlib.sha256(h.slurp(SHARED)).hexdigest(),
                                      "scripts/oracle_p700_handcheck.py": hashlib.sha256(h.slurp(d.SHARED)).hexdigest()},
@@ -327,7 +341,8 @@ def main(archive_dir, out_dir):
     capture = {
         "schema": "FMT-ORACLE-1",
         "oracle_id": fixture["oracle_id"],
-        "version": 1,
+        "version": 2,
+        "supersedes": "version 1 at 48300165, before any pin or review; adds the typed unavailable outcome, QNames and denominators; no class changes",
         "bead_ref": "BD-285",
         "source": f"zenodo:{RECORD}/{pin['source']['archive']}!F2_S0_ROW_LITERALS.DBF; FERC Form 2 taxonomies "
                   + ", ".join(t["vintage"] for t in tax),
