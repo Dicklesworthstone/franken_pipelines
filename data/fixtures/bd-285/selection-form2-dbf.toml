@@ -1,0 +1,58 @@
+# BD-285: selection rule for the Form 2 DBF oracle (report year 2020, sixth tranche).
+#
+# Written and committed before any record of these tables was read. Looked at before writing it:
+# the archive's member list and the field descriptors of the tables named below (structure, no
+# record). The table-to-page mapping is FERC's own: each table's name carries its page number.
+# fpline's own DBF decoder is not used or read. With the XBRL tranches (2021-2025), this gives
+# each Form 2 page a reporting year on each side of the DBF/XBRL boundary.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+code_authors = ["PeachKite", "SagePine"]
+
+[source]
+record = "https://zenodo.org/records/23296841"
+archive = "ferc2-2020.zip"
+archive_md5 = "a820971138bfdfb1b74ace408ecff785"
+respondent_table = "UPLOADERS/FORM2/working/F2_S0_RESPONDENT_ID.DBF"
+tables = [
+    { page = "110", member = "UPLOADERS/FORM2/working/F2_110_COMP_BAL_DEBIT.DBF" },
+    { page = "112", member = "UPLOADERS/FORM2/working/F2_112_COMP_BAL_CREDIT.DBF" },
+    { page = "114", member = "UPLOADERS/FORM2/working/F2_114_STMT_INCOME.DBF" },
+    { page = "313", member = "UPLOADERS/FORM2/working/F2_313_DISC_NEG_RATE_SERV.DBF" },
+    { page = "508", member = "UPLOADERS/FORM2/working/F2_508_COMP_STATIONS.DBF" },
+    { page = "518", member = "UPLOADERS/FORM2/working/F2_518_TRANS_PEAK.DBF" },
+    { page = "520", member = "UPLOADERS/FORM2/working/F2_520_NAT_GAS.DBF" },
+]
+
+# Every record of every table named is decoded as in selection-p700-dbf.toml, and also: D (eight
+# ASCII digits YYYYMMDD, or blank), M (the four-byte memo block number; the memo file is not
+# read), and the _NullFlags system column, whose bits mark, in field order, which nullable
+# fields of the record are NULL. A field's decoded value must re-encode to its exact bytes.
+
+# Rule 1. The named M0 gas systems: the respondent whose name (RESPONDEN2, trimmed, any case)
+# starts with "alliance pipeline", and the one whose name starts with "viking gas transmission";
+# exactly one each, or the reader refuses. Every record of theirs with REPORT_YR 2020 in every
+# table named (deleted or not, every SPPLMNT_NU and REPORT_PRD).
+[[rule]]
+id = "R1-cohort"
+names = ["alliance pipeline", "viking gas transmission"]
+report_year = 2020
+
+# Rule 2. DBF hazards, one respondent each: scanning respondents in ascending number and skipping
+# Rule 1's, the first whose REPORT_YR 2020 records, in the tables named, have the property; every
+# 2020 record of that respondent in those tables is kept.
+[[rule]]
+id = "R2-hazards"
+report_year = 2020
+hazards = [
+    { id = "D1-supplement", what = "a record with SPPLMNT_NU above zero" },
+    { id = "D2-deleted", what = "a record marked deleted" },
+    { id = "D3-two-records-one-row", what = "in one table, two records, not deleted, with the same SPPLMNT_NU, REPORT_PRD and ROW_NUM" },
+    { id = "D4-null", what = "a record, not deleted, with a field marked NULL in _NullFlags" },
+    { id = "D5-other-period", what = "a record with REPORT_PRD other than 12" },
+]
+
+# The fixture is data/fixtures/bd-285/form2-dbf/2-dbf-2020.json with a FMT-ORACLE-1 capture
+# record beside it; oracle id filing-handcheck/2-dbf-2020.
