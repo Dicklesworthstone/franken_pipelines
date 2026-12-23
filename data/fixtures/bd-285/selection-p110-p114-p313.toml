@@ -1,0 +1,297 @@
+# BD-285: selection rule for the hand-checked Form 2 pp.110, 114 and 313 oracle set (fourth tranche).
+#
+# Written and committed before any fact of these pages was read. The concept table below was
+# generated from FERC's Form 2 form-location reference linkbases (2022-01-01, 2023-04-01,
+# 2024-04-01, 2025-04-01; the five report years' filings reference these four): every element
+# FERC locates as a Value on schedule 110 (both halves, "Assets And Other Debits" and
+# "Liabilities and Other Credits", printed pages 110-113), 114 and 313. The element sets are the
+# same in all four; only NetUtilityOperatingIncome's row moves. Rows are a reviewer's aid, from
+# the 2025-04-01 taxonomy. Nothing comes from fpline-filing's registries or output.
+# Already seen before writing this: the earlier tranches' facts (Page 700; p.520 lines 16, 30,
+# 32, 34; the pp.508/518 elements). The pp.508/518 fixtures also hold every OrderNumber fact of
+# their 29 filings with its context, p.313's among them; I did not look at those, and OrderNumber
+# is not read here. The reader applies this rule mechanically; no filing is chosen for the
+# amounts it reports. Not in this tranche: the DBF years.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+code_authors = ["PeachKite", "SagePine"]
+
+[source]
+record = "https://zenodo.org/records/23296841"
+archives = [
+    "ferc2-xbrl-2021.zip",
+    "ferc2-xbrl-2022.zip",
+    "ferc2-xbrl-2023.zip",
+    "ferc2-xbrl-2024.zip",
+    "ferc2-xbrl-2025.zip",
+]
+
+# A fact of a listed element is read for its page only when every dimension of its context is
+# one of the page's own axes (none at all is allowed). Facts of these elements in other
+# schedules' contexts are not read. Each fact read keeps its context, unit, decimals, nil state,
+# exact token and byte locator.
+[page]
+form = "2"
+pages = ["110", "114", "313"]
+axes = { "110A" = [], "110L" = [], "114" = ["UtilityTypeAxis"], "313" = ["DiscountedRateServicesAndNegotiatedRateServicesAxis"] }
+concepts = [
+    # 110A: 73 elements
+    { label = "110A.UtilityPlant", local = "UtilityPlant", kind = "decimal", row = "2" },
+    { label = "110A.ConstructionWorkInProgress", local = "ConstructionWorkInProgress", kind = "decimal", row = "3" },
+    { label = "110A.UtilityPlantAndConstructionWorkInProgress", local = "UtilityPlantAndConstructionWorkInProgress", kind = "decimal", row = "4" },
+    { label = "110A.AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility", local = "AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility", kind = "decimal", row = "5" },
+    { label = "110A.UtilityPlantNet", local = "UtilityPlantNet", kind = "decimal", row = "6" },
+    { label = "110A.NuclearFuel", local = "NuclearFuel", kind = "decimal", row = "7" },
+    { label = "110A.AccumulatedProvisionForAmortizationOfNuclearFuelAssemblies", local = "AccumulatedProvisionForAmortizationOfNuclearFuelAssemblies", kind = "decimal", row = "8" },
+    { label = "110A.NuclearFuelNet", local = "NuclearFuelNet", kind = "decimal", row = "9" },
+    { label = "110A.UtilityPlantAndNuclearFuelNet", local = "UtilityPlantAndNuclearFuelNet", kind = "decimal", row = "10" },
+    { label = "110A.OtherGasPlantAdjustments", local = "OtherGasPlantAdjustments", kind = "decimal", row = "11" },
+    { label = "110A.GasStoredBaseGas", local = "GasStoredBaseGas", kind = "decimal", row = "12" },
+    { label = "110A.SystemBalancingGas", local = "SystemBalancingGas", kind = "decimal", row = "13" },
+    { label = "110A.GasStoredInReservoirsAndPipelinesNoncurrent", local = "GasStoredInReservoirsAndPipelinesNoncurrent", kind = "decimal", row = "14" },
+    { label = "110A.GasOwedToSystemGas", local = "GasOwedToSystemGas", kind = "decimal", row = "15" },
+    { label = "110A.NonutilityProperty", local = "NonutilityProperty", kind = "decimal", row = "17" },
+    { label = "110A.AccumulatedProvisionForDepreciationAndAmortizationOfNonutilityProperty", local = "AccumulatedProvisionForDepreciationAndAmortizationOfNonutilityProperty", kind = "decimal", row = "18" },
+    { label = "110A.InvestmentInAssociatedCompanies", local = "InvestmentInAssociatedCompanies", kind = "decimal", row = "19" },
+    { label = "110A.InvestmentInSubsidiaryCompanies", local = "InvestmentInSubsidiaryCompanies", kind = "decimal", row = "20" },
+    { label = "110A.NoncurrentPortionOfAllowances", local = "NoncurrentPortionOfAllowances", kind = "decimal", row = "22,50" },
+    { label = "110A.OtherInvestments", local = "OtherInvestments", kind = "decimal", row = "23" },
+    { label = "110A.SinkingFunds", local = "SinkingFunds", kind = "decimal", row = "24" },
+    { label = "110A.DepreciationFund", local = "DepreciationFund", kind = "decimal", row = "25" },
+    { label = "110A.AmortizationFundFederal", local = "AmortizationFundFederal", kind = "decimal", row = "26" },
+    { label = "110A.OtherSpecialFunds", local = "OtherSpecialFunds", kind = "decimal", row = "27" },
+    { label = "110A.DerivativeInstrumentAssetsLongTerm", local = "DerivativeInstrumentAssetsLongTerm", kind = "decimal", row = "28,61" },
+    { label = "110A.DerivativeInstrumentAssetsHedgesLongTerm", local = "DerivativeInstrumentAssetsHedgesLongTerm", kind = "decimal", row = "29,63" },
+    { label = "110A.OtherPropertyAndInvestments", local = "OtherPropertyAndInvestments", kind = "decimal", row = "30" },
+    { label = "110A.Cash", local = "Cash", kind = "decimal", row = "32" },
+    { label = "110A.SpecialDeposits", local = "SpecialDeposits", kind = "decimal", row = "33" },
+    { label = "110A.WorkingFunds", local = "WorkingFunds", kind = "decimal", row = "34" },
+    { label = "110A.TemporaryCashInvestments", local = "TemporaryCashInvestments", kind = "decimal", row = "35" },
+    { label = "110A.NotesReceivable", local = "NotesReceivable", kind = "decimal", row = "36" },
+    { label = "110A.CustomerAccountsReceivable", local = "CustomerAccountsReceivable", kind = "decimal", row = "37" },
+    { label = "110A.OtherAccountsReceivable", local = "OtherAccountsReceivable", kind = "decimal", row = "38" },
+    { label = "110A.AccumulatedProvisionForUncollectibleAccountsCredit", local = "AccumulatedProvisionForUncollectibleAccountsCredit", kind = "decimal", row = "39" },
+    { label = "110A.NotesReceivableFromAssociatedCompanies", local = "NotesReceivableFromAssociatedCompanies", kind = "decimal", row = "40" },
+    { label = "110A.AccountsReceivableFromAssociatedCompanies", local = "AccountsReceivableFromAssociatedCompanies", kind = "decimal", row = "41" },
+    { label = "110A.FuelStock", local = "FuelStock", kind = "decimal", row = "42" },
+    { label = "110A.FuelStockExpensesUndistributed", local = "FuelStockExpensesUndistributed", kind = "decimal", row = "43" },
+    { label = "110A.ResidualsAndExtractedProducts", local = "ResidualsAndExtractedProducts", kind = "decimal", row = "44" },
+    { label = "110A.PlantMaterialsAndOperatingSupplies", local = "PlantMaterialsAndOperatingSupplies", kind = "decimal", row = "45" },
+    { label = "110A.Merchandise", local = "Merchandise", kind = "decimal", row = "46" },
+    { label = "110A.OtherMaterialsAndSupplies", local = "OtherMaterialsAndSupplies", kind = "decimal", row = "47" },
+    { label = "110A.NuclearMaterialsHeldForSale", local = "NuclearMaterialsHeldForSale", kind = "decimal", row = "48" },
+    { label = "110A.AllowanceInventoryAndWithheld", local = "AllowanceInventoryAndWithheld", kind = "decimal", row = "49" },
+    { label = "110A.StoresExpenseUndistributed", local = "StoresExpenseUndistributed", kind = "decimal", row = "51" },
+    { label = "110A.GasStoredCurrent", local = "GasStoredCurrent", kind = "decimal", row = "52" },
+    { label = "110A.LiquefiedNaturalGasStoredAndHeldForProcessing", local = "LiquefiedNaturalGasStoredAndHeldForProcessing", kind = "decimal", row = "53" },
+    { label = "110A.Prepayments", local = "Prepayments", kind = "decimal", row = "54" },
+    { label = "110A.AdvancesForGas", local = "AdvancesForGas", kind = "decimal", row = "55" },
+    { label = "110A.InterestAndDividendsReceivable", local = "InterestAndDividendsReceivable", kind = "decimal", row = "56" },
+    { label = "110A.RentsReceivable", local = "RentsReceivable", kind = "decimal", row = "57" },
+    { label = "110A.AccruedUtilityRevenues", local = "AccruedUtilityRevenues", kind = "decimal", row = "58" },
+    { label = "110A.MiscellaneousCurrentAndAccruedAssets", local = "MiscellaneousCurrentAndAccruedAssets", kind = "decimal", row = "59" },
+    { label = "110A.DerivativeInstrumentAssets", local = "DerivativeInstrumentAssets", kind = "decimal", row = "60" },
+    { label = "110A.DerivativeInstrumentAssetsHedges", local = "DerivativeInstrumentAssetsHedges", kind = "decimal", row = "62" },
+    { label = "110A.CurrentAndAccruedAssets", local = "CurrentAndAccruedAssets", kind = "decimal", row = "64" },
+    { label = "110A.UnamortizedDebtExpense", local = "UnamortizedDebtExpense", kind = "decimal", row = "66" },
+    { label = "110A.ExtraordinaryPropertyLosses", local = "ExtraordinaryPropertyLosses", kind = "decimal", row = "67" },
+    { label = "110A.UnrecoveredPlantAndRegulatoryStudyCosts", local = "UnrecoveredPlantAndRegulatoryStudyCosts", kind = "decimal", row = "68" },
+    { label = "110A.OtherRegulatoryAssets", local = "OtherRegulatoryAssets", kind = "decimal", row = "69" },
+    { label = "110A.PreliminarySurveyAndInvestigationCharges", local = "PreliminarySurveyAndInvestigationCharges", kind = "decimal", row = "70" },
+    { label = "110A.PreliminaryNaturalGasSurveyAndInvestigationChargesAndOtherPreliminarySurveyAndInvestigationCharges", local = "PreliminaryNaturalGasSurveyAndInvestigationChargesAndOtherPreliminarySurveyAndInvestigationCharges", kind = "decimal", row = "71" },
+    { label = "110A.ClearingAccounts", local = "ClearingAccounts", kind = "decimal", row = "72" },
+    { label = "110A.TemporaryFacilities", local = "TemporaryFacilities", kind = "decimal", row = "73" },
+    { label = "110A.MiscellaneousDeferredDebits", local = "MiscellaneousDeferredDebits", kind = "decimal", row = "74" },
+    { label = "110A.DeferredLossesFromDispositionOfUtilityPlant", local = "DeferredLossesFromDispositionOfUtilityPlant", kind = "decimal", row = "75" },
+    { label = "110A.ResearchDevelopmentAndDemonstrationExpenditures", local = "ResearchDevelopmentAndDemonstrationExpenditures", kind = "decimal", row = "76" },
+    { label = "110A.UnamortizedLossOnReacquiredDebt", local = "UnamortizedLossOnReacquiredDebt", kind = "decimal", row = "77" },
+    { label = "110A.AccumulatedDeferredIncomeTaxes", local = "AccumulatedDeferredIncomeTaxes", kind = "decimal", row = "78" },
+    { label = "110A.UnrecoveredPurchasedGasCosts", local = "UnrecoveredPurchasedGasCosts", kind = "decimal", row = "79" },
+    { label = "110A.DeferredDebits", local = "DeferredDebits", kind = "decimal", row = "80" },
+    { label = "110A.AssetsAndOtherDebits", local = "AssetsAndOtherDebits", kind = "decimal", row = "81" },
+    # 110L: 59 elements
+    { label = "110L.CommonStockIssued", local = "CommonStockIssued", kind = "decimal", row = "2" },
+    { label = "110L.PreferredStockIssued", local = "PreferredStockIssued", kind = "decimal", row = "3" },
+    { label = "110L.CapitalStockSubscribed", local = "CapitalStockSubscribed", kind = "decimal", row = "4" },
+    { label = "110L.StockLiabilityForConversion", local = "StockLiabilityForConversion", kind = "decimal", row = "5" },
+    { label = "110L.PremiumOnCapitalStock", local = "PremiumOnCapitalStock", kind = "decimal", row = "6" },
+    { label = "110L.OtherPaidInCapital", local = "OtherPaidInCapital", kind = "decimal", row = "7" },
+    { label = "110L.InstallmentsReceivedOnCapitalStock", local = "InstallmentsReceivedOnCapitalStock", kind = "decimal", row = "8" },
+    { label = "110L.DiscountOnCapitalStock", local = "DiscountOnCapitalStock", kind = "decimal", row = "9" },
+    { label = "110L.CapitalStockExpense", local = "CapitalStockExpense", kind = "decimal", row = "10" },
+    { label = "110L.RetainedEarnings", local = "RetainedEarnings", kind = "decimal", row = "11" },
+    { label = "110L.UnappropriatedUndistributedSubsidiaryEarnings", local = "UnappropriatedUndistributedSubsidiaryEarnings", kind = "decimal", row = "12" },
+    { label = "110L.ReacquiredCapitalStock", local = "ReacquiredCapitalStock", kind = "decimal", row = "13" },
+    { label = "110L.AccumulatedOtherComprehensiveIncome", local = "AccumulatedOtherComprehensiveIncome", kind = "decimal", row = "14" },
+    { label = "110L.ProprietaryCapital", local = "ProprietaryCapital", kind = "decimal", row = "15" },
+    { label = "110L.Bonds", local = "Bonds", kind = "decimal", row = "17" },
+    { label = "110L.ReacquiredBonds", local = "ReacquiredBonds", kind = "decimal", row = "18" },
+    { label = "110L.AdvancesFromAssociatedCompanies", local = "AdvancesFromAssociatedCompanies", kind = "decimal", row = "19" },
+    { label = "110L.OtherLongTermDebt", local = "OtherLongTermDebt", kind = "decimal", row = "20" },
+    { label = "110L.UnamortizedPremiumOnLongTermDebt", local = "UnamortizedPremiumOnLongTermDebt", kind = "decimal", row = "21" },
+    { label = "110L.UnamortizedDiscountOnLongTermDebtDebit", local = "UnamortizedDiscountOnLongTermDebtDebit", kind = "decimal", row = "22" },
+    { label = "110L.CurrentPortionOfLongTermDebt", local = "CurrentPortionOfLongTermDebt", kind = "decimal", row = "23,37" },
+    { label = "110L.LongTermDebt", local = "LongTermDebt", kind = "decimal", row = "24" },
+    { label = "110L.ObligationsUnderCapitalLeaseNoncurrent", local = "ObligationsUnderCapitalLeaseNoncurrent", kind = "decimal", row = "26" },
+    { label = "110L.AccumulatedProvisionForPropertyInsurance", local = "AccumulatedProvisionForPropertyInsurance", kind = "decimal", row = "27" },
+    { label = "110L.AccumulatedProvisionForInjuriesAndDamages", local = "AccumulatedProvisionForInjuriesAndDamages", kind = "decimal", row = "28" },
+    { label = "110L.AccumulatedProvisionForPensionsAndBenefits", local = "AccumulatedProvisionForPensionsAndBenefits", kind = "decimal", row = "29" },
+    { label = "110L.AccumulatedMiscellaneousOperatingProvisions", local = "AccumulatedMiscellaneousOperatingProvisions", kind = "decimal", row = "30" },
+    { label = "110L.AccumulatedProvisionForRateRefunds", local = "AccumulatedProvisionForRateRefunds", kind = "decimal", row = "31" },
+    { label = "110L.LongTermPortionOfDerivativeInstrumentLiabilities", local = "LongTermPortionOfDerivativeInstrumentLiabilities", kind = "decimal", row = "32,52" },
+    { label = "110L.LongTermPortionOfDerivativeInstrumentLiabilitiesHedges", local = "LongTermPortionOfDerivativeInstrumentLiabilitiesHedges", kind = "decimal", row = "33,54" },
+    { label = "110L.AssetRetirementObligations", local = "AssetRetirementObligations", kind = "decimal", row = "34" },
+    { label = "110L.OtherNoncurrentLiabilities", local = "OtherNoncurrentLiabilities", kind = "decimal", row = "35" },
+    { label = "110L.NotesPayable", local = "NotesPayable", kind = "decimal", row = "38" },
+    { label = "110L.AccountsPayable", local = "AccountsPayable", kind = "decimal", row = "39" },
+    { label = "110L.NotesPayableToAssociatedCompanies", local = "NotesPayableToAssociatedCompanies", kind = "decimal", row = "40" },
+    { label = "110L.AccountsPayableToAssociatedCompanies", local = "AccountsPayableToAssociatedCompanies", kind = "decimal", row = "41" },
+    { label = "110L.CustomerDeposits", local = "CustomerDeposits", kind = "decimal", row = "42" },
+    { label = "110L.TaxesAccrued", local = "TaxesAccrued", kind = "decimal", row = "43" },
+    { label = "110L.InterestAccrued", local = "InterestAccrued", kind = "decimal", row = "44" },
+    { label = "110L.DividendsDeclared", local = "DividendsDeclared", kind = "decimal", row = "45" },
+    { label = "110L.MaturedLongTermDebt", local = "MaturedLongTermDebt", kind = "decimal", row = "46" },
+    { label = "110L.MaturedInterest", local = "MaturedInterest", kind = "decimal", row = "47" },
+    { label = "110L.TaxCollectionsPayable", local = "TaxCollectionsPayable", kind = "decimal", row = "48" },
+    { label = "110L.MiscellaneousCurrentAndAccruedLiabilities", local = "MiscellaneousCurrentAndAccruedLiabilities", kind = "decimal", row = "49" },
+    { label = "110L.ObligationsUnderCapitalLeasesCurrent", local = "ObligationsUnderCapitalLeasesCurrent", kind = "decimal", row = "50" },
+    { label = "110L.DerivativesInstrumentLiabilities", local = "DerivativesInstrumentLiabilities", kind = "decimal", row = "51" },
+    { label = "110L.DerivativeInstrumentLiabilitiesHedges", local = "DerivativeInstrumentLiabilitiesHedges", kind = "decimal", row = "53" },
+    { label = "110L.CurrentAndAccruedLiabilities", local = "CurrentAndAccruedLiabilities", kind = "decimal", row = "55" },
+    { label = "110L.CustomerAdvancesForConstruction", local = "CustomerAdvancesForConstruction", kind = "decimal", row = "57" },
+    { label = "110L.AccumulatedDeferredInvestmentTaxCredits", local = "AccumulatedDeferredInvestmentTaxCredits", kind = "decimal", row = "58" },
+    { label = "110L.DeferredGainsFromDispositionOfUtilityPlant", local = "DeferredGainsFromDispositionOfUtilityPlant", kind = "decimal", row = "59" },
+    { label = "110L.OtherDeferredCredits", local = "OtherDeferredCredits", kind = "decimal", row = "60" },
+    { label = "110L.OtherRegulatoryLiabilities", local = "OtherRegulatoryLiabilities", kind = "decimal", row = "61" },
+    { label = "110L.UnamortizedGainOnReacquiredDebt", local = "UnamortizedGainOnReacquiredDebt", kind = "decimal", row = "62" },
+    { label = "110L.AccumulatedDeferredIncomeTaxesAcceleratedAmortizationProperty", local = "AccumulatedDeferredIncomeTaxesAcceleratedAmortizationProperty", kind = "decimal", row = "63" },
+    { label = "110L.AccumulatedDeferredIncomeTaxesOtherProperty", local = "AccumulatedDeferredIncomeTaxesOtherProperty", kind = "decimal", row = "64" },
+    { label = "110L.AccumulatedDeferredIncomeTaxesOther", local = "AccumulatedDeferredIncomeTaxesOther", kind = "decimal", row = "65" },
+    { label = "110L.DeferredCredits", local = "DeferredCredits", kind = "decimal", row = "66" },
+    { label = "110L.LiabilitiesAndOtherCredits", local = "LiabilitiesAndOtherCredits", kind = "decimal", row = "67" },
+    # 114: 68 elements
+    { label = "114.OperatingRevenues", local = "OperatingRevenues", kind = "decimal", row = "2" },
+    { label = "114.OperationExpense", local = "OperationExpense", kind = "decimal", row = "4" },
+    { label = "114.MaintenanceExpense", local = "MaintenanceExpense", kind = "decimal", row = "5" },
+    { label = "114.DepreciationExpense", local = "DepreciationExpense", kind = "decimal", row = "6" },
+    { label = "114.DepreciationExpenseForAssetRetirementCosts", local = "DepreciationExpenseForAssetRetirementCosts", kind = "decimal", row = "7" },
+    { label = "114.AmortizationAndDepletionOfUtilityPlant", local = "AmortizationAndDepletionOfUtilityPlant", kind = "decimal", row = "8" },
+    { label = "114.AmortizationOfGasPlantAcquisitionAdjustments", local = "AmortizationOfGasPlantAcquisitionAdjustments", kind = "decimal", row = "9" },
+    { label = "114.AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts", local = "AmortizationOfPropertyLossesUnrecoveredPlantAndRegulatoryStudyCosts", kind = "decimal", row = "10" },
+    { label = "114.AmortizationOfConversionExpenses", local = "AmortizationOfConversionExpenses", kind = "decimal", row = "11" },
+    { label = "114.RegulatoryDebits", local = "RegulatoryDebits", kind = "decimal", row = "12" },
+    { label = "114.RegulatoryCredits", local = "RegulatoryCredits", kind = "decimal", row = "13" },
+    { label = "114.TaxesOtherThanIncomeTaxesUtilityOperatingIncome", local = "TaxesOtherThanIncomeTaxesUtilityOperatingIncome", kind = "decimal", row = "14" },
+    { label = "114.IncomeTaxesUtilityOperatingIncome", local = "IncomeTaxesUtilityOperatingIncome", kind = "decimal", row = "15" },
+    { label = "114.IncomeTaxesUtilityOperatingIncomeOther", local = "IncomeTaxesUtilityOperatingIncomeOther", kind = "decimal", row = "16" },
+    { label = "114.ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome", local = "ProvisionsForDeferredIncomeTaxesUtilityOperatingIncome", kind = "decimal", row = "17" },
+    { label = "114.ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome", local = "ProvisionForDeferredIncomeTaxesCreditUtilityOperatingIncome", kind = "decimal", row = "18" },
+    { label = "114.InvestmentTaxCreditAdjustments", local = "InvestmentTaxCreditAdjustments", kind = "decimal", row = "19" },
+    { label = "114.GainsFromDispositionOfPlant", local = "GainsFromDispositionOfPlant", kind = "decimal", row = "20" },
+    { label = "114.LossesFromDispositionOfUtilityPlant", local = "LossesFromDispositionOfUtilityPlant", kind = "decimal", row = "21" },
+    { label = "114.GainsFromDispositionOfAllowances", local = "GainsFromDispositionOfAllowances", kind = "decimal", row = "22" },
+    { label = "114.LossesFromDispositionOfAllowances", local = "LossesFromDispositionOfAllowances", kind = "decimal", row = "23" },
+    { label = "114.AccretionExpense", local = "AccretionExpense", kind = "decimal", row = "24" },
+    { label = "114.UtilityOperatingExpenses", local = "UtilityOperatingExpenses", kind = "decimal", row = "25" },
+    { label = "114.NetUtilityOperatingIncome", local = "NetUtilityOperatingIncome", kind = "decimal", row = "27", rows_by_taxonomy = { "2022-01-01" = "26", "2023-04-01" = "26", "2024-04-01" = "26", "2025-04-01" = "27" } },
+    { label = "114.RevenuesFromMerchandisingJobbingAndContractWork", local = "RevenuesFromMerchandisingJobbingAndContractWork", kind = "decimal", row = "31" },
+    { label = "114.CostsAndExpensesOfMerchandisingJobbingAndContractWork", local = "CostsAndExpensesOfMerchandisingJobbingAndContractWork", kind = "decimal", row = "32" },
+    { label = "114.RevenuesFromNonutilityOperations", local = "RevenuesFromNonutilityOperations", kind = "decimal", row = "33" },
+    { label = "114.ExpensesOfNonutilityOperations", local = "ExpensesOfNonutilityOperations", kind = "decimal", row = "34" },
+    { label = "114.NonoperatingRentalIncome", local = "NonoperatingRentalIncome", kind = "decimal", row = "35" },
+    { label = "114.EquityInEarningsOfSubsidiaryCompanies", local = "EquityInEarningsOfSubsidiaryCompanies", kind = "decimal", row = "36" },
+    { label = "114.InterestAndDividendIncome", local = "InterestAndDividendIncome", kind = "decimal", row = "37" },
+    { label = "114.AllowanceForOtherFundsUsedDuringConstruction", local = "AllowanceForOtherFundsUsedDuringConstruction", kind = "decimal", row = "38" },
+    { label = "114.MiscellaneousNonoperatingIncome", local = "MiscellaneousNonoperatingIncome", kind = "decimal", row = "39" },
+    { label = "114.GainOnDispositionOfProperty", local = "GainOnDispositionOfProperty", kind = "decimal", row = "40" },
+    { label = "114.OtherIncome", local = "OtherIncome", kind = "decimal", row = "41" },
+    { label = "114.LossOnDispositionOfProperty", local = "LossOnDispositionOfProperty", kind = "decimal", row = "43" },
+    { label = "114.MiscellaneousAmortization", local = "MiscellaneousAmortization", kind = "decimal", row = "44" },
+    { label = "114.Donations", local = "Donations", kind = "decimal", row = "45" },
+    { label = "114.LifeInsurance", local = "LifeInsurance", kind = "decimal", row = "46" },
+    { label = "114.Penalties", local = "Penalties", kind = "decimal", row = "47" },
+    { label = "114.ExpendituresForCertainCivicPoliticalAndRelatedActivities", local = "ExpendituresForCertainCivicPoliticalAndRelatedActivities", kind = "decimal", row = "48" },
+    { label = "114.OtherDeductions", local = "OtherDeductions", kind = "decimal", row = "49" },
+    { label = "114.OtherIncomeDeductions", local = "OtherIncomeDeductions", kind = "decimal", row = "50" },
+    { label = "114.TaxesOtherThanIncomeTaxesOtherIncomeAndDeductions", local = "TaxesOtherThanIncomeTaxesOtherIncomeAndDeductions", kind = "decimal", row = "52" },
+    { label = "114.IncomeTaxesFederal", local = "IncomeTaxesFederal", kind = "decimal", row = "53" },
+    { label = "114.IncomeTaxesOther", local = "IncomeTaxesOther", kind = "decimal", row = "54" },
+    { label = "114.ProvisionForDeferredIncomeTaxesOtherIncomeAndDeductions", local = "ProvisionForDeferredIncomeTaxesOtherIncomeAndDeductions", kind = "decimal", row = "55" },
+    { label = "114.ProvisionForDeferredIncomeTaxesCreditOtherIncomeAndDeductions", local = "ProvisionForDeferredIncomeTaxesCreditOtherIncomeAndDeductions", kind = "decimal", row = "56" },
+    { label = "114.InvestmentTaxCreditAdjustmentsNonutilityOperations", local = "InvestmentTaxCreditAdjustmentsNonutilityOperations", kind = "decimal", row = "57" },
+    { label = "114.InvestmentTaxCredits", local = "InvestmentTaxCredits", kind = "decimal", row = "58" },
+    { label = "114.TaxesOnOtherIncomeAndDeductions", local = "TaxesOnOtherIncomeAndDeductions", kind = "decimal", row = "59" },
+    { label = "114.NetOtherIncomeAndDeductions", local = "NetOtherIncomeAndDeductions", kind = "decimal", row = "60" },
+    { label = "114.InterestOnLongTermDebt", local = "InterestOnLongTermDebt", kind = "decimal", row = "62" },
+    { label = "114.AmortizationOfDebtDiscountAndExpense", local = "AmortizationOfDebtDiscountAndExpense", kind = "decimal", row = "63" },
+    { label = "114.AmortizationOfLossOnReacquiredDebt", local = "AmortizationOfLossOnReacquiredDebt", kind = "decimal", row = "64" },
+    { label = "114.AmortizationOfPremiumOnDebtCredit", local = "AmortizationOfPremiumOnDebtCredit", kind = "decimal", row = "65" },
+    { label = "114.AmortizationOfGainOnReacquiredDebtCredit", local = "AmortizationOfGainOnReacquiredDebtCredit", kind = "decimal", row = "66" },
+    { label = "114.InterestOnDebtToAssociatedCompanies", local = "InterestOnDebtToAssociatedCompanies", kind = "decimal", row = "67" },
+    { label = "114.OtherInterestExpense", local = "OtherInterestExpense", kind = "decimal", row = "68" },
+    { label = "114.AllowanceForBorrowedFundsUsedDuringConstructionCredit", local = "AllowanceForBorrowedFundsUsedDuringConstructionCredit", kind = "decimal", row = "69" },
+    { label = "114.NetInterestCharges", local = "NetInterestCharges", kind = "decimal", row = "70" },
+    { label = "114.IncomeBeforeExtraordinaryItems", local = "IncomeBeforeExtraordinaryItems", kind = "decimal", row = "71" },
+    { label = "114.ExtraordinaryIncome", local = "ExtraordinaryIncome", kind = "decimal", row = "73" },
+    { label = "114.ExtraordinaryDeductions", local = "ExtraordinaryDeductions", kind = "decimal", row = "74" },
+    { label = "114.NetExtraordinaryItems", local = "NetExtraordinaryItems", kind = "decimal", row = "75" },
+    { label = "114.IncomeTaxesExtraordinaryItems", local = "IncomeTaxesExtraordinaryItems", kind = "decimal", row = "76" },
+    { label = "114.ExtraordinaryItemsAfterTaxes", local = "ExtraordinaryItemsAfterTaxes", kind = "decimal", row = "77" },
+    { label = "114.NetIncomeLoss", local = "NetIncomeLoss", kind = "decimal", row = "78" },
+    # 313: 5 elements
+    { label = "313.AccountDescription", local = "AccountDescription", kind = "string", row = "-" },
+    { label = "313.RevenueFromDiscountedRateServices", local = "RevenueFromDiscountedRateServices", kind = "decimal", row = "40" },
+    { label = "313.RevenuesFromNegotiatedRateServices", local = "RevenuesFromNegotiatedRateServices", kind = "decimal", row = "40" },
+    { label = "313.VolumesOfDiscountedRateServices", local = "VolumesOfDiscountedRateServices", kind = "decimal", row = "40" },
+    { label = "313.VolumesOfNegotiatedRateServices", local = "VolumesOfNegotiatedRateServices", kind = "decimal", row = "40" },
+]
+
+# Columns. p.110: report_year is the instant 31 December of the report year, prior_year the
+# instant a year before. pp.114 and 313: report_year is the report year's calendar duration,
+# prior_year the year before's. Anything else is "other".
+
+# Rule 1. The named M0 gas systems: every filing, every vintage, of CID C000118 (Alliance,
+# SYS-GAS-1) and C000581 (Viking, SYS-GAS-2), report years 2021 to 2025.
+[[rule]]
+id = "R1-cohort"
+cids = ["C000118", "C000581"]
+years = [2021, 2022, 2023, 2024, 2025]
+
+# Rule 2. Two ordinary filings as controls: in the 2025 archive, in member-name order, the
+# first two filings, from companies not selected by Rule 1, with exactly one report-year fact
+# in a context with no dimensions for each of UtilityPlant, AccumulatedProvisionFor
+# DepreciationAmortizationAndDepletionOfPlantUtility, AssetsAndOtherDebits,
+# LiabilitiesAndOtherCredits, OperatingRevenues and NetIncomeLoss, at least one report-year
+# p.313 fact, and none of B1, B2, B3, B6 or B8.
+[[rule]]
+id = "R2-controls"
+year = 2025
+count = 2
+required = ["110A.UtilityPlant", "110A.AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility", "110A.AssetsAndOtherDebits", "110L.LiabilitiesAndOtherCredits", "114.OperatingRevenues", "114.NetIncomeLoss"]
+
+# Rule 3. One filing per hazard. Scan report years 2025, 2024, 2023, 2022, 2021 in that order
+# and, within a year, members in name order; take the first filing that has the property,
+# skipping any company already selected by an earlier rule or hazard. Only facts read for
+# these pages count.
+[[rule]]
+id = "R3-hazards"
+years = [2025, 2024, 2023, 2022, 2021]
+hazards = [
+    { id = "B1-nil", what = "a fact is xsi:nil" },
+    { id = "B2-duplicate", what = "an element appears more than once in one context" },
+    { id = "B3-finer-than-stated", what = "a numeric token with a nonzero digit in a place finer than its decimals attribute states (decimals d >= 0: a nonzero digit more than d places after the point; d < 0: a nonzero digit in the last -d places before it; decimals INF or absent is never finer)" },
+    { id = "B4-resubmitted", what = "the company has two or more filings for the report year in the archive's rssfeed (every vintage is read)" },
+    { id = "B5-restated-prior-year", what = "a prior_year fact with no dimensions whose value differs from the report_year fact of the same element with no dimensions in the latest filing by the same company for the prior year published before this one, compared by value; an element absent from either side is not compared" },
+    { id = "B6-out-of-balance", what = "the report-year AssetsAndOtherDebits and LiabilitiesAndOtherCredits facts with no dimensions, one of each, differ" },
+    { id = "B7-negative-accumulated-depreciation", what = "a report-year AccumulatedProvisionForDepreciationAmortizationAndDepletionOfPlantUtility fact with no dimensions below zero" },
+    { id = "B8-utility-type-columns", what = "a p.114 fact with a UtilityTypeAxis member" },
+    { id = "B9-quarter-column", what = "a p.114 fact whose period runs from 1 October to 31 December of the report year" },
+    { id = "B10-p313-total-row", what = "a p.313 fact whose row member text, trimmed, starts with the word total (any case)" },
+    { id = "B11-p313-absent", what = "report-year facts on p.110 and p.114 and no p.313 fact at all" },
+]
+
+# Each selected filing gives one fixture, data/fixtures/bd-285/form2-p110-p114-p313/<oracle>.json,
+# with a FMT-ORACLE-1 capture record beside it. Oracle ids follow
+# filing-handcheck/2-110-114-313-<cid>-<year>-<eCollection document id>.
