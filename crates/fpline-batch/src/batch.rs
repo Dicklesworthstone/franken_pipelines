@@ -337,7 +337,9 @@ pub fn sequence_cycle(
                 h.update(b"1");
                 hash_rat(&mut h, *minimum);
             }
-            None => h.update(b"0"),
+            None => {
+                h.update(b"0");
+            }
         }
     }
     hash_rat(&mut h, total_volume_bbl);
