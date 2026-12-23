@@ -29,9 +29,12 @@ flow or filed amount. It binds:
 - The complete filed barrel basis, including its source citation, and the
   reporting calendar offset.
 - Exact published heavy/light series keys for each year, including company,
-  pipeline, Haskett point, South direction, Export trade type and optional
-  commodity/service dimensions. Only the declared Heavy and Light products
-  enter this comparison; other source dimensions are never merged.
+  pipeline, Haskett point, direction, trade type and optional commodity/service
+  dimensions. The keys must use the spelling CER publishes, unchanged in the
+  2024-05, 2025-12 and 2026-12 vintages: direction `south`, trade type `export`,
+  products `domestic heavy` and `domestic light`. Only those two products enter
+  this comparison. The monthly `total` row and other source dimensions are never
+  merged.
 - Each annual source-only filing selector and its declared coordinate. An
   absent selector stays an explicit missing year. Supplied selected facts or
   quantities are refused.

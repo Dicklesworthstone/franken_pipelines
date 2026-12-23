@@ -132,10 +132,31 @@ fn quoted_scientific_source_tokens_preserve_exact_totals_and_original_csv_eviden
 
 #[test]
 fn matched_northbound_keys_cannot_be_reinterpreted_as_southbound_exports() {
-    let text = String::from_utf8(csv(None, None, false)).unwrap().replace(",South,Export,", ",North,Export,");
+    let text = String::from_utf8(csv(None, None, false)).unwrap().replace(",south,export,", ",north,export,");
     let Setup { rig, mut input, anchor, .. } = setup(vec![text.into_bytes()]);
     for year in input.spec.years.values_mut() {
-        year.heavy_key.direction = Some("North".into()); year.light_key.direction = Some("North".into());
+        year.heavy_key.direction = Some("north".into()); year.light_key.direction = Some("north".into());
+    }
+    assert!(encode_keystone_input(&input).is_err());
+    assert!(rig.compute(&input, &anchor).is_err());
+}
+
+#[test]
+fn a_spelling_cer_never_published_is_refused_even_when_its_rows_are_present() {
+    // CER's 2024-05, 2025-12 and 2026-12 vintages all spell the Haskett export series
+    // south/export/domestic heavy/domestic light. Declaring the capitalized spelling, with
+    // matching rows in the capture, must still refuse rather than be folded or aliased.
+    let text = String::from_utf8(csv(None, None, false)).unwrap()
+        .replace(",south,export,domestic heavy,", ",South,Export,Heavy,")
+        .replace(",south,export,domestic light,", ",South,Export,Light,");
+    assert!(!text.contains(",south,export,"));
+    let Setup { rig, mut input, anchor, .. } = setup(vec![text.into_bytes()]);
+    for year in input.spec.years.values_mut() {
+        for (key, product) in [(&mut year.heavy_key, "Heavy"), (&mut year.light_key, "Light")] {
+            key.direction = Some("South".into());
+            key.trade_type = Some("Export".into());
+            key.product = Some(product.into());
+        }
     }
     assert!(encode_keystone_input(&input).is_err());
     assert!(rig.compute(&input, &anchor).is_err());

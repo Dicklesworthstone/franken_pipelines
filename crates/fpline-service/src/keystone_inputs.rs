@@ -177,6 +177,15 @@ impl KeystoneInput {
     }
 }
 
+/// The series spelling CER publishes for Haskett exports in
+/// `keystone-throughput-and-capacity.csv`, identical in the 2024-05, 2025-12 and 2026-12
+/// vintages. Declared keys must equal the published keys exactly, so these are checked
+/// as published and never case-folded or aliased.
+const PUBLISHED_DIRECTION: &str = "south";
+const PUBLISHED_TRADE_TYPE: &str = "export";
+const PUBLISHED_HEAVY: &str = "domestic heavy";
+const PUBLISHED_LIGHT: &str = "domestic light";
+
 fn valid_pair(heavy: &CerMonthlySeriesKey, light: &CerMonthlySeriesKey) -> bool {
     fn text(value: &str) -> bool {
         !value.trim().is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
@@ -185,13 +194,14 @@ fn valid_pair(heavy: &CerMonthlySeriesKey, light: &CerMonthlySeriesKey) -> bool 
         [&key.company, &key.pipeline, &key.point].into_iter().all(|value| text(value))
             && [&key.direction, &key.trade_type, &key.commodity, &key.product, &key.service]
                 .into_iter().all(|value| value.as_ref().is_none_or(|value| text(value)))
-            && key.point == HASKETT && key.direction.as_deref() == Some("South") && key.trade_type.as_deref() == Some("Export")
+            && key.point == HASKETT && key.direction.as_deref() == Some(PUBLISHED_DIRECTION)
+            && key.trade_type.as_deref() == Some(PUBLISHED_TRADE_TYPE)
             && key.product.is_some()
     }
     key(heavy) && key(light) && heavy.company == light.company && heavy.pipeline == light.pipeline
         && heavy.point == light.point && heavy.direction == light.direction && heavy.trade_type == light.trade_type
         && heavy.commodity == light.commodity && heavy.service == light.service
-        && heavy.product.as_deref() == Some("Heavy") && light.product.as_deref() == Some("Light")
+        && heavy.product.as_deref() == Some(PUBLISHED_HEAVY) && light.product.as_deref() == Some(PUBLISHED_LIGHT)
 }
 
 fn valid_coordinate(year: i32, coordinate: &InterstateLine) -> bool {

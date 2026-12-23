@@ -65,7 +65,7 @@ fn config() -> GovernorConfig { GovernorConfig::new(vec![HostConfig {
 }], hash(b"synthetic Keystone capture host budget")).unwrap() }
 fn key_for(product: &str) -> CerMonthlySeriesKey { CerMonthlySeriesKey {
     company: COMPANY.into(), pipeline: "Keystone".into(), point: HASKETT.into(),
-    direction: Some("South".into()), trade_type: Some("Export".into()), commodity: None,
+    direction: Some("south".into()), trade_type: Some("export".into()), commodity: None,
     product: Some(product.into()), service: None,
 } }
 fn csv(missing: Option<(i32, u8, Product)>, duplicate: Option<(i32, u8, Product)>, excess: bool) -> Vec<u8> {
@@ -74,11 +74,11 @@ fn csv(missing: Option<(i32, u8, Product)>, duplicate: Option<(i32, u8, Product)
         for month in 1..=12 {
             for product in [Product::Heavy, Product::Light] {
                 if missing == Some((year, month, product)) { continue; }
-                let name = if product == Product::Heavy { "Heavy" } else { "Light" };
+                let name = if product == Product::Heavy { "domestic heavy" } else { "domestic light" };
                 // Independent source fixture: two half-barrel daily rates,
                 // expressed in the CSV's declared thousand-cubic-metre unit.
                 let amount = if excess && year == 2025 { "0.000158987294928" } else { "0.000079493647464" };
-                let row = format!("{year}-{month:02}-01,{COMPANY},Keystone,\"{HASKETT}\",South,Export,{name},{amount}\n");
+                let row = format!("{year}-{month:02}-01,{COMPANY},Keystone,\"{HASKETT}\",south,export,{name},{amount}\n");
                 bytes.push_str(&row);
                 if duplicate == Some((year, month, product)) { bytes.push_str(&row); }
             }
@@ -297,7 +297,7 @@ fn setup_with_support(csvs: Vec<Vec<u8>>, publications: Vec<AvailabilityTime>, f
             HEADER.trim_end().split(',').map(str::to_owned).collect(), CerMonthlyDateConvention::MonthStart).unwrap(),
         reporting_utc_offset_seconds: 0, filed_basis: basis(),
         years: filings.iter().map(|filing| (filing.year, KeystoneYearSpec {
-            heavy_key: key_for("Heavy"), light_key: key_for("Light"),
+            heavy_key: key_for("domestic heavy"), light_key: key_for("domestic light"),
             coordinate: if filing.year == 2020 { InterstateLine::LegacyDbf {
                 table: "f6_annual_cost_serv".into(), respondent: 286, row: 110, column: "current".into(),
             } } else { InterstateLine::Xbrl { taxonomy_namespace: NS.into() } },
