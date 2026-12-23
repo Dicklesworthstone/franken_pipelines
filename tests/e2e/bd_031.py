@@ -395,6 +395,8 @@ def main():
     elapsed = (time.monotonic_ns() - start) / 1_000_000
     if run.returncode:
         print(f"bd-031 probe exited with code {run.returncode}, evidence at {stage.parent}", file=sys.stderr)
+        # The evidence folder is on the worker that ran it; the panic text is only here.
+        print(run.stderr.decode("utf-8", "replace")[-8000:], file=sys.stderr)
         if not stage.is_file():
             failure(stage, out, pins, revision, argv, run.returncode, elapsed)
         else:
