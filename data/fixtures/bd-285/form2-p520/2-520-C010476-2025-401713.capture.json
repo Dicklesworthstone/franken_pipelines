@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C010476"
+ ],
+ "command": "python3 -I scripts/oracle_p520_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:e1e55e9bbf85512caaf6e9745ab17a840bfca79d3dc3b35566a39feb0cd864ac",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-520-C010476-2025-401713",
+ "outputs_digest": "blake3:fbb658075325eea6b72ccc64fdd7c881017e5c3f097c295658083593931e2757",
+ "payload_bytes": 16883,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:e3b9ef2e8580a053f6c37420690ce3e901b98d07dddb877d5bed5162d182bb4e",
+ "source": "ecollection:401713 via zenodo:23296841/ferc2-xbrl-2025.zip!Adelphia_Gateway,_Llc_form2_Q4_1774899258.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p520/2-520-C010476-2025-401713.json",
+ "version": 1
+}

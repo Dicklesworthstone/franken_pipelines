@@ -1,0 +1,829 @@
+{
+ "bead": "BD-285",
+ "cid": "C000581",
+ "company": "Viking Gas Transmission Company",
+ "facts": [
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasReceivedByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-113",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "16",
+   "locator": {
+    "byte_length": 155,
+    "byte_offset": 519830,
+    "element_id": "f-512"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "174665768",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "174665768"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasReceivedByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-114",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "16",
+   "locator": {
+    "byte_length": 154,
+    "byte_offset": 519988,
+    "element_id": "f-513"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "51527092",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "51527092"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-113",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "30",
+   "locator": {
+    "byte_length": 157,
+    "byte_offset": 523948,
+    "element_id": "f-535"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "175187694",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "175187694"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-114",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "30",
+   "locator": {
+    "byte_length": 156,
+    "byte_offset": 524108,
+    "element_id": "f-536"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "51680723",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "51680723"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-113",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 177,
+    "byte_offset": 524267,
+    "element_id": "f-537"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-521926",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-521926"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-114",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 177,
+    "byte_offset": 524447,
+    "element_id": "f-538"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-153631",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-153631"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-113",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "34",
+   "locator": {
+    "byte_length": 173,
+    "byte_offset": 524627,
+    "element_id": "f-539"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "174665768",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "174665768"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "0"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-114",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "34",
+   "locator": {
+    "byte_length": 172,
+    "byte_offset": 524803,
+    "element_id": "f-540"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "51527092",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "51527092"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:AppliedRateTypeAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}AppliedRateTypeAxis",
+      "member": {
+       "kind": "explicit",
+       "qname": "{http://ferc.gov/form/2025-04-01/ferc}RecourseRateMember",
+       "raw": "ferc:RecourseRateMember"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-124",
+    "period": {
+     "end": "2025-10-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 531500,
+    "element_id": "f-577"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-56987",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-56987"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-110",
+    "period": {
+     "end": "2025-10-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 531679,
+    "element_id": "f-578"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-56987",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-56987"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:AppliedRateTypeAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}AppliedRateTypeAxis",
+      "member": {
+       "kind": "explicit",
+       "qname": "{http://ferc.gov/form/2025-04-01/ferc}NegotiatedRateMember",
+       "raw": "ferc:NegotiatedRateMember"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-135",
+    "period": {
+     "end": "2025-11-30",
+     "kind": "duration",
+     "start": "2025-11-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 174,
+    "byte_offset": 545188,
+    "element_id": "f-657"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-561",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-561"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:AppliedRateTypeAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}AppliedRateTypeAxis",
+      "member": {
+       "kind": "explicit",
+       "qname": "{http://ferc.gov/form/2025-04-01/ferc}RecourseRateMember",
+       "raw": "ferc:RecourseRateMember"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-136",
+    "period": {
+     "end": "2025-11-30",
+     "kind": "duration",
+     "start": "2025-11-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 545365,
+    "element_id": "f-658"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-48124",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-48124"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-111",
+    "period": {
+     "end": "2025-11-30",
+     "kind": "duration",
+     "start": "2025-11-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 545544,
+    "element_id": "f-659"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-48685",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-48685"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:AppliedRateTypeAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}AppliedRateTypeAxis",
+      "member": {
+       "kind": "explicit",
+       "qname": "{http://ferc.gov/form/2025-04-01/ferc}NegotiatedRateMember",
+       "raw": "ferc:NegotiatedRateMember"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-145",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-12-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 175,
+    "byte_offset": 560044,
+    "element_id": "f-743"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-1837",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-1837"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:AppliedRateTypeAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}AppliedRateTypeAxis",
+      "member": {
+       "kind": "explicit",
+       "qname": "{http://ferc.gov/form/2025-04-01/ferc}RecourseRateMember",
+       "raw": "ferc:RecourseRateMember"
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-146",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-12-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 560222,
+    "element_id": "f-744"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-46122",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-46122"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}GasAccountGasLossesAndGasUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [],
+    "entity": {
+     "identifier": "C000581",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "c-112",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-12-01"
+    }
+   },
+   "decimals": "0",
+   "line": "32",
+   "locator": {
+    "byte_length": 176,
+    "byte_offset": 560401,
+    "element_id": "f-745"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "-47959",
+   "unit": {
+    "id": "u-3",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "-47959"
+   }
+  }
+ ],
+ "filing_id": "405200",
+ "form": "2",
+ "oracle_id": "filing-handcheck/2-520-C000581-2025-405200",
+ "page": "520",
+ "reading": {
+  "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
+  "selection_sha256": "ad0a26fef020487d73411244a2fcc67169158411c5f8ccd8b79dc7f89342d1de",
+  "shared_tool": "scripts/oracle_p700_handcheck.py",
+  "shared_tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2",
+  "tool": "scripts/oracle_p520_handcheck.py",
+  "tool_sha256": "8678a18195646c1f6f00be5bb489ad48557db348992cbe46316501a9d9d6bd20"
+ },
+ "report_year": 2025,
+ "report_year_lines_absent": [],
+ "schema": "fpline.filing-handcheck/1",
+ "selected_by": [
+  "R1-cohort"
+ ],
+ "source": {
+  "archive": "ferc2-xbrl-2025.zip",
+  "archive_md5": "cd63b3b76df7d6e24257a826b9b1e913",
+  "ecollection_document_id": "405200",
+  "ecollection_url": "https://ecollection.ferc.gov/api/DownloadDocument/405200/1?filename=307503-C000581-Form_2-2025-Q4.xbrl",
+  "filed_bytes": 1017720,
+  "filed_sha256": "40e5e7128cb407c98798361db8df54a3db073b9f6fa862913e38efc958366a4a",
+  "member": "Viking_Gas_Transmission_Company_form2_Q4_1776450468.xbrl",
+  "publication_time": "2026-04-17 18:27:48+00:00",
+  "schema_refs": [
+   "https://eCollection.ferc.gov/taxonomy/form2/2025-04-01/form/form2/form-2_2025-04-01.xsd"
+  ],
+  "vintage": {
+   "index": 1,
+   "of": 1
+  }
+ },
+ "vintage": {
+  "index": 1,
+  "of": 1
+ }
+}

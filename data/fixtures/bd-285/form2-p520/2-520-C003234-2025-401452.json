@@ -1,0 +1,354 @@
+{
+ "bead": "BD-285",
+ "cid": "C003234",
+ "company": "Bear Creek Storage Company, L.L.C.",
+ "facts": [
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasReceivedByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C409",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "16",
+   "locator": {
+    "byte_length": 155,
+    "byte_offset": 339692,
+    "element_id": "Tag1227"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "61175278",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "61175278"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasReceivedByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C410",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "16",
+   "locator": {
+    "byte_length": 154,
+    "byte_offset": 339851,
+    "element_id": "Tag1228"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8572953",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "8572953"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C409",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "30",
+   "locator": {
+    "byte_length": 157,
+    "byte_offset": 343243,
+    "element_id": "Tag1245"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "61175278",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "61175278"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C410",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "30",
+   "locator": {
+    "byte_length": 156,
+    "byte_offset": 343404,
+    "element_id": "Tag1246"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8572953",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "8572953"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C409",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-01-01"
+    }
+   },
+   "decimals": "0",
+   "line": "34",
+   "locator": {
+    "byte_length": 173,
+    "byte_offset": 343564,
+    "element_id": "Tag1247"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "61175278",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "61175278"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}DeliveriesGasLossesAndUnaccountedForGasAccount",
+   "context": {
+    "dimensions": [
+     {
+      "container": "segment",
+      "dimension": "ferc:SystemNameAxis",
+      "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+      "member": {
+       "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+       "kind": "typed",
+       "text": "Bear Creek Storage Company, L.L.C."
+      }
+     }
+    ],
+    "entity": {
+     "identifier": "C003234",
+     "scheme": "http://www.ferc.gov/CID"
+    },
+    "id": "C410",
+    "period": {
+     "end": "2025-12-31",
+     "kind": "duration",
+     "start": "2025-10-01"
+    }
+   },
+   "decimals": "0",
+   "line": "34",
+   "locator": {
+    "byte_length": 172,
+    "byte_offset": 343741,
+    "element_id": "Tag1248"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8572953",
+   "unit": {
+    "id": "dth",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "8572953"
+   }
+  }
+ ],
+ "filing_id": "401452",
+ "form": "2",
+ "oracle_id": "filing-handcheck/2-520-C003234-2025-401452",
+ "page": "520",
+ "reading": {
+  "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact",
+  "selection_sha256": "ad0a26fef020487d73411244a2fcc67169158411c5f8ccd8b79dc7f89342d1de",
+  "shared_tool": "scripts/oracle_p700_handcheck.py",
+  "shared_tool_sha256": "47d8eb6e6491d97470d30626d95940a2d9de71c074eccee2637e4337f1453ef2",
+  "tool": "scripts/oracle_p520_handcheck.py",
+  "tool_sha256": "8678a18195646c1f6f00be5bb489ad48557db348992cbe46316501a9d9d6bd20"
+ },
+ "report_year": 2025,
+ "report_year_lines_absent": [
+  "32"
+ ],
+ "schema": "fpline.filing-handcheck/1",
+ "selected_by": [
+  "G4-no-lauf"
+ ],
+ "source": {
+  "archive": "ferc2-xbrl-2025.zip",
+  "archive_md5": "cd63b3b76df7d6e24257a826b9b1e913",
+  "ecollection_document_id": "401452",
+  "ecollection_url": "https://ecollection.ferc.gov/api/DownloadDocument/401452/1?filename=305871-C003234-Form_2-2025-Q4.xbrl",
+  "filed_bytes": 724532,
+  "filed_sha256": "6786828e6592b0e0d3bb8c680c7ef034eef8041658191a9425d3f928efda5140",
+  "member": "Bear_Creek_Storage_Company,_L.L.C._form2_Q4_1774481955.xbrl",
+  "publication_time": "2026-03-25 23:39:15+00:00",
+  "schema_refs": [
+   "https://eCollection.ferc.gov/taxonomy/form2/2025-04-01/form/form2/form-2_2025-04-01.xsd"
+  ],
+  "vintage": {
+   "index": 1,
+   "of": 1
+  }
+ },
+ "vintage": {
+  "index": 1,
+  "of": 1
+ }
+}

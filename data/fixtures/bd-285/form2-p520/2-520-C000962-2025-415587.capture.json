@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000962"
+ ],
+ "command": "python3 -I scripts/oracle_p520_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:09f5ee0b49d04b7f4c669697071b58a52aa4c9836af737b7dd389c0ea440436e",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-520-C000962-2025-415587",
+ "outputs_digest": "blake3:52b7c7f0a892896a5ea5ead4a9d350d37e85cf89395937af40c4125b97cb1666",
+ "payload_bytes": 34048,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:2c7e7c430bbbcdb8c7e526b69da0ea60bb31a5d64036262fca9b0acb24de0b33",
+ "source": "ecollection:415587 via zenodo:23296841/ferc2-xbrl-2025.zip!Kern_River_Gas_Transmission_Company_form2_Q4_1776712026.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p520/2-520-C000962-2025-415587.json",
+ "version": 1
+}

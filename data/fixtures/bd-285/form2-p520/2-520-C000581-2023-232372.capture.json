@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000581"
+ ],
+ "command": "python3 -I scripts/oracle_p520_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:e10b5cfea9dad7a90bea6f9564774d233bd4918efc2b0fd22778f99a8c837889",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-520-C000581-2023-232372",
+ "outputs_digest": "blake3:cf6f6e7de9515999587df5bb0791b6846067b8c485fa9fb29c3038ea0104e6e1",
+ "payload_bytes": 16878,
+ "publisher_version": "ferc2-xbrl-2023.zip md5 9b84ee7eb1fa15e5209ad7c5ebfb1289",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:09:14Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:d09aba0c84b460552e7267b747ed7fa9c7db25a9855098e66a3cbfc4c7538546",
+ "source": "ecollection:232372 via zenodo:23296841/ferc2-xbrl-2023.zip!Viking_Gas_Transmission_Company_form2_Q4_1712623717.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p520/2-520-C000581-2023-232372.json",
+ "version": 1
+}
