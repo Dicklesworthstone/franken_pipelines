@@ -78,8 +78,11 @@ export class Swarm {
     this.canvas.height = this.h * dpr;
     this.canvas.style.height = this.h + "px";
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (this.dots.length) this.set(this.dots, true);
-    else this.wake();
+    if (this.dots.length) {
+      this.set(this.dots, true);
+      // Sizing emptied the canvas, and the browser paints before the next frame.
+      this.paint();
+    } else this.wake();
   }
 
   /** Redraws until everything has come to rest. */

@@ -174,7 +174,8 @@ const display = (hex: number) => new THREE.Color().setHex(hex, THREE.LinearSRGBC
 
 interface Scene {
   draw(line: Line, dt: number): void;
-  resize(): void;
+  /** Says whether the canvas changed size, and so was emptied. */
+  resize(): boolean;
   point(cell: number): { x: number; y: number };
   aim(x: number, y: number): void;
 }
@@ -253,6 +254,7 @@ function build(host: HTMLElement, east: East, small: THREE.BufferGeometry): Scen
   const aim = { x: 0, y: 0 };
   const look = { x: 0, y: 0 };
   let [w, h] = [1, 1];
+  let sized = "";
   const place = () => {
     const narrow = w < 700;
     const t = new THREE.Vector3(narrow ? 7.6 : 4, 0.9, narrow ? -6.4 : -3.6);
@@ -273,10 +275,15 @@ function build(host: HTMLElement, east: East, small: THREE.BufferGeometry): Scen
     },
     resize() {
       [w, h] = [host.clientWidth, host.clientHeight];
-      renderer.setPixelRatio(Math.min(devicePixelRatio, w < 700 ? 2 : 1.6));
+      const ratio = Math.min(devicePixelRatio, w < 700 ? 2 : 1.6);
+      // Setting a canvas's size empties it, even to the size it has: only when something changed.
+      if (`${w} ${h} ${ratio}` === sized) return false;
+      sized = `${w} ${h} ${ratio}`;
+      renderer.setPixelRatio(ratio);
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       place();
+      return true;
     },
     point(cell) {
       v.copy(track.getPoint(cell === CELLS - 1 ? 1 : cell / CELLS)).project(camera);
@@ -413,9 +420,12 @@ export function hero(root: HTMLElement) {
   void Promise.all([East.fetch(), fetchAfar("/media/models/mini.bin.gz")])
     .then(([east, afar]) => {
       const made = (scene = build(host, east, afar.mesh("station").geometry));
+      // The browser paints straight after this callback, before the next frame: an emptied canvas is drawn again
+      // here, or it shows dark for a frame.
       new ResizeObserver(() => {
-        made.resize();
-        still();
+        if (!made.resize()) return;
+        made.draw(line, 0);
+        pinned();
       }).observe(host);
       made.resize();
       if (!reduced && matchMedia("(hover: hover)").matches)

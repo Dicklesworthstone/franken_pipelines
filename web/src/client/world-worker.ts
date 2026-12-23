@@ -7,8 +7,11 @@ import { SHOTS, World, type Mark, type Place, type Shot } from "./world";
 
 export type Ask =
   | { open: { canvas: OffscreenCanvas; solver: string; still: boolean } }
-  /** `right` is how far right of centre the subject sits, as a share of the width; `marks` are the points to report. */
-  | { show: Place; right: number; marks: Mark[] }
+  /**
+   * `right` is how far right of centre the subject sits, as a share of the width; `frame` is the shape of the photograph
+   * the view comes up over (World.aim); `marks` are the points to report.
+   */
+  | { show: Place; right: number; frame: number; marks: Mark[] }
   | { load: Place }
   | { size: [w: number, h: number, ratio: number] }
   /** Where the pointer is, from -1 to 1 both ways. */
@@ -37,14 +40,17 @@ const FREE: Record<Place, readonly [round: number, up: number, down: number]> = 
   spread: [0.7, 0.4, 0.1],
   town: [0.3, 0.3, 0.02],
 };
-/** A new view starts this much further back and comes in over so many seconds. */
-const BACK = 0.09;
-const COMING = 2.6;
+/**
+ * The page fades a new view in over 1.1 s (3-places.css), over a photograph taken from the same place. The view keeps
+ * to the photograph's framing until it has come up, so that the fade shows no second picture; only then does the
+ * pointer's lean come in, over a second.
+ */
+const LEAN = { from: 1.2, over: 1 };
 
 let world: Promise<World> | undefined;
 let still = false;
-let wanted: { show: Place; right: number; marks: Mark[] } | undefined;
-let on: { show: Place; right: number; marks: Mark[] } | undefined;
+let wanted: { show: Place; right: number; frame: number; marks: Mark[] } | undefined;
+let on: { show: Place; right: number; frame: number; marks: Mark[] } | undefined;
 let box: [w: number, h: number, ratio: number] = [16, 9, 1];
 /** Share of the asked-for sharpness that this graphics card keeps up with. */
 let share = 1;
@@ -58,13 +64,13 @@ function view(shot: Shot, round: number): Shot {
   const away = shot.eye.map((v, i) => v - shot.look[i]!) as [number, number, number];
   const reach = Math.hypot(...away);
   const flat = Math.hypot(away[0], away[2]);
-  const come = still ? 0 : (1 - Math.min(1, since / COMING)) ** 3 * BACK;
-  const yaw = Math.atan2(away[0], away[2]) + turned[0] + look[0] * 0.035 * Math.min(1, round * 3);
+  const t = still ? 1 : Math.min(1, Math.max(0, (since - LEAN.from) / LEAN.over));
+  const lean = t * t * (3 - 2 * t);
+  const yaw = Math.atan2(away[0], away[2]) + turned[0] + look[0] * 0.035 * Math.min(1, round * 3) * lean;
   const start = Math.atan2(away[1], flat);
   // Never under the ground, nor straight down.
-  const pitch = Math.min(1.35, Math.max(Math.min(start, 0.04), start + turned[1] - look[1] * 0.02));
-  const far = reach * (1 + come);
-  const eye: Shot["eye"] = [shot.look[0] + Math.sin(yaw) * Math.cos(pitch) * far, shot.look[1] + Math.sin(pitch) * far, shot.look[2] + Math.cos(yaw) * Math.cos(pitch) * far];
+  const pitch = Math.min(1.35, Math.max(Math.min(start, 0.04), start + turned[1] - look[1] * 0.02 * lean));
+  const eye: Shot["eye"] = [shot.look[0] + Math.sin(yaw) * Math.cos(pitch) * reach, shot.look[1] + Math.sin(pitch) * reach, shot.look[2] + Math.cos(yaw) * Math.cos(pitch) * reach];
   return { ...shot, eye };
 }
 
@@ -75,7 +81,7 @@ function draw(w: World, dt: number) {
     look[i] += (aim[i] - look[i]) * Math.min(1, dt * 3);
     turned[i] += (turn[i] - turned[i]) * (still ? 1 : Math.min(1, dt * 9));
   }
-  w.aim(view(SHOTS[on.show], FREE[on.show][0]), on.right);
+  w.aim(view(SHOTS[on.show], FREE[on.show][0]), on.right, 0, on.frame);
   w.draw(dt);
   if (on.marks.length)
     tell({

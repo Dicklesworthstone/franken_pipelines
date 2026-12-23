@@ -74,7 +74,7 @@ export class World {
   private readonly made = new Map<Scene, Promise<Ready>>();
   private readonly models = new Map<string, Promise<Model>>();
   private now: Ready | undefined;
-  private shot: { at: Shot; right: number; up: number } | undefined;
+  private shot: { at: Shot; right: number; up: number; frame: number } | undefined;
   private box: [w: number, h: number, ratio: number] = [16, 9, 1];
   /** Share of the full detail a slow graphics card is asked for; a small picture needs less by itself. */
   detail = 1;
@@ -174,9 +174,12 @@ export class World {
     this.box = [w, h, ratio];
     this.now?.stage.size(w, h, ratio);
   }
-  /** Points the camera; `right` and `up` move the subject off centre, as shares of the picture. */
-  aim(at: Shot, right = 0, up = 0) {
-    this.shot = { at, right, up };
+  /**
+   * Points the camera; `right` and `up` move the subject off centre, as shares of the picture. `frame` is the shape of
+   * a photograph the canvas stands in for, cropped as `object-fit: cover` crops it (see Stage.frame); 0 for none.
+   */
+  aim(at: Shot, right = 0, up = 0, frame = 0) {
+    this.shot = { at, right, up, frame };
   }
   /** Where a labelled point of this place falls, as shares of the picture from its top left. */
   spot(mark: string): { x: number; y: number } {
@@ -196,6 +199,7 @@ export class World {
     this.run(Math.min(dt, STALL));
     const gone = now.follow?.();
     const move = (p: Shot["eye"]): Shot["eye"] => (gone ? [p[0] + gone.x, p[1] + gone.y, p[2] + gone.z] : p);
+    now.stage.frame = shot.frame;
     now.stage.aim({ ...shot.at, eye: move(shot.at.eye), look: move(shot.at.look) }, shot.right, shot.up);
     now.before?.();
     now.stage.draw();

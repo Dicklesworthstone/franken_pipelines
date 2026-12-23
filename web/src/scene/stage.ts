@@ -74,6 +74,12 @@ export class Stage {
   readonly towards = new THREE.Vector3(0.4, 0.8, 0.45).normalize();
   private shot: Shot | undefined;
   private shift: [number, number] = [0, 0];
+  /**
+   * The shape of the whole picture, width over height, where the canvas shows the part of it that `object-fit: cover`
+   * would; 0 when the canvas is the whole picture. A live view drawn over a photograph of the same place takes the
+   * photograph's shape, so that the two line up whatever the window's shape.
+   */
+  frame = 0;
   /** How long the picture is exposed: 1 for a room, less out of doors. */
   exposure = 1;
 
@@ -178,20 +184,25 @@ export class Stage {
     this.camera.aspect = w / h;
     if (this.shot) this.aim(this.shot, ...this.shift);
   }
-  /** Points the camera. `right` and `up` move the subject off centre, as shares of the picture. */
+  /** Points the camera. `right` and `up` move the subject off centre, as shares of the whole picture. */
   aim(shot: Shot, right = 0, up = 0) {
     const { camera } = this;
     this.shot = shot;
     this.shift = [right, up];
-    const narrow = Math.max(1, (shot.wide ?? 0) / camera.aspect);
+    const size = this.renderer.getSize(new THREE.Vector2());
+    const own = size.x / size.y;
+    const whole = this.frame || own;
+    camera.aspect = whole;
+    const narrow = Math.max(1, (shot.wide ?? 0) / whole);
     camera.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(shot.fov / 2)) * narrow));
     camera.position.set(...shot.eye);
     camera.lookAt(...shot.look);
     const far = camera.position.distanceTo(new THREE.Vector3(...shot.look));
     camera.near = Math.min(0.4, Math.max(0.03, far * 0.02));
-    // A shifted lens rather than a turned camera, so uprights stay upright.
-    const size = this.renderer.getSize(new THREE.Vector2());
-    camera.setViewOffset(size.x, size.y, -right * size.x, up * size.y, size.x, size.y);
+    // The whole picture, scaled to cover the canvas, and the canvas's part of it from its middle. A shifted lens
+    // rather than a turned camera, so uprights stay upright.
+    const [wide, tall] = whole > own ? [size.y * whole, size.y] : [size.x, size.x / whole];
+    camera.setViewOffset(wide, tall, (wide - size.x) / 2 - right * wide, (tall - size.y) / 2 + up * tall, size.x, size.y);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
   }

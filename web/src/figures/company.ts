@@ -7,8 +7,13 @@ import type { Ask, Told } from "../client/world-worker";
 declare const WORLD_URL: string;
 declare const SOLVER_URL: string;
 
-/** How far right of centre the subject sits, clear of the card. */
-const SHIFT = { near: 0.17, all: 0 };
+/**
+ * The photographs' own framing: src/places.ts takes them 1920 by 860 with the subject this far right of centre, clear
+ * of the card. The live view frames every place the same, so that it comes up over its photograph without a second
+ * picture showing through.
+ */
+const SHIFT = 0.17;
+const FRAME = 1920 / 860;
 /** How long the canvas takes to clear, in milliseconds: 3-places.css says the same. */
 const CLEAR = 350;
 
@@ -70,29 +75,33 @@ export async function company(root: HTMLElement) {
   const surface = canvas.transferControlToOffscreen();
   const size = () => ask({ size: [Math.max(1, host.clientWidth), Math.max(1, host.clientHeight), Math.min(devicePixelRatio, 1.5)] });
   const pinned = pins.map((p) => [p.style.left, p.style.top] as const);
-  const put = (at: readonly (readonly [string, string])[]) =>
+  /** How many times wider than the stage the photograph's frame is (3-places.css: .frame). */
+  const wider = () => Math.max(1, (host.clientHeight * FRAME) / Math.max(1, host.clientWidth));
+  // Over the photograph a pin is placed in its frame; over the live view, in the stage. Either way its label goes left
+  // of it near the stage's right edge, so that the label stays put when the live view comes up.
+  const put = (at: readonly (readonly [string, string])[], scale = 1) =>
     pins.forEach((p, i) => {
       [p.style.left, p.style.top] = at[i]!;
-      p.toggleAttribute("data-left", parseFloat(p.style.left) > 80);
+      p.toggleAttribute("data-left", 50 + (parseFloat(p.style.left) - 50) * scale > 80);
     });
 
   let timer = 0;
   const photograph = show;
   show = (at) => {
     delete root.dataset.live;
-    put(pinned);
+    put(pinned, wider());
     photograph(at);
     ask({ load: place(at) });
     // The canvas changes places while the photograph covers it.
     clearTimeout(timer);
-    timer = window.setTimeout(() => ask({ show: place(at), right: at < 0 ? SHIFT.all : SHIFT.near, marks: at < 0 ? pins.map((p) => p.dataset.mark as Mark) : [] }), root.dataset.ran === undefined ? 0 : CLEAR);
+    timer = window.setTimeout(() => ask({ show: place(at), right: SHIFT, frame: FRAME, marks: at < 0 ? pins.map((p) => p.dataset.mark as Mark) : [] }), root.dataset.ran === undefined ? 0 : CLEAR);
   };
   const photographs = (why: string) => {
     console.warn("The model company is shown as photographs", why);
     clearTimeout(timer);
     delete root.dataset.live;
     show = photograph;
-    put(pinned);
+    put(pinned, wider());
     worker.terminate();
   };
   worker.onmessage = ({ data }: MessageEvent<Told>) => {
