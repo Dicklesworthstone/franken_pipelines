@@ -176,6 +176,8 @@ interface Scene {
   draw(line: Line, dt: number): void;
   /** Says whether the canvas changed size, and so was emptied. */
   resize(): boolean;
+  /** Settles once the graphics driver has compiled every shader, which it does without holding up the page. */
+  ready(): Promise<unknown>;
   point(cell: number): { x: number; y: number };
   aim(x: number, y: number): void;
 }
@@ -285,6 +287,7 @@ function build(host: HTMLElement, east: East, small: THREE.BufferGeometry): Scen
       place();
       return true;
     },
+    ready: () => renderer.compileAsync(scene, camera),
     point(cell) {
       v.copy(track.getPoint(cell === CELLS - 1 ? 1 : cell / CELLS)).project(camera);
       return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h };
@@ -418,8 +421,13 @@ export function hero(root: HTMLElement) {
     show();
   });
   void Promise.all([East.fetch(), fetchAfar("/media/models/mini.bin.gz")])
-    .then(([east, afar]) => {
-      const made = (scene = build(host, east, afar.mesh("station").geometry));
+    .then(async ([east, afar]) => {
+      const made = build(host, east, afar.mesh("station").geometry);
+      made.resize();
+      // Compiled on the first draw instead, the shaders would hold the page still for as long as the driver takes,
+      // a few hundred milliseconds on a phone. The poster covers the canvas until the scene goes live.
+      await made.ready();
+      scene = made;
       // The browser paints straight after this callback, before the next frame: an emptied canvas is drawn again
       // here, or it shows dark for a frame.
       new ResizeObserver(() => {
@@ -427,7 +435,6 @@ export function hero(root: HTMLElement) {
         made.draw(line, 0);
         pinned();
       }).observe(host);
-      made.resize();
       if (!reduced && matchMedia("(hover: hover)").matches)
         root.addEventListener("pointermove", (e) => made.aim((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1), { passive: true });
       pinUp();
