@@ -1,0 +1,80 @@
+# BD-285: selection rule for the hand-checked Form 2 Page 520 oracle set (second tranche).
+#
+# Written and committed before any fact of these filings was read. Before writing it,
+# only the archives' rssfeed metadata (form name, period, vintage counts) and this
+# repository's reviewed concept maps (element names and axes) were looked at. The
+# reader applies this rule mechanically; no filing is chosen for the amounts it reports.
+# Not in this tranche: Form 2 pp.110, 114, 313, 508 and 518, the DBF years, and the
+# hazard "p.520 deliveries / 365 above the p.518 peak", which needs p.518.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+# As in selection.toml: from the tracker's comment history on BD-053 and BD-055.
+code_authors = ["PeachKite", "SagePine"]
+
+# Source: FERC's Form 2 XBRL filings as published on eCollection, in Catalyst
+# Cooperative's raw archive "PUDL Raw FERC Form 2" (Zenodo record 23296841, public
+# domain). No value is taken from PUDL's tables or from this repository's code.
+[source]
+record = "https://zenodo.org/records/23296841"
+archives = [
+    "ferc2-xbrl-2021.zip",
+    "ferc2-xbrl-2022.zip",
+    "ferc2-xbrl-2023.zip",
+    "ferc2-xbrl-2024.zip",
+    "ferc2-xbrl-2025.zip",
+]
+
+# What is read from each selected filing: every fact of these four Page 520 elements,
+# in every context, with its context (entity, period and every dimension member,
+# typed members with their element and text), unit, decimals, nil state and token.
+[page]
+form = "2"
+page = "520"
+concepts = [
+    { line = "16", local = "QuantityOfNaturalGasReceivedByUtility" },
+    { line = "30", local = "QuantityOfNaturalGasDeliveredByUtility" },
+    { line = "32", local = "GasAccountGasLossesAndGasUnaccountedForGasAccount" },
+    { line = "34", local = "DeliveriesGasLossesAndUnaccountedForGasAccount" },
+]
+system_axis = "SystemNameAxis"
+
+# Rule 1. The named M0 gas systems: every filing, every vintage, of the companies whose
+# context entity is CID C000118 (Alliance, SYS-GAS-1) or C000581 (Viking, SYS-GAS-2),
+# report years 2021 to 2025.
+[[rule]]
+id = "R1-cohort"
+cids = ["C000118", "C000581"]
+years = [2021, 2022, 2023, 2024, 2025]
+
+# Rule 2. Two ordinary filings as controls: in the 2025 archive, in member-name order,
+# the first two filings whose report-year column has each of lines 16, 30, 32 and 34
+# exactly once, none nil, none negative and none finer than the filer's decimals, from
+# companies not selected by Rule 1.
+[[rule]]
+id = "R2-controls"
+year = 2025
+count = 2
+
+# Rule 3. One filing per hazard. Scan report years 2025, 2024, 2023, 2022, 2021 in that
+# order and, within a year, members in name order; take the first filing that has the
+# property, skipping any company already selected by an earlier rule or hazard.
+# "Report-year column" means facts whose period is the report year's calendar duration.
+[[rule]]
+id = "R3-hazards"
+years = [2025, 2024, 2023, 2022, 2021]
+hazards = [
+    { id = "G1-negative-lauf", what = "a report-year line 32 fact is negative" },
+    { id = "G2-total-and-member", what = "one of lines 16, 30, 32, 34 has report-year facts both in a context with no dimension and in a context with a SystemNameAxis member" },
+    { id = "G3-several-systems", what = "report-year line 16 is reported under two or more distinct SystemNameAxis members" },
+    { id = "G4-no-lauf", what = "report-year line 16 is present and line 32 has no report-year fact at all" },
+    { id = "G5-nil", what = "a report-year fact of lines 16, 30, 32 or 34 is xsi:nil" },
+    { id = "G6-duplicate", what = "an element of lines 16, 30, 32 or 34 appears more than once in one context" },
+    { id = "G7-resubmitted", what = "the company has two or more filings for the report year in the archive's rssfeed (every vintage is read)" },
+    { id = "G8-finer-than-stated", what = "a report-year fact of lines 16, 30, 32 or 34 has nonzero fractional digits and decimals=\"0\"" },
+]
+
+# Each selected filing gives one fixture, data/fixtures/bd-285/form2-p520/<oracle>.json,
+# with a FMT-ORACLE-1 capture record beside it. Oracle ids follow
+# filing-handcheck/2-520-<cid>-<year>-<eCollection document id>.
