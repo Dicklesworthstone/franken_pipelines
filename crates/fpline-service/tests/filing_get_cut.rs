@@ -152,6 +152,78 @@ fn unavailable_later_cas_refuses_affected_reads_but_preserves_earlier_cut() {
 }
 
 #[test]
+fn tariff_search_reads_the_requested_cut_and_refuses_damaged_text() {
+    let dir = scratch("tariff-text");
+    let mut node = open(&dir).unwrap();
+    let credential = node.sessions_mut().issue(
+        "tariff-reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::FilingWrite].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        501,
+    );
+    let mut cuts = Vec::new();
+    for (id, body) in [
+        ("trf_first", "Fuel retention for the north zone"),
+        ("trf_second", "Fuel retention for the south zone"),
+    ] {
+        let reply = node.dispatch(request(&credential, "filing.ingest", BTreeMap::from([
+            ("record_kind".into(), JsonValue::string("tariff_doc")),
+            ("tariff_id".into(), JsonValue::string(id)),
+            ("pipeline_id".into(), JsonValue::string("C000412")),
+            ("section_id".into(), JsonValue::string("6.1")),
+            ("title".into(), JsonValue::string("Fuel sheet")),
+            ("body".into(), JsonValue::string(body)),
+        ])));
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let root = Digest::parse_hex(reply.envelope.data()["cas_root"].as_str().unwrap()).unwrap();
+        cuts.push((reply.envelope.anchor().unwrap().to_owned(), root));
+    }
+    let search = |node: &mut ServiceNode, query: &str, as_of: Option<JsonValue>| {
+        let mut args = BTreeMap::from([("query".into(), JsonValue::string(query))]);
+        if let Some(anchor) = as_of {
+            args.insert("as_of".into(), anchor);
+        }
+        node.dispatch(request(&credential, "tariff.search", args))
+    };
+    let ids = |reply: &ServiceReply| -> Vec<String> {
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let JsonValue::Array(rows) = &reply.envelope.data()["rows"] else { panic!("rows missing") };
+        rows.iter().map(|row| row.get("tariff_id").unwrap().as_str().unwrap().to_owned()).collect()
+    };
+    let (first, latest) = (cuts[0].0.as_str(), cuts[1].0.as_str());
+
+    let now = search(&mut node, "retention", None);
+    assert_eq!(ids(&now), ["trf_first", "trf_second"]);
+    assert_eq!(now.envelope.anchor(), Some(latest));
+    let earlier = search(&mut node, "retention", Some(JsonValue::string(first)));
+    assert_eq!(ids(&earlier), ["trf_first"]);
+    assert_eq!(earlier.envelope.anchor(), Some(first));
+    for invalid in [JsonValue::string("anc_8888888888888888"), JsonValue::unsigned(1)] {
+        let refused = search(&mut node, "retention", Some(invalid));
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 201, "{}", refused.human);
+        assert!(!refused.envelope.data().contains_key("rows"));
+    }
+
+    let (manifest, _) = node.cas().get_verified(cuts[1].1).unwrap();
+    let chunk = node.cas().chunk_path(manifest.chunks[0].digest);
+    let mut bytes = fs::read(&chunk).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&chunk, bytes).unwrap();
+    let damaged = search(&mut node, "retention", None);
+    assert_degraded(&damaged);
+    assert_eq!(damaged.envelope.anchor(), Some(latest));
+    // Neither the older cut nor a search that only matches the intact text
+    // depends on the damaged object.
+    assert_eq!(ids(&search(&mut node, "retention", Some(JsonValue::string(first)))), ["trf_first"]);
+    assert_eq!(ids(&search(&mut node, "north", None)), ["trf_first"]);
+
+    drop(node);
+    let Err(error) = open(&dir) else { panic!("restart accepted a damaged tariff text") };
+    assert!(error.contains("CAS source verification failed"), "{error}");
+}
+
+#[test]
 fn rebuild_requires_exact_source_subject_and_one_revision_per_batch() {
     let valid = br#"{"fact_id":"ff_bound","company_id":"C000412","form_kind":"FORM-6","report_year":2024,"amount_mantissa":"12","amount_scale":0}"#;
     for fault in ["none", "absent-root", "different-source", "wrong-subject", "malformed", "duplicate"] {

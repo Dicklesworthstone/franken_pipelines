@@ -538,7 +538,7 @@ impl ServiceNode {
             Some(evidence_time),
         ) {
             Ok(r) => r,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            Err(e) => return self.reply_ledger_error(session, ContextId::CellDec, "open.resolve", e),
         };
         let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
@@ -3045,7 +3045,7 @@ impl ServiceNode {
             let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
             let rec = match self.append_durable_delta(ContextId::CellFcst, "batch-fcst", delta, witness, ev) {
                 Ok(r) => r,
-                Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+                Err(e) => return self.reply_ledger_error(session, ContextId::CellFcst, "forecast.resolve", e),
             };
             if let Some(sf) = self.forecasts.get_mut(reg_id) { sf.resolution_digest = Some(corr.correction_digest); }
             let _ = self.persist_forecast_vault();

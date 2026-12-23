@@ -1558,6 +1558,20 @@ admitted versions, 32 at a time by default and at most 128. Pages after the firs
 need an explicit `--as-of`, so every page reads the same cut. A clause returns the
 SHA-256 of its text and never the text itself.
 
+## Searching tariff text (`tariff search`)
+
+`tariff search` reads one retained cut, the latest by default or the one named by
+`--as-of`. An unknown anchor refuses with 201. Each match is served only while the
+stored source behind it still verifies; otherwise the search refuses with 542. The
+service also refuses to start over a damaged tariff source, as it does for a filing.
+
+## Uncertain ledger writes
+
+When the final disk flush of a ledger write fails, the command answers 505
+`Indeterminate` (exit 9), because the batch may already be on disk. The writer then
+refuses further writes with 542 (exit 4), and those are known not to be saved.
+After recovery, repeat a keyed request with the same key.
+
 ## Dated compressor recovery (BD-1018, M1)
 
 `FuelArm::compare_recovery` is an operator-only Sim read. It takes two

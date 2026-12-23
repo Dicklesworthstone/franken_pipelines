@@ -256,28 +256,10 @@ impl ServiceNode {
         };
         #[cfg(feature = "projection-fsqlite")]
         {
-            let Ok(scale) = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE) else {
-                return self.replay_mismatch(session, &cut);
-            };
-            let mut seg = ProjectionStore::open_segments(scale);
-            let mut seg_batches = Vec::new();
-            for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
-                let cap = heads.get(ctx.as_str()).copied().unwrap_or(0);
-                for batch in self
-                    .ledger
-                    .batches_for(ctx)
-                    .iter()
-                    .take_while(|b| b.seq <= cap)
-                {
-                    let Ok(pb) = self.project_context_batch(batch) else {
-                        return self.replay_mismatch(session, &cut);
-                    };
-                    seg_batches.push(pb);
-                }
-            }
-            if seg.rebuild_from_log(&seg_batches, cut.clone()).is_err()
-                || seg.canonical_digest().ok() != Some(digest)
-            {
+            // `reference` is always segments, so parity needs the SQL backend here.
+            let served = self.replay_cut_on_served_backend(cut.clone())
+                .and_then(|store| store.canonical_digest());
+            if served.ok() != Some(digest) {
                 if active {
                     self.projection.begin_rebuild("dual-backend projection parity mismatch");
                 }
@@ -396,14 +378,7 @@ impl ServiceNode {
 
     fn restore_served_filing_cut(&mut self, cut: &ProjectionCut, digest: [u8; 32]) -> Result<(), ProjectionError> {
         let seq = cut.context_heads.get(ContextId::CellFil.as_str()).copied().unwrap_or(0);
-        let mut candidate = ProjectionStore::open_profile_default(RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?, 1)?;
-        for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
-            let cap = cut.context_heads.get(ctx.as_str()).copied().unwrap_or(0);
-            for batch in self.ledger.batches_for(ctx).iter().take_while(|batch| batch.seq <= cap) {
-                candidate.apply_batch(&self.project_context_batch(batch)?)?;
-            }
-        }
-        candidate.seal_cut(cut.clone())?;
+        let mut candidate = self.replay_cut_on_served_backend(cut.clone())?;
         candidate.doctor_verify_digest(digest)?;
         self.projection = candidate;
         let proj_dir = self.data_dir.join("projection");
@@ -559,6 +534,13 @@ mod tests {
         assert_eq!(reply.envelope.data()["filing_projection"].as_str(), Some("rebuilt"));
         assert_eq!(reply.envelope.data()["projection_digest"].as_str(), Some(expected.as_str()));
         assert_eq!(node.projection.backend_kind().as_str(), "fsqlite");
+
+        // An older cut is replayed through SQL as well as segments.
+        let cut = node.projection.cut().clone();
+        let sql = node.replay_cut_on_served_backend(cut.clone()).unwrap();
+        let segments = node.replay_filing_cut(cut).unwrap();
+        assert_ne!(sql.backend_kind(), segments.backend_kind());
+        assert_eq!(sql.canonical_digest().unwrap(), segments.canonical_digest().unwrap());
     }
 
     #[test]

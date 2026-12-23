@@ -1284,11 +1284,7 @@ impl ServiceNode {
     ) -> ServiceReply {
         match err {
             LedgerError::Law(l) => {
-                let exit = match l.exit_code {
-                    3 => ExitCode::DomainLaw,
-                    7 => ExitCode::Authorization,
-                    _ => ExitCode::DomainLaw,
-                };
+                let exit = ExitCode::try_from(l.exit_code).unwrap_or(ExitCode::DomainLaw);
                 self.reply_refusal_for(
                     Some(session),
                     Some(ctx.as_str()),
@@ -1338,6 +1334,18 @@ impl ServiceNode {
                 "WriterDegraded",
                 &r.to_string(),
                 ExitCode::Degraded,
+                vec![],
+            ),
+            // The flush failed after the segment may already have reached its
+            // final name. Only reopening the ledger can tell which happened.
+            fault @ LedgerError::PersistenceFault { .. } => self.reply_refusal_for(
+                Some(session),
+                Some(ctx.as_str()),
+                verb,
+                505,
+                "Indeterminate",
+                &format!("This {} write may have been saved. Recover the writer and check before repeating it; a keyed request can be repeated with the same key. {fault}", ctx.as_str()),
+                ExitCode::Indeterminate,
                 vec![],
             ),
             other => self.reply_refusal_for(
@@ -1392,5 +1400,106 @@ impl ServiceNode {
                 vec![],
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProcessRole;
+    use fpline_core::{DeploymentId, Opid, WorldId};
+    use fpline_runtime::storage::{DurableFs, FlushMode, OsDurableFs, PersistFault};
+    use fpline_time::{Instant, TimeSource};
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// The real filesystem, except that flushing the directory fails once the
+    /// segment has been published under its final name.
+    struct FailedFlush {
+        os: OsDurableFs,
+        published: bool,
+    }
+
+    impl DurableFs for FailedFlush {
+        fn flush_mode(&self) -> FlushMode { self.os.flush_mode() }
+        fn check_dir(&self, dir: &Path) -> Result<(), PersistFault> { self.os.check_dir(dir) }
+        fn exists(&self, path: &Path) -> bool { self.os.exists(path) }
+        fn path_present(&self, path: &Path) -> bool { self.os.path_present(path) }
+        fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> { self.os.read_bytes(path) }
+        fn read_bytes_bounded(&self, path: &Path, n: usize) -> Result<Vec<u8>, PersistFault> {
+            self.os.read_bytes_bounded(path, n)
+        }
+        fn write_temp(&mut self, path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
+            self.os.write_temp(path, bytes)
+        }
+        fn write_temp_exclusive(&mut self, path: &Path, bytes: &[u8]) -> Result<Option<usize>, PersistFault> {
+            self.os.write_temp_exclusive(path, bytes)
+        }
+        fn flush_file(&mut self, path: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+            self.os.flush_file(path, mode)
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+            self.os.rename(from, to)?;
+            self.published = true;
+            Ok(())
+        }
+        fn link_exclusive(&mut self, from: &Path, to: &Path) -> Result<bool, PersistFault> {
+            let linked = self.os.link_exclusive(from, to)?;
+            self.published |= linked;
+            Ok(linked)
+        }
+        fn flush_dir(&mut self, dir: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+            if self.published {
+                return Err(PersistFault::DirFlushFailed { detail: "disk went away".into() });
+            }
+            self.os.flush_dir(dir, mode)
+        }
+        fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> { self.os.remove_file(path) }
+    }
+
+    #[test]
+    fn a_write_that_may_have_been_saved_is_indeterminate_and_the_next_one_is_degraded() {
+        let dir = std::env::temp_dir().join(format!(
+            "fpline-ledger-reply-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let world = WorldId::ShadowOperator {
+            deployment: DeploymentId::new("ledgerreply").unwrap(),
+            opid: Opid::new(1).unwrap(),
+        };
+        let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world, [44; 32], None).unwrap();
+        let credential = node.sessions_mut().issue(
+            "owner", [ServiceRoleCap::Owner].into_iter().collect(),
+            CallerSurface::InteractiveHuman, "fplined", 501,
+        );
+        let session = node.sessions().authenticate(&credential, 501, "fplined").unwrap().clone();
+        let context = ContextId::CellDec;
+        let append = |node: &mut ServiceNode, fs: &mut FailedFlush| {
+            let writer = node.ledger.writer_owner(context).unwrap_or("fplined-CELL-DEC").to_owned();
+            node.ledger.append_batch_with_fs(
+                fs, context, "attempt", writer, "test", hash(b"stack"), DurabilityClass::Durable,
+                vec![DeltaRecord {
+                    subject: "odr_attempt".into(), kind: "open.decision".into(), lane: "operator".into(),
+                    cas_root: None, refs: vec![], payload: b"{}".to_vec(),
+                }],
+                vec![],
+                Some(TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(1_751_328_000), Some(1)).unwrap()),
+                None,
+            ).unwrap_err()
+        };
+        let mut fs = FailedFlush { os: OsDurableFs::new(), published: false };
+        let fault = append(&mut node, &mut fs);
+        assert!(fs.published, "the segment must reach its final name first: {fault}");
+        let reply = node.reply_ledger_error(&session, context, "open.resolve", fault);
+        assert_eq!(reply.exit, ExitCode::Indeterminate);
+        assert_eq!(reply.envelope.refusal().unwrap().code(), 505);
+
+        // The writer now refuses before touching the disk, so this one is known
+        // not to have been saved.
+        let refused = append(&mut node, &mut FailedFlush { os: OsDurableFs::new(), published: false });
+        let reply = node.reply_ledger_error(&session, context, "open.resolve", refused);
+        assert_eq!(reply.exit, ExitCode::Degraded);
+        assert_eq!(reply.envelope.refusal().unwrap().code(), 542);
     }
 }

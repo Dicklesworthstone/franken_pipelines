@@ -1,15 +1,17 @@
 //! Resolve an operational filing read to one retained, ready cut (BD-026).
 use std::collections::{BTreeMap, BTreeSet};
 
+use fpline_core::Digest;
 use fpline_envelope::{Envelope, ExitCode, JsonValue, json};
 use fpline_ledger::{ContextId, DeltaRecord, LedgerBatch};
 use fpline_projection::{
-    DEFAULT_AMOUNT_SCALE, FilingFactRow, ProjectionBatch, ProjectionCut, ProjectionError, ProjectionEvent,
-    ProjectionStore, RegisteredScale,
+    DEFAULT_AMOUNT_SCALE, FilingFactRow, ProjectedAnswer, ProjectionBatch, ProjectionCut, ProjectionError,
+    ProjectionEvent, ProjectionStore, RegisteredScale, TariffTextRow,
 };
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, decode_filing_delta, decode_tariff_delta, optional_opt_str_arg,
+    ServiceNode, ServiceReply, decode_filing_delta, decode_tariff_delta, optional_bool_arg,
+    optional_opt_str_arg,
 };
 use crate::session::VerifiedSession;
 
@@ -110,6 +112,10 @@ impl ServiceNode {
                 }
                 events.push(ProjectionEvent::UpsertFilingFact(row));
             } else if delta.kind == "tariff.doc" {
+                let root = delta.cas_root.ok_or_else(|| {
+                    filing_integrity(batch.seq, "committed tariff.doc has no CAS source root")
+                })?;
+                if verified.insert(root) { Self::verified_filing_source(cas, batch.seq, root)?; }
                 let trow = decode_tariff_delta(batch.seq, delta)
                     .ok_or_else(|| filing_integrity(batch.seq, "undecodable tariff.doc delta"))?;
                 events.push(ProjectionEvent::UpsertTariffText(trow));
@@ -202,12 +208,62 @@ impl ServiceNode {
         Ok(selected)
     }
 
+    /// Search tariff text at one retained cut. A match is served only while the
+    /// stored source behind it still verifies.
+    pub(crate) fn search_tariffs_at_cut(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        query: &str,
+    ) -> Result<ProjectedAnswer<Vec<TariffTextRow>>, Box<ServiceReply>> {
+        let verb = "tariff.search";
+        let allow_older = optional_bool_arg(args, "allow_older_cut", false).map_err(|message| {
+            Box::new(self.reply_refusal(verb, 201, "InvalidFilter", message, ExitCode::Usage, vec![]))
+        })?;
+        let cut = self.filing_read_cut(session, verb, args, allow_older)?;
+        let refuse = |error: ProjectionError| {
+            Box::new(self.filing_reply_at_cut(self.filing_projection_error(session, verb, &error), &cut))
+        };
+        let replay;
+        let projection = if &cut == self.projection.cut() {
+            &self.projection
+        } else {
+            replay = self.replay_filing_cut(cut.clone()).map_err(refuse)?;
+            &replay
+        };
+        let answer = projection.search_tariffs(query, None, false).map_err(refuse)?;
+        let mut verified = BTreeSet::new();
+        for row in &answer.value {
+            let root = Digest::from_bytes(row.source_cas_digest);
+            if verified.insert(root) {
+                Self::verified_filing_source(&self.cas, row.seq, root).map_err(refuse)?;
+            }
+        }
+        Ok(answer)
+    }
+
     pub(crate) fn replay_filing_cut(
         &self,
         cut: ProjectionCut,
     ) -> Result<ProjectionStore, ProjectionError> {
-        let mut projection =
-            ProjectionStore::open_segments(RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?);
+        let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?;
+        self.replay_cut_into(ProjectionStore::open_segments(scale), cut)
+    }
+
+    /// Replay a cut through the backend this build serves from.
+    pub(crate) fn replay_cut_on_served_backend(
+        &self,
+        cut: ProjectionCut,
+    ) -> Result<ProjectionStore, ProjectionError> {
+        let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?;
+        self.replay_cut_into(ProjectionStore::open_profile_default(scale, 1)?, cut)
+    }
+
+    fn replay_cut_into(
+        &self,
+        mut projection: ProjectionStore,
+        cut: ProjectionCut,
+    ) -> Result<ProjectionStore, ProjectionError> {
         for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
             let cap = cut
                 .context_heads

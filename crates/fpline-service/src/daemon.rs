@@ -2462,16 +2462,9 @@ impl ServiceNode {
                 return self.reply_refusal("tariff.search", first.refusal_code, if first.refusal_code == 307 { "FlagAssertion" } else { "BannedWording" }, &first.replacement, ExitCode::Authorization, vec![first.rule_id.clone()]);
             }
         }
-        let ans = match self.projection.search_tariffs(q, None, false) {
+        let ans = match self.search_tariffs_at_cut(session, args, q) {
             Ok(a) => a,
-            Err(e) => {
-                let code = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => 540,
-                    Some("FPLINE-REF-541") => 541,
-                    _ => 542,
-                };
-                return self.reply_refusal("tariff.search", code, "ProjectionUnavailable", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(reply) => return *reply,
         };
         let rows: Vec<JsonValue> = ans
             .value
@@ -3934,7 +3927,7 @@ impl ServiceNode {
             Ok(v) => v,
             Err(r) => return *r,
         };
-        let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, deltas, vec![witness], Some(ev)) { Ok(r) => r, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+        let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, deltas, vec![witness], Some(ev)) { Ok(r) => r, Err(e) => return self.reply_ledger_error(session, ContextId::CellFil, "filing.ingest", e) };
         let _ = self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), rec.seq);
         data.insert("seq".into(), JsonValue::unsigned(rec.seq));
         let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -4219,7 +4212,7 @@ impl ServiceNode {
         let delta = DeltaRecord { kind: delta_kind.into(), lane: delta_lane.into(), subject: delta_subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload };
         let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let receipt = self.append_durable_delta(context, batch_prefix, delta, witness, ev)
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]))?;
+            .map_err(|e| self.reply_ledger_error(session, context, verb, e))?;
         let idem = StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json };
         let anchor = self.finalize_idem_commit(session, ctx_s, verb, "", receipt.seq, Some(idem))?;
         Ok((cas_m.root, receipt.seq, anchor))
