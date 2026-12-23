@@ -3,8 +3,8 @@
 <div align="center">
 
 [![Status](https://img.shields.io/badge/status-early%20implementation-orange)](#honest-status)
-[![Plan](https://img.shields.io/badge/plan-24%2C467%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
-[![Beads](https://img.shields.io/badge/beads-372%20%C2%B7%201%2C587%20edges-1f6feb)](.beads/issues.jsonl)
+[![Plan](https://img.shields.io/badge/plan-24%2C506%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
+[![Beads](https://img.shields.io/badge/beads-462%20%C2%B7%201%2C844%20edges-1f6feb)](.beads/issues.jsonl)
 [![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
@@ -33,16 +33,27 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **Implementation is actively underway (31 workspace crates: 30 in `crates/` plus `xtask`).** Shared identity,
-  deterministic arithmetic, time/gas-day calendars, canonical TOML registries (`registries/*.toml` with all 272
-  refusal codes, verbs, IDs, D-02 flags, 353 gates, questions, obligations, and 6 automata), typed envelopes,
+- **Implementation is actively underway (38 workspace crates: 37 in `crates/` plus `xtask`).** Shared identity,
+  deterministic arithmetic, time/gas-day calendars, canonical TOML registries (`registries/*.toml` with 291
+  refusal codes, of which the plan's canonical table lists 272, verbs, IDs, D-02 flags, 353 gates, questions,
+  obligations, and 6 automata), typed envelopes,
   evidence/claim algebra, role authorization, table-driven automata (`fpline-automata`), `asupersync` runtime
   confinement, deterministic `LabRuntime` fault/oracle harness (`fpline-lab`), CAS object store, multi-context
   authority ledger, `segments` + `fsqlite` projections with verified `FMT-PROJ-1` warm-start checkpoints, `fplined`
   (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`, read-only `question.run`, NS-10 orientation),
   `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk/stamp (`fpline-stamp`) and neutral D-12
   accounting outbox (`fpline-fa-bridge`) domain crates, and `xtask` governance checks are compiled and tested
-  remotely via `rch`.
+  remotely via `rch`. Landed is not the same as verified: 16 beads are waiting for a central test run, and 9 beads
+  have closed, the last on 2026-12-03.
+- **No M0 gate has a recorded pass yet, and M0 acceptance is due 2027-02-26 (§55.11).** The M0 delivery record
+  (`BD-107`, GATE-DLV-00) and the KA-RB oracle runs (`BD-076`, `BD-080`, `BD-083`) are open. `xtask check-scope`
+  (GATE-SCOPE-01) fails on five crates over their line limits: `fpline-service`, `xtask`, `fpline-harvest`,
+  `fpline-ratebase` and `fpline-coupon` (a5c84bef).
+- **The strongest real-data result runs in `web/`.** `web/src/engine.test.ts` reproduces both Commission RM26-6
+  workpapers (−1.423294048624 pp proposed, −0.547985307557 pp final, with their 196/156 and 195/155 cohorts) to 15
+  significant digits, from rows extracted into `web/filings/oil-index.json`, through `fpline-ratebase`'s Kahn kernel
+  compiled to wasm. The product's own `ratebase known-answer run KA-RB-01` still needs the owner-admitted workbook
+  captures (`BD-232`) and reports `known_answer_qualified: false`.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
@@ -53,8 +64,9 @@ The plan describes a system that keeps the evidence attached, end to end:
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: `plan_lint.py --require-lmeaning --require-reg-parity` passes in TOML mode with 0 errors,
   272 canonical refusal codes, and baseline parity.
-- **The bead graph holds 372 beads and 1,587 edges** (0 cycles; 9 bootstrap beads closed, including `BD-001`–`BD-007`,
-  plus bridge beads `BD-950`–`BD-956` tracking end-to-end integration closure).
+- **The bead graph holds 462 beads and 1,844 edges** on 2026-12-22 (0 cycles, counted by
+  `planning/tools/beads_check.py`): 434 open, 16 waiting for verification, 3 blocked and 9 closed (`BD-001`–`BD-007`
+  and two setup beads). Bridge beads `BD-950`–`BD-956` track end-to-end integration closure.
 - **The statistics rules (D-21, D-24) are frozen but not converged.** No gym rank or interval is published until
   GATE-GYM-STATREV-01 closes.
 - **Some decisions are reserved for the owner, and each runs on a default until then.** They include whether real
