@@ -9,7 +9,7 @@
  "inputs_digest": "blake3:e1e428e2a58b3c115f9c3fc77aacb03d2ed81fb25a7584c8e82b9daa1b56ce8b",
  "licence": "public record (FERC Form 6 DBF archive); archive public domain (Zenodo 21965243)",
  "oracle_id": "filing-handcheck/6-700-dbf-2020",
- "outputs_digest": "blake3:d6bba780ab3d5df1a839dfabc07d26087b001bd363a959298ea0fafb2cd91d40",
+ "outputs_digest": "blake3:d2f0c196d70ab68f9559b9d1620e19b4f13449a0dd329f57aad151705e7e4bd7",
  "payload_bytes": 177390,
  "publisher_version": "ferc6-2020.zip md5 35b63993fe73385d2d5df7a63f0c7989",
  "regulation_derived": false,
@@ -17,7 +17,7 @@
  "review_status": "pending_independent_review",
  "reviewer": "",
  "schema": "FMT-ORACLE-1",
- "sha256": "sha256:f112a9b9e6c307329d66e2ca4cd2546e727bcd26059fd6359125917d7fb63644",
+ "sha256": "sha256:08c80c43a0d77936c8255aafda9204ae68b54dc995ee9fa041b33bc8d1c9675c",
  "source": "zenodo:21965243/ferc6-2020.zip!UPLOADERS/FORM6/working/F6_ANNUAL_COST_SERV.DBF",
  "target_path": "data/fixtures/bd-285/form6-p700-dbf/6-700-dbf-2020.json",
  "version": 1

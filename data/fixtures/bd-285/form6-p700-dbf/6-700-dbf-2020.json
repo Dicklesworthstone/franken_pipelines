@@ -18,7 +18,7 @@
   "shared_tool": "scripts/oracle_p700_handcheck.py",
   "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
   "tool": "scripts/oracle_p700_dbf_handcheck.py",
-  "tool_sha256": "d8b2be06876349d175493961104f76fbdf49d25df0fb4679ebde96494cdb2616"
+  "tool_sha256": "aed44e9eb81f0773c5aae6c0f190d9449755dff1424eda07b2e4fac7bf9a5b61"
  },
  "report_year": 2020,
  "respondents": [

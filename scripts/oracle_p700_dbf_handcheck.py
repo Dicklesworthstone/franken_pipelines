@@ -19,7 +19,7 @@ import struct
 import sys
 import tomllib
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 SHARED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oracle_p700_handcheck.py")
 _spec = importlib.util.spec_from_file_location("oracle_p700_handcheck", SHARED)
@@ -42,7 +42,7 @@ def header(blob):
             break
         d = blob[pos:pos + 32]
         name = d[:11].split(b"\0")[0]
-        if not re.fullmatch(rb"[A-Z_][A-Z0-9_]*", name):
+        if not re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_]*", name):
             raise Refused(f"field name {name!r}")
         fields.append({"name": name.decode("ascii"), "type": chr(d[11]),
                        "displacement": struct.unpack("<I", d[12:16])[0],
@@ -92,7 +92,40 @@ def decode(field, raw):
         if raw in (b"?", b" "):
             return {"t": "unset"}, raw
         raise Refused(f"{field['name']}: logical byte {raw!r}")
+    if kind == "D":
+        if raw == b" " * 8:
+            return {"t": "blank"}, raw
+        if not re.fullmatch(rb"[0-9]{8}", raw):
+            raise Refused(f"{field['name']}: date bytes {raw!r}")
+        text = raw.decode("ascii")
+        try:
+            iso = date(int(text[:4]), int(text[4:6]), int(text[6:])).isoformat()
+        except ValueError:
+            return {"t": "invalid_date", "v": text}, raw
+        return {"t": "date", "v": iso}, iso.replace("-", "").encode("ascii")
+    if kind == "M":
+        if len(raw) != 4:
+            raise Refused(f"{field['name']}: an M field is 4 bytes here")
+        block = int.from_bytes(raw, "little")
+        return {"t": "memo_block", "v": str(block)}, block.to_bytes(4, "little")
+    if kind == "0":
+        return {"t": "null_flags", "v": raw.hex()}, bytes.fromhex(raw.hex())
     raise Refused(f"{field['name']}: field type {kind} is not read by this tool")
+
+
+def nulls(fields, values, flags_raw, i):
+    """Mark the nullable fields (descriptor flag 0x02) whose _NullFlags bit is set, in field order."""
+    nullable = [f["name"] for f in fields if f["flags"] & 0x02 and f["type"] != "0"]
+    if flags_raw is None:
+        if nullable:
+            raise Refused(f"record {i}: nullable fields but no _NullFlags column")
+        return
+    bits = int.from_bytes(flags_raw, "little")
+    if len(nullable) > 8 * len(flags_raw) or bits >> len(nullable):
+        raise Refused(f"record {i}: _NullFlags bits do not match the nullable fields")
+    for k, name in enumerate(nullable):
+        if bits >> k & 1:
+            values[name]["null"] = True
 
 
 def records(blob, head):
@@ -116,6 +149,8 @@ def records(blob, head):
             if value is None or again != by_displacement[f["name"]]:
                 raise Refused(f"record {i}: {f['name']} {by_displacement[f['name']]!r} does not re-encode")
             values[f["name"]] = {"raw_hex": by_displacement[f["name"]].hex(), "value": value}
+        flags_field = next((f for f in fields if f["type"] == "0"), None)
+        nulls(fields, values, by_displacement[flags_field["name"]] if flags_field else None, i)
         out.append({"record_number": i, "byte_offset": start, "deleted": flag == b"*",
                     "raw_hex": raw.hex(), "fields": values})
     return out
