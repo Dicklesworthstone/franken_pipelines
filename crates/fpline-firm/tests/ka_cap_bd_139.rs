@@ -1356,44 +1356,113 @@ fn head_on_hauls_to_one_point_are_the_tariffs_question() {
     assert_eq!(far_flex(Some(true)), Ok(Priority::SecondaryOutOfPath));
 }
 
-#[test]
-fn a_shared_station_limit_refuses_what_each_segment_passes() {
-    let line = Line::new();
+const BRANCHES: [&str; 3] = ["W", "E", "BYPASS"];
+fn branch(to: &str) -> Combination {
+    haul("S", to, &[(to, Forward)])
+}
+/// Three branches of 100 leave S. One station passes 150 to W and E together;
+/// the bypass avoids it.
+fn behind_one_station(line: &Line) -> System {
     let mut system = line.system();
-    let name = |s: &str| SegmentId::parse(&format!("SEG-{s}")).unwrap();
-    let branch = |to| Segment {
-        from: point("S"),
-        to: point(to),
-        forward: Steps::flat(line.years(), q(100)),
-        reverse: Steps::default(),
-    };
-    system.segments = BTreeMap::from([(name("W"), branch("W")), (name("E"), branch("E"))]);
-    let west = haul("S", "W", &[("W", Forward)]);
-    let east = haul("S", "E", &[("E", Forward)]);
+    system.segments = BRANCHES
+        .map(|to| {
+            let segment = Segment {
+                from: point("S"),
+                to: point(to),
+                forward: Steps::flat(line.years(), q(100)),
+                reverse: Steps::default(),
+            };
+            (SegmentId::parse(&format!("SEG-{to}")).unwrap(), segment)
+        })
+        .into();
     let envelope = system.envelopes.get_mut(&envelope_id()).unwrap();
-    envelope.combinations = BTreeSet::from([west.clone(), east.clone()]);
+    envelope.combinations = BRANCHES.map(branch).into();
     envelope.shared = vec![SharedLimit {
         across: BTreeSet::from([on("W", Forward), on("E", Forward)]),
         most: q(150),
     }];
-    let grant = |path: &Combination, daily| {
-        let mut g = line.grant("0042", daily);
-        g.primary = path.clone();
-        if let Standing::New {
-            certificate: Some(c),
-            ..
-        } = &mut g.standing
-        {
-            c.covers = [name("W"), name("E")].into();
-        }
-        g
-    };
+    system
+}
+fn branch_grant(line: &Line, path: &Combination, daily: i128) -> Grant {
+    let mut g = line.grant("0042", daily);
+    g.primary = path.clone();
+    if let Standing::New {
+        certificate: Some(c),
+        ..
+    } = &mut g.standing
+    {
+        c.covers = BRANCHES
+            .map(|s| SegmentId::parse(&format!("SEG-{s}")).unwrap())
+            .into();
+    }
+    g
+}
+
+#[test]
+fn a_shared_station_limit_refuses_what_each_segment_passes() {
+    let line = Line::new();
+    let system = behind_one_station(&line);
+    let (west, east) = (branch("W"), branch("E"));
+    let grant = |path: &Combination, daily| branch_grant(&line, path, daily);
     let (one, _) = Rights::new(system).issue(grant(&west, 100)).unwrap();
     refuses(one.issue(grant(&east, 100)), 203);
     let over = line.term(START, END).over();
     assert!(one.deny(&east, over, q(100)) == Ok(Denial::NotQualified));
     refuses(one.deny(&east, over, q(50)), 727);
     one.issue(grant(&east, 50)).unwrap();
+}
+
+#[test]
+fn a_secondary_route_counts_against_a_shared_station_limit() {
+    let line = Line::new();
+    let (west, east, bypass) = (branch("W"), branch("E"), branch("BYPASS"));
+    let grant = |path: &Combination, daily| branch_grant(&line, path, daily);
+    let (one, _) = Rights::new(behind_one_station(&line))
+        .issue(grant(&east, 100))
+        .unwrap();
+
+    // Naming the route in the contract, or adding it later, authorizes the
+    // whole 100 through a station that has 50 left.
+    let mut named = grant(&bypass, 100);
+    named.secondary = BTreeSet::from([west.clone()]);
+    refuses(one.issue(named), 203);
+    let (taken, right) = one.issue(grant(&bypass, 100)).unwrap();
+    refuses(taken.flex(&right, &west, q(1)), 203);
+
+    // 50 fits, and then the station is spoken for.
+    let over = line.term(START, END).over();
+    let (two, right) = one.issue(grant(&bypass, 50)).unwrap();
+    refuses(two.deny(&west, over, q(50)), 727);
+    let (three, class) = two.flex(&right, &west, q(50)).unwrap();
+    assert_eq!(class, Priority::SecondaryOutOfPath);
+    assert!(three.deny(&west, over, q(1)) == Ok(Denial::NotQualified));
+    refuses(three.issue(grant(&west, 1)), 203);
+
+    // Passing half of it on neither adds to the load nor frees the station.
+    let half = line.short(&right, "half", 25, "2028-01-01", "2028-01-31");
+    let (four, _) = three.release(&half).unwrap();
+    four.flex(&right, &west, q(1)).unwrap();
+    refuses(four.issue(grant(&west, 1)), 203);
+}
+
+#[test]
+fn segments_in_series_use_a_shared_limit_once() {
+    let line = Line::new();
+    let mut system = line.system();
+    let envelope = system.envelopes.get_mut(&envelope_id()).unwrap();
+    envelope.shared = vec![SharedLimit {
+        across: BTreeSet::from([on("1", Forward), on("2", Forward)]),
+        most: q(5_000),
+    }];
+    let (rights, root) = Rights::new(system)
+        .issue(line.grant("0042", 5_000))
+        .unwrap();
+    let term = line.term("2028-01-01", "2028-02-01");
+    let (parts, [_, far]) = rights.segment(&root, &point("B"), &term).unwrap();
+    let last = haul("C", "D", &[("3", Forward)]);
+    let (_, class) = parts.flex(&far, &last, q(5_000)).unwrap();
+    assert_eq!(class, Priority::SecondaryInPath);
+    refuses(rights.issue(line.grant("0043", 1)), 203);
 }
 
 #[test]

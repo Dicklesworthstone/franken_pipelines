@@ -67,8 +67,10 @@ Each algebra operation returns a new state, with the right, notice or priority c
 - `INV-CAP-01`, `INV-CAP-02`: on every segment, direction and instant, a right's entitlement less its
   children's is never negative, and each derived right has one parent. A refused operation returns no state.
 - `INV-CAP-04`, `INV-CAP-09`: a new root fits the unsold design capacity of each directed segment.
-  Every authorized movement lies in its cited envelope and within that envelope's shared limits. A
-  right recorded from a filing is neither screened nor given an envelope.
+  Every authorized movement lies in its cited envelope and within that envelope's shared limits. Gas
+  crossing several limited segments along one contract path counts once. A right with a secondary
+  route through the limit counts for all it has left. A right recorded from a filing is neither
+  screened nor given an envelope.
 - A recall changes entitlement from its flow instant only.
 - The cap and the bidding exemption are settled before any rate is compared. Contracting never delays
   a first nomination.

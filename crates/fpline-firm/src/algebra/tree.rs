@@ -510,8 +510,8 @@ impl Rights {
             .collect()
     }
 
-    /// INV-CAP-01 and INV-CAP-02 over the whole state, in one pass.
-    pub fn verify(&self) -> Result<()> {
+    /// `X_r` for every right, in one pass.
+    fn remaining(&self) -> Result<BTreeMap<&RuntimeId, Exercisable>> {
         let mut left: BTreeMap<&RuntimeId, Exercisable> = self
             .held
             .iter()
@@ -522,7 +522,13 @@ impl Rights {
                 take(left.get_mut(parent).ok_or(Error::Orphan)?, &h.entitlement)?;
             }
         }
-        if left
+        Ok(left)
+    }
+
+    /// INV-CAP-01 and INV-CAP-02 over the whole state.
+    pub fn verify(&self) -> Result<()> {
+        if self
+            .remaining()?
             .values()
             .any(|x| x.values().any(Steps::is_negative_anywhere))
         {
@@ -572,21 +578,50 @@ impl Rights {
 
     fn shared(&self, envelope: &Envelope) -> Result<()> {
         for limit in &envelope.shared {
-            let mut total = Steps::default();
-            for root in self.held.values().filter(|h| h.parent.is_none()) {
-                let mut used = Steps::default();
-                for s in &limit.across {
-                    if let Some(e) = root.entitlement.get(s) {
-                        used = used.larger(e)?;
-                    }
-                }
-                total = total.plus(&used)?;
-            }
-            if less(limit.most, total.within(envelope.effective).most()) {
+            if less(
+                limit.most,
+                self.load(limit)?.within(envelope.effective).most(),
+            ) {
                 return Err(Error::OutsideEnvelope);
             }
         }
         Ok(())
+    }
+
+    /// The most the held rights may together send through a shared limit.
+    /// Gas on a contract's own path crosses its segments in series, so it
+    /// counts once. A right that can also reach the limit by a secondary route
+    /// may send everything it has left that way.
+    fn load(&self, limit: &SharedLimit) -> Result<Steps> {
+        let most = |x: Vec<&Steps>| {
+            x.into_iter()
+                .try_fold(Steps::default(), |most, q| most.larger(q))
+        };
+        let mut total = Steps::default();
+        let mut along: BTreeMap<&RuntimeId, Exercisable> = BTreeMap::new();
+        for (id, left) in self.remaining()? {
+            let h = self.get(id)?;
+            let strays = h
+                .uses
+                .keys()
+                .flat_map(|c| &c.path)
+                .any(|s| limit.across.contains(s) && !h.entitlement.contains_key(s));
+            if strays {
+                total = total.plus(&most(left.values().collect())?)?;
+                continue;
+            }
+            let contract = along.entry(self.liable(id)?).or_default();
+            for (s, q) in left {
+                if limit.across.contains(&s) {
+                    let flow = contract.entry(s).or_default();
+                    *flow = flow.plus(&q)?;
+                }
+            }
+        }
+        for contract in along.values() {
+            total = total.plus(&most(contract.values().collect())?)?;
+        }
+        Ok(total)
     }
 
     /// `issue`: a new root. The checks run in this order, and the first
@@ -1053,17 +1088,8 @@ impl Rights {
             .iter()
             .filter(|l| c.path.iter().any(|s| l.across.contains(s)))
         {
-            let mut total = daily;
-            for root in self.held.values().filter(|h| h.parent.is_none()) {
-                let used = limit
-                    .across
-                    .iter()
-                    .filter_map(|s| root.entitlement.get(s))
-                    .map(|q| q.within(over).most())
-                    .fold(Q::ZERO, larger);
-                total = plus(total, used)?;
-            }
-            if less(limit.most, total) {
+            let held = self.load(limit)?.within(over).most();
+            if less(limit.most, plus(held, daily)?) {
                 return Ok(false);
             }
         }
