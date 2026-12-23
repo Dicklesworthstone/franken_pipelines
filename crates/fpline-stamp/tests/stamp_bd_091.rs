@@ -34,6 +34,8 @@ const SHARED_CONCEPT_MAP_TOML: &str =
 const KEYSTONE_FIXTURE_TOML: &str =
     include_str!("../../../fixtures/stamp/keystone_p700_2021_2025.toml");
 const WORDING_REGISTRY_TOML: &str = include_str!("../../../registries/wording.toml");
+const REAL_2025_MAP_TOML: &str =
+    include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2025-04-01.toml");
 const WORDING_SMOKE_TOML: &str =
     include_str!("../../../fixtures/stamp/wording_smoke_subset.toml");
 
@@ -266,6 +268,24 @@ fn build_p700_fixture(
     year: i32,
     minor: [i128; 7],
 ) -> (Page700Rules, Vec<FilingSelection>, Disclosure) {
+    build_p700_fixture_cells(cid, year, minor, |line, period| FilingCell {
+        respondent: FilingRespondent::Cid(scope(cid)),
+        form: FilingForm::Form6,
+        period: FilingPeriod::Duration(period),
+        locator: FilingLocator::PageLine {
+            page: "700".into(),
+            line: line.printed_line().into(),
+            column: Some("current-year".into()),
+        },
+    })
+}
+
+fn build_p700_fixture_cells(
+    cid: &str,
+    year: i32,
+    minor: [i128; 7],
+    cell_for: impl Fn(Page700Line, TimeInterval) -> FilingCell,
+) -> (Page700Rules, Vec<FilingSelection>, Disclosure) {
     let period = annual_period(year, 0).expect("annual period");
     let issuer = RecordedIssuerAct::from_admitted(
         IssuerAct {
@@ -321,16 +341,7 @@ fn build_p700_fixture(
     let mut versions = Vec::new();
     let mut queries = Vec::new();
     for (idx, line) in Page700Line::ALL.into_iter().enumerate() {
-        let cell = FilingCell {
-            respondent: FilingRespondent::Cid(scope(cid)),
-            form: FilingForm::Form6,
-            period: FilingPeriod::Duration(period),
-            locator: FilingLocator::PageLine {
-                page: "700".into(),
-                line: line.printed_line().into(),
-                column: Some("current-year".into()),
-            },
-        };
+        let cell = cell_for(line, period);
         bindings.push(Page700Binding {
             line,
             cell: cell.clone(),
@@ -465,6 +476,75 @@ fn rerender_line9() {
         let flag_entries = draft1.flags.entries();
         assert_eq!(flag_entries.len(), 10);
         assert!(flag_entries.iter().all(|(_, hf)| !hf.value()));
+    }
+}
+
+#[test]
+fn real_2025_map_renders_lines_7c_and_8_at_the_year_end_instant() {
+    // FERC's form-6-2025-04-01 taxonomy declares ReturnOnRateBase (7c) and
+    // IncomeTaxAllowance (8) with periodType instant, and filers report both at the end
+    // of the calendar year. All other Page 700 lines are annual durations.
+    let map = ConceptMap::load(REAL_2025_MAP_TOML, sha256_bytes(REAL_2025_MAP_TOML.as_bytes()))
+        .expect("load the real 2025-04-01 Page 700 map");
+    let lint = load_lint();
+    let row = load_keystone_years()
+        .into_iter()
+        .find(|row| row.year == 2025)
+        .expect("2025 fixture row");
+    let (rules, sels, reader) = build_p700_fixture_cells("C001060", 2025, row.minor, |line, period| {
+        let entry = map.entry_for_line(line.printed_line()).expect("mapped Page 700 line");
+        let year_end = line.xbrl_year_end_instant();
+        FilingCell {
+            respondent: FilingRespondent::Cid(scope("C001060")),
+            form: FilingForm::Form6,
+            period: if year_end { FilingPeriod::Instant(period.end()) } else { FilingPeriod::Duration(period) },
+            locator: FilingLocator::Xbrl {
+                element: FilingQName {
+                    namespace: entry.concept.namespace.clone(),
+                    local_name: entry.concept.local_name.clone(),
+                },
+                context: if year_end { "c-year-end" } else { "c-annual" }.into(),
+                dimensions: BTreeMap::new(),
+            },
+        }
+    });
+    let periods: Vec<bool> = rules
+        .spec()
+        .bindings
+        .iter()
+        .map(|binding| matches!(binding.cell.period, FilingPeriod::Instant(_)))
+        .collect();
+    assert_eq!(periods, [false, false, false, false, true, true, false]);
+    let spec = default_spec(2025, &map);
+    let extra = CrossScheduleInputs {
+        line10_revenue: Some(Money::new(Ccy::Usd, row.l10_revenue)),
+        line11_barrels: Some(row.l11_barrels),
+        line12_barrel_miles: Some(row.l12_barrel_miles),
+        pages_600_barrels: Some(row.p600_barrels),
+        pages_601_barrel_miles: Some(row.p601_barrel_miles),
+        cer_annual_barrels: Some(row.cer_barrels),
+        ..CrossScheduleInputs::default()
+    };
+    let req = RenderRequest {
+        spec: Some(&spec),
+        concept_map: &map,
+        rules: &rules,
+        selections: &sels,
+        sender: &Label::public(),
+        view_context: &reader.context(),
+        audience: Audience::Internal,
+        assurance: AssuranceGuard::m0_default(),
+        wording_lint: &lint,
+        extra,
+    };
+    let draft = render_form6_p700(&req).expect("render Page 700 on the real 2025-04-01 map");
+    assert!(draft.gaps.is_empty(), "lines 7c and 8 must not become gaps: {:?}", draft.gaps);
+    assert_eq!(draft.computed_total_cos, Some(Money::new(Ccy::Usd, row.minor[6])));
+    assert_eq!(draft.cos_residual, Some(Money::new(Ccy::Usd, 0)));
+    for (i, p700_line) in Page700Line::ALL.into_iter().enumerate() {
+        let dl = &draft.pages[0].lines[i];
+        assert_eq!(dl.line, p700_line.printed_line());
+        assert_eq!(dl.amount, Some(Money::new(Ccy::Usd, row.minor[i])));
     }
 }
 
