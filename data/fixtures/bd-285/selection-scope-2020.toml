@@ -1,0 +1,70 @@
+schema = "fpline.filing-handcheck-rule/1"
+oracle_id = "filing-handcheck/2-scope-2020"
+bead = "BD-285"
+written = "2026-12-23"
+purpose = """The round-6 case 'non-total versus aggregate scope' on filed bytes. Page 114 values by utility-type \
+column, read independently from the 2020 DBF and from the 2021 XBRL prior-year facts."""
+disclosure = """Written after viewing layout metadata only: the F2_114 field names, the UtilityTypeAxis members and \
+default in sched-114_2022-01-01_def.xml, and the number of prior_year facts per dimension set in the two cohort 2021 \
+fixtures (13 GasUtilityMember facts each). No GAS_, ELEC_ or OTHER_ value and no member fact value was read before \
+this file was committed. The TOT_YR values and the no-dimension prior_year values were already read for the crosswalk \
+agreement at 48300165."""
+
+[inputs]
+crosswalk = "form2-crosswalk/2-crosswalk-2020.json: lines with page 114, vintage 2022-01-01 and class supported"
+dbf = "form2-dbf/2-dbf-2020.json"
+xbrl = "the form2-p110-p114-p313 fixture of each cohort member's 2021 filing"
+taxonomy = "data/fixtures/bd-055/form2/form-2-2022-01-01.zip: the sched-114 definition linkbase"
+
+[cohort]
+C000118 = { dbf_respondent = 176, name_prefix = "alliance" }
+C000581 = { dbf_respondent = 82, name_prefix = "viking" }
+
+[[scope]]
+id = "aggregate"
+dbf_field = "TOT_YR"
+xbrl = "no dimension: the UtilityTypeAxis default, UtilityTypeDomain"
+
+[[scope]]
+id = "gas"
+dbf_field = "GAS_YR"
+member = "GasUtilityMember"
+
+[[scope]]
+id = "electric"
+dbf_field = "ELEC_YR"
+member = "ElectricUtilityMember"
+
+[[scope]]
+id = "other"
+dbf_field = "OTHER_YR"
+member = "OtherUtilityMember"
+
+[taxonomy_check]
+require = """In sched-114_2022-01-01_def.xml, UtilityTypeAxis has dimension-default UtilityTypeDomain, and the \
+domain-member arcs from UtilityTypeDomain reach exactly GasUtilityMember, ElectricUtilityMember and \
+OtherUtilityMember. Otherwise refuse."""
+
+[records]
+dbf = "SPPLMNT_NU 0 and REPORT_PRD 12, not deleted. More than one live record per ROW_NUM refuses."
+xbrl = """Facts with column prior_year on the line label 114.<element>. A context with exactly one dimension, \
+UtilityTypeAxis, takes its member's scope. A context with no dimension is aggregate. Any other dimension set is \
+listed as unscoped and not compared."""
+
+[outcomes]
+per_scope = ["agree", "differ", "differ_within_xbrl", "dbf_only", "xbrl_only", "neither"]
+note = "Exact integer equality, as in the crosswalk agreement. A DBF null is absent. A differ is reported, never reconciled."
+
+[checks]
+dbf_columns_sum = "TOT_YR equals GAS_YR + ELEC_YR + OTHER_YR. Reported as holds, fails or incomplete (a null column)."
+xbrl_members_sum = """The no-dimension fact equals the sum of the member facts present. Reported as holds, fails, or \
+incomplete when the aggregate or every member is absent."""
+substitution_visible = """Per line and source: whether the gas value differs from the aggregate. Where they are equal, \
+a reader that takes the gas fact for the aggregate still gives the right number on that line, so that line cannot \
+detect the substitution."""
+
+[expected]
+aggregate = "The C1-C3 terms are aggregate. The expected value is the no-dimension fact. A member fact is never the aggregate."
+aggregate_missing = """With no no-dimension fact but a member fact present, the expected outcome is unavailable, typed \
+as the attribution guard's MissingCell, refusal 270 FilingIncomplete (crates/fpline-regscreen/src/ror_interval.rs:51,62). \
+This mapping is the author's reading and needs the reviewer's check."""
