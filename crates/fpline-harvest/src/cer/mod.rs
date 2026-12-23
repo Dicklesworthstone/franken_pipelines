@@ -177,8 +177,11 @@ pub struct CerSeriesKey {
 pub enum CerQuantityUnit {
     ThousandCubicMetresPerDay,
     GigajoulesPerDay,
-    /// The reported number of percentage points, not a unit fraction.
-    Percent,
+    /// A unit fraction exactly as published: `0.19` is nineteen percent. CER's
+    /// `apportionment.csv` reports apportionment this way under the header
+    /// `Apportionment Percentage` (1,196 values in 0.0..=0.99 on 2026-12-23), so the
+    /// value is never read as percentage points.
+    Fraction,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CerField {

@@ -63,7 +63,7 @@ impl MonthlyKind {
                 "Key Point",
                 "Original Nominations (1000 m3/d)",
                 "Accepted Nominations (1000 m3/d)",
-                "Apportionment Percent",
+                "Apportionment Percentage",
             ],
         }
     }

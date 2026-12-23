@@ -372,15 +372,19 @@ month or year field refuses; daily rows are never silently aggregated.
 Oil retains reported throughput and available, nameplate, committed and
 uncommitted capacities in exact `1000 m3/d`. A monthly row's daily-rate
 statistic is not converted to a monthly total. Apportionment retains original
-and accepted nominations, optional available capacity, and reported percent
-as percentage points. Blank accepted nominations stay missing even when the
-original nomination and apportionment percentage are present. Signed and
+and accepted nominations, optional available capacity, and the published
+`Apportionment Percentage` column as the unit fraction CER reports (`0.085` is
+8.5%, `CerQuantityUnit::Fraction`), never as percentage points. Blank accepted
+nominations stay missing even when the original nomination and apportionment
+fraction are present. Signed and
 out-of-range source values remain inspectable reported values; parsing does
 not certify physical plausibility, allocations or a filed proration rule.
 
 Both readers preserve company, pipeline, key point and every declared optional
 direction, trade type, commodity, product and service dimension without
-normalization. Oil requires nonempty direction, trade type and product. The
+normalization. Oil requires a nonempty product. Direction and trade type keep
+their exact token, so the published Keystone file's monthly `total` row, which
+leaves both blank, is a series of its own. The
 full exact series/month key must be unique: identical and conflicting
 duplicate rows refuse with 207. Different products, directions and declared
 service scopes remain separate observations. Unknown additional columns stay

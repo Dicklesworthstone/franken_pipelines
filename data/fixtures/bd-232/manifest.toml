@@ -66,9 +66,9 @@ fixture_only = true
 [[fixture]]
 path = "cer-apportionment.csv"
 role = "cer_apportionment"
-bytes = 268
-sha256 = "sha256:4b0de2eb9458450cf456da90be9aa5d119999c5933bfa28c86ff02531fc23ae6"
-blake3 = "blake3:431d8dc1969bd13be4a1e8e0d62f2d1b49bac7ca3821629ecf4fe7be9e9a8544"
+bytes = 273
+sha256 = "sha256:6b22a7693142f0f60f5ad8a52e5066d1e838a88abe05bf555eee831149e02dc4"
+blake3 = "blake3:f7ae0be8e03afa690db80a8904d3b96dd98c33a3e1a4b2a2621c15f00de308bd"
 fixture_only = true
 
 [[fixture]]

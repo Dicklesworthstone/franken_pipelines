@@ -53,8 +53,9 @@ pub struct CerApportionmentRow {
     pub original_nominations: Option<CerDecimal>,
     pub accepted_nominations: Option<CerDecimal>,
     pub available_capacity: Option<CerDecimal>,
-    /// Reported percent, e.g. `8.5` is exactly 8.5%, not the fraction 0.085.
-    pub apportionment_percent: Option<CerDecimal>,
+    /// The published `Apportionment Percentage` column, which CER reports as a unit
+    /// fraction: `0.085` is 8.5%. Kept exactly as reported, in `CerQuantityUnit::Fraction`.
+    pub apportionment_fraction: Option<CerDecimal>,
     pub record: u64,
     pub locator: String,
     pub fields: BTreeMap<String, CerField>,
@@ -95,10 +96,10 @@ impl CerApportionmentSnapshot {
                 original_nominations: volume("Original Nominations (1000 m3/d)")?,
                 accepted_nominations: volume("Accepted Nominations (1000 m3/d)")?,
                 available_capacity: volume("Available Capacity (1000 m3/d)")?,
-                apportionment_percent: quantity(
+                apportionment_fraction: quantity(
                     &row.fields,
-                    "Apportionment Percent",
-                    CerQuantityUnit::Percent,
+                    "Apportionment Percentage",
+                    CerQuantityUnit::Fraction,
                 )?,
                 date: row.date,
                 month: row.month,

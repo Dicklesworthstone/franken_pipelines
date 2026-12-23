@@ -9,7 +9,7 @@ use fpline_time::{AvailabilityTime, CivilDate, Month};
 use fpline_units::Rational;
 
 const OIL_HEADER: &str = "Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Product,Available Capacity (1000 m3/d),Throughput (1000 m3/d),Nameplate Capacity (1000 m3/d),FIXTURE_MARKER\n";
-const APPORTIONMENT_HEADER: &str = "Date,Month,Year,Company,Pipeline,Key Point,Original Nominations (1000 m3/d),Accepted Nominations (1000 m3/d),Apportionment Percent,FIXTURE_MARKER\n";
+const APPORTIONMENT_HEADER: &str = "Date,Month,Year,Company,Pipeline,Key Point,Original Nominations (1000 m3/d),Accepted Nominations (1000 m3/d),Apportionment Percentage,FIXTURE_MARKER\n";
 const KEYSTONE: &[u8] = include_bytes!("../../../data/fixtures/bd-232/cer-keystone.csv");
 const APPORTIONMENT: &[u8] = include_bytes!("../../../data/fixtures/bd-232/cer-apportionment.csv");
 
@@ -126,10 +126,10 @@ fn preexisting_keystone_fixture_pins_exact_monthly_source_values_and_locators() 
 
 #[test]
 fn preexisting_apportionment_fixture_keeps_missing_accepted_nominations() {
-    assert_eq!(APPORTIONMENT.len(), 268);
+    assert_eq!(APPORTIONMENT.len(), 273);
     assert_eq!(
         sha(APPORTIONMENT),
-        SourceSha256::parse_hex("4b0de2eb9458450cf456da90be9aa5d119999c5933bfa28c86ff02531fc23ae6")
+        SourceSha256::parse_hex("6b22a7693142f0f60f5ad8a52e5066d1e838a88abe05bf555eee831149e02dc4")
             .unwrap()
     );
     let parsed = apportionment(APPORTIONMENT).unwrap();
@@ -147,19 +147,19 @@ fn preexisting_apportionment_fixture_keeps_missing_accepted_nominations() {
             .is_empty()
     );
     assert_eq!(
-        row.apportionment_percent.as_ref().unwrap().value(),
-        Rational::new(17, 2).unwrap()
+        row.apportionment_fraction.as_ref().unwrap().value(),
+        Rational::new(17, 200).unwrap()
     );
     assert_eq!(
-        row.apportionment_percent.as_ref().unwrap().unit(),
-        CerQuantityUnit::Percent
+        row.apportionment_fraction.as_ref().unwrap().unit(),
+        CerQuantityUnit::Fraction
     );
     assert!(row.key.direction.is_none());
     assert!(row.key.trade_type.is_none());
     assert!(row.key.product.is_none());
     assert_eq!(
         row.locator,
-        format!("csv@1:record=1;bytes={}..268", APPORTIONMENT_HEADER.len())
+        format!("csv@1:record=1;bytes={}..273", APPORTIONMENT_HEADER.len())
     );
     for field in row.fields.values() {
         assert_eq!(
@@ -245,17 +245,17 @@ fn reported_values_keep_zero_missing_and_unusual_signed_values_distinct() {
         Rational::ZERO
     );
     assert!(parsed.rows()[1].accepted_nominations.is_none());
-    assert!(parsed.rows()[1].apportionment_percent.is_none());
+    assert!(parsed.rows()[1].apportionment_fraction.is_none());
     assert_eq!(
         parsed.rows()[2]
-            .apportionment_percent
+            .apportionment_fraction
             .as_ref()
             .unwrap()
             .value(),
         Rational::new(501, 4).unwrap()
     );
     // Source observation parsing does not certify an allocation or silently
-    // clip a reported out-of-range value to a plausible percentage.
+    // clip a reported out-of-range value to a plausible fraction.
     assert_eq!(
         parsed.rows()[2]
             .original_nominations
@@ -601,4 +601,89 @@ fn published_keystone_shape_still_refuses_blank_product_key_and_duplicate_totals
     let parsed = published_keystone(&[heavy, blank_heavy.as_str()]).unwrap();
     assert_eq!(parsed.rows().len(), 2);
     assert_ne!(parsed.rows()[0].key, parsed.rows()[1].key);
+}
+
+/// Header (after its UTF-8 byte-order mark) and four records of CER's published
+/// `apportionment.csv`, copied byte for byte on 2026-12-23: two 2017-01 Mainline rows
+/// whose quoted pipeline name ends in CRLF, the 2026-09 Keystone row reporting 0.0
+/// and the 2026-09 Mainline row with a blank apportionment.
+const PUBLISHED_APPORTIONMENT_HEADER: &str = "Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Original Nominations (1000 m3/d),Accepted Nominations (1000 m3/d),Apportionment Percentage\r\n";
+const PUBLISHED_APPORTIONMENT_ROWS: [&str; 4] = [
+    "2017-01-01,1,2017,Enbridge Pipelines Inc.,\"Enbridge Canadian Mainline system\r\n\",Kerrobert - Line 4/67,,,384.383,,0.33\r\n",
+    "2017-01-01,1,2017,Enbridge Pipelines Inc.,\"Enbridge Canadian Mainline system\r\n\",system,,,710.02837516129,582.4099687096774,0.33\r\n",
+    "2026-09-01,9,2026,South Bow GP (Canada) Ltd.,Keystone pipeline,\"International boundary at or near Haskett, Manitoba\",48.9989,-97.9577,97.62,,0.0\r\n",
+    "2026-09-01,9,2026,Enbridge Pipelines Inc.,\"Enbridge Canadian Mainline system\r\n\",system,,,658.9127666666667,658.9127666666667,\r\n",
+];
+
+#[test]
+fn published_apportionment_is_a_unit_fraction_kept_exactly() {
+    let bytes = format!(
+        "\u{feff}{PUBLISHED_APPORTIONMENT_HEADER}{}",
+        PUBLISHED_APPORTIONMENT_ROWS.concat()
+    )
+    .into_bytes();
+    let mut source = capture(&bytes, 1, 0);
+    source.source_key = "cer.apportionment".into();
+    let parsed = CerApportionmentSnapshot::parse(
+        &bytes,
+        apportionment_schema(
+            PUBLISHED_APPORTIONMENT_HEADER,
+            CerMonthlyDateConvention::MonthStart,
+        ),
+        source,
+    )
+    .unwrap();
+    let rows = parsed.rows();
+    assert_eq!(rows.len(), 4);
+    let fraction = |i: usize| rows[i].apportionment_fraction.as_ref();
+    // 0.33 is thirty-three percent, never 0.33 percentage points.
+    for i in [0, 1] {
+        assert_eq!(fraction(i).unwrap().value(), Rational::new(33, 100).unwrap());
+        assert_eq!(fraction(i).unwrap().unit(), CerQuantityUnit::Fraction);
+        assert_eq!(rows[i].key.pipeline, "Enbridge Canadian Mainline system\r\n");
+    }
+    assert_eq!(rows[0].key.point, "Kerrobert - Line 4/67");
+    assert_eq!(
+        rows[0].original_nominations.as_ref().unwrap().value(),
+        Rational::new(384_383, 1_000).unwrap()
+    );
+    assert!(rows[0].accepted_nominations.is_none());
+    assert_eq!(
+        rows[1].accepted_nominations.as_ref().unwrap().value(),
+        Rational::new(5_824_099_687_096_774, 10_000_000_000_000).unwrap()
+    );
+    // A reported zero stays a value; a blank stays missing.
+    assert_eq!(fraction(2).unwrap().value(), Rational::ZERO);
+    assert!(fraction(3).is_none());
+    assert!(rows[3].fields["Apportionment Percentage"].raw_token.is_empty());
+    assert_eq!(
+        rows[3].accepted_nominations.as_ref().unwrap().value(),
+        rows[3].original_nominations.as_ref().unwrap().value()
+    );
+    for row in rows {
+        for field in row.fields.values() {
+            assert_eq!(&bytes[field.span.clone()], field.raw_token.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn apportionment_schema_without_the_published_column_name_refuses() {
+    // The percentage-points reading had its own column name; a schema naming it can no
+    // longer be admitted, so a fraction cannot be read back as points.
+    for header in [
+        PUBLISHED_APPORTIONMENT_HEADER.replace("Apportionment Percentage", "Apportionment Percent"),
+        PUBLISHED_APPORTIONMENT_HEADER.replace(",Apportionment Percentage", ""),
+    ] {
+        assert_eq!(
+            CerApportionmentSchema::new(
+                id("synthetic.schema"),
+                sha(b"schema"),
+                headers(&header),
+                CerMonthlyDateConvention::MonthStart
+            )
+            .unwrap_err(),
+            CerError::SchemaDrift
+        );
+    }
 }
