@@ -61,7 +61,7 @@ pub fn unit(case: Unit) -> Vec<Sample> {
         sample.expected = "500-on-each-leg".into();
         sample.observed = if totals.len() == 2 && totals.values().all(|&v| v == Some(q(500))) {
             "500-on-each-leg".into()
-        } else { format!("{totals:?}") };
+        } else { format!("{:?}", totals.values().collect::<Vec<_>>()) };
         run.samples.push(sample);
     }
     run.samples

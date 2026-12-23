@@ -4,7 +4,7 @@ use super::{
     corridor::*, driver::*, random::{COUNT, Draw}, scenario::*,
 };
 use fpline_core::hash::hash;
-use std::{collections::{BTreeMap,BTreeSet}, fs::OpenOptions, io::Write};
+use std::{collections::BTreeMap, fs::OpenOptions, io::Write};
 
 struct Plan {
     day: usize,

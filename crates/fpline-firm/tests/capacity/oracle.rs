@@ -1,7 +1,7 @@
 //! Compare the production state against an independent replay. All quantities
 //! are rational. A refusal is checked against the original bytes by the driver.
 use super::{corridor::*, model::*, scenario::*};
-use fpline_firm::algebra::{Origin, Q, Rights, Steps};
+use fpline_firm::algebra::{Origin, Rights, Steps};
 use fpline_time::Cycle;
 use std::collections::BTreeMap;
 
