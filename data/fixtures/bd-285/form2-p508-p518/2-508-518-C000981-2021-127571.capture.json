@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000981"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:2d2e95d5094e037d76d78205a786e6463d9df8892e80514ebb52aa2e702e4324",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C000981-2021-127571",
+ "outputs_digest": "blake3:208d42a41c376b2a785435d39da0c1f256f01cd9140aec4be9e472c56b9e95e2",
+ "payload_bytes": 728648,
+ "publisher_version": "ferc2-xbrl-2021.zip md5 6767786aa71295f29e9045b77c6d1fc9",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:06:55Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:986f94729f222bd719cba3ca1ed1470d7f24a3fd81f9db8589fa2c7380f9fd78",
+ "source": "ecollection:127571 via zenodo:23296841/ferc2-xbrl-2021.zip!Colorado_Interstate_Gas_Company,_L.L.C._form2_Q4_1648781033.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C000981-2021-127571.json",
+ "version": 1
+}

@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C010284"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:b1dd58c4fc71cc58ef899c0d4c22ecaf90c9a3e4fd9fa034c92322bdf7ea712e",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C010284-2024-321600",
+ "outputs_digest": "blake3:f2523435f39d6e87921563fa31ef405f5709d28bf2dc7cc74d68b31af9eb25bb",
+ "payload_bytes": 94039,
+ "publisher_version": "ferc2-xbrl-2024.zip md5 2ab877f7765c1c5274c01efbe3ef01c4",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:17Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:3aa0e4f552b7902ee8d21b4e1b6718d1dfbebd929662ce281a2ee2a0c877b701",
+ "source": "ecollection:321600 via zenodo:23296841/ferc2-xbrl-2024.zip!Spire_Stl_Pipeline_Llc_form2_Q4_1742939650.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C010284-2024-321600.json",
+ "version": 1
+}

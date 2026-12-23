@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C004602"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:c868d416894d6b33cf354b65660b5b3b9d4025a57df89e02d6c5817a8cfd3832",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C004602-2022-163476",
+ "outputs_digest": "blake3:2f485ca90bc16c30ea89454592eed81fbf1652200092df2e0e94748118dccff9",
+ "payload_bytes": 331182,
+ "publisher_version": "ferc2-xbrl-2022.zip md5 8494e03481ccea159bad3051f6e7ab8b",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:07:08Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:a9c9509fe32422972a5d479cd8d7531cc6e0e6925cfb682349795249e67af8ec",
+ "source": "ecollection:163476 via zenodo:23296841/ferc2-xbrl-2022.zip!Rover_Pipeline_LLC_form2_Q4_1681500453.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C004602-2022-163476.json",
+ "version": 1
+}

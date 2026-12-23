@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000060"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:1777cd056a0fccb4fa764d043521f38e34d31af0478bde6f76d1b5f2117f3c0c",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C000060-2025-415649",
+ "outputs_digest": "blake3:4dc85326ae56a1b4a6a369dbb5815e9c3b2e954243bbe95216c5135cedbe06d1",
+ "payload_bytes": 1291763,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:976cc6e88570ebe2770125a03dd19597f8e4d564f278224947e8c25f1d50ee83",
+ "source": "ecollection:415649 via zenodo:23296841/ferc2-xbrl-2025.zip!Northern_Natural_Gas_Company_form2_Q4_1776717316.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C000060-2025-415649.json",
+ "version": 1
+}

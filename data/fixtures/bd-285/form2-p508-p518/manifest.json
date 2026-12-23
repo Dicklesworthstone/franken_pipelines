@@ -1,0 +1,553 @@
+{
+ "archives": [
+  {
+   "archive": "ferc2-xbrl-2021.zip",
+   "md5": "6767786aa71295f29e9045b77c6d1fc9",
+   "retrieved_at": "2026-12-23T18:06:55Z",
+   "sha256": "619c6e8bb8691b63e8fc2e1341600e754209ae063e9acb2d5af2387468523ac2"
+  },
+  {
+   "archive": "ferc2-xbrl-2022.zip",
+   "md5": "8494e03481ccea159bad3051f6e7ab8b",
+   "retrieved_at": "2026-12-23T18:07:08Z",
+   "sha256": "836f52716550d1aab0cb97ffe4ea6de79ae8c4867609e966b461a8ed82bad30e"
+  },
+  {
+   "archive": "ferc2-xbrl-2023.zip",
+   "md5": "9b84ee7eb1fa15e5209ad7c5ebfb1289",
+   "retrieved_at": "2026-12-23T18:09:14Z",
+   "sha256": "f4558c14c0158bf1305cb707b609d9a727968eee12db7b62aecb94ca1fce0e26"
+  },
+  {
+   "archive": "ferc2-xbrl-2024.zip",
+   "md5": "2ab877f7765c1c5274c01efbe3ef01c4",
+   "retrieved_at": "2026-12-23T18:08:17Z",
+   "sha256": "6c79db9aed1b41532ddafd5f74bc09415b61225469430a72bb8f6f4de5ee008e"
+  },
+  {
+   "archive": "ferc2-xbrl-2025.zip",
+   "md5": "cd63b3b76df7d6e24257a826b9b1e913",
+   "retrieved_at": "2026-12-23T18:08:32Z",
+   "sha256": "579c09cedc16607ad81284e9cc5e886d854136d78843e4ed89048a2bf4b2cdb7"
+  }
+ ],
+ "bead": "BD-285",
+ "hazard_counts": {
+  "2021": {
+   "E1-structured-date-only": 43,
+   "E2-month_day_year": 8,
+   "E3-same_month_range": 6,
+   "E4-cross_month_range": 1,
+   "E5-numeric": 16,
+   "E6-iso_date": 3,
+   "E7-unrecognized": 10,
+   "E8-text-disagrees": 2,
+   "E9-deliveries-over-peak": 15,
+   "N1-nil": 1,
+   "N2-duplicate": 0,
+   "T1-total-row": 3,
+   "T2-structured-station": 0,
+   "T3-hours-form": 1,
+   "T4-hours-over-year": 66,
+   "T5-peak-outside-year": 7,
+   "T6-station-several-types": 0,
+   "control": 75,
+   "filings": 107
+  },
+  "2022": {
+   "E1-structured-date-only": 54,
+   "E2-month_day_year": 1,
+   "E3-same_month_range": 1,
+   "E4-cross_month_range": 0,
+   "E5-numeric": 14,
+   "E6-iso_date": 0,
+   "E7-unrecognized": 0,
+   "E8-text-disagrees": 1,
+   "E9-deliveries-over-peak": 16,
+   "N1-nil": 7,
+   "N2-duplicate": 0,
+   "T1-total-row": 2,
+   "T2-structured-station": 0,
+   "T3-hours-form": 1,
+   "T4-hours-over-year": 69,
+   "T5-peak-outside-year": 5,
+   "T6-station-several-types": 0,
+   "control": 75,
+   "filings": 112
+  },
+  "2023": {
+   "E1-structured-date-only": 60,
+   "E2-month_day_year": 1,
+   "E3-same_month_range": 1,
+   "E4-cross_month_range": 0,
+   "E5-numeric": 13,
+   "E6-iso_date": 0,
+   "E7-unrecognized": 1,
+   "E8-text-disagrees": 0,
+   "E9-deliveries-over-peak": 22,
+   "N1-nil": 1,
+   "N2-duplicate": 3,
+   "T1-total-row": 1,
+   "T2-structured-station": 0,
+   "T3-hours-form": 0,
+   "T4-hours-over-year": 70,
+   "T5-peak-outside-year": 9,
+   "T6-station-several-types": 0,
+   "control": 80,
+   "filings": 110
+  },
+  "2024": {
+   "E1-structured-date-only": 72,
+   "E2-month_day_year": 1,
+   "E3-same_month_range": 1,
+   "E4-cross_month_range": 0,
+   "E5-numeric": 13,
+   "E6-iso_date": 0,
+   "E7-unrecognized": 1,
+   "E8-text-disagrees": 1,
+   "E9-deliveries-over-peak": 16,
+   "N1-nil": 4,
+   "N2-duplicate": 2,
+   "T1-total-row": 1,
+   "T2-structured-station": 0,
+   "T3-hours-form": 0,
+   "T4-hours-over-year": 68,
+   "T5-peak-outside-year": 10,
+   "T6-station-several-types": 0,
+   "control": 79,
+   "filings": 112
+  },
+  "2025": {
+   "E1-structured-date-only": 70,
+   "E2-month_day_year": 0,
+   "E3-same_month_range": 0,
+   "E4-cross_month_range": 0,
+   "E5-numeric": 12,
+   "E6-iso_date": 0,
+   "E7-unrecognized": 2,
+   "E8-text-disagrees": 1,
+   "E9-deliveries-over-peak": 15,
+   "N1-nil": 2,
+   "N2-duplicate": 1,
+   "T1-total-row": 1,
+   "T2-structured-station": 0,
+   "T3-hours-form": 0,
+   "T4-hours-over-year": 68,
+   "T5-peak-outside-year": 8,
+   "T6-station-several-types": 0,
+   "control": 80,
+   "filings": 112
+  }
+ },
+ "oracles": [
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000060-2025-415649.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000060-2025-415649",
+   "outputs_digest": "blake3:4dc85326ae56a1b4a6a369dbb5815e9c3b2e954243bbe95216c5135cedbe06d1",
+   "selected_by": [
+    "T1-total-row"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000084-2025-415796.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000084-2025-415796",
+   "outputs_digest": "blake3:4e4e1121395c63ea6648522597ed2f28648ac7ded30f160bd7cb18040d23c803",
+   "selected_by": [
+    "T4-hours-over-year"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000118-2021-131072.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000118-2021-131072",
+   "outputs_digest": "blake3:5571a17fd1afc4927a503b0d66ce944ee8884af45ee89711b4ff6a6d2c675e25",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000118-2022-174060.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000118-2022-174060",
+   "outputs_digest": "blake3:22e142276f826243a2c9f3c3ea00ae7825c72963ea775ad3548e1f838524c51e",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000118-2023-244922.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000118-2023-244922",
+   "outputs_digest": "blake3:617b374aab4f39118ba26c69e7b3fd6864848b63e74fa927edee66521b56f067",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000118-2024-325583.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000118-2024-325583",
+   "outputs_digest": "blake3:6276cb789146bf238a3800449e44585ae257e054df8f661b606c17198ca47193",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000118-2025-404639.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000118-2025-404639",
+   "outputs_digest": "blake3:14509898543c9a3651ba5f64e745b38bf2786c0af4f43fa49b67324728081e5a",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000306-2025-390705.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000306-2025-390705",
+   "outputs_digest": "blake3:0b8602b78b6f6cbc1f0919c769a9fb30a22afbb3306d22659c318cd7317c77b9",
+   "selected_by": [
+    "T5-peak-outside-year"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000311-2025-402309.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000311-2025-402309",
+   "outputs_digest": "blake3:3f7f6fa8bad156e7aebc5008061c8e615d340bc82c7e8f07cc1e86f2a6611dc3",
+   "selected_by": [
+    "E7-unrecognized"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000544-2021-130295.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000544-2021-130295",
+   "outputs_digest": "blake3:261e69e892e3c2b2644a771eddde28857a6fa04cc2b6b08bcbae105b8efc08c8",
+   "selected_by": [
+    "E6-iso_date"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000545-2025-403643.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000545-2025-403643",
+   "outputs_digest": "blake3:42e0cb340f29cd47c4dfd68ba7ca5ae665932c48524f45915337a3bb60ddbe80",
+   "selected_by": [
+    "N1-nil"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000581-2021-128329.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000581-2021-128329",
+   "outputs_digest": "blake3:d8208576b26bd7f5004f9681d658960110c90524f3a62168f9335254443a007d",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000581-2022-161521.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000581-2022-161521",
+   "outputs_digest": "blake3:911991894d0d134007733fa6b52776e0ff3ea8c71b93bb80c00ec7099b13d895",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000581-2023-232372.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000581-2023-232372",
+   "outputs_digest": "blake3:264044b69bfb0f888656eb46b53de95df32e3235e161a5d543a9e610c897a140",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000581-2024-363102.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000581-2024-363102",
+   "outputs_digest": "blake3:b58d5b7e85284dc8545deabf85a90cc31c6c076794b3c6d17132403055a17e4f",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000581-2025-405200.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000581-2025-405200",
+   "outputs_digest": "blake3:ac830611b022a56e3a801c0f15b453245d610921be1d45d6386bcd17014b954c",
+   "selected_by": [
+    "R1-cohort"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000623-2025-402856.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000623-2025-402856",
+   "outputs_digest": "blake3:096c7ff27de5426db19cc0468e3d07caaa3a92a7ed0ea377a1d0ed741185d8d3",
+   "selected_by": [
+    "R2-controls"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000981-2021-127571.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000981-2021-127571",
+   "outputs_digest": "blake3:208d42a41c376b2a785435d39da0c1f256f01cd9140aec4be9e472c56b9e95e2",
+   "selected_by": [
+    "E3-same_month_range"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C000995-2021-126386.json",
+   "oracle_id": "filing-handcheck/2-508-518-C000995-2021-126386",
+   "outputs_digest": "blake3:e3609a8c7938c784a2cc5c75d0a0f07cc7db42bb08882a91a626b16eeebc8892",
+   "selected_by": [
+    "E4-cross_month_range"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C001012-2021-130396.json",
+   "oracle_id": "filing-handcheck/2-508-518-C001012-2021-130396",
+   "outputs_digest": "blake3:7b059a0af76de9f2d6a0e8516b2f121cf1985067e322f3a5aab1ab60947158d5",
+   "selected_by": [
+    "E8-text-disagrees"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C001013-2025-403282.json",
+   "oracle_id": "filing-handcheck/2-508-518-C001013-2025-403282",
+   "outputs_digest": "blake3:9a3850c122ce4b8765baf7206809a9ad72405d387cf39e9b50536440f5a254f0",
+   "selected_by": [
+    "E5-numeric"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C001031-2025-404097.json",
+   "oracle_id": "filing-handcheck/2-508-518-C001031-2025-404097",
+   "outputs_digest": "blake3:d5ceeaeb0c392dce138a7e35584241824d91025b6b29b0d438331c95b639d442",
+   "selected_by": [
+    "E9-deliveries-over-peak"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C001217-2025-440516.json",
+   "oracle_id": "filing-handcheck/2-508-518-C001217-2025-440516",
+   "outputs_digest": "blake3:b1cd624b6b165cafe3c47d8c231a103cab5ab8a0250f215ee7e50e8e78c11340",
+   "selected_by": [
+    "N2-duplicate"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C001700-2025-451225.json",
+   "oracle_id": "filing-handcheck/2-508-518-C001700-2025-451225",
+   "outputs_digest": "blake3:b9cb64761e6a0259eaa100cc2f9150f7c609aecdd3fd9b5cdd720df0adbf451c",
+   "selected_by": [
+    "E1-structured-date-only"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C004602-2022-163476.json",
+   "oracle_id": "filing-handcheck/2-508-518-C004602-2022-163476",
+   "outputs_digest": "blake3:2f485ca90bc16c30ea89454592eed81fbf1652200092df2e0e94748118dccff9",
+   "selected_by": [
+    "T3-hours-form"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C010284-2024-321600.json",
+   "oracle_id": "filing-handcheck/2-508-518-C010284-2024-321600",
+   "outputs_digest": "blake3:f2523435f39d6e87921563fa31ef405f5709d28bf2dc7cc74d68b31af9eb25bb",
+   "selected_by": [
+    "E2-month_day_year"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C010476-2025-401713.json",
+   "oracle_id": "filing-handcheck/2-508-518-C010476-2025-401713",
+   "outputs_digest": "blake3:9304d61aed6aadb4cc9b483e7cdb1130a92de4a5df9658661985b666de2c803f",
+   "selected_by": [
+    "R2-controls"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C011170-2025-415663.json",
+   "oracle_id": "filing-handcheck/2-508-518-C011170-2025-415663",
+   "outputs_digest": "blake3:f4c65fdd4bfa471a51d455ca9d622161a06c555a262872ecd1a603a3db3bba9a",
+   "selected_by": [
+    "N3-resubmitted"
+   ]
+  },
+  {
+   "fixture": "form2-p508-p518/2-508-518-C011170-2025-429882.json",
+   "oracle_id": "filing-handcheck/2-508-518-C011170-2025-429882",
+   "outputs_digest": "blake3:68e16d4bb57f343a8fcfa26e083d7af68a1d6e3de3992742faa65a5af25a0a47",
+   "selected_by": [
+    "N3-resubmitted"
+   ]
+  }
+ ],
+ "rule_log": [
+  {
+   "members": [
+    "Alliance_Pipeline_L.P._form2_Q4_1650049960.xbrl",
+    "Viking_Gas_Transmission_Company_form2_Q4_1649361935.xbrl"
+   ],
+   "rule": "R1-cohort",
+   "year": 2021
+  },
+  {
+   "members": [
+    "Alliance_Pipeline_L.P._form2_Q4_1681764251.xbrl",
+    "Viking_Gas_Transmission_Company_form2_Q4_1680295266.xbrl"
+   ],
+   "rule": "R1-cohort",
+   "year": 2022
+  },
+  {
+   "members": [
+    "Alliance_Pipeline_L.P._form2_Q4_1713450769.xbrl",
+    "Viking_Gas_Transmission_Company_form2_Q4_1712623717.xbrl"
+   ],
+   "rule": "R1-cohort",
+   "year": 2023
+  },
+  {
+   "members": [
+    "Alliance_Pipeline_L.P._form2_Q4_1744910477.xbrl",
+    "Viking_Gas_Transmission_Company_form2_Q4_1755640534.xbrl"
+   ],
+   "rule": "R1-cohort",
+   "year": 2024
+  },
+  {
+   "members": [
+    "Alliance_Pipeline_L.P._form2_Q4_1776363855.xbrl",
+    "Viking_Gas_Transmission_Company_form2_Q4_1776450468.xbrl"
+   ],
+   "rule": "R1-cohort",
+   "year": 2025
+  },
+  {
+   "members": [
+    "ANR_Pipeline_Company_form2_Q4_1775679982.xbrl",
+    "Adelphia_Gateway,_Llc_form2_Q4_1774899258.xbrl"
+   ],
+   "rule": "R2-controls",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Northern_Natural_Gas_Company_form2_Q4_1776717316.xbrl"
+   ],
+   "rule": "T1-total-row",
+   "year": 2025
+  },
+  {
+   "members": [],
+   "note": "no filing in the five archives has this property",
+   "rule": "T2-structured-station"
+  },
+  {
+   "members": [
+    "Rover_Pipeline_LLC_form2_Q4_1681500453.xbrl"
+   ],
+   "rule": "T3-hours-form",
+   "year": 2022
+  },
+  {
+   "members": [
+    "Algonquin_Gas_Transmission,_LLC_form2_Q4_1776780781.xbrl"
+   ],
+   "rule": "T4-hours-over-year",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Columbia_Gas_Transmission,_LLC_form2_Q4_1772832904.xbrl"
+   ],
+   "rule": "T5-peak-outside-year",
+   "year": 2025
+  },
+  {
+   "members": [],
+   "note": "no filing in the five archives has this property",
+   "rule": "T6-station-several-types"
+  },
+  {
+   "members": [
+    "BBT_Trans-Union_Interstate_Pipeline,_L.P._form2_Q4_1786137857.xbrl"
+   ],
+   "rule": "E1-structured-date-only",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Spire_Stl_Pipeline_Llc_form2_Q4_1742939650.xbrl"
+   ],
+   "rule": "E2-month_day_year",
+   "year": 2024
+  },
+  {
+   "members": [
+    "Colorado_Interstate_Gas_Company,_L.L.C._form2_Q4_1648781033.xbrl"
+   ],
+   "rule": "E3-same_month_range",
+   "year": 2021
+  },
+  {
+   "members": [
+    "Cheyenne_Plains_Gas_Pipeline_Company,_L.L.C._form2_Q4_1647544990.xbrl"
+   ],
+   "rule": "E4-cross_month_range",
+   "year": 2021
+  },
+  {
+   "members": [
+    "ETC_Tiger_Pipeline,_LLC_form2_Q4_1775838802.xbrl"
+   ],
+   "rule": "E5-numeric",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Enable_Gas_Transmission,_LLC_form2_Q4_1649963253.xbrl"
+   ],
+   "rule": "E6-iso_date",
+   "year": 2021
+  },
+  {
+   "members": [
+    "Millennium_Pipeline_Company,_LLC_form2_Q4_1775154798.xbrl"
+   ],
+   "rule": "E7-unrecognized",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Fayetteville_Express_Pipeline_LLC_form2_Q4_1649965316.xbrl"
+   ],
+   "rule": "E8-text-disagrees",
+   "year": 2021
+  },
+  {
+   "members": [
+    "Discovery_Gas_Transmission_LLC_form2_Q4_1776266771.xbrl"
+   ],
+   "rule": "E9-deliveries-over-peak",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Enable_Mississippi_River_Transmission,_LLC_form2_Q4_1776114166.xbrl"
+   ],
+   "rule": "N1-nil",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Portland_Natural_Gas_Transmission_System_form2_Q4_1782224116.xbrl"
+   ],
+   "rule": "N2-duplicate",
+   "year": 2025
+  },
+  {
+   "members": [
+    "Double_E_Pipeline,_LLC_form2_Q4_1776718877.xbrl",
+    "Double_E_Pipeline,_LLC_form2_Q4_1780690868.xbrl"
+   ],
+   "rule": "N3-resubmitted",
+   "year": 2025
+  }
+ ],
+ "schema": "fpline.filing-handcheck-manifest/1",
+ "selection_sha256": "c6e57c85812f0f6ba3b609ca17755f8968ff20255d62b933559cd2835e2f6b8e",
+ "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
+ "tool_sha256": "8d47ffd3e7091a9cb65f9edd44ed19365d48c16250092ec468df9bd17eeae657"
+}

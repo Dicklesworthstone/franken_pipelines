@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000545"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:cac8e5fded53d593b735f784f6e12b0dbae0772fe84ba1bc4e303e48d16fb974",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C000545-2025-403643",
+ "outputs_digest": "blake3:42e0cb340f29cd47c4dfd68ba7ca5ae665932c48524f45915337a3bb60ddbe80",
+ "payload_bytes": 355322,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:57e7d9277b10ec1e33b10ebf5ef53a5f7f1547d404ef17a9685c38b6037f32cc",
+ "source": "ecollection:403643 via zenodo:23296841/ferc2-xbrl-2025.zip!Enable_Mississippi_River_Transmission,_LLC_form2_Q4_1776114166.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C000545-2025-403643.json",
+ "version": 1
+}

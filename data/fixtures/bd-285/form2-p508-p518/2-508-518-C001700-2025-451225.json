@@ -1,0 +1,3870 @@
+{
+ "bead": "BD-285",
+ "cid": "C001700",
+ "company": "BBT Trans-Union Interstate Pipeline, L.P.",
+ "contexts": {
+  "c-07": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:RetainedEarningsCommonStockAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}RetainedEarningsCommonStockAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}RetainedEarningsCommonStockDomain",
+      "kind": "typed",
+      "text": "12"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-07",
+   "locator": {
+    "byte_length": 445,
+    "byte_offset": 2380,
+    "sha256": "41b73379c297ef46e286e829b567237e9062306f6bbdc967d9066ccdecc8b9f8"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-09": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:NoncashAdjustmentsToCashFlowsFromOperatingActivitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}NoncashAdjustmentsToCashFlowsFromOperatingActivitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}NoncashAdjustmentsToCashFlowsFromOperatingActivitiesDomain",
+      "kind": "typed",
+      "text": "5.1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-09",
+   "locator": {
+    "byte_length": 521,
+    "byte_offset": 3276,
+    "sha256": "ce5e5da534dc923d7cb46e41d0b73bf78d168803194fc771939deb84b0cd62c5"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-100": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:RegulatoryCommissionExpensesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCommissionExpensesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}RegulatoryCommissionExpensesDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-100",
+   "locator": {
+    "byte_length": 448,
+    "byte_offset": 44068,
+    "sha256": "d9f5bf90fe744414a6674451c8f33bbab9616d72b8bb8a151c83be117bb4f4fb"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-103": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherEmployeePensionsAndBenefitsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherEmployeePensionsAndBenefitsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherEmployeePensionsAndBenefitsDomain",
+      "kind": "typed",
+      "text": "6"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-103",
+   "locator": {
+    "byte_length": 460,
+    "byte_offset": 45345,
+    "sha256": "1aae1fb35306f2c5863f2d0fc7f4421fe8e51a23604cc28d527f5bafb9747b4f"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-104": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherEmployeePensionsAndBenefitsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherEmployeePensionsAndBenefitsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherEmployeePensionsAndBenefitsDomain",
+      "kind": "typed",
+      "text": "7"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-104",
+   "locator": {
+    "byte_length": 460,
+    "byte_offset": 45808,
+    "sha256": "0b90579438ed985cf337b8b71aef5f9de9a1442528e8003e9c2acb98e01d8c83"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-105": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-105",
+   "locator": {
+    "byte_length": 571,
+    "byte_offset": 46271,
+    "sha256": "cf1c3227bd51c6d283da9de9896a8f850b8a1b456a64542f06ae7790b7b51b59"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-106": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-106",
+   "locator": {
+    "byte_length": 571,
+    "byte_offset": 46845,
+    "sha256": "e63fa5fde16182cc87faf0ebac3cd8db132a773938b9953281d81cc4ac99e7e0"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-107": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-107",
+   "locator": {
+    "byte_length": 571,
+    "byte_offset": 47419,
+    "sha256": "4fbda8a000b8b69b1e98814fcf7e637d0d7576c4ae6058bd6ca80763f002a30a"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-108": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}NameOfPersonOrOrganizationRenderingProfessionalOrConsultativeServicesDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-108",
+   "locator": {
+    "byte_length": 571,
+    "byte_offset": 47993,
+    "sha256": "fadb55f6d8ef019dd5dbb3062af5836cd9fcdc8931560c2511e26aaf2546cf38"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-109": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-109",
+   "locator": {
+    "byte_length": 496,
+    "byte_offset": 48567,
+    "sha256": "71497639594b19ba4331799044674b04ebe318b7cbc0b3c21d1354dff7ce1d00"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-11": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherAdjustmentsToCashFlowsFromOperatingActivitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherAdjustmentsToCashFlowsFromOperatingActivitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherAdjustmentsToCashFlowsFromOperatingActivitiesDomain",
+      "kind": "typed",
+      "text": "16.1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-11",
+   "locator": {
+    "byte_length": 516,
+    "byte_offset": 4324,
+    "sha256": "59070a3c3f837dbc096ae25898013ec99b4b04d3bd04aa3344606b0e59eca014"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-110": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-110",
+   "locator": {
+    "byte_length": 496,
+    "byte_offset": 49066,
+    "sha256": "51ba0eb67f00ef602bbc89f760a208468434a7df21a14ddb41ffe21abff9e9f2"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-111": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-111",
+   "locator": {
+    "byte_length": 496,
+    "byte_offset": 49565,
+    "sha256": "ccb2571dced97e56273dfb5f5b6cf35b0097f9a37591ac344d1ccf96c4e7ab5d"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-112": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyDomain",
+      "kind": "typed",
+      "text": "5"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-112",
+   "locator": {
+    "byte_length": 496,
+    "byte_offset": 50064,
+    "sha256": "885a36c36048e2e4e53ed7a8cf9b4774ec917c8bf2e96cbde4bca844cd5d6f79"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-113": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GoodOrServicesProvidedByForAffiliatedCompanyDomain",
+      "kind": "typed",
+      "text": "6"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-113",
+   "locator": {
+    "byte_length": 496,
+    "byte_offset": 50563,
+    "sha256": "28fe6e64a161ec378bdde6c600b53dccbe0682952d688102413f3f4d26054ca0"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-114": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:PeakDeliveryDayTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}PeakDeliveryDayTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}SingleDayPeakDeliveriesMember",
+      "raw": "ferc:SingleDayPeakDeliveriesMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-114",
+   "locator": {
+    "byte_length": 382,
+    "byte_offset": 51062,
+    "sha256": "06b120feb02d8c629813931544589f7cbc572bec760d3e4fb6016a49e29a6b3b"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-115": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:PeakDeliveryDayTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}PeakDeliveryDayTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}SingleDayPeakDeliveriesMember",
+      "raw": "ferc:SingleDayPeakDeliveriesMember"
+     }
+    },
+    {
+     "container": "segment",
+     "dimension": "ferc:TransmissionSystemDeliveriesToAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TransmissionSystemDeliveriesToAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}DeliveredToInterstatePipelinesMember",
+      "raw": "ferc:DeliveredToInterstatePipelinesMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-115",
+   "locator": {
+    "byte_length": 528,
+    "byte_offset": 51447,
+    "sha256": "3e1f91dca85d2d20e45c27e50a8627a26fa83e43b6a58a06225f165d627eeb1c"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-116": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:PeakDeliveryDayTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}PeakDeliveryDayTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}ThreeDayPeakDeliveriesMember",
+      "raw": "ferc:ThreeDayPeakDeliveriesMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-116",
+   "locator": {
+    "byte_length": 381,
+    "byte_offset": 51978,
+    "sha256": "9743cd60ba4e59834cbae8b6c407ef3126d677727144861fe8828e245ffe1516"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-117": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:PeakDeliveryDayTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}PeakDeliveryDayTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}ThreeDayPeakDeliveriesMember",
+      "raw": "ferc:ThreeDayPeakDeliveriesMember"
+     }
+    },
+    {
+     "container": "segment",
+     "dimension": "ferc:TransmissionSystemDeliveriesToAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TransmissionSystemDeliveriesToAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}DeliveredToInterstatePipelinesMember",
+      "raw": "ferc:DeliveredToInterstatePipelinesMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-117",
+   "locator": {
+    "byte_length": 527,
+    "byte_offset": 52362,
+    "sha256": "92a99ecb920040278f9244ae70ec25015e27b4f49847892d8d7d3a28d1d0cf2d"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-118": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:SystemNameAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+      "kind": "typed",
+      "text": "-"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-118",
+   "locator": {
+    "byte_length": 394,
+    "byte_offset": 52892,
+    "sha256": "2fb49811cc78fc2f4a65e6732107aafdfc87f98b0780a6803038d12b1fdbfbd8"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-119": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:SystemNameAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}SystemNameDomain",
+      "kind": "typed",
+      "text": "-"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-119",
+   "locator": {
+    "byte_length": 394,
+    "byte_offset": 53289,
+    "sha256": "1da6becdfa67d70b130662bc2a33f029a8c62bea9ad50e50fef7f223526a75a1"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-10-01"
+   }
+  },
+  "c-13": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherAdjustmentsByOutsideSourcesToCashFlowsFromFinancingActivitiesDomain",
+      "kind": "typed",
+      "text": "56.1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-13",
+   "locator": {
+    "byte_length": 564,
+    "byte_offset": 5362,
+    "sha256": "04a582535d1c066361bcd4d3b7ac59ad932063904ca4b182154d6cd2956c46e3"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-16": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:ConstructionWorkInProgressAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}ConstructionWorkInProgressAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}ConstructionWorkInProgressDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    },
+    {
+     "container": "segment",
+     "dimension": "ferc:UtilityTypeAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}UtilityTypeAxis",
+     "member": {
+      "kind": "explicit",
+      "qname": "{http://ferc.gov/form/2025-04-01/ferc}GasUtilityMember",
+      "raw": "ferc:GasUtilityMember"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-16",
+   "locator": {
+    "byte_length": 548,
+    "byte_offset": 6821,
+    "sha256": "f5e20d80f2fd0c66844bd9af8b0fcfd7b69ea72ded8a275b1be9f448abd34a32"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-22": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-22",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 9673,
+    "sha256": "58aed647b404814cc2d13705cdd96ec798ff7150a6ee573d9585bd88dc57d890"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-23": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-23",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 10102,
+    "sha256": "f16064386cc11f1fd366c2d724883245e15e10932a2924d9154f6a4237a247ea"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-26": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-26",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 11313,
+    "sha256": "1d4d07cc6ea6b9b641fc623683f4a4587b9dcbf5794defb7357d3df1920239fe"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-27": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-27",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 11742,
+    "sha256": "57abeb46a901e0de190535ed10f8d153ba1a736626e0e8a4819d522506a9e7df"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-28": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "5"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-28",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 12171,
+    "sha256": "cd1444bf77df28c4908013730309891c2dcdd8dc8d5a85e62e628f8ee7d2867a"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-29": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryAssetsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryAssetsDomain",
+      "kind": "typed",
+      "text": "6"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-29",
+   "locator": {
+    "byte_length": 426,
+    "byte_offset": 12600,
+    "sha256": "8bd6b2fe3c8684f7c90a06cbf0960f858fea780753a625b6ed344da31b6a312a"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-33": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-33",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 14060,
+    "sha256": "97c1c99db8c9d59d2f9970de4fcfcee1e483cb7d791d552a0642d544302e8453"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-37": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-37",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 15903,
+    "sha256": "4a6131679836952a1a96f8ee0ff99ed70e78fdd929bcf3190fc0c84b6903ea87"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-38": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-38",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 16356,
+    "sha256": "82e975063d76351fc5e7a0365f82fb7ab02114dbdb95c75ecd5e636a8c70ed20"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-42": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-42",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 18199,
+    "sha256": "060c94fc3bc4ad9b18e007acd6b5b0e63d3a736a4e4338a7c0756972d309d6eb"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-46": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "5"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-46",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 20042,
+    "sha256": "22082c9f9334a3ffbf058c99667bd6ed6da2f0adfaef12813606f844ea9da38d"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-47": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "6"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-47",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 20495,
+    "sha256": "171678508e4beef1272b903d2707e885faf1588d3e98fb8ef663f2f414fb7b73"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-51": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "7"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-51",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 22338,
+    "sha256": "30b2683d153981037614eaedeb63ad3b3c9aa3c22c96444e15f1a12650afd316"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-55": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:TaxesAccruedPrepaidAndChargedAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}TaxesAccruedPrepaidAndChargedDomain",
+      "kind": "typed",
+      "text": "8"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-55",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 24181,
+    "sha256": "f804e5e1ae696cc34b1960aea8b0a2b4ab98fcbd3b1576ff988a6e83f4b3e96f"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-56": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-56",
+   "locator": {
+    "byte_length": 486,
+    "byte_offset": 24634,
+    "sha256": "1d550c4b704bbc7a6da50d149cd9589907d8f2cb556f7eb108ba5f33461725ab"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-57": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-57",
+   "locator": {
+    "byte_length": 486,
+    "byte_offset": 25123,
+    "sha256": "67857b3dd971715b05ad1992fd52fe7ee9b69e3b96ae9a5673d9a3681bb88881"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-59": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}MiscellaneousCurrentAndAccruedLiabilitiesDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-59",
+   "locator": {
+    "byte_length": 486,
+    "byte_offset": 26063,
+    "sha256": "186d871e57be9fa4796332d7108a929191b953c70e7087d48bacbf334b6de84a"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-60": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryLiabilityAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-60",
+   "locator": {
+    "byte_length": 435,
+    "byte_offset": 26552,
+    "sha256": "6c6f9e39f8571ea2a043533361414d8df47a5b98fe8f8a08faf2d6e54b2467f5"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-61": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryLiabilityAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-61",
+   "locator": {
+    "byte_length": 435,
+    "byte_offset": 26990,
+    "sha256": "eaa3ed12cb1ab7567d333346ce12d255c6cb3c59d9e6459502b755086eec3e81"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-62": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryLiabilityAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-62",
+   "locator": {
+    "byte_length": 435,
+    "byte_offset": 27428,
+    "sha256": "db071db252d49be65eb8aaa6f2a84af1e1322fe0f7c01056e213c3dd85e4b0be"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-65": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryLiabilityAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-65",
+   "locator": {
+    "byte_length": 435,
+    "byte_offset": 28666,
+    "sha256": "db608164caa86d2f0b81b0e76e2c38159c9e1819e5ff29d5fb812b5d862cc377"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-68": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherRegulatoryLiabilityAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherRegulatoryLiabilityDomain",
+      "kind": "typed",
+      "text": "5"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-68",
+   "locator": {
+    "byte_length": 435,
+    "byte_offset": 29904,
+    "sha256": "a0c4891b277678f20500f7c9e5ee4f5c5f3eb449714b10caa2a6e295fb5124e7"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-71": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:MonthlyQuantityAndRevenueByRateScheduleAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}MonthlyQuantityAndRevenueByRateScheduleAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}MonthlyQuantityAndRevenueByRateScheduleDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-71",
+   "locator": {
+    "byte_length": 480,
+    "byte_offset": 31142,
+    "sha256": "93410b66fe709ce946e98f2152bf899dfb2f7adc023b39314349455bcf9c6994"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-75": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:MonthlyQuantityAndRevenueByRateScheduleAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}MonthlyQuantityAndRevenueByRateScheduleAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}MonthlyQuantityAndRevenueByRateScheduleDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-75",
+   "locator": {
+    "byte_length": 480,
+    "byte_offset": 33074,
+    "sha256": "7d1a2c511778872f7f9305c08d0f72ac511dbd14770d3a1eb6cbe73893f3b6ae"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-82": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:RateScheduleAndZoneOfDeliveryAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}RateScheduleAndZoneOfDeliveryAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}RateScheduleAndZoneOfDeliveryDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-82",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 35687,
+    "sha256": "a0c12a6e9feb0caf431ae54e22ee64905e008ca06c139e56eefdbce05b1392c7"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-84": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:RateScheduleAndZoneOfDeliveryAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}RateScheduleAndZoneOfDeliveryAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}RateScheduleAndZoneOfDeliveryDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-84",
+   "locator": {
+    "byte_length": 450,
+    "byte_offset": 36593,
+    "sha256": "ecba04ef23c7d2100e8841e9187d2a3df56cbfece4f9b061cfcb212c4a3ebf5d"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-86": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherGasRevenuesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasRevenuesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasRevenuesDomain",
+      "kind": "typed",
+      "text": "12"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-86",
+   "locator": {
+    "byte_length": 412,
+    "byte_offset": 37499,
+    "sha256": "54a2b83730a505713bc4b010a1daf7bc89f359cc155b630c68d7ee753c01b0f9"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-87": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-87",
+   "locator": {
+    "byte_length": 504,
+    "byte_offset": 37914,
+    "sha256": "692515a423c086467c18184fc780cf2fb94e5f4a26fc4164e6f4fd8759a609e9"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-88": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-88",
+   "locator": {
+    "byte_length": 504,
+    "byte_offset": 38421,
+    "sha256": "c4675d16ac6f88770b62b07f0e5af6fa407286cc9f7d04d4cbefc4e535bf371d"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-89": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-89",
+   "locator": {
+    "byte_length": 504,
+    "byte_offset": 38928,
+    "sha256": "d4d56d297746fe09b07a20ebaa2a6a5bd0af0415535a0ab74bec2590be0687a9"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-90": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}DiscountedRateServicesAndNegotiatedRateServicesDomain",
+      "kind": "typed",
+      "text": "4"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-90",
+   "locator": {
+    "byte_length": 504,
+    "byte_offset": 39435,
+    "sha256": "1ff2d511704dd4e4c16b6e00d895a4163ba12840e710269efe62e46b73ba4d5a"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-91": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:ExchangeAndImbalanceTransactionsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-91",
+   "locator": {
+    "byte_length": 459,
+    "byte_offset": 39942,
+    "sha256": "2a2459dda9b2da73af8f8f3886d9590a2e32368de750d1cd5dddb52ccd913eb6"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-92": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:ExchangeAndImbalanceTransactionsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-92",
+   "locator": {
+    "byte_length": 459,
+    "byte_offset": 40404,
+    "sha256": "c028af25942e47067f3eb9654dfbd87d255e05aa5af7b2fda94eb3ec35529643"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-93": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:ExchangeAndImbalanceTransactionsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}ExchangeAndImbalanceTransactionsDomain",
+      "kind": "typed",
+      "text": "3"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-93",
+   "locator": {
+    "byte_length": 459,
+    "byte_offset": 40866,
+    "sha256": "3c6e2e2d71bcd8250fd9291e8a9ae78d0f8f0de185698742ecf48e056dcb2a9e"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-94": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:GasUsedInUtilityOperationsAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}GasUsedInUtilityOperationsAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}GasUsedInUtilityOperationsDomain",
+      "kind": "typed",
+      "text": "5"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-94",
+   "locator": {
+    "byte_length": 441,
+    "byte_offset": 41328,
+    "sha256": "5270a124e36b760c1b5666972c9b33bdb80e96c12eadde5214c169419d146ec8"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-95": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherGasSupplyExpensesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasSupplyExpensesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasSupplyExpensesDomain",
+      "kind": "typed",
+      "text": "1"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-95",
+   "locator": {
+    "byte_length": 429,
+    "byte_offset": 41772,
+    "sha256": "adea8fd34ddaff1f5d92ae2430ec39d35219ef66e2b0b052cc769946d6607a3e"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-96": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherGasSupplyExpensesAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasSupplyExpensesAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherGasSupplyExpensesDomain",
+      "kind": "typed",
+      "text": "2"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-96",
+   "locator": {
+    "byte_length": 429,
+    "byte_offset": 42204,
+    "sha256": "caa12aa4d85586e19dec66749a5d6724c64832ae2cc5bc3333f7b91634717340"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  },
+  "c-99": {
+   "dimensions": [
+    {
+     "container": "segment",
+     "dimension": "ferc:OtherInterestExpenseAxis",
+     "dimension_qname": "{http://ferc.gov/form/2025-04-01/ferc}OtherInterestExpenseAxis",
+     "member": {
+      "children": [],
+      "element": "{http://ferc.gov/form/2025-04-01/ferc}OtherInterestExpenseDomain",
+      "kind": "typed",
+      "text": "37"
+     }
+    }
+   ],
+   "entity": {
+    "identifier": "C001700",
+    "scheme": "http://www.ferc.gov/CID"
+   },
+   "id": "c-99",
+   "locator": {
+    "byte_length": 424,
+    "byte_offset": 43641,
+    "sha256": "6ebfbe92faa13506129fc90306829cf06291547f14b31f38adea3413885000c4"
+   },
+   "period": {
+    "end": "2025-12-31",
+    "kind": "duration",
+    "start": "2025-01-01"
+   }
+  }
+ },
+ "elements_absent": [
+  "508.station",
+  "508.type",
+  "508.units",
+  "508.hp",
+  "508.plant_cost",
+  "508.fuel_expense",
+  "508.power_expense",
+  "508.other_expense",
+  "508.fuel_dth",
+  "508.electricity",
+  "508.hours",
+  "508.peak_units",
+  "508.peak_date",
+  "518.start_text",
+  "518.transported_no_notice",
+  "518.transported_interruptible",
+  "518.transported_other",
+  "518.transported_description",
+  "518.storage",
+  "518.storage_no_notice",
+  "518.storage_other_firm",
+  "518.storage_interruptible",
+  "518.storage_other",
+  "518.operational",
+  "518.operational_storage",
+  "518.operational_linepack",
+  "518.operational_other"
+ ],
+ "facts": [
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-07",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 73878,
+    "element_id": "f-140"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "12",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "12"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-09",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 99,
+    "byte_offset": 75439,
+    "element_id": "f-152"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5.1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 1,
+    "t": "exact",
+    "v": "51"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-11",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 100,
+    "byte_offset": 78029,
+    "element_id": "f-166"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "16.1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 1,
+    "t": "exact",
+    "v": "161"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-13",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 100,
+    "byte_offset": 80067,
+    "element_id": "f-178"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "56.1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 1,
+    "t": "exact",
+    "v": "561"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-16",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 86797,
+    "element_id": "f-219"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-22",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 89714,
+    "element_id": "f-237"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-23",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 90125,
+    "element_id": "f-240"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-26",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 91097,
+    "element_id": "f-247"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-27",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 91492,
+    "element_id": "f-250"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-28",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 91883,
+    "element_id": "f-253"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "5"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-29",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 92287,
+    "element_id": "f-256"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "6",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "6"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-33",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 96154,
+    "element_id": "f-280"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-37",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 97111,
+    "element_id": "f-288"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-38",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 97361,
+    "element_id": "f-290"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-42",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 98300,
+    "element_id": "f-298"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-46",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 99240,
+    "element_id": "f-306"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "5"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-47",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 99488,
+    "element_id": "f-308"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "6",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "6"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-51",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 100287,
+    "element_id": "f-315"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "7",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "7"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-55",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 101092,
+    "element_id": "f-322"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "8",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "8"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-56",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 102178,
+    "element_id": "f-331"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-57",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 102459,
+    "element_id": "f-333"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-59",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 102972,
+    "element_id": "f-336"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-60",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 106529,
+    "element_id": "f-354"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-61",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 106940,
+    "element_id": "f-357"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-62",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 107347,
+    "element_id": "f-360"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-65",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 108192,
+    "element_id": "f-366"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-68",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 109045,
+    "element_id": "f-372"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "5"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-71",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 110321,
+    "element_id": "f-381"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-75",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 112602,
+    "element_id": "f-395"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-82",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 122641,
+    "element_id": "f-457"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-84",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 124849,
+    "element_id": "f-467"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-86",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 129028,
+    "element_id": "f-485"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "12",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "12"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-87",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 129524,
+    "element_id": "f-489"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-88",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 129797,
+    "element_id": "f-491"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-89",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 130370,
+    "element_id": "f-495"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-90",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 130604,
+    "element_id": "f-497"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-91",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 138453,
+    "element_id": "f-553"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-92",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 138667,
+    "element_id": "f-555"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-93",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 138882,
+    "element_id": "f-557"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-94",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 140395,
+    "element_id": "f-565"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "5"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-95",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 141495,
+    "element_id": "f-571"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-96",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 97,
+    "byte_offset": 141872,
+    "element_id": "f-574"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-99",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 143337,
+    "element_id": "f-583"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "37",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "37"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-100",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 143919,
+    "element_id": "f-587"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-103",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 145798,
+    "element_id": "f-598"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "6",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "6"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-104",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 146196,
+    "element_id": "f-601"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "7",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "7"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-105",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 146701,
+    "element_id": "f-605"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-106",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 147240,
+    "element_id": "f-608"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-107",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 147734,
+    "element_id": "f-611"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-108",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 148229,
+    "element_id": "f-614"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-109",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 148929,
+    "element_id": "f-618"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "2"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-110",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 149165,
+    "element_id": "f-620"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "3",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "3"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-111",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 149927,
+    "element_id": "f-625"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "4",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "4"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-112",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 150702,
+    "element_id": "f-630"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "5",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "5"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OrderNumber",
+   "context": "c-113",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "508.order",
+   "locator": {
+    "byte_length": 98,
+    "byte_offset": 151484,
+    "element_id": "f-635"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "6",
+   "unit": {
+    "id": "u-00",
+    "measures": [
+     "{http://www.xbrl.org/2003/instance}pure"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2003/instance}pure",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "6"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}StartDatePeakDeliveries",
+   "context": "c-114",
+   "date": {
+    "day": "2025-12-04",
+    "timezone": null
+   },
+   "decimals": null,
+   "kind": "date",
+   "line": "518.start_date",
+   "locator": {
+    "byte_length": 101,
+    "byte_offset": 152482,
+    "element_id": "f-641"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2025-12-04",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "2025-12-04"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherFirmTransportationVolumesOfGasTransported",
+   "context": "c-115",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported_other_firm",
+   "locator": {
+    "byte_length": 173,
+    "byte_offset": 152586,
+    "element_id": "f-642"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "426427",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "426427"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherFirmTransportationVolumesOfGasTransported",
+   "context": "c-114",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported_other_firm",
+   "locator": {
+    "byte_length": 173,
+    "byte_offset": 152762,
+    "element_id": "f-643"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "426427",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "426427"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfGasTransported",
+   "context": "c-115",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 152938,
+    "element_id": "f-644"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "426427",
+   "unit": {
+    "id": "u-05",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}Boe"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}Boe",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "426427"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfGasTransported",
+   "context": "c-114",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported",
+   "locator": {
+    "byte_length": 127,
+    "byte_offset": 153068,
+    "element_id": "f-645"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "426427",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "426427"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}StartDatePeakDeliveries",
+   "context": "c-116",
+   "date": {
+    "day": "2025-12-02",
+    "timezone": null
+   },
+   "decimals": null,
+   "kind": "date",
+   "line": "518.start_date",
+   "locator": {
+    "byte_length": 101,
+    "byte_offset": 153198,
+    "element_id": "f-646"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "2025-12-02",
+   "unit": null,
+   "value": {
+    "t": "str",
+    "v": "2025-12-02"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherFirmTransportationVolumesOfGasTransported",
+   "context": "c-117",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported_other_firm",
+   "locator": {
+    "byte_length": 174,
+    "byte_offset": 153302,
+    "element_id": "f-647"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1223507",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1223507"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}OtherFirmTransportationVolumesOfGasTransported",
+   "context": "c-116",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported_other_firm",
+   "locator": {
+    "byte_length": 174,
+    "byte_offset": 153479,
+    "element_id": "f-648"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1223507",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1223507"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfGasTransported",
+   "context": "c-117",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported",
+   "locator": {
+    "byte_length": 128,
+    "byte_offset": 153656,
+    "element_id": "f-649"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1223507",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1223507"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}VolumesOfGasTransported",
+   "context": "c-116",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "518.transported",
+   "locator": {
+    "byte_length": 128,
+    "byte_offset": 153787,
+    "element_id": "f-650"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "1223507",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "1223507"
+   }
+  },
+  {
+   "column": "report_year",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": "c-118",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "520.l30",
+   "locator": {
+    "byte_length": 159,
+    "byte_offset": 155985,
+    "element_id": "f-661"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "91362669",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "91362669"
+   }
+  },
+  {
+   "column": "other",
+   "concept": "{http://ferc.gov/form/2025-04-01/ferc}QuantityOfNaturalGasDeliveredByUtility",
+   "context": "c-119",
+   "decimals": "INF",
+   "kind": "decimal",
+   "line": "520.l30",
+   "locator": {
+    "byte_length": 159,
+    "byte_offset": 156147,
+    "element_id": "f-662"
+   },
+   "nil": false,
+   "precision": null,
+   "raw_token": "24327191",
+   "unit": {
+    "id": "u-04",
+    "measures": [
+     "{http://www.xbrl.org/2009/utr}dth"
+    ]
+   },
+   "value": {
+    "basis": "{http://www.xbrl.org/2009/utr}dth",
+    "kind": "quantity",
+    "scale": 0,
+    "t": "exact",
+    "v": "24327191"
+   }
+  }
+ ],
+ "filing_id": "451225",
+ "flags": {
+  "E1-structured-date-only": true
+ },
+ "form": "2",
+ "oracle_id": "filing-handcheck/2-508-518-C001700-2025-451225",
+ "page": "508+518",
+ "reading": {
+  "method": "two readings of the filed bytes, xml.etree and a byte scan, agreed on every fact; each context also located in the bytes",
+  "selection_sha256": "c6e57c85812f0f6ba3b609ca17755f8968ff20255d62b933559cd2835e2f6b8e",
+  "shared_tool": "scripts/oracle_p700_handcheck.py",
+  "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
+  "tool": "scripts/oracle_p508_p518_handcheck.py",
+  "tool_sha256": "8d47ffd3e7091a9cb65f9edd44ed19365d48c16250092ec468df9bd17eeae657"
+ },
+ "report_year": 2025,
+ "schema": "fpline.filing-handcheck/2",
+ "selected_by": [
+  "E1-structured-date-only"
+ ],
+ "source": {
+  "archive": "ferc2-xbrl-2025.zip",
+  "archive_md5": "cd63b3b76df7d6e24257a826b9b1e913",
+  "ecollection_document_id": "451225",
+  "ecollection_url": "https://ecollection.ferc.gov/api/DownloadDocument/451225/1?filename=350365-C001700-Form_2-2025-Q4.xbrl",
+  "filed_bytes": 288551,
+  "filed_sha256": "a9642b764a8bc08f6ea55eab98942443e3aae9ce6f51a35c8ec9662d9ed3133c",
+  "member": "BBT_Trans-Union_Interstate_Pipeline,_L.P._form2_Q4_1786137857.xbrl",
+  "publication_time": "2026-08-07 21:24:17+00:00",
+  "schema_refs": [
+   "https://eCollection.ferc.gov/taxonomy/form2/2025-04-01/form/form2/form-2_2025-04-01.xsd"
+  ],
+  "vintage": {
+   "index": 1,
+   "of": 1
+  }
+ },
+ "vintage": {
+  "index": 1,
+  "of": 1
+ }
+}

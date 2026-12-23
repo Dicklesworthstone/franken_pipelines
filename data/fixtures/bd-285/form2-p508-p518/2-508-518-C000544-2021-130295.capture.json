@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000544"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:46d8b6e797f0d14b5c72b11c5e39f0768bcf18bca02deecea0f3b28dc06fca13",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C000544-2021-130295",
+ "outputs_digest": "blake3:261e69e892e3c2b2644a771eddde28857a6fa04cc2b6b08bcbae105b8efc08c8",
+ "payload_bytes": 574681,
+ "publisher_version": "ferc2-xbrl-2021.zip md5 6767786aa71295f29e9045b77c6d1fc9",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:06:55Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:25e1393e5f5375ad2e28ad17911e5985110a4f39efab13d8daef2c41fc3620d5",
+ "source": "ecollection:130295 via zenodo:23296841/ferc2-xbrl-2021.zip!Enable_Gas_Transmission,_LLC_form2_Q4_1649963253.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C000544-2021-130295.json",
+ "version": 1
+}

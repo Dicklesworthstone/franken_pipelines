@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C001012"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:27f15a9a5f9078dde776b53138f698b25eaa9a9525662f97e43d395297abad4a",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C001012-2021-130396",
+ "outputs_digest": "blake3:7b059a0af76de9f2d6a0e8516b2f121cf1985067e322f3a5aab1ab60947158d5",
+ "payload_bytes": 162481,
+ "publisher_version": "ferc2-xbrl-2021.zip md5 6767786aa71295f29e9045b77c6d1fc9",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:06:55Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:8b5398aa48ac72de113b0e98d7b29475fc2fc283e1afc8de31497accf32b6af4",
+ "source": "ecollection:130396 via zenodo:23296841/ferc2-xbrl-2021.zip!Fayetteville_Express_Pipeline_LLC_form2_Q4_1649965316.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C001012-2021-130396.json",
+ "version": 1
+}

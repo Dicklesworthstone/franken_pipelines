@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C000995"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:a4397ad87313c894e14de5e3b03471d083e08071ad25c28ffcba680ccd1a6c61",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C000995-2021-126386",
+ "outputs_digest": "blake3:e3609a8c7938c784a2cc5c75d0a0f07cc7db42bb08882a91a626b16eeebc8892",
+ "payload_bytes": 265342,
+ "publisher_version": "ferc2-xbrl-2021.zip md5 6767786aa71295f29e9045b77c6d1fc9",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:06:55Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:3c5bff8db8401550769b10f785d60cc7575c3f16e067c69644756b08faaf513f",
+ "source": "ecollection:126386 via zenodo:23296841/ferc2-xbrl-2021.zip!Cheyenne_Plains_Gas_Pipeline_Company,_L.L.C._form2_Q4_1647544990.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C000995-2021-126386.json",
+ "version": 1
+}

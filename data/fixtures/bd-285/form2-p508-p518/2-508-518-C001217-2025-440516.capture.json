@@ -1,0 +1,24 @@
+{
+ "bead_ref": "BD-285",
+ "captured_by": "NobleForest",
+ "cfr_edition": null,
+ "cohort_ids": [
+  "C001217"
+ ],
+ "command": "python3 -I scripts/oracle_p508_p518_handcheck.py ARCHIVE_DIR data/fixtures/bd-285",
+ "inputs_digest": "blake3:9498104376d1104cf10287f7fdfe4ad06787d125351a562977fe250cdfd3871f",
+ "licence": "public record (FERC eCollection filing); archive public domain (Zenodo 23296841)",
+ "oracle_id": "filing-handcheck/2-508-518-C001217-2025-440516",
+ "outputs_digest": "blake3:b1cd624b6b165cafe3c47d8c231a103cab5ab8a0250f215ee7e50e8e78c11340",
+ "payload_bytes": 196490,
+ "publisher_version": "ferc2-xbrl-2025.zip md5 cd63b3b76df7d6e24257a826b9b1e913",
+ "regulation_derived": false,
+ "retrieved_at": "2026-12-23T18:08:32Z",
+ "review_status": "pending_independent_review",
+ "reviewer": "",
+ "schema": "FMT-ORACLE-1",
+ "sha256": "sha256:9f3604e9118d709b35e1e9f14255af355b876b1cfa0eb51e33ce640143aa719c",
+ "source": "ecollection:440516 via zenodo:23296841/ferc2-xbrl-2025.zip!Portland_Natural_Gas_Transmission_System_form2_Q4_1782224116.xbrl",
+ "target_path": "data/fixtures/bd-285/form2-p508-p518/2-508-518-C001217-2025-440516.json",
+ "version": 1
+}
