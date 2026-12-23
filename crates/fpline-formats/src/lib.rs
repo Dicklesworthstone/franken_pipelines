@@ -5,11 +5,15 @@
 #![forbid(unsafe_code)]
 
 pub mod allocation;
+/// FMT-CAS-1 manifests and OB-SEAL journal records.
+pub mod cas;
 pub mod decision_header;
 pub mod erb;
 pub mod frame;
 pub mod hex;
 pub mod http_endpoint;
+/// FMT-CAS-1 chunking and its fanout-16 tree.
+pub mod merkle;
 pub mod outbox;
 pub mod qty;
 pub mod testlog;

@@ -16,6 +16,11 @@ entities, malformed documents and exhausted bounds refuse. It performs no URI
 retrieval, schema validation, filing interpretation or source admission.
 `fpline-xbrl::xml` reexports these same types for existing consumers.
 
+The `cas` and `merkle` modules hold the FMT-CAS-1 records shared by the object store
+and ledger recovery: root manifests, OB-SEAL journal records, 4 MiB chunking and the
+fanout-16 tree. `CasManifest::check_payload` checks each chunk's length and digest, the
+total length and the raw SHA-256 of bytes the caller reads. No file is opened here.
+
 ## Inputs
 
 Binary byte slices, structural QtyParts, neutral testlog Values and Records.

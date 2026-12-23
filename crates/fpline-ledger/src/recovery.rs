@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 
 use fpline_core::hash::{Digest, hash};
 use fpline_formats::{CodecError, frame};
+use fpline_formats::cas::{CasFormatError, CasManifest, MAX_MANIFEST_BYTES, ObSealRecord};
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
     ANCHOR_RECEIPT, PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, STACK_LOCK_RECEIPT,
     TZIF_RECEIPT_PREFIX, TZ_SNAPSHOT, evaluate_replay_classes,
 };
-use fpline_object::{CasManifest, ObSealRecord};
+use fpline_formats::merkle::CHUNK_SIZE;
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, FlushMode, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
@@ -38,8 +39,8 @@ fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
     const OVERHEAD: usize = frame::HEADER_LEN + frame::CHECKSUM_LEN;
     let fs = OsDurableFs::new();
     match path.extension().and_then(|ext| ext.to_str()) {
-        Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
-        Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
+        Some("chunk") => fs.read_bytes_bounded(path, CHUNK_SIZE),
+        Some("root" | "obseal") => fs.read_bytes_bounded(path, MAX_MANIFEST_BYTES + OVERHEAD),
         Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
         // The service cannot reopen a forecast vault above its JSON limit.
         // Apply it to retained files on resume as well as fresh transfers.
@@ -249,6 +250,12 @@ impl fmt::Display for RecoveryError {
 }
 
 impl std::error::Error for RecoveryError {}
+
+impl From<CasFormatError> for RecoveryError {
+    fn from(e: CasFormatError) -> Self {
+        Self::Io(e.to_string())
+    }
+}
 
 impl From<CodecError> for RecoveryError {
     fn from(e: CodecError) -> Self {
@@ -1644,7 +1651,7 @@ fn referenced_cas_gaps(
                 expected: hex32(expected), observed: actual.to_hex(),
             });
         }
-        let manifest = CasManifest::decode_frame(&bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
+        let manifest = CasManifest::decode_frame(&bytes)?;
         if manifest.root != root {
             return Err(RecoveryError::BundleDigestMismatch {
                 expected: root.to_hex(), observed: manifest.root.to_hex(),
@@ -1674,7 +1681,7 @@ fn referenced_cas_gaps(
             let path = chunks_dir.as_deref().ok_or_else(|| {
                 RecoveryError::Io(format!("missing chunk directory for CAS root {root}"))
             })?;
-            manifest.verify_payload_in(path).map_err(|e| RecoveryError::Io(e.to_string()))?;
+            verify_payload_in(&manifest, path)?;
         }
     }
     gaps.extend(unlisted.into_iter().map(|root| format!("cas_root:{root}")));
@@ -1682,6 +1689,20 @@ fn referenced_cas_gaps(
         gaps.remove(&entry.object_ref);
     }
     Ok(gaps)
+}
+
+/// Check a decoded manifest against the chunk files of one directory. Its frame
+/// is already authenticated and the directory chain already checked.
+fn verify_payload_in(manifest: &CasManifest, chunks_dir: &Path) -> Result<(), RecoveryError> {
+    let fs = OsDurableFs::new();
+    manifest.check_payload(
+        |chunk| {
+            let path = chunks_dir.join(format!("{}.chunk", chunk.digest));
+            fs.read_bytes_bounded(&path, chunk.byte_len as usize)
+                .map_err(|e| RecoveryError::Io(e.to_string()))
+        },
+        |_| Ok(()),
+    )
 }
 
 fn check_cas_coverage(
@@ -1700,7 +1721,7 @@ fn valid_seal_name(name: &str) -> bool {
 }
 
 fn check_seal(name: &str, bytes: &[u8]) -> Result<(), RecoveryError> {
-    let record = ObSealRecord::decode_frame(bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
+    let record = ObSealRecord::decode_frame(bytes)?;
     if !valid_seal_name(name) || name != format!("{}.obseal", record.obligation_id) {
         return Err(RecoveryError::Io(format!("invalid CAS journal filename {name}")));
     }
@@ -2943,7 +2964,7 @@ mod tests {
             assert!(matches!(install_backup(&dst, &guard, transfer, &prepared),
                 Err(RecoveryError::Io(m)) if m.contains(".obseal")));
         }
-        obj.verify_payload_in(&dst.join("cas/chunks")).unwrap();
+        super::verify_payload_in(&obj, &dst.join("cas/chunks")).unwrap();
         assert!(dst.join(format!("cas/roots/{}.root", obj.root)).exists());
         assert!(!dst.join(&seal).exists());
         assert!(!dst.join("erb").exists());
@@ -2979,7 +3000,7 @@ mod tests {
         assert_eq!(copy().unwrap(), report);
         assert_eq!(fs::read(&published).unwrap(), prepared.frame_bytes);
         assert_eq!(restore().unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
-        obj.verify_payload_in(&target.join("cas/chunks")).unwrap();
+        super::verify_payload_in(&obj, &target.join("cas/chunks")).unwrap();
     }
 
     #[test]

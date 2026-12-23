@@ -168,7 +168,7 @@ fn manifest_cannot_raise_the_chunk_memory_bound() {
     let (mut manifest, _) = store.put_bytes(b"abc").expect("put");
     manifest.chunks[0].byte_len = CHUNK_SIZE as u32 + 1;
     assert!(matches!(
-        CasManifest::decode_frame(&manifest.encode_frame().unwrap()),
+        CasManifest::decode_frame(&manifest.encode_frame().unwrap()).map_err(CasError::from),
         Err(CasError::Codec(fpline_formats::CodecError::InvalidField("chunk.byte_len")))
     ));
     assert!(CasStore::open_with_chunk_size(&dir, CHUNK_SIZE + 1).is_err());

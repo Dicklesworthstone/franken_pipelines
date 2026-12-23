@@ -22,7 +22,7 @@ use fpline_ledger::recovery::{
     verify_bundle_at_destination,
 };
 use fpline_ledger::store::LedgerStore;
-use fpline_object::{CasStore, ObSealRecord};
+use fpline_object::{CasManifest, CasStore, ObSealRecord};
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, ProjectionBatch, ProjectionCut, ProjectionEvent, ProjectionStore,
     RegisteredScale, delta_codec::decode_tariff_delta_payload,
@@ -533,6 +533,15 @@ fn retired_generations_bind_evidence_without_replaying_the_repaired_suffix() {
 
 // Install a self-consistent frame so a refusal tests the contents of the
 // inventory, rather than a missing file, stale checksum or wrong bundle ID.
+/// Check a restored object from its chunk files alone. Opening a store there
+/// would create the journal these tests show is missing.
+fn check_chunks(object: &CasManifest, chunks: &std::path::Path) {
+    let read = |c: &fpline_object::ChunkRef| {
+        fs::read(chunks.join(format!("{}.chunk", c.digest))).map_err(Box::<dyn std::error::Error>::from)
+    };
+    object.check_payload(read, |_| Ok(())).unwrap();
+}
+
 fn install_frame(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle, version: u16) -> Vec<u8> {
     let frame = bundle.encode_frame(version).unwrap();
     let id = bundle.erb_id().unwrap();
@@ -762,7 +771,7 @@ fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest(
     let result = restore_bundle_to_empty_host(&backup, &full.frame_bytes, Some(&full.bundle_digest_hex),
         &restored, "origin", "restore", &versions, epochs, |_| Ok(false)).unwrap();
     assert_eq!(result.class_statuses[&ReplayClass::Integrity], report.class_statuses[&ReplayClass::Integrity]);
-    object.verify_payload_in(&restored.join("cas/chunks")).unwrap();
+    check_chunks(&object, &restored.join("cas/chunks"));
     assert!(!restored.join("cas/journal").exists());
     assert!(!journal.exists());
 
@@ -1283,7 +1292,7 @@ fn offline_recovery_requires_a_locked_complete_transfer_and_the_full_digest() {
         |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
     assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     assert_eq!(LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap().all_heads(), heads);
-    object.verify_payload_in(&target.join("cas/chunks")).unwrap();
+    check_chunks(&object, &target.join("cas/chunks"));
     assert_eq!(fs::read(target.join(vault)).unwrap(), b"private evidence");
     assert_eq!(load_bundle_by_id_or_digest(&target, digest).unwrap().frame_bytes, prepared.frame_bytes);
     assert_eq!(fs::read(frame).unwrap(), prepared.frame_bytes);

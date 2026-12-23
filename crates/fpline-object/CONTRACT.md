@@ -16,6 +16,10 @@ snapshots, oracle packs, and test logs. Guarantees root-last durability through
 lifecycle, records dual BLAKE3 (CAS) and SHA-256 (`RawObject`) digests, and runs
 reachability GC preserving every object cited by old or current anchors.
 
+The records themselves, `CasManifest`, `ObSealRecord` and the fanout-16 tree, are
+defined in `fpline-formats` (`cas` and `merkle`), because ledger recovery reads them
+back without the store. This crate reexports them and owns every file operation.
+
 ## Read-only capture inspection (BD-041)
 
 `capture::inspect_capture` checks the FMT-ORACLE-1 version chain and the

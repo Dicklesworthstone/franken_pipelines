@@ -8,7 +8,7 @@
 
 pub mod capture;
 pub mod cas;
-pub mod merkle;
+pub use fpline_formats::merkle;
 mod reader;
 
 pub use reader::VerifiedObjectReader;

@@ -7,13 +7,18 @@ pub use writer::StreamWriteOptions;
 
 use crate::merkle::{
     CHUNK_SIZE, ChunkRef, MerkleLayout, build_merkle_layout_with_chunk_size, bytes_to_hex,
-    chunk_content_digest, compute_root_from_chunks,
+    compute_root_from_chunks,
 };
 use crate::reader::{ReaderFs, VerifiedObjectReader};
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{self, Digest};
 use fpline_formats::CodecError;
-use fpline_formats::frame::{self, VersionPolicy};
+use fpline_formats::cas::CasFormatError;
+pub use fpline_formats::cas::{
+    CAS_VERSION_POLICY, CasManifest, FMT_CAS_JOURNAL_KIND, FMT_CAS_ROOT_KIND, MAX_MANIFEST_BYTES,
+    ObSealRecord, ObSealStatus, RawProvenance,
+};
+use fpline_formats::frame;
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, PersistFault, publish_durable_with_fs,
     unlink_durable_with_fs,
@@ -23,279 +28,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// FPLN frame kind for FMT-CAS-1 root manifests.
-pub const FMT_CAS_ROOT_KIND: u16 = 0xCA51;
-/// FPLN frame kind for OB-SEAL journal records.
-pub const FMT_CAS_JOURNAL_KIND: u16 = 0xCA52;
-/// Maximum root manifest body size (16 MiB).
-pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_FRAME_BYTES: usize =
     MAX_MANIFEST_BYTES + frame::HEADER_LEN + frame::CHECKSUM_LEN;
-/// Format version policy (N = 1).
-pub const CAS_VERSION_POLICY: VersionPolicy = VersionPolicy::initial();
-
-/// Provenance attached to a `RawObject` (§47.6).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RawProvenance {
-    pub source_key: String,
-    pub parser_id: String,
-    pub parser_version: String,
-    pub locator: String,
-    pub retrieved_at_utc: String,
-}
-
-impl ClassifiedOutput for RawProvenance {
-    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
-}
-
-/// Published FMT-CAS-1 root manifest linking a Merkle root to its ordered chunk list
-/// and optional `RawObject` SHA-256 + provenance.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CasManifest {
-    pub root: Digest,
-    pub total_bytes: u64,
-    pub levels: u8,
-    pub raw_sha256: [u8; 32],
-    pub chunks: Vec<ChunkRef>,
-    pub provenance: Option<RawProvenance>,
-}
-
-impl CasManifest {
-    pub fn raw_sha256_hex(&self) -> String {
-        bytes_to_hex(&self.raw_sha256)
-    }
-
-    pub fn encode_body(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(self.root.as_bytes());
-        out.extend_from_slice(&self.total_bytes.to_le_bytes());
-        out.push(self.levels);
-        out.extend_from_slice(&self.raw_sha256);
-        out.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
-        for c in &self.chunks {
-            out.extend_from_slice(&c.index.to_le_bytes());
-            out.extend_from_slice(&c.byte_len.to_le_bytes());
-            out.extend_from_slice(c.digest.as_bytes());
-        }
-        match &self.provenance {
-            None => out.push(0),
-            Some(p) => {
-                out.push(1);
-                write_str(&mut out, &p.source_key);
-                write_str(&mut out, &p.parser_id);
-                write_str(&mut out, &p.parser_version);
-                write_str(&mut out, &p.locator);
-                write_str(&mut out, &p.retrieved_at_utc);
-            }
-        }
-        out
-    }
-
-    pub fn encode_frame(&self) -> Result<Vec<u8>, CasError> {
-        let body = self.encode_body();
-        frame::encode(
-            FMT_CAS_ROOT_KIND,
-            CAS_VERSION_POLICY.current(),
-            &body,
-            MAX_MANIFEST_BYTES,
-        )
-        .map_err(CasError::Codec)
-    }
-
-    pub fn decode_frame(bytes: &[u8]) -> Result<Self, CasError> {
-        let f = frame::decode(bytes, FMT_CAS_ROOT_KIND, CAS_VERSION_POLICY, MAX_MANIFEST_BYTES)
-            .map_err(CasError::Codec)?;
-        Self::decode_body(f.body)
-    }
-
-    /// Check the chunks, length and raw SHA-256 of this decoded manifest.
-    /// Recovery has already authenticated the frame and checked the directory
-    /// chain. It must not reopen a different manifest or require a live journal.
-    pub fn verify_payload_in(&self, chunks_dir: &Path) -> Result<(), CasError> {
-        CasStore::visit_verified_chunks(chunks_dir, &OsDurableFs::new(), self, |_| Ok(()))
-    }
-
-    pub fn decode_body(body: &[u8]) -> Result<Self, CasError> {
-        let mut cursor = 0usize;
-        let root = Digest::from_bytes(read_array::<32>(body, &mut cursor)?);
-        let total_bytes = u64::from_le_bytes(read_array::<8>(body, &mut cursor)?);
-        let levels = read_u8(body, &mut cursor)?;
-        let raw_sha256 = read_array::<32>(body, &mut cursor)?;
-        let count = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?) as usize;
-        if count == 0 {
-            return Err(CasError::Codec(CodecError::InvalidField("chunks")));
-        }
-        let remaining = body.len().saturating_sub(cursor);
-        let needed_chunk_bytes = count.saturating_mul(40);
-        if needed_chunk_bytes > remaining {
-            return Err(CasError::Codec(CodecError::Truncated {
-                needed: cursor.saturating_add(needed_chunk_bytes),
-                available: body.len(),
-            }));
-        }
-        let mut chunks = Vec::with_capacity(count);
-        for expected_idx in 0..count {
-            let index = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?);
-            if index as usize != expected_idx {
-                return Err(CasError::Codec(CodecError::NonCanonical("chunk index")));
-            }
-            let byte_len = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?);
-            if byte_len as usize > CHUNK_SIZE {
-                return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
-            }
-            let digest = Digest::from_bytes(read_array::<32>(body, &mut cursor)?);
-            chunks.push(ChunkRef {
-                index,
-                digest,
-                byte_len,
-            });
-        }
-        let has_prov = read_u8(body, &mut cursor)?;
-        let provenance = match has_prov {
-            0 => None,
-            1 => Some(RawProvenance {
-                source_key: read_str(body, &mut cursor)?,
-                parser_id: read_str(body, &mut cursor)?,
-                parser_version: read_str(body, &mut cursor)?,
-                locator: read_str(body, &mut cursor)?,
-                retrieved_at_utc: read_str(body, &mut cursor)?,
-            }),
-            _ => return Err(CasError::Codec(CodecError::InvalidField("provenance flag"))),
-        };
-        if cursor != body.len() {
-            return Err(CasError::Codec(CodecError::TrailingBytes));
-        }
-
-        // Verify Merkle root matches chunk list.
-        let (computed_root, computed_levels) = compute_root_from_chunks(&chunks);
-        if computed_root != root || computed_levels != levels {
-            return Err(CasError::MerkleRootMismatch {
-                expected: root,
-                observed: computed_root,
-            });
-        }
-        let sum_len: u64 = chunks.iter().map(|c| u64::from(c.byte_len)).sum();
-        if sum_len != total_bytes {
-            return Err(CasError::Codec(CodecError::InvalidField("total_bytes")));
-        }
-
-        Ok(Self {
-            root,
-            total_bytes,
-            levels,
-            raw_sha256,
-            chunks,
-            provenance,
-        })
-    }
-}
-
-impl ClassifiedOutput for CasManifest {
-    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
-}
-
-/// OB-SEAL obligation lifecycle state (§39.4, §39.7).
-/// Conservation invariant: `reserved == committed + aborted + live`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ObSealStatus {
-    Live,
-    Committed,
-    Aborted,
-}
-
-impl ObSealStatus {
-    pub const fn as_u8(self) -> u8 {
-        match self {
-            Self::Live => 1,
-            Self::Committed => 2,
-            Self::Aborted => 3,
-        }
-    }
-
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            1 => Some(Self::Live),
-            2 => Some(Self::Committed),
-            3 => Some(Self::Aborted),
-            _ => None,
-        }
-    }
-}
-
-impl ClassifiedOutput for ObSealStatus {
-    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
-}
-
-/// Journal entry for one `OB-SEAL` staged set.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObSealRecord {
-    pub obligation_id: String,
-    pub root: Digest,
-    pub chunks: Vec<Digest>,
-    pub status: ObSealStatus,
-}
-
-impl ObSealRecord {
-    pub fn encode_frame(&self) -> Result<Vec<u8>, CasError> {
-        let mut body = Vec::new();
-        write_str(&mut body, &self.obligation_id);
-        body.extend_from_slice(self.root.as_bytes());
-        body.push(self.status.as_u8());
-        body.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
-        for c in &self.chunks {
-            body.extend_from_slice(c.as_bytes());
-        }
-        frame::encode(
-            FMT_CAS_JOURNAL_KIND,
-            CAS_VERSION_POLICY.current(),
-            &body,
-            MAX_MANIFEST_BYTES,
-        )
-        .map_err(CasError::Codec)
-    }
-
-    pub fn decode_frame(bytes: &[u8]) -> Result<Self, CasError> {
-        let f = frame::decode(
-            bytes,
-            FMT_CAS_JOURNAL_KIND,
-            CAS_VERSION_POLICY,
-            MAX_MANIFEST_BYTES,
-        )
-        .map_err(CasError::Codec)?;
-        let mut cursor = 0usize;
-        let obligation_id = read_str(f.body, &mut cursor)?;
-        let root = Digest::from_bytes(read_array::<32>(f.body, &mut cursor)?);
-        let status = ObSealStatus::from_u8(read_u8(f.body, &mut cursor)?)
-            .ok_or(CasError::Codec(CodecError::InvalidField("ob_seal_status")))?;
-        let count = u32::from_le_bytes(read_array::<4>(f.body, &mut cursor)?) as usize;
-        let remaining = f.body.len().saturating_sub(cursor);
-        let needed_bytes = count.saturating_mul(32);
-        if needed_bytes > remaining {
-            return Err(CasError::Codec(CodecError::Truncated {
-                needed: cursor.saturating_add(needed_bytes),
-                available: f.body.len(),
-            }));
-        }
-        let mut chunks = Vec::with_capacity(count);
-        for _ in 0..count {
-            chunks.push(Digest::from_bytes(read_array::<32>(f.body, &mut cursor)?));
-        }
-        if cursor != f.body.len() {
-            return Err(CasError::Codec(CodecError::TrailingBytes));
-        }
-        Ok(Self {
-            obligation_id,
-            root,
-            chunks,
-            status,
-        })
-    }
-}
-
-impl ClassifiedOutput for ObSealRecord {
-    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
-}
-
 /// OB-SEAL accounting summary verifying `reserved == committed + aborted + live`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObSealConservation {
@@ -425,6 +159,23 @@ impl fmt::Display for CasError {
 }
 
 impl std::error::Error for CasError {}
+
+impl From<CasFormatError> for CasError {
+    fn from(value: CasFormatError) -> Self {
+        match value {
+            CasFormatError::Codec(e) => Self::Codec(e),
+            CasFormatError::MerkleRootMismatch { expected, observed } => {
+                Self::MerkleRootMismatch { expected, observed }
+            }
+            CasFormatError::ChunkDigestMismatch { expected, observed } => {
+                Self::ChunkDigestMismatch { expected, observed }
+            }
+            CasFormatError::RawSha256Mismatch { expected_hex, observed_hex } => {
+                Self::RawSha256Mismatch { expected_hex, observed_hex }
+            }
+        }
+    }
+}
 
 impl From<PersistFault> for CasError {
     fn from(value: PersistFault) -> Self {
@@ -853,7 +604,7 @@ impl CasStore {
 
     fn read_seal<F: DurableFs>(&self, fs: &F, id: &str) -> Result<ObSealRecord, CasError> {
         let path = self.journal_dir.join(format!("{id}.obseal"));
-        ObSealRecord::decode_frame(&fs.read_bytes_bounded(&path, MAX_MANIFEST_FRAME_BYTES)?)
+        Ok(ObSealRecord::decode_frame(&fs.read_bytes_bounded(&path, MAX_MANIFEST_FRAME_BYTES)?)?)
     }
 
     // Never use a stale in-memory Live state to overwrite a peer's decision.
@@ -1185,30 +936,9 @@ impl CasStore {
         chunks_dir: &Path,
         fs: &F,
         manifest: &CasManifest,
-        mut visit: impl FnMut(&[u8]) -> Result<(), CasError>,
+        visit: impl FnMut(&[u8]) -> Result<(), CasError>,
     ) -> Result<(), CasError> {
-        let mut source_hash = hash::Sha256Hasher::new();
-        let mut total_bytes = 0_u64;
-        for chunk in &manifest.chunks {
-            let chunk_bytes = Self::read_verified_chunk_at(chunks_dir, fs, manifest.root, chunk)?;
-            total_bytes = total_bytes.checked_add(u64::from(chunk.byte_len))
-                .ok_or(CasError::Codec(CodecError::InvalidField("total_bytes")))?;
-            source_hash.update(&chunk_bytes)
-                .map_err(|_| CasError::Codec(CodecError::InvalidField("total_bytes")))?;
-            visit(&chunk_bytes)?;
-        }
-        if total_bytes != manifest.total_bytes {
-            return Err(CasError::Codec(CodecError::InvalidField("total_bytes")));
-        }
-
-        let observed_sha = source_hash.finalize();
-        if observed_sha != manifest.raw_sha256 {
-            return Err(CasError::RawSha256Mismatch {
-                expected_hex: manifest.raw_sha256_hex(),
-                observed_hex: bytes_to_hex(&observed_sha),
-            });
-        }
-        Ok(())
+        manifest.check_payload(|chunk| Self::read_chunk_at(chunks_dir, fs, manifest.root, chunk), visit)
     }
 
     pub(crate) fn read_verified_chunk<F: DurableFs + ?Sized>(
@@ -1217,10 +947,13 @@ impl CasStore {
         root: Digest,
         chunk: &ChunkRef,
     ) -> Result<Vec<u8>, CasError> {
-        Self::read_verified_chunk_at(&self.chunks_dir, fs, root, chunk)
+        let bytes = Self::read_chunk_at(&self.chunks_dir, fs, root, chunk)?;
+        chunk.check(&bytes)?;
+        Ok(bytes)
     }
 
-    fn read_verified_chunk_at<F: DurableFs + ?Sized>(
+    /// The bounded bytes of one chunk file, not yet checked against its digest.
+    fn read_chunk_at<F: DurableFs + ?Sized>(
         chunks_dir: &Path,
         fs: &F,
         root: Digest,
@@ -1238,15 +971,7 @@ impl CasStore {
                 detail: format!("refusing symlink or non-regular file `{}`", chunk_path.display()),
             }));
         }
-        let bytes = fs.read_bytes_bounded(&chunk_path, chunk.byte_len as usize)?;
-        if u32::try_from(bytes.len()) != Ok(chunk.byte_len) {
-            return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
-        }
-        let observed = chunk_content_digest(&bytes);
-        if observed != chunk.digest {
-            return Err(CasError::ChunkDigestMismatch { expected: chunk.digest, observed });
-        }
-        Ok(bytes)
+        Ok(fs.read_bytes_bounded(&chunk_path, chunk.byte_len as usize)?)
     }
 
     /// Check the caller's anchors and the loaded live seals. Collection also
@@ -1441,50 +1166,4 @@ fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, CasError> {
     }
     out.sort();
     Ok(out)
-}
-
-fn read_u8(buf: &[u8], cursor: &mut usize) -> Result<u8, CasError> {
-    let Some(&b) = buf.get(*cursor) else {
-        return Err(CasError::Codec(CodecError::Truncated {
-            needed: *cursor + 1,
-            available: buf.len(),
-        }));
-    };
-    *cursor += 1;
-    Ok(b)
-}
-
-fn read_array<const N: usize>(buf: &[u8], cursor: &mut usize) -> Result<[u8; N], CasError> {
-    let end = cursor.saturating_add(N);
-    if end > buf.len() {
-        return Err(CasError::Codec(CodecError::Truncated {
-            needed: end,
-            available: buf.len(),
-        }));
-    }
-    let mut out = [0u8; N];
-    out.copy_from_slice(&buf[*cursor..end]);
-    *cursor = end;
-    Ok(out)
-}
-
-fn write_str(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn read_str(buf: &[u8], cursor: &mut usize) -> Result<String, CasError> {
-    let len = u32::from_le_bytes(read_array::<4>(buf, cursor)?) as usize;
-    let end = cursor.saturating_add(len);
-    if end > buf.len() {
-        return Err(CasError::Codec(CodecError::Truncated {
-            needed: end,
-            available: buf.len(),
-        }));
-    }
-    let s = std::str::from_utf8(&buf[*cursor..end])
-        .map_err(|_| CasError::Codec(CodecError::InvalidUtf8))?
-        .to_owned();
-    *cursor = end;
-    Ok(s)
 }
