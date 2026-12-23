@@ -1,0 +1,137 @@
+# BD-285: selection rule for the hand-checked Form 2 pp.508 and 518 oracle set (third tranche).
+#
+# Written and committed before any fact of these pages was read. Before writing it, only
+# FERC's Form 2 taxonomies (element names, types, axes and domain members, the same in
+# 2022-01-01, 2023-04-01, 2024-04-01 and 2025-04-01) and the archives' rssfeed metadata
+# were looked at. The Page 520 tranche (4cdf3613, 14cbc2d9) read p.520 lines 16, 30, 32
+# and 34 of every filing; no p.508 or p.518 fact has been read. The reader applies this
+# rule mechanically; no filing is chosen for the amounts it reports.
+# Not in this tranche: pp.110, 114 and 313, and the DBF years.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+code_authors = ["PeachKite", "SagePine"]
+
+[source]
+record = "https://zenodo.org/records/23296841"
+archives = [
+    "ferc2-xbrl-2021.zip",
+    "ferc2-xbrl-2022.zip",
+    "ferc2-xbrl-2023.zip",
+    "ferc2-xbrl-2024.zip",
+    "ferc2-xbrl-2025.zip",
+]
+
+# Every fact of these elements is read, in every context and period, with its context
+# (each dimension member; typed members with their element, text and any child
+# elements), unit, decimals, nil state and exact token. kind says how the token is also
+# read: decimal and integer as exact values; duration as hours where the xs:duration has
+# no year or month part; date as the day it names; date_text by the shapes below.
+[page]
+form = "2"
+pages = ["508", "518"]
+station_axis = "NameAndLocationOfCompressorStationAxis"
+compressor_type_axis = "CompressorTypesAxis"
+peak_day_axis = "PeakDeliveryDayTypeAxis"
+single_day_member = "SingleDayPeakDeliveriesMember"
+delivered_to_axis = "TransmissionSystemDeliveriesToAxis"
+concepts = [
+    { label = "508.station", local = "NameAndLocationOfCompressorStation", kind = "string" },
+    { label = "508.order", local = "OrderNumber", kind = "decimal" },
+    { label = "508.type", local = "TypeOfCompressor", kind = "string" },
+    { label = "508.units", local = "NumberOfUnitsAtCompressorStation", kind = "integer" },
+    { label = "508.hp", local = "CertificatedHorsepowerForEachCompressorStation", kind = "decimal" },
+    { label = "508.plant_cost", local = "PlantCost", kind = "decimal" },
+    { label = "508.fuel_expense", local = "ExpensesExceptDepreciationAndTaxesFuel", kind = "decimal" },
+    { label = "508.power_expense", local = "ExpensesExceptDepreciationAndTaxesPower", kind = "decimal" },
+    { label = "508.other_expense", local = "ExpensesExceptDepreciationAndTaxesOther", kind = "decimal" },
+    { label = "508.fuel_dth", local = "GasForCompressorFuel", kind = "decimal" },
+    { label = "508.electricity", local = "ElectricityForCompressorStation", kind = "decimal" },
+    { label = "508.hours", local = "CompressorHoursOfOperationDuringYear", kind = "duration" },
+    { label = "508.peak_units", local = "NumberOfCompressorsOperatedAtTimeOfStationPeak", kind = "integer" },
+    { label = "508.peak_date", local = "DateOfStationPeak", kind = "date" },
+    { label = "518.start_date", local = "StartDatePeakDeliveries", kind = "date" },
+    { label = "518.start_text", local = "DescriptiveStartDateForPeakDeliveries", kind = "date_text" },
+    { label = "518.transported", local = "VolumesOfGasTransported", kind = "decimal" },
+    { label = "518.transported_no_notice", local = "NoNoticeTransportationVolumesOfGasTransported", kind = "decimal" },
+    { label = "518.transported_other_firm", local = "OtherFirmTransportationVolumesOfGasTransported", kind = "decimal" },
+    { label = "518.transported_interruptible", local = "InterruptibleTransportationVolumesOfGasTransported", kind = "decimal" },
+    { label = "518.transported_other", local = "OtherTransportationVolumesOfGasTransported", kind = "decimal" },
+    { label = "518.transported_description", local = "DescriptionOfTransmissionSystemDeliveriesOfGasGasTransported", kind = "string" },
+    { label = "518.storage", local = "VolumesOfGasWithdrawnFromStorageUnderStorageContract", kind = "decimal" },
+    { label = "518.storage_no_notice", local = "NoNoticeStorageVolumesOfGasWithdrawnFromStorageUnderStorageContract", kind = "decimal" },
+    { label = "518.storage_other_firm", local = "OtherFirmStorageVolumesOfGasWithdrawnFromStorageUnderStorageContract", kind = "decimal" },
+    { label = "518.storage_interruptible", local = "InterruptibleStorageVolumesOfGasWithdrawnFromStorageUnderStorageContract", kind = "decimal" },
+    { label = "518.storage_other", local = "OtherStorageVolumesOfGasWithdrawnFromStorageUnderStorageContract", kind = "decimal" },
+    { label = "518.operational", local = "OtherOperationalActivities", kind = "decimal" },
+    { label = "518.operational_storage", local = "GasWithdrawnFromStorageForSystemOperationsOtherOperationalActivities", kind = "decimal" },
+    { label = "518.operational_linepack", local = "ReductionInLinePackOtherOperationalActivities", kind = "decimal" },
+    { label = "518.operational_other", local = "OtherOtherOperationalActivities", kind = "decimal" },
+    { label = "520.l30", local = "QuantityOfNaturalGasDeliveredByUtility", kind = "decimal" },
+]
+
+# Shapes of DescriptiveStartDateForPeakDeliveries, tried in this order on the text after
+# trimming XML whitespace. Month is a full English month name or its first three letters
+# (four for Sept), any case, with an optional period. D is 1-2 digits with an optional
+# st/nd/rd/th, YYYY four digits, M 1-2 digits, and a dash is "-" or an en dash with
+# optional spaces either side. The comma before the year is optional. A text matching no
+# shape is "unrecognized" and gets no days.
+date_text_shapes = [
+    { id = "month_day_year", pattern = "Month D, YYYY" },
+    { id = "same_month_range", pattern = "Month D - D, YYYY" },
+    { id = "cross_month_range", pattern = "Month D - Month D, YYYY" },
+    { id = "numeric_date", pattern = "M/D/YYYY" },
+    { id = "numeric_range", pattern = "M/D/YYYY - M/D/YYYY, or M/D - M/D/YYYY" },
+    { id = "iso_date", pattern = "YYYY-MM-DD" },
+]
+
+# "In the report year" means a duration whose start and end both fall in the report
+# year's calendar year, or an instant in it.
+
+# Rule 1. The named M0 gas systems: every filing, every vintage, of CID C000118 (Alliance,
+# SYS-GAS-1) and C000581 (Viking, SYS-GAS-2), report years 2021 to 2025.
+[[rule]]
+id = "R1-cohort"
+cids = ["C000118", "C000581"]
+years = [2021, 2022, 2023, 2024, 2025]
+
+# Rule 2. Two ordinary filings as controls: in the 2025 archive, in member-name order, the
+# first two filings, from companies not selected by Rule 1, with at least one p.508 fuel
+# fact and one single-day p.518 volume fact in the report year, every hours token of the
+# form PT<digits>H, no total row (T1) and no nil fact.
+[[rule]]
+id = "R2-controls"
+year = 2025
+count = 2
+
+# Rule 3. One filing per hazard. Scan report years 2025, 2024, 2023, 2022, 2021 in that
+# order and, within a year, members in name order; take the first filing that has the
+# property, skipping any company already selected by an earlier rule or hazard.
+[[rule]]
+id = "R3-hazards"
+years = [2025, 2024, 2023, 2022, 2021]
+hazards = [
+    { id = "T1-total-row", what = "a p.508 fact whose station member text, trimmed, starts with the word total (any case)" },
+    { id = "T2-structured-station", what = "a station typed member whose element holds child elements" },
+    { id = "T3-hours-form", what = "a report-year hours token not of the form PT<digits>H" },
+    { id = "T4-hours-over-year", what = "a report-year hours value above 8784" },
+    { id = "T5-peak-outside-year", what = "a DateOfStationPeak fact whose day is not in the report year" },
+    { id = "T6-station-several-types", what = "one station member text under two or more CompressorTypesAxis members" },
+    { id = "E1-structured-date-only", what = "a single-day StartDatePeakDeliveries fact and no DescriptiveStartDateForPeakDeliveries fact in the filing" },
+    { id = "E2-month_day_year", what = "a descriptive start date of shape month_day_year" },
+    { id = "E3-same_month_range", what = "a descriptive start date of shape same_month_range" },
+    { id = "E4-cross_month_range", what = "a descriptive start date of shape cross_month_range" },
+    { id = "E5-numeric", what = "a descriptive start date of shape numeric_date or numeric_range" },
+    { id = "E6-iso_date", what = "a descriptive start date of shape iso_date" },
+    { id = "E7-unrecognized", what = "a descriptive start date matching no shape" },
+    { id = "E8-text-disagrees", what = "in one context, the first day of a recognized descriptive start date differs from the StartDatePeakDeliveries day" },
+    { id = "E9-deliveries-over-peak", what = "report-year p.520 line 30, summed over its facts, divided by 365, exceeds the single-day peak: the sum of report-year VolumesOfGasTransported, VolumesOfGasWithdrawnFromStorageUnderStorageContract and OtherOperationalActivities facts whose PeakDeliveryDayTypeAxis member is SingleDayPeakDeliveriesMember and which carry no typed dimension, using for each concept only its facts with a TransmissionSystemDeliveriesToAxis member when it has any; the peak must be above zero" },
+    { id = "N1-nil", what = "a fact of these elements is xsi:nil" },
+    { id = "N2-duplicate", what = "an element appears more than once in one context" },
+    { id = "N3-resubmitted", what = "the company has two or more filings for the report year in the archive's rssfeed (every vintage is read)" },
+]
+
+# Each selected filing gives one fixture, data/fixtures/bd-285/form2-p508-p518/<oracle>.json,
+# with a FMT-ORACLE-1 capture record beside it. Oracle ids follow
+# filing-handcheck/2-508-518-<cid>-<year>-<eCollection document id>.
