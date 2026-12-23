@@ -218,7 +218,8 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
                 JsonValue::Object(fields)
             }
             "repair.check" | "stamp.draft.check" | "replay.bundle.check" | "effect.check"
-            | "tariff.bill.check" | "tariff.true-up.check" | "prover.ppa.check" | "gym.agent.check" => {
+            | "tariff.bill.check" | "tariff.true-up.check" | "prover.ppa.check" | "gym.agent.check"
+            | "batch.apportionment.check" | "batch.cycle.check" => {
                 let JsonValue::Object(mut fields) = twin.clone() else {
                     return Err(SurfaceError::InvalidBinding.into());
                 };
@@ -240,6 +241,7 @@ fn output_contracts(verbs: &Registry, bindings: &[CommandBinding])
                     JsonValue::Object(BTreeMap::from([("enum".into(), JsonValue::Array([
                         "effect.prepare", "effect.withdraw", "effect.reconcile", "prover.ppa.prepare",
                         "tariff.bill.prepare", "tariff.true_up.prepare",
+                        "batch.apportionment.prepare", "batch.cycle.prepare",
                     ].into_iter().map(JsonValue::string).collect()))]))
                 } else {
                     constant(owner)
@@ -1009,13 +1011,24 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "batch.apportionment.show",
         "batch_apportionment_show",
-        "Apportion one oil segment for a month under the plan's filed rule. Shows every award and the shipper swap check without preparing an effect.",
+        "Apportion one oil segment for a month under the plan's filed rule. Shows every award, the shipper swap check and whether you have prepared it.",
         vec![
             str_arg("seg", "Installed synthetic SEG- identifier.", true),
             str_arg("month", "Nomination month, YYYY-MM.", true),
         ],
         None,
     );
+    for (verb, handler, month, stage, description) in [
+        ("batch.apportionment.prepare", "batch_apportionment_prepare", "month", Some("prepare"), "Prepare one segment's apportionment for review. Shippers are not notified and no line space is assigned."),
+        ("batch.apportionment.check", "batch_apportionment_check", "month", None, "Check an apportionment against the filed rule and capacity without reserving a key."),
+        ("batch.cycle.prepare", "batch_cycle_prepare", "period", Some("prepare"), "Prepare a pumping cycle for review: the filed grade order, with every batch tendered while the cycle was open."),
+        ("batch.cycle.check", "batch_cycle_check", "period", None, "Check a cycle's grades and minimum batch sizes without reserving a key."),
+    ] {
+        add_daemon(verb, handler, description, vec![
+            str_arg("seg", "Installed synthetic SEG- identifier.", true),
+            str_arg(month, "Nomination month, YYYY-MM.", true),
+        ], stage);
+    }
     add_daemon(
         "batch.position.show",
         "batch_position_show",
@@ -1772,7 +1785,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Group visible pending effects by family, including Gym holds and questions.",
         vec![
             Argument { required: true, ..bool_arg("awaiting_release", "List pending effects.") },
-            str_arg("family", "Restrict to an installed family such as bill, trueup or recontract.", false),
+            str_arg("family", "Restrict to an installed family: bill, trueup, apr, cyc or recontract.", false),
             str_arg("since", "Retained anchor before a preparation or witness change.", false),
         ],
         None,
@@ -2033,6 +2046,7 @@ mod tests {
         for id in ["prover.ppa.prepare", "prover.ppa.check", "prover.lauf-posterior.run",
                    "tariff.bill.prepare", "tariff.bill.check", "tariff.true-up.prepare", "tariff.true-up.check",
                    "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show",
+                   "batch.apportionment.prepare", "batch.apportionment.check", "batch.cycle.prepare", "batch.cycle.check",
                    "batch.apportionment.show", "batch.position.show", "batch.qbank.show", "batch.linefill.show"] {
             assert!(seen.contains(id), "missing {id}");
         }

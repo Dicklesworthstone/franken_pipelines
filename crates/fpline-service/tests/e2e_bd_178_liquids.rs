@@ -1,14 +1,17 @@
-//! BD-178, Batch reads. The installed CLI examples run against a live daemon,
-//! and the answers match figures worked by hand from the plan's filed terms.
+//! BD-178, Batch. The installed CLI examples run against a live daemon, the
+//! answers match figures worked by hand from the plan's filed terms, and a
+//! prepared apportionment or cycle survives withdrawal, replacement and restart.
 #![cfg(all(unix, feature = "m1"))]
 #![forbid(unsafe_code)]
 
 use fpline_core::{WorldId, hash::hash};
 use fpline_envelope::{Envelope, ExitCode, JsonValue as J, json, validate_ndjson};
+use fpline_ledger::ContextId;
 use fpline_registry::{Registry, Rows};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
 };
+use fpline_time::Month;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -21,6 +24,7 @@ use std::{
 const PLAN: &str = include_str!("../../../fixtures/batch/liquids_plan_v1.json");
 const VERBS: &str = include_str!("../../fpline-cli/catalog/verbs.toml");
 const OUTPUTS: &[u8] = include_bytes!("../../fpline-cli/catalog/outputs.json");
+const CHECK: &[u8] = include_bytes!("../../fpline-cli/catalog/check.schema.json");
 const WORLD: &str = "sim.wabcdef.0123abcd";
 const READS: [&str; 4] = [
     "batch.apportionment.show",
@@ -57,9 +61,20 @@ fn ask(
     verb: &str,
     args: &[(&str, J)],
 ) -> ServiceReply {
+    send(node, "reader", &[role], verb, args, None)
+}
+
+fn send(
+    node: &mut ServiceNode,
+    who: &str,
+    roles: &[ServiceRoleCap],
+    verb: &str,
+    args: &[(&str, J)],
+    key: Option<&str>,
+) -> ServiceReply {
     let credential = node.sessions_mut().issue(
-        "reader",
-        BTreeSet::from([role]),
+        who,
+        roles.iter().copied().collect(),
         CallerSurface::InteractiveHuman,
         "fplined",
         501,
@@ -73,7 +88,7 @@ fn ask(
             .iter()
             .map(|(k, v)| ((*k).to_owned(), v.clone()))
             .collect(),
-        idempotency_key: None,
+        idempotency_key: key.map(str::to_owned),
     })
 }
 
@@ -377,6 +392,20 @@ fn a_plan_is_pinned_to_its_world_and_hidden_from_public_readers() {
             "\"flow_bbl_per_hour\": 10000",
         ),
         ("\"clock_unix_secs\"", "\"clock\""),
+        // A cycle on a line the plan does not have, and two for one month.
+        (
+            "\"segment\": \"SEG-2\",\n   \"period\"",
+            "\"segment\": \"SEG-9\",\n   \"period\"",
+        ),
+        (
+            "\"segment\": \"SEG-2\",\n   \"period\"",
+            "\"segment\": \"SEG-1\",\n   \"period\"",
+        ),
+        // A cycle that closes as it opens.
+        (
+            "\"tenders_close_unix_secs\": 1806537600",
+            "\"tenders_close_unix_secs\": 1803859200",
+        ),
     ] {
         assert!(PLAN.contains(from), "{from}");
         let bad = PLAN.replacen(from, to, 1);
@@ -409,6 +438,355 @@ fn a_plan_is_pinned_to_its_world_and_hidden_from_public_readers() {
         (r.exit, r.envelope.refusal().unwrap().code()),
         (ExitCode::Usage, 201)
     );
+}
+
+fn march(segment: &str, month: &'static str) -> [(&'static str, J); 2] {
+    [("seg", J::string(segment)), (month, J::string("2027-03"))]
+}
+
+fn key(family: &str, segment: &str, generation: u32) -> String {
+    format!("fpline1:{WORLD}:{family}:SYS-LIQ-1:{segment}:NM2027-03:g{generation}")
+}
+
+fn post_head(n: &ServiceNode) -> u64 {
+    n.ledger().head(ContextId::CellPost).seq
+}
+
+fn code(r: &ServiceReply) -> (u16, ExitCode) {
+    (r.envelope.refusal().expect(&r.human).code(), r.exit)
+}
+
+fn data(r: &ServiceReply) -> J {
+    assert_eq!(
+        r.exit,
+        ExitCode::Ok,
+        "{}: {:?}",
+        r.human,
+        r.envelope.refusal()
+    );
+    J::Object(r.envelope.data().clone())
+}
+
+#[test]
+fn a_prepared_apportionment_is_withdrawn_replaced_and_kept_across_a_restart() {
+    const PREPARE: &str = "batch.apportionment.prepare";
+    let desk = [ServiceRoleCap::OperatorRead, ServiceRoleCap::Scheduler];
+    let dir = directory("records");
+    let open = |plan: &str| {
+        let world = WorldId::parse(WORLD).unwrap();
+        let seed = *hash(b"liquids host").as_bytes();
+        let mut n = ServiceNode::open(ProcessRole::Daemon, &dir, world, seed, None).unwrap();
+        let installed = n.install_liquids_plan(plan.as_bytes(), hash(plan.as_bytes()));
+        (n, installed)
+    };
+    let (mut n, plan) = open(PLAN);
+    plan.unwrap();
+    let ask_for = march("SEG-1", "month");
+    let show = |n: &mut ServiceNode, who: &str| {
+        data(&send(
+            n,
+            who,
+            &desk,
+            READS[0],
+            &march("SEG-1", "month"),
+            None,
+        ))
+    };
+    let before = show(&mut n, "desk");
+    expect(&before, &[("prepared", "false"), ("effect_id", "null")]);
+
+    // None of these may leave a record.
+    let g0 = key("apr", "SEG-1", 0);
+    let month = Month::new(2027, 3).unwrap();
+    assert_eq!(
+        g0,
+        fpline_batch::apportionment_effect_key("wabcdef", "0123abcd", "SYS-LIQ-1", "SEG-1", month)
+    );
+    let empty = post_head(&n);
+    let reader = [ServiceRoleCap::OperatorRead];
+    for (roles, supplied, want) in [
+        (
+            &reader[..],
+            Some(g0.clone()),
+            (306, ExitCode::Authorization),
+        ),
+        (&desk[..], None, (201, ExitCode::Usage)),
+        (
+            &desk[..],
+            Some(key("cyc", "SEG-1", 0)),
+            (201, ExitCode::Usage),
+        ),
+        (
+            &desk[..],
+            Some(key("apr", "SEG-2", 0)),
+            (103, ExitCode::DomainLaw),
+        ),
+        (
+            &desk[..],
+            Some(key("apr", "SEG-1", 1)),
+            (561, ExitCode::Conflict),
+        ),
+        (
+            &desk[..],
+            Some(g0.replace(WORLD, "sim.wabcdeg.0123abcd")),
+            (305, ExitCode::Authorization),
+        ),
+    ] {
+        let r = send(
+            &mut n,
+            "desk",
+            roles,
+            PREPARE,
+            &ask_for,
+            supplied.as_deref(),
+        );
+        assert_eq!(code(&r), want, "{supplied:?}");
+    }
+    let mut dictated = ask_for.to_vec();
+    dictated.push(("awarded_bbl", J::string("3000001")));
+    let r = send(&mut n, "desk", &desk, PREPARE, &dictated, Some(&g0));
+    assert_eq!(code(&r), (201, ExitCode::Usage));
+    let check = send(
+        &mut n,
+        "desk",
+        &desk,
+        "batch.apportionment.check",
+        &ask_for,
+        Some(&g0),
+    );
+    let check = data(&check);
+    expect(
+        &check,
+        &[
+            ("ready", "true"),
+            ("status", "checked"),
+            ("owning_prepare", PREPARE),
+        ],
+    );
+    let wrong = key("apr", "SEG-2", 0);
+    let refused = send(
+        &mut n,
+        "desk",
+        &desk,
+        "batch.apportionment.check",
+        &ask_for,
+        Some(&wrong),
+    );
+    let refused = data(&refused);
+    expect(
+        &refused,
+        &[
+            ("ready", "false"),
+            ("preconditions/0/code", "FPLINE-REF-103"),
+        ],
+    );
+    assert!(refused.get("shippers").is_none());
+    assert_eq!(post_head(&n), empty);
+
+    let made = data(&send(&mut n, "desk", &desk, PREPARE, &ask_for, Some(&g0)));
+    expect(
+        &made,
+        &[
+            ("status", "prepared"),
+            ("slot", "apr:SYS-LIQ-1:SEG-1:NM2027-03"),
+            ("awarded_bbl/exact", "3000000"),
+            ("shippers/0/awarded_bbl/exact", "13050000/7"),
+            ("issued", "false"),
+            ("posted", "false"),
+        ],
+    );
+    for same in ["shippers", "result_digest", "plan_digest"] {
+        assert_eq!(at(&made, same), at(&before, same), "{same}");
+        assert_eq!(at(&made, same), at(&check, same), "{same}");
+    }
+    assert_eq!(post_head(&n), empty + 1);
+    let first = at(&made, "effect_id").as_str().unwrap();
+
+    // The same request returns the original record. Another request cannot take its key.
+    let again = data(&send(&mut n, "desk", &desk, PREPARE, &ask_for, Some(&g0)));
+    expect(
+        &again,
+        &[("status", "already_prepared"), ("effect_id", first)],
+    );
+    let april = [("seg", J::string("SEG-1")), ("month", J::string("2027-04"))];
+    let r = send(&mut n, "desk", &desk, PREPARE, &april, Some(&g0));
+    assert_eq!(code(&r), (560, ExitCode::Conflict));
+    // A second scheduler neither replaces it nor learns of it.
+    let r = send(&mut n, "other", &desk, PREPARE, &ask_for, Some(&g0));
+    assert_eq!(code(&r), (201, ExitCode::Usage));
+    expect(
+        &show(&mut n, "other"),
+        &[("prepared", "false"), ("effect_id", "null")],
+    );
+    expect(
+        &show(&mut n, "desk"),
+        &[("prepared", "true"), ("effect_id", first)],
+    );
+    assert_eq!(post_head(&n), empty + 1);
+
+    let gone = send(
+        &mut n,
+        "desk",
+        &desk,
+        "effect.withdraw",
+        &[
+            ("target", J::string(first)),
+            ("expect_digest", at(&made, "effect_digest").clone()),
+        ],
+        Some(&format!("fpline1:{WORLD}:withdraw:SYS-LIQ-1:{first}:NT:g0")),
+    );
+    expect(&data(&gone), &[("status", "withdrawn")]);
+    expect(&show(&mut n, "desk"), &[("prepared", "false")]);
+    let g1 = key("apr", "SEG-1", 1);
+    let r = send(&mut n, "desk", &desk, PREPARE, &ask_for, Some(&g1));
+    assert_eq!(code(&r), (561, ExitCode::Conflict));
+    let mut next = ask_for.to_vec();
+    next.push(("supersede", J::string(&g0)));
+    let next = data(&send(&mut n, "desk", &desk, PREPARE, &next, Some(&g1)));
+    expect(
+        &next,
+        &[("status", "prepared"), ("supersedes_effect", first)],
+    );
+    let second = at(&next, "effect_id").as_str().unwrap();
+    assert_ne!(first, second);
+    let head = post_head(&n);
+    drop(n);
+
+    // The restarted service rebuilds the same docket from the ledger.
+    let (mut n, plan) = open(PLAN);
+    plan.unwrap();
+    assert_eq!(post_head(&n), head);
+    expect(
+        &show(&mut n, "desk"),
+        &[("prepared", "true"), ("effect_id", second)],
+    );
+    let waiting = [
+        ("awaiting_release", J::Bool(true)),
+        ("family", J::string("apr")),
+    ];
+    let list = data(&send(&mut n, "desk", &desk, "effect.list", &waiting, None));
+    expect(
+        &list,
+        &[
+            ("count", "1"),
+            ("families/apr/0/effect_id", second),
+            ("families/apr/0/generation", "1"),
+            ("families/apr/0/role_required", "Scheduler"),
+            ("families/apr/0/witness_stale", "false"),
+        ],
+    );
+    // Public obligations are read from the same ledger context.
+    let public = [ServiceRoleCap::PublicRead];
+    data(&send(
+        &mut n,
+        "public",
+        &public,
+        "obligation.list",
+        &[],
+        None,
+    ));
+    drop(n);
+
+    // Records of one plan cannot be read against another.
+    let (_, other) = open(&PLAN.replacen("\"3000000\"", "\"3000001\"", 1));
+    assert!(other.unwrap_err().contains("another liquids plan"));
+}
+
+#[test]
+fn a_prepared_cycle_holds_every_tender_in_the_filed_grade_order() {
+    const PREPARE: &str = "batch.cycle.prepare";
+    let desk = [ServiceRoleCap::Scheduler];
+    let prepare = |plan: &str, args: &[(&str, J)], key: &str| {
+        let mut n = installed(plan);
+        let empty = post_head(&n);
+        let r = send(&mut n, "desk", &desk, PREPARE, args, Some(key));
+        assert_eq!(post_head(&n) - empty, u64::from(r.exit == ExitCode::Ok));
+        r
+    };
+    let g0 = key("cyc", "SEG-1", 0);
+    // MSW goes first although the WCS batch was tendered a day earlier. The
+    // fifth batch was tendered the second the cycle closed, so it is not in it.
+    let made = data(&prepare(PLAN, &march("SEG-1", "period"), &g0));
+    expect(
+        &made,
+        &[
+            ("cycle", "cyc_2027_03_1"),
+            ("slot", "cyc:SYS-LIQ-1:SEG-1:NM2027-03"),
+            ("grades/0/grade", "MSW"),
+            ("grades/1/minimum_bbl/exact", "25000"),
+            ("batches/0/batch", "btch_m1_003"),
+            ("batches/0/sequence", "1"),
+            ("batches/1/batch", "btch_m1_001"),
+            ("batches/1/tendered_unix_secs", "1803859200"),
+            ("batches/2/batch", "btch_m1_004"),
+            ("batches/2/shipper", "ship_cedar"),
+            // 18,000 + 27,720 + 30,000
+            ("total_bbl/exact", "75720"),
+            ("status", "prepared"),
+        ],
+    );
+    let J::Array(batches) = at(&made, "batches") else {
+        panic!("batches is a list")
+    };
+    assert_eq!(batches.len(), 3);
+
+    let third = "\"shipper\": \"ship_cedar\",\n   \"grade\": \"WCS\"";
+    for (from, to, want) in [
+        // 27,720 bbl is under this filed minimum.
+        (
+            "\"minimum_bbl\": \"25000\"",
+            "\"minimum_bbl\": \"27721\"",
+            (763, ExitCode::DomainLaw),
+        ),
+        // A grade the filed sequence does not carry.
+        (
+            third,
+            "\"shipper\": \"ship_cedar\",\n   \"grade\": \"HVY\"",
+            (763, ExitCode::DomainLaw),
+        ),
+        // One grade in two places leaves the order undecided.
+        (
+            "\"grade\": \"WCS\",\n     \"minimum_bbl\"",
+            "\"grade\": \"MSW\",\n     \"minimum_bbl\"",
+            (201, ExitCode::DomainLaw),
+        ),
+    ] {
+        assert!(PLAN.contains(from), "{from}");
+        let plan = PLAN.replacen(from, to, 1);
+        let r = prepare(&plan, &march("SEG-1", "period"), &g0);
+        assert_eq!(code(&r), want, "{to}");
+        assert!(!r.envelope.data().contains_key("batches"));
+    }
+    // SEG-2's only batch now arrives as its cycle closes, which leaves nothing to pump.
+    let late = PLAN.replacen("1803945600", "1806537600", 1);
+    let r = prepare(&late, &march("SEG-2", "period"), &key("cyc", "SEG-2", 0));
+    assert_eq!(r.envelope.refusal().unwrap().title(), "EmptyCycle");
+    // A plan written before cycles were served still installs, and has none to prepare.
+    let J::Object(mut older) = json::parse(PLAN.as_bytes()).unwrap() else {
+        panic!("the plan is an object")
+    };
+    assert!(older.remove("cycles").is_some());
+    let older = String::from_utf8(json::encode(&J::Object(older)).unwrap()).unwrap();
+    let r = prepare(&older, &march("SEG-1", "period"), &g0);
+    assert_eq!(r.envelope.refusal().unwrap().title(), "MissingCycle");
+
+    // Outside a simulation there is no release path, so nothing is prepared.
+    let world = "sho.deplocal.1";
+    let mut n = node(world);
+    let plan = PLAN.replace(WORLD, world);
+    n.install_liquids_plan(plan.as_bytes(), hash(plan.as_bytes()))
+        .unwrap();
+    assert!(!n.has_simulated_liquids());
+    let shadow = g0.replace(WORLD, world);
+    let r = send(
+        &mut n,
+        "desk",
+        &desk,
+        PREPARE,
+        &march("SEG-1", "period"),
+        Some(&shadow),
+    );
+    assert_eq!(code(&r), (305, ExitCode::Authorization));
 }
 
 struct Daemon(Child);
@@ -537,6 +915,7 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
     }
 
     let schemas = json::parse(OUTPUTS).unwrap();
+    let check = json::parse(CHECK).unwrap();
     let registry = Registry::load("offline-verbs.toml", VERBS).unwrap();
     let rows = match registry.rows() {
         Rows::Verbs(rows) => rows.as_slice(),
@@ -547,7 +926,15 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
         .filter(|r| r.id.starts_with("batch."))
         .map(|r| (r.id.as_str(), r))
         .collect();
-    assert_eq!(rows.keys().copied().collect::<Vec<_>>(), READS);
+    let mut verbs = READS.to_vec();
+    verbs.extend([
+        "batch.apportionment.check",
+        "batch.apportionment.prepare",
+        "batch.cycle.check",
+        "batch.cycle.prepare",
+    ]);
+    verbs.sort_unstable();
+    assert_eq!(rows.keys().copied().collect::<Vec<_>>(), verbs);
     let mut digests = BTreeSet::new();
     for (id, row) in rows {
         for example in &row.examples {
@@ -560,9 +947,42 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
                 envelope.refusal()
             );
             assert_eq!(envelope.verb(), id);
-            let schema = schemas.get(id).unwrap();
             let data = J::Object(envelope.data().clone());
-            conforms(schema, schema, &data, id);
+            if let Some(noun) = id.strip_suffix(".check") {
+                // The shared check fields, then what the preparation would record.
+                expect(&data, &[("ready", "true"), ("status", "checked")]);
+                let record = schemas.get(&format!("{noun}.prepare")).unwrap();
+                let (shared, mut own): (BTreeMap<_, _>, BTreeMap<_, _>) = envelope
+                    .data()
+                    .clone()
+                    .into_iter()
+                    .partition(|(k, _)| check.get("properties").unwrap().get(k).is_some());
+                conforms(&check, &check, &J::Object(shared), id);
+                own.remove("status");
+                for (k, v) in &own {
+                    let here = format!("{id}/{k}");
+                    let rule = record.get("properties").and_then(|p| p.get(k));
+                    conforms(record, rule.expect(&here), v, &here);
+                }
+                assert!(!own.contains_key("effect_id"), "{id} made a record");
+            } else {
+                let schema = schemas.get(id).unwrap();
+                conforms(schema, schema, &data, id);
+            }
+            if id == "batch.apportionment.show" {
+                // The prepare examples ran first, under the same credential.
+                expect(&data, &[("prepared", "true")]);
+            }
+            if id.ends_with(".prepare") {
+                let (code, again) = run(&cli, &dir, &example.argv[1..]);
+                assert_eq!(code, Some(0));
+                let again = J::Object(again.data().clone());
+                let effect = at(&data, "effect_id").as_str().unwrap();
+                expect(
+                    &again,
+                    &[("status", "already_prepared"), ("effect_id", effect)],
+                );
+            }
             assert_eq!(at(&data, "world").as_str(), Some(WORLD));
             assert!(
                 digests.insert(json::encode(&data).unwrap()),
@@ -571,7 +991,7 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
             );
         }
     }
-    assert_eq!(digests.len(), 8);
+    assert_eq!(digests.len(), 16);
 
     let words = ["batch", "position", "show", "btch_unknown"].map(str::to_owned);
     let (code, envelope) = run(&cli, &dir, &words);

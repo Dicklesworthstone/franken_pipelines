@@ -301,12 +301,14 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m1")]
-    pub(crate) fn finish_billing_check(
+    pub(crate) fn finish_billing_check<M: Into<String>>(
         &self, verb: &str, owner: &str, result: Result<BTreeMap<String, JsonValue>,
-        (u16, &'static str, &'static str, ExitCode)>,
+        (u16, &'static str, M, ExitCode)>,
     ) -> ServiceReply {
         let (gate, message) = if owner == "effect.withdraw" {
             ("G-WITHDRAW", "Verified the withdrawal request against the retained preparation.")
+        } else if owner.starts_with("batch.") {
+            ("G-BATCH", "Computed from the pinned plan's filed rule and tenders.")
         } else {
             ("G-BILL", "Verified agreement or tracker and pinned receipt inputs.")
         };
@@ -1039,6 +1041,10 @@ impl ServiceNode {
         #[cfg(feature = "m1")]
         if matches!(family, "bill" | "trueup") {
             return self.tariff_preparation(session, "effect.check", family, &body_map, idem_key);
+        }
+        #[cfg(feature = "m1")]
+        if matches!(family, "apr" | "cyc") {
+            return self.batch_preparation(session, "effect.check", family, &body_map, idem_key);
         }
         #[cfg(feature = "m1")]
         if family == "ppa" {

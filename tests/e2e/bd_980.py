@@ -69,6 +69,8 @@ SURFACES = [
     ("m1", "OperatorRead and family issuer", "effect.list effect.status effect.withdraw"),
     ("m1", "BillingIssuer", "tariff.bill.prepare tariff.bill.check"),
     ("m1", "TrackerFiler", "tariff.true-up.prepare tariff.true-up.check"),
+    ("m1", "Scheduler", """
+        batch.apportionment.prepare batch.apportionment.check batch.cycle.prepare batch.cycle.check"""),
     ("m1", "MeasurementAuthority", "prover.ppa.prepare prover.ppa.check"),
     ("m1 for sys_, m0+m1 for Form 2", "OperatorRead", "prover.fuel.show"),
     ("m0+m1", "OperatorRead", "tariff.capture.show"),

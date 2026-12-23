@@ -1,15 +1,17 @@
-//! BD-178, §18.5. Read-only oil-pipeline views over one pinned synthetic plan.
+//! BD-178, §18.5. Oil-pipeline views over one pinned synthetic plan.
 //! The plan supplies nominations, tenders, assays and title lots. It cannot
-//! state an award, position, blend or balance: `fpline-batch` computes them.
+//! state an award, sequence, position, blend or balance: `fpline-batch` computes
+//! them. `meters::billing::batch` retains the two results a scheduler prepares.
 use crate::daemon::{ServiceNode, ServiceReply};
 use crate::meters::{amount, fields, token};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 use fpline_batch::{
-    ApportionmentRule, Batch, BatchError, BillingBasis, HistoryAccrualBasis, JurisdictionalBasis,
-    LinefillLot, LinefillRecord, LiquidsNomination, QualitySchedule, QualityTender,
-    SegmentFlowSpec, ShipperHistory, ShipperStatus, TitleOwner, ZeroSumDeclaration,
-    apportion_segment, format_rat_scaled, handle_batch_position_show, handle_linefill_show,
-    handle_qbank_show, pipe_linefill_bbl_per_mile_exact, pipe_linefill_whole_bbl,
+    ApportionmentRule, Batch, BatchError, BillingBasis, Cycle, HistoryAccrualBasis,
+    JurisdictionalBasis, LinefillLot, LinefillRecord, LiquidsNomination, QualitySchedule,
+    QualityTender, SegmentFlowSpec, ShipperHistory, ShipperStatus, TitleOwner, ZeroSumDeclaration,
+    apportion_segment, format_rat_scaled, handle_batch_position_show, handle_cycle_prepare,
+    handle_linefill_show, handle_qbank_show, pipe_linefill_bbl_per_mile_exact,
+    pipe_linefill_whole_bbl,
 };
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue as J, json};
@@ -42,6 +44,17 @@ struct Proration {
     histories: BTreeMap<String, ShipperHistory>,
 }
 
+/// One pumping cycle's filed grade order. Its batches are the ones tendered on
+/// the segment while it was open.
+struct Pumping {
+    id: String,
+    tariff: String,
+    clause: String,
+    opens: i64,
+    closes: i64,
+    grades: Vec<(String, Q)>,
+}
+
 struct Assay {
     shipper: String,
     id: String,
@@ -72,6 +85,7 @@ pub(crate) struct Plan {
     segments: BTreeMap<String, Segment>,
     prorations: BTreeMap<(String, String), Proration>,
     batches: BTreeMap<String, (String, Batch)>,
+    cycles: BTreeMap<(String, String), Pumping>,
     banks: BTreeMap<String, Bank>,
     fills: BTreeMap<String, Fill>,
 }
@@ -329,6 +343,38 @@ fn batch(j: &J) -> Option<(String, (String, Batch))> {
         tracking_evidence_class: "synthetic".into(),
     };
     Some((id, (name(&m["segment"])?, batch)))
+}
+
+fn pumping(j: &J) -> Option<((String, String), Pumping)> {
+    let m = fields(
+        j,
+        &[
+            "id",
+            "segment",
+            "period",
+            "tariff",
+            "clause",
+            "tenders_open_unix_secs",
+            "tenders_close_unix_secs",
+            "grades",
+        ],
+    )?;
+    let mut grades = Vec::new();
+    for row in rows(&m["grades"], 64)? {
+        let g = fields(row, &["grade", "minimum_bbl"])?;
+        let minimum = amount(&g["minimum_bbl"]).filter(|v| v.is_positive())?;
+        grades.push((name(&g["grade"])?, minimum));
+    }
+    let cycle = Pumping {
+        id: prefixed(&m["id"], "cyc_")?,
+        tariff: name(&m["tariff"])?,
+        clause: name(&m["clause"])?,
+        opens: second(&m["tenders_open_unix_secs"])?,
+        closes: second(&m["tenders_close_unix_secs"])?,
+        grades,
+    };
+    let slot = (name(&m["segment"])?, month(&m["period"])?.0);
+    (cycle.opens < cycle.closes && !cycle.grades.is_empty()).then_some((slot, cycle))
 }
 
 struct Bases {
@@ -617,7 +663,14 @@ fn table<K: Ord, V>(
 }
 
 fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
-    let root = json::parse(raw).ok()?;
+    let J::Object(mut root) = json::parse(raw).ok()? else {
+        return None;
+    };
+    // A plan written before cycles were served has no such table.
+    let cycles = root
+        .remove("cycles")
+        .unwrap_or_else(|| J::Array(Vec::new()));
+    let root = J::Object(root);
     let m = fields(
         &root,
         &[
@@ -644,6 +697,7 @@ fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
         segments: table(&m["segments"], 128, segment)?,
         prorations: table(&m["prorations"], 480, proration)?,
         batches: table(&m["batches"], 4096, batch)?,
+        cycles: table(&cycles, 480, pumping)?,
         banks: table(&m["quality_banks"], 480, |j| bank(j, &units))?,
         fills: table(&m["linefill"], 128, fill)?,
     };
@@ -652,6 +706,7 @@ fn read(raw: &[u8], world: WorldId, digest: Digest) -> Option<Plan> {
         !plan.segments.is_empty()
             && plan.prorations.keys().all(|(id, _)| known(id))
             && plan.batches.values().all(|(id, _)| known(id))
+            && plan.cycles.keys().all(|(id, _)| known(id))
             && plan.fills.keys().all(known)
             && plan
                 .banks
@@ -686,10 +741,28 @@ fn utc(t: i64) -> Option<String> {
     ))
 }
 
-enum Refusal {
+pub(crate) enum Refusal {
     Query(&'static str),
     Missing(&'static str, &'static str),
     Domain(BatchError),
+}
+pub(crate) const NO_PLAN: Refusal = Refusal::Missing(
+    "MissingLiquidsPlan",
+    "No synthetic liquids plan is installed for this world.",
+);
+impl Refusal {
+    pub(crate) fn parts(self) -> (u16, &'static str, String, ExitCode) {
+        match self {
+            Self::Query(why) => (201, "InvalidBatchQuery", why.into(), ExitCode::Usage),
+            Self::Missing(title, why) => (201, title, why.into(), ExitCode::DomainLaw),
+            Self::Domain(e) => (
+                e.refusal_code(),
+                e.refusal_title(),
+                e.to_string(),
+                ExitCode::DomainLaw,
+            ),
+        }
+    }
 }
 impl From<BatchError> for Refusal {
     fn from(e: BatchError) -> Self {
@@ -699,7 +772,28 @@ impl From<BatchError> for Refusal {
 type Answer = Result<(Map, String), Refusal>;
 
 impl Plan {
-    fn apportionment(&self, args: &Map) -> Answer {
+    pub(crate) fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    pub(crate) fn system(&self, segment: &str) -> Option<&str> {
+        self.segments.get(segment).map(|s| s.system.as_str())
+    }
+
+    fn flow(&self, segment: &str) -> Result<SegmentFlowSpec, BatchError> {
+        let line = &self.segments[segment];
+        Ok(SegmentFlowSpec {
+            segment_id: segment.to_owned(),
+            basis: LiqBasis::Gsv60F,
+            length: line.length_miles,
+            area_vol_per_len: pipe_linefill_bbl_per_mile_exact(line.diameter_inches)?,
+            flow_rate_vol_per_time: line.flow_bbl_per_hour,
+            time_unit: "hours".into(),
+            seconds_per_time_unit: 3600,
+        })
+    }
+
+    pub(crate) fn apportionment(&self, args: &Map) -> Answer {
         let (id, label) = (text(args, "seg")?, text(args, "month")?);
         let p = self
             .prorations
@@ -741,7 +835,7 @@ impl Plan {
             2,
         )?;
         let human = format!(
-            "Synthetic {id} {label}: {} bbl tendered against {} bbl of capacity. Clause {} awards {} bbl, a {percent}% cut. Nothing is prepared or issued.",
+            "Synthetic {id} {label}: {} bbl tendered against {} bbl of capacity. Clause {} awards {} bbl, a {percent}% cut.",
             format_rat_scaled(event.total_nominated, 0)?,
             format_rat_scaled(event.capacity, 0)?,
             event.clause_citation,
@@ -770,8 +864,88 @@ impl Plan {
                 J::Bool(event.identity_swap_self_check_passed),
             ),
             ("shippers".into(), J::Array(shippers)),
-            ("prepared".into(), J::Bool(false)),
             ("result_digest".into(), J::string(event.digest.to_hex())),
+        ]);
+        Ok((data, human))
+    }
+
+    pub(crate) fn cycle(&self, args: &Map) -> Answer {
+        let (id, label) = (text(args, "seg")?, text(args, "period")?);
+        let c = self
+            .cycles
+            .get(&(id.to_owned(), label.to_owned()))
+            .ok_or(Refusal::Missing(
+                "MissingCycle",
+                "No pumping cycle for that segment and month in the pinned plan.",
+            ))?;
+        // The plan cannot leave a tender out: every batch in the window is a candidate.
+        let candidates: Vec<Batch> = self
+            .batches
+            .values()
+            .filter(|(segment, b)| {
+                segment == id && (c.opens..c.closes).contains(&b.tender_time_unix_secs)
+            })
+            .map(|(_, b)| b.clone())
+            .collect();
+        if candidates.is_empty() {
+            return Err(Refusal::Missing(
+                "EmptyCycle",
+                "No batch was tendered on that segment while the cycle was open.",
+            ));
+        }
+        let s = handle_cycle_prepare(
+            Cycle {
+                cycle_id: c.id.clone(),
+                segment_id: id.to_owned(),
+                period: format!("NM{label}"),
+                grade_sequence: c.grades.iter().map(|(grade, _)| grade.clone()).collect(),
+                minimum_batch_sizes_bbl: c.grades.iter().cloned().collect(),
+            },
+            &candidates,
+            &self.flow(id)?,
+        )?;
+        let mut grades = Vec::new();
+        for (grade, minimum) in &c.grades {
+            grades.push(J::Object(Map::from([
+                ("grade".into(), J::string(grade)),
+                ("minimum_bbl".into(), number(*minimum, 2)?),
+            ])));
+        }
+        let mut batches = Vec::new();
+        for b in &s.batches {
+            batches.push(J::Object(Map::from([
+                (
+                    "sequence".into(),
+                    J::unsigned(u64::from(b.sequence_position)),
+                ),
+                ("batch".into(), J::string(&b.batch_id)),
+                ("shipper".into(), J::string(&b.shipper_id)),
+                ("grade".into(), J::string(&b.grade)),
+                ("volume_bbl".into(), number(b.volume_bbl, 2)?),
+                ("tendered_unix_secs".into(), time(b.tender_time_unix_secs)),
+            ])));
+        }
+        let human = format!(
+            "Synthetic {id} {label} cycle {}: {} batches, {} bbl, pumped in the order {} under clause {}.",
+            c.id,
+            batches.len(),
+            format_rat_scaled(s.total_volume_bbl, 0)?,
+            s.cycle.grade_sequence.join(", "),
+            c.clause,
+        );
+        let data = Map::from([
+            ("cycle".into(), J::string(&c.id)),
+            ("segment".into(), J::string(id)),
+            ("system".into(), J::string(&self.segments[id].system)),
+            ("period".into(), J::string(label)),
+            ("tariff".into(), J::string(&c.tariff)),
+            ("clause".into(), J::string(&c.clause)),
+            ("tenders_open_unix_secs".into(), time(c.opens)),
+            ("tenders_close_unix_secs".into(), time(c.closes)),
+            ("grades".into(), J::Array(grades)),
+            ("batches".into(), J::Array(batches)),
+            ("total_bbl".into(), number(s.total_volume_bbl, 2)?),
+            ("result_digest".into(), J::string(s.digest.to_hex())),
         ]);
         Ok((data, human))
     }
@@ -789,16 +963,7 @@ impl Plan {
             ))?,
         };
         let line = &self.segments[segment];
-        let spec = SegmentFlowSpec {
-            segment_id: segment.clone(),
-            basis: LiqBasis::Gsv60F,
-            length: line.length_miles,
-            area_vol_per_len: pipe_linefill_bbl_per_mile_exact(line.diameter_inches)?,
-            flow_rate_vol_per_time: line.flow_bbl_per_hour,
-            time_unit: "hours".into(),
-            seconds_per_time_unit: 3600,
-        };
-        let p = handle_batch_position_show(batch, &spec, at)?;
+        let p = handle_batch_position_show(batch, &self.flow(segment)?, at)?;
         let state = if at < batch.tender_time_unix_secs {
             "not_tendered"
         } else if cmp_rational(p.head_position, line.length_miles).is_lt() {
@@ -1100,7 +1265,7 @@ impl Plan {
     }
 }
 
-fn text<'a>(args: &'a Map, key: &str) -> Result<&'a str, Refusal> {
+pub(crate) fn text<'a>(args: &'a Map, key: &str) -> Result<&'a str, Refusal> {
     args.get(key).and_then(token).ok_or(Refusal::Query(
         "Name the segment, month, batch or shipper as the pinned plan spells it.",
     ))
@@ -1118,11 +1283,27 @@ impl ServiceNode {
                 "expected a single pinned synthetic liquids plan in a simulation or operator shadow",
             );
         }
-        self.liquids_plan = Some(
-            read(raw, world, pin)
-                .ok_or("invalid segment, nomination, batch, assay or title lot")?,
-        );
+        let plan = read(raw, world, pin)
+            .ok_or("invalid segment, nomination, batch, cycle, assay or title lot")?;
+        if !self.batch_records_match(pin) {
+            return Err("this data directory holds preparations made under another liquids plan");
+        }
+        self.liquids_plan = Some(plan);
         Ok(())
+    }
+
+    /// Whether a scheduler can prepare an apportionment or cycle on this node.
+    #[must_use]
+    pub fn has_simulated_liquids(&self) -> bool {
+        self.liquids_plan
+            .as_ref()
+            .is_some_and(|p| matches!(p.world, WorldId::Sim { .. }))
+    }
+
+    pub(crate) fn liquids_for(&self, session: &VerifiedSession) -> Option<&Plan> {
+        self.liquids_plan
+            .as_ref()
+            .filter(|p| p.world == session.world)
     }
 
     pub(crate) fn show_liquids(
@@ -1154,17 +1335,12 @@ impl ServiceNode {
                 ExitCode::Usage,
             );
         }
-        let Some(plan) = self
-            .liquids_plan
-            .as_ref()
-            .filter(|p| p.world == session.world)
-        else {
-            return deny(
-                201,
-                "MissingLiquidsPlan",
-                "No synthetic liquids plan is installed for this world.",
-                ExitCode::DomainLaw,
-            );
+        let refuse = |refusal: Refusal| {
+            let (code, title, why, exit) = refusal.parts();
+            deny(code, title, &why, exit)
+        };
+        let Some(plan) = self.liquids_for(session) else {
+            return refuse(NO_PLAN);
         };
         let answer = match verb {
             "batch.apportionment.show" => plan.apportionment(args),
@@ -1172,25 +1348,36 @@ impl ServiceNode {
             "batch.qbank.show" => plan.quality_bank(args),
             _ => plan.linefill(args),
         };
-        match answer {
-            Ok((mut data, human)) => {
-                data.extend([
-                    ("world".into(), J::string(plan.world.to_string())),
-                    ("plan_digest".into(), J::string(plan.digest.to_hex())),
-                    ("evidence_class".into(), J::string("synthetic")),
-                    ("knowledge_state".into(), J::string("derived")),
-                    ("binding".into(), J::Bool(false)),
-                ]);
-                self.reply_ok_latest(verb, data, human)
-            }
-            Err(Refusal::Query(why)) => deny(201, "InvalidBatchQuery", why, ExitCode::Usage),
-            Err(Refusal::Missing(title, why)) => deny(201, title, why, ExitCode::DomainLaw),
-            Err(Refusal::Domain(e)) => deny(
-                e.refusal_code(),
-                e.refusal_title(),
-                &e.to_string(),
-                ExitCode::DomainLaw,
-            ),
+        let (mut data, mut human) = match answer {
+            Ok(found) => found,
+            Err(e) => return refuse(e),
+        };
+        if verb == "batch.apportionment.show" {
+            let part = |k: &str| data[k].as_str().unwrap_or_default();
+            let Ok(held) =
+                self.held_apportionment(session, part("system"), part("segment"), part("month"))
+            else {
+                return deny(
+                    542,
+                    "EffectIntegrity",
+                    "The retained preparations cannot be verified.",
+                    ExitCode::Degraded,
+                );
+            };
+            human.push_str(&match &held {
+                Some(id) => format!(" You prepared it as {id}."),
+                None => " You have nothing prepared for it.".into(),
+            });
+            data.insert("prepared".into(), J::Bool(held.is_some()));
+            data.insert("effect_id".into(), held.map_or(J::Null, J::string));
         }
+        data.extend([
+            ("world".into(), J::string(plan.world.to_string())),
+            ("plan_digest".into(), J::string(plan.digest.to_hex())),
+            ("evidence_class".into(), J::string("synthetic")),
+            ("knowledge_state".into(), J::string("derived")),
+            ("binding".into(), J::Bool(false)),
+        ]);
+        self.reply_ok_latest(verb, data, human)
     }
 }

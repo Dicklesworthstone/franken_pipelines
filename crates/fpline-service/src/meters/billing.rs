@@ -10,6 +10,7 @@ use fpline_money::Money;
 use fpline_runtime::storage::DurabilityClass;
 use fpline_tariff::billing::{self as kernel, Bill, Determinant, Fuel, Lines, Refusal, Result};
 use fpline_time::CivilDate;
+mod batch;
 #[path = "billing/plan.rs"]
 mod config;
 mod docket;
@@ -171,8 +172,12 @@ struct Prepared {
     kind: &'static str,
     slot: String,
     data: Map,
+    /// What a new record says to a person. A replay has its own words.
+    human: String,
     replay: Option<Effect>,
 }
+/// A fresh key with its request, or the record the key already names.
+type Keyed = std::result::Result<(String, String, String), (String, StoredIdempotencyRecord)>;
 
 impl ServiceNode {
     pub fn has_simulated_billing(&self) -> bool {
@@ -722,6 +727,7 @@ impl ServiceNode {
                     kind,
                     slot,
                     data: old.data.clone(),
+                    human: String::new(),
                     replay: Some(old.effect.clone()),
                 });
             }
@@ -752,6 +758,8 @@ impl ServiceNode {
             kind,
             slot,
             data,
+            human: "Prepared a simulated tariff calculation. Issuance and posting remain separate."
+                .into(),
             replay: None,
         })
     }
@@ -800,6 +808,24 @@ impl ServiceNode {
         if check {
             return self.finish_billing_check(verb, owner, result.map(|v| v.data).map_err(details));
         }
+        match result {
+            Ok(prepared) => self.settle_preparation(session, verb, admission, prepared),
+            Err(e) => {
+                let (c, t, m, exit) = details(e);
+                self.reply_refusal_for(Some(session), context, verb, c, t, m, exit, vec![])
+            }
+        }
+    }
+
+    /// Answer a repeated request with its original record, or append a new one.
+    fn settle_preparation(
+        &mut self,
+        session: &VerifiedSession,
+        verb: &str,
+        admission: Option<Keyed>,
+        prepared: Prepared,
+    ) -> ServiceReply {
+        let context = Some(POST.as_str());
         let refuse = |node: &Self, e| {
             let (c, t, m, exit) = details(e);
             node.reply_refusal_for(Some(session), context, verb, c, t, m, exit, vec![])
@@ -808,11 +834,9 @@ impl ServiceNode {
             kind,
             slot,
             mut data,
+            human,
             replay,
-        } = match result {
-            Ok(v) => v,
-            Err(e) => return refuse(self, e),
-        };
+        } = prepared;
         if let Some(Err((_, prior))) = &admission {
             if replay.is_none() || object(prior.outcome_json.as_bytes()).as_ref() != Ok(&data) {
                 return refuse(self, Refusal(542));
@@ -829,15 +853,16 @@ impl ServiceNode {
                 verb,
                 anchor,
                 data,
-                "Returned the original tariff preparation.".into(),
+                "Returned the original preparation.".into(),
             );
         }
         let Some(Ok(binding)) = admission else {
             return refuse(self, Refusal(542));
         };
-        self.commit_effect_record(session, verb, kind, slot, data, binding)
+        self.commit_effect_record(session, verb, kind, slot, data, human, binding)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_effect_record(
         &mut self,
         session: &VerifiedSession,
@@ -845,6 +870,7 @@ impl ServiceNode {
         kind: &str,
         slot: String,
         mut data: Map,
+        human: String,
         (canonical, key, request_digest): (String, String, String),
     ) -> ServiceReply {
         let refuse = |node: &Self, e| {
@@ -973,16 +999,6 @@ impl ServiceNode {
             Ok(a) => a,
             Err(r) => return r,
         };
-        self.reply_ok(
-            verb,
-            Some(anchor),
-            data,
-            if kind == WITHDRAW {
-                "Withdrew the pending simulation effect.".into()
-            } else {
-                "Prepared a simulated tariff calculation. Issuance and posting remain separate."
-                    .into()
-            },
-        )
+        self.reply_ok(verb, Some(anchor), data, human)
     }
 }

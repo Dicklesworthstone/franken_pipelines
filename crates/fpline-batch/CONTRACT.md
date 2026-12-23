@@ -159,7 +159,8 @@ seeds recorded in `FMT-TESTLOG-1`.
   `API 25.57`, barrel settlement residual `+$111.11`, volume-weighted diagnostic `1.00% S`,
   mass-settled `$/kg` exact zero, rejection of `27.53` API mean); density-and-sulfur vector;
   nonlinear filed method with rounding and corrected assay supersession; `182` and `155` refusals.
-- `KA-LIQ-03` (batch arrival): constant-Q, constant-A exact `L * A / Q` arrival.
+- `KA-LIQ-03` (batch arrival): constant-Q, constant-A exact `L * A / Q` arrival. In a cycle the head
+  starts when the batch ahead has been pumped, or at its own tender if that is later.
 - `KA-LIQ-04` (apportionment): dated Enbridge ND `phi = 0.10`, `kappa = 0.025` and `0.01`;
   equal-share reserve `10`, cap `8`, tenders `(2, 8)` -> awards `(2, 8)` with zero spill;
   cross-segment + receiving-terminal atomic award naming limiting resource; empty new pool;
@@ -180,17 +181,18 @@ seeds recorded in `FMT-TESTLOG-1`.
   deferred to `BD-200` (M2).
 - Keystone L1 hydraulics, Linepack coupling, `Interface` (`ifc_`), `Transmix` (`tmx_`), dispersion
   `σ_x² ≈ 2Kt`, and `GATE-LIQ-02` are deferred to `BD-212` (M3).
-- `batch apportionment show`, `batch position show`, `batch qbank show` and `batch linefill show`
-  are installed in the CLI and served by `fplined` (below). `batch apportionment prepare` and
-  `batch cycle prepare` are not. Each needs its release role, `apr` or `cyc` effect record and check
-  twin, which stay with `BD-178`.
+- `batch apportionment prepare` and `batch cycle prepare` retain a reviewable record (below). Nothing
+  releases one yet: no command notifies a shipper, posts an award or schedules a pump.
+- A plan names no company, so neither prepare takes the plan's `--cid`.
+- A prepared cycle gives the pumping order without times. `batch position show` tracks each batch as if
+  it entered the line at its tender, so a queued batch would arrive later than that view says.
 - Full M2 identity-swap audit verdict (`FPLINE-REF-762`) belongs to `BD-188`; this crate provides
   the M1 §18.5 self-check and `BD-179` integration export.
 - Durable `OB-` registry clocks for exit return obligations remain lot-level state pending a
   post-M1 obligation proposal.
 - `OPEN-LIQ-1..4` remain at their unasserted defaults.
 
-### Serving the reads
+### Serving the commands
 
 Start the M1 daemon with `--liquids-plan FILE BLAKE3_HEX`. Add `--simulation-world` when the plan
 names a `sim.` world. The digest covers the exact JSON bytes, and the plan's `world` must match.
@@ -203,8 +205,23 @@ fplined --role daemon --simulation-world sim.wabcdef.0123abcd --data-dir node --
 fpline batch apportionment show --seg SEG-1 --month 2027-03 --socket s --credential-file node/operator.cred.json
 ```
 
+In a simulation the operator credential also holds the scheduler role:
+
+```sh
+fpline batch apportionment prepare --seg SEG-1 --month 2027-03 \
+  --key fpline1:sim.wabcdef.0123abcd:apr:SYS-LIQ-1:SEG-1:NM2027-03:g0 --socket s --credential-file node/operator.cred.json
+fpline batch cycle check --seg SEG-1 --period 2027-03 --socket s --credential-file node/operator.cred.json
+```
+
+A prepared record appears in `fpline effect list --awaiting-release` and can be withdrawn. To replace a
+withdrawn one, pass its key with `--supersede` and use the next generation. The four prepare and check
+tools form their own MCP cluster, `batch_prepare`, because a cluster holds at most seven. A data
+directory that holds records opens only with the plan they came from.
+
 A plan holds inputs only: line geometry and flow, the proration rule with its nominations and
-shipper histories, batches, assays and title lots. Pipe volume comes from the geometry. List only
+shipper histories, batches, cycles, assays and title lots. A cycle states its grade order, minimum
+batch sizes and the window in which tenders were open. Its batches are every one tendered on that
+segment in the window, so a plan cannot leave one out. Pipe volume comes from the geometry. List only
 tenders the carrier accepted, because this kernel does not screen credit or quality when it awards
 capacity. Quantities are exact fractions with a rounded decimal beside them. Every reply is marked
 synthetic and nonbinding.

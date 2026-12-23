@@ -190,7 +190,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","prepared","shippers","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","prepared","effect_id","shippers","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
     "properties": {
       "apportionment": {"type":"string","pattern":"^apr_[0-9a-f]{16}$"},
       "segment": {"type":"string","minLength":1},
@@ -207,7 +207,8 @@
       "regular_pool_bbl": {"$ref":"#/$defs/number"},
       "cut_fraction": {"$ref":"#/$defs/number"},
       "identity_swap_passed": {"type":"boolean"},
-      "prepared": {"const":false},
+      "prepared": {"type":"boolean"},
+      "effect_id": {"type":["string","null"],"pattern":"^eff_[0-9a-f]{64}$"},
       "shippers": {"type":"array","minItems":0,"items":{
           "type": "object",
           "required": ["shipper","nomination","status","submitted_bbl","verified","tendered_bbl","awarded_bbl","limited_by","clause"],
@@ -229,6 +230,117 @@
       "evidence_class": {"const":"synthetic"},
       "knowledge_state": {"const":"derived"},
       "binding": {"const":false}
+    }
+  },
+  "batch.apportionment.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.apportionment.prepare:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
+    },
+    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","shippers","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root"],
+    "properties": {
+      "apportionment": {"type":"string","pattern":"^apr_[0-9a-f]{16}$"},
+      "segment": {"type":"string","minLength":1},
+      "system": {"type":"string","minLength":1},
+      "month": {"type":"string","pattern":"^[0-9]{4}-(0[1-9]|1[0-2])$"},
+      "rule": {"type":"string","minLength":1},
+      "tariff": {"type":"string","minLength":1},
+      "clause": {"type":"string","minLength":1},
+      "jurisdiction": {"enum":["ICA-oil","CER-oil"]},
+      "capacity_bbl": {"$ref":"#/$defs/number"},
+      "tendered_bbl": {"$ref":"#/$defs/number"},
+      "awarded_bbl": {"$ref":"#/$defs/number"},
+      "new_shipper_pool_bbl": {"$ref":"#/$defs/number"},
+      "regular_pool_bbl": {"$ref":"#/$defs/number"},
+      "cut_fraction": {"$ref":"#/$defs/number"},
+      "identity_swap_passed": {"type":"boolean"},
+      "shippers": {"type":"array","minItems":0,"items":{
+          "type": "object",
+          "required": ["shipper","nomination","status","submitted_bbl","verified","tendered_bbl","awarded_bbl","limited_by","clause"],
+          "properties": {
+            "shipper": {"type":"string","minLength":1},
+            "nomination": {"type":"string","minLength":1},
+            "status": {"enum":["regular","new"]},
+            "submitted_bbl": {"$ref":"#/$defs/number"},
+            "verified": {"type":"boolean"},
+            "tendered_bbl": {"$ref":"#/$defs/number"},
+            "awarded_bbl": {"$ref":"#/$defs/number"},
+            "limited_by": {"type":["string","null"]},
+            "clause": {"type":"string","minLength":1}
+          }
+        }},
+      "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "slot": {"type":"string","pattern":"^apr:"},
+      "world": {"type":"string","minLength":1},
+      "reference": {"type":"string","pattern":"^apr_[0-9a-f]{64}$"},
+      "effect_id": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "request_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "issued": {"const":false},
+      "posted": {"const":false},
+      "status": {"enum":["prepared","already_prepared"]},
+      "seq": {"type":"integer","minimum":0},
+      "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"}
+    }
+  },
+  "batch.cycle.prepare": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:batch.cycle.prepare:output:1",
+    "type": "object",
+    "$defs": {
+      "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
+    },
+    "required": ["cycle","segment","system","period","tariff","clause","tenders_open_unix_secs","tenders_close_unix_secs","grades","batches","total_bbl","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root"],
+    "properties": {
+      "cycle": {"type":"string","pattern":"^cyc_"},
+      "segment": {"type":"string","minLength":1},
+      "system": {"type":"string","minLength":1},
+      "period": {"type":"string","pattern":"^[0-9]{4}-(0[1-9]|1[0-2])$"},
+      "tariff": {"type":"string","minLength":1},
+      "clause": {"type":"string","minLength":1},
+      "tenders_open_unix_secs": {"type":"integer"},
+      "tenders_close_unix_secs": {"type":"integer"},
+      "grades": {"type":"array","minItems":1,"items":{
+          "type": "object",
+          "required": ["grade","minimum_bbl"],
+          "properties": {
+            "grade": {"type":"string","minLength":1},
+            "minimum_bbl": {"$ref":"#/$defs/number"}
+          }
+        }},
+      "batches": {"type":"array","minItems":1,"items":{
+          "type": "object",
+          "required": ["sequence","batch","shipper","grade","volume_bbl","tendered_unix_secs"],
+          "properties": {
+            "sequence": {"type":"integer","minimum":1},
+            "batch": {"type":"string","pattern":"^btch_"},
+            "shipper": {"type":"string","minLength":1},
+            "grade": {"type":"string","minLength":1},
+            "volume_bbl": {"$ref":"#/$defs/number"},
+            "tendered_unix_secs": {"type":"integer"}
+          }
+        }},
+      "total_bbl": {"$ref":"#/$defs/number"},
+      "result_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "slot": {"type":"string","pattern":"^cyc:"},
+      "world": {"type":"string","minLength":1},
+      "reference": {"type":"string","pattern":"^cyc_[0-9a-f]{64}$"},
+      "effect_id": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "request_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "evidence_class": {"const":"synthetic"},
+      "issued": {"const":false},
+      "posted": {"const":false},
+      "status": {"enum":["prepared","already_prepared"]},
+      "seq": {"type":"integer","minimum":0},
+      "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"}
     }
   },
   "batch.position.show": {
@@ -1087,7 +1199,7 @@
               "continuation": {"type":"string"},
               "effect_id": {"type":"string"},
               "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-              "family": {"enum":["bill","trueup","recontract"]},
+              "family": {"enum":["bill","trueup","apr","cyc","recontract"]},
               "generation": {"type":"integer","minimum":0},
               "witness_stale": {"type":"boolean"},
               "last_released": {"oneOf":[{"type":"null"},{"type":"string","pattern":"^eff_[0-9a-f]{64}$"}]},
@@ -1165,7 +1277,7 @@
       "continuation": {"type":"string"},
       "effect_id": {"type":"string"},
       "effect_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "family": {"enum":["bill","trueup","recontract"]},
+      "family": {"enum":["bill","trueup","apr","cyc","recontract"]},
       "generation": {"type":"integer","minimum":0},
       "witness_stale": {"type":"boolean"},
       "last_released": {"oneOf":[{"type":"null"},{"type":"string","pattern":"^eff_[0-9a-f]{64}$"}]},

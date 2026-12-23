@@ -774,13 +774,79 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:batch.apportionment.show:input:1"
 output_schema = "urn:fpline:batch.apportionment.show:output:1"
-refusals = [158, 201, 305, 306, 767]
+refusals = [158, 201, 305, 306, 542, 767]
 idempotency = "none"
 examples = [
   { description = "Apportion a month that is over capacity.", argv = ["fpline", "batch", "apportionment", "show", "--seg", "SEG-1", "--month", "2027-03"] },
   { description = "Show a month in which every tender fits.", argv = ["fpline", "batch", "apportionment", "show", "--seg", "SEG-1", "--month", "2027-04"] },
 ]
 mcp_cluster = "batch"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.apportionment.prepare"
+class = "prepare"
+effect = "effect"
+key_family = "apr"
+modes = ["G"]
+input_schema = "urn:fpline:batch.apportionment.prepare:input:1"
+output_schema = "urn:fpline:batch.apportionment.prepare:output:1"
+refusals = [103, 158, 201, 305, 306, 505, 542, 560, 561, 767]
+idempotency = "required"
+examples = [
+  { description = "Prepare the March apportionment of a segment that is over capacity.", argv = ["fpline", "batch", "apportionment", "prepare", "--seg", "SEG-1", "--month", "2027-03", "--key", "fpline1:sim.wabcdef.0123abcd:apr:SYS-LIQ-1:SEG-1:NM2027-03:g0"] },
+  { description = "Prepare April, when every tender fits.", argv = ["fpline", "batch", "apportionment", "prepare", "--seg", "SEG-1", "--month", "2027-04", "--key", "fpline1:sim.wabcdef.0123abcd:apr:SYS-LIQ-1:SEG-1:NM2027-04:g0"] },
+]
+mcp_cluster = "batch_prepare"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.apportionment.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:batch.apportionment.check:input:1"
+output_schema = "urn:fpline:batch.apportionment.check:output:1"
+refusals = [103, 158, 201, 305, 306, 505, 542, 560, 561, 767]
+idempotency = "none"
+examples = [
+  { description = "Check the March apportionment of a segment that is over capacity.", argv = ["fpline", "batch", "apportionment", "check", "--seg", "SEG-1", "--month", "2027-03"] },
+  { description = "Check April, when every tender fits.", argv = ["fpline", "batch", "apportionment", "check", "--seg", "SEG-1", "--month", "2027-04"] },
+]
+mcp_cluster = "batch_prepare"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.cycle.prepare"
+class = "prepare"
+effect = "effect"
+key_family = "cyc"
+modes = ["G"]
+input_schema = "urn:fpline:batch.cycle.prepare:input:1"
+output_schema = "urn:fpline:batch.cycle.prepare:output:1"
+refusals = [103, 201, 305, 306, 505, 542, 560, 561, 763]
+idempotency = "required"
+examples = [
+  { description = "Prepare the March cycle with two grades on SEG-1.", argv = ["fpline", "batch", "cycle", "prepare", "--seg", "SEG-1", "--period", "2027-03", "--key", "fpline1:sim.wabcdef.0123abcd:cyc:SYS-LIQ-1:SEG-1:NM2027-03:g0"] },
+  { description = "Prepare the March cycle with one grade on SEG-2.", argv = ["fpline", "batch", "cycle", "prepare", "--seg", "SEG-2", "--period", "2027-03", "--key", "fpline1:sim.wabcdef.0123abcd:cyc:SYS-LIQ-1:SEG-2:NM2027-03:g0"] },
+]
+mcp_cluster = "batch_prepare"
+tui_view = "batch"
+
+[[verbs]]
+id = "batch.cycle.check"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:batch.cycle.check:input:1"
+output_schema = "urn:fpline:batch.cycle.check:output:1"
+refusals = [103, 201, 305, 306, 505, 542, 560, 561, 763]
+idempotency = "none"
+examples = [
+  { description = "Check the March cycle with two grades on SEG-1.", argv = ["fpline", "batch", "cycle", "check", "--seg", "SEG-1", "--period", "2027-03"] },
+  { description = "Check the March cycle with one grade on SEG-2.", argv = ["fpline", "batch", "cycle", "check", "--seg", "SEG-2", "--period", "2027-03"] },
+]
+mcp_cluster = "batch_prepare"
 tui_view = "batch"
 
 [[verbs]]

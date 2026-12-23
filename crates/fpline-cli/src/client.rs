@@ -75,6 +75,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["gym", "receipt", "show", ..]
         | ["prover", "lauf-posterior", "run", ..]
         | ["batch", "apportionment" | "position" | "qbank" | "linefill", "show", ..]
+        | ["batch", "apportionment" | "cycle", "prepare" | "check", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
@@ -194,6 +195,10 @@ fn parse_daemon_command_opt(
         ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf_posterior.run", rest),
         ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["batch", "apportionment", "show", rest @ ..] => ("batch.apportionment.show", rest),
+        ["batch", "apportionment", "prepare", rest @ ..] => ("batch.apportionment.prepare", rest),
+        ["batch", "apportionment", "check", rest @ ..] => ("batch.apportionment.check", rest),
+        ["batch", "cycle", "prepare", rest @ ..] => ("batch.cycle.prepare", rest),
+        ["batch", "cycle", "check", rest @ ..] => ("batch.cycle.check", rest),
         ["batch", "position", "show", rest @ ..] => ("batch.position.show", rest),
         ["batch", "qbank", "show", rest @ ..] => ("batch.qbank.show", rest),
         ["batch", "linefill", "show", rest @ ..] => ("batch.linefill.show", rest),
@@ -2302,6 +2307,10 @@ fn catalog_read_arguments(
         "prover.lauf_posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
         "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "batch.apportionment.show" => &["fpline", "batch", "apportionment", "show"],
+        "batch.apportionment.prepare" => &["fpline", "batch", "apportionment", "prepare"],
+        "batch.apportionment.check" => &["fpline", "batch", "apportionment", "check"],
+        "batch.cycle.prepare" => &["fpline", "batch", "cycle", "prepare"],
+        "batch.cycle.check" => &["fpline", "batch", "cycle", "check"],
         "batch.position.show" => &["fpline", "batch", "position", "show"],
         "batch.qbank.show" => &["fpline", "batch", "qbank", "show"],
         "batch.linefill.show" => &["fpline", "batch", "linefill", "show"],
@@ -2686,6 +2695,8 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "packet.prepare"
             | "prover.ppa.prepare"
             | "tariff.bill.prepare"
+            | "batch.apportionment.prepare"
+            | "batch.cycle.prepare"
             | "effect.prepare"
             | "effect.reconcile"
             | "effect.withdraw"
@@ -3342,6 +3353,33 @@ mod tests {
         assert_eq!(successor.idempotency_key.as_deref(), Some(next.as_str()));
         assert_eq!(successor.args["supersede"].as_str(), Some(old));
         assert!(!successor.args.contains_key("key"));
+    }
+
+    #[test]
+    fn batch_preparations_need_a_key_and_their_checks_do_not() {
+        for (noun, month, family) in [("apportionment", "--month", "apr"), ("cycle", "--period", "cyc")] {
+            let old = format!("fpline1:sim.wabcdef.0123abcd:{family}:SYS-LIQ-1:SEG-1:NM2027-03:g0");
+            let next = old.replace(":g0", ":g1");
+            let check = ["batch", noun, "check", "--seg", "SEG-1", month, "2027-03"];
+            assert!(needs_catalog_for_parse(&check));
+            let read = parse_daemon_command(&check).unwrap().unwrap();
+            assert_eq!(read.verb, format!("batch.{noun}.check"));
+            assert!(read.idempotency_key.is_none() && !requires_idempotency_key(read.verb));
+            let mut words = check.to_vec();
+            words[2] = "prepare";
+            assert!(parse_daemon_command(&words).is_err());
+            words.extend(["--supersede", &old, "--key", &next]);
+            let write = parse_daemon_command(&words).unwrap().unwrap();
+            assert!(requires_idempotency_key(write.verb));
+            assert_eq!(write.idempotency_key.as_deref(), Some(next.as_str()));
+            assert_eq!(write.args, BTreeMap::from([
+                ("seg".into(), JsonValue::string("SEG-1")),
+                (month[2..].into(), JsonValue::string("2027-03")),
+                ("supersede".into(), JsonValue::string(&old)),
+            ]));
+            words.push("--awarded=1");
+            assert!(parse_daemon_command(&words).is_err());
+        }
     }
 
     #[test]

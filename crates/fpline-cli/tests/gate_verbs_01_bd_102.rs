@@ -165,6 +165,8 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
             "effect.check" => "fpline effect prepare".to_owned(),
             "prover.ppa.check" => "fpline prover ppa prepare".to_owned(),
             "tariff.bill.check" => "fpline tariff bill prepare".to_owned(),
+            "batch.apportionment.check" => "fpline batch apportionment prepare".to_owned(),
+            "batch.cycle.check" => "fpline batch cycle prepare".to_owned(),
             "tariff.true-up.check" => "fpline tariff true-up prepare".to_owned(),
             other => format!("fpline {}", other.replace('.', " ")),
         };
@@ -315,6 +317,7 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
         .filter(|row| row.class == fpline_verbs::VerbClass::Prepare)
         .map(|row| row.id.as_str()).collect();
     assert_eq!(prepares, BTreeSet::from([
+        "batch.apportionment.prepare", "batch.cycle.prepare",
         "effect.prepare", "effect.reconcile", "effect.withdraw", "gym.agent.register", "packet.prepare", "prover.ppa.prepare", "repair.prepare",
         "replay.bundle.prepare", "stamp.draft.prepare",
         "tariff.bill.prepare", "tariff.true-up.prepare",

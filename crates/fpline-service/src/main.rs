@@ -380,7 +380,7 @@ fn main() -> process::ExitCode {
                 #[cfg(feature = "m1")]
                 eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for CELL-MEAS reads and simulated corrections");
                 #[cfg(feature = "m1")]
-                eprintln!("M1 daemon: [--liquids-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for oil apportionment, batch, quality-bank and linefill reads");
+                eprintln!("M1 daemon: [--liquids-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for oil apportionment, batch, quality-bank and linefill reads. A simulation can also prepare apportionments and pumping cycles");
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
                 #[cfg(feature = "m1")]
@@ -719,6 +719,8 @@ fn main() -> process::ExitCode {
 
     #[cfg(feature = "m1")]
     let simulated_billing = simulated && node.has_simulated_billing();
+    #[cfg(feature = "m1")]
+    let simulated_liquids = simulated && node.has_simulated_liquids();
     let mut issue_cred = |principal: &str, roles: &[ServiceRoleCap], surface: CallerSurface, path: &Path, label: Option<&str>| -> Result<String, process::ExitCode> {
         let cred = node.sessions_mut().issue(principal, roles.iter().copied().collect(), surface, "fplined", effective_uid);
         if let Err(e) = write_0600_credential(path, &cred.credential_id, &cred.token, effective_uid, &socket_path, label) {
@@ -736,6 +738,9 @@ fn main() -> process::ExitCode {
             roles.push(ServiceRoleCap::MeasurementAuthority);
             if simulated_billing {
                 roles.extend([ServiceRoleCap::BillingIssuer, ServiceRoleCap::TrackerFiler]);
+            }
+            if simulated_liquids {
+                roles.push(ServiceRoleCap::Scheduler);
             }
         }
         roles

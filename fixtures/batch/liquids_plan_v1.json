@@ -277,6 +277,75 @@
    "destination": "CUSHING",
    "tendered_unix_secs": 1803945600,
    "delivery_ticket": null
+  },
+  {
+   "id": "btch_m1_003",
+   "segment": "SEG-1",
+   "shipper": "ship_birch",
+   "grade": "MSW",
+   "volume_bbl": "18000",
+   "origin": "HARDISTY",
+   "destination": "CUSHING",
+   "tendered_unix_secs": 1803945600,
+   "delivery_ticket": null
+  },
+  {
+   "id": "btch_m1_004",
+   "segment": "SEG-1",
+   "shipper": "ship_cedar",
+   "grade": "WCS",
+   "volume_bbl": "30000",
+   "origin": "HARDISTY",
+   "destination": "CUSHING",
+   "tendered_unix_secs": 1804032000,
+   "delivery_ticket": null
+  },
+  {
+   "id": "btch_m1_005",
+   "segment": "SEG-1",
+   "shipper": "ship_ash",
+   "grade": "WCS",
+   "volume_bbl": "26000",
+   "origin": "HARDISTY",
+   "destination": "CUSHING",
+   "tendered_unix_secs": 1806537600,
+   "delivery_ticket": null
+  }
+ ],
+ "cycles": [
+  {
+   "id": "cyc_2027_03_1",
+   "segment": "SEG-1",
+   "period": "2027-03",
+   "tariff": "SYNTH-OIL-1",
+   "clause": "ITEM-16",
+   "tenders_open_unix_secs": 1803859200,
+   "tenders_close_unix_secs": 1806537600,
+   "grades": [
+    {
+     "grade": "MSW",
+     "minimum_bbl": "10000"
+    },
+    {
+     "grade": "WCS",
+     "minimum_bbl": "25000"
+    }
+   ]
+  },
+  {
+   "id": "cyc_2027_03_2",
+   "segment": "SEG-2",
+   "period": "2027-03",
+   "tariff": "SYNTH-OIL-1",
+   "clause": "ITEM-16",
+   "tenders_open_unix_secs": 1803859200,
+   "tenders_close_unix_secs": 1806537600,
+   "grades": [
+    {
+     "grade": "MSW",
+     "minimum_bbl": "10000"
+    }
+   ]
   }
  ],
  "quality_banks": [

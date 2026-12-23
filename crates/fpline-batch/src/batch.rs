@@ -4,7 +4,7 @@
 //! All quantities are exact `fpline_units::Rational` — zero bare floats (`INV-CORE-13`).
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{Digest, Hasher};
@@ -84,6 +84,14 @@ pub struct Batch {
     pub tracking_evidence_class: String,
 }
 
+/// Round an exact number of seconds half up.
+fn whole_seconds(seconds: Rational) -> Result<i64, BatchError> {
+    i64::try_from(seconds.round(RoundingMode::HalfUp)?.value).map_err(|_| BatchError::InvalidInput {
+        field: "eta",
+        detail: "ETA seconds overflow i64".into(),
+    })
+}
+
 /// Tracking position & ETA `Claim` returned by `fpline batch position show <btch_>` (§18.5).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchPositionClaim {
@@ -130,12 +138,7 @@ pub fn evaluate_batch_position(
         });
     }
     let dur_units = spec.arrival_duration_exact()?;
-    let dur_secs_rat = spec.arrival_duration_seconds()?;
-    let dur_secs_i64 = i64::try_from(dur_secs_rat.round(RoundingMode::HalfUp)?.value)
-        .map_err(|_| BatchError::InvalidInput {
-            field: "eta",
-            detail: "ETA seconds overflow i64".into(),
-        })?;
+    let dur_secs_i64 = whole_seconds(spec.arrival_duration_seconds()?)?;
     let eta_unix_secs = batch
         .tender_time_unix_secs
         .checked_add(dur_secs_i64)
@@ -211,6 +214,10 @@ impl ClassifiedOutput for SequencedCycle {
 /// - Refuses `FPLINE-REF-763 BatchBelowMinimum` if a batch grade is outside `cycle.grade_sequence`
 ///   OR its volume is strictly below `minimum_batch_sizes_bbl[grade]`.
 /// - Deterministically orders batches by `(grade_sequence_index, tender_time_unix_secs, batch_id)`.
+/// - Times each head's arrival behind the batches ahead of it. A batch enters the line at its
+///   tender or when the batch ahead has been pumped, whichever is later.
+/// - Refuses `FPLINE-REF-201` if the flow describes another segment, a grade appears twice in the
+///   sequence, a batch is listed twice, or a batch is measured on another basis.
 pub fn sequence_cycle(
     cycle: Cycle,
     candidates: &[Batch],
@@ -228,14 +235,44 @@ pub fn sequence_cycle(
             detail: "cycle grade_sequence must be non-empty".into(),
         });
     }
+    if cycle.segment_id != spec.segment_id {
+        return Err(BatchError::InvalidInput {
+            field: "segment_id",
+            detail: format!(
+                "cycle `{}` runs on `{}`, but the flow describes `{}`",
+                cycle.cycle_id, cycle.segment_id, spec.segment_id
+            ),
+        });
+    }
 
     let mut grade_rank: BTreeMap<&str, usize> = BTreeMap::new();
     for (idx, g) in cycle.grade_sequence.iter().enumerate() {
-        grade_rank.insert(g.as_str(), idx);
+        if grade_rank.insert(g.as_str(), idx).is_some() {
+            return Err(BatchError::InvalidInput {
+                field: "grade_sequence",
+                detail: format!("grade `{g}` appears twice in cycle `{}`", cycle.cycle_id),
+            });
+        }
     }
 
     let mut ordered: Vec<(usize, Batch)> = Vec::with_capacity(candidates.len());
+    let mut listed = BTreeSet::new();
     for b in candidates {
+        if !listed.insert(b.batch_id.as_str()) {
+            return Err(BatchError::InvalidInput {
+                field: "candidates",
+                detail: format!("batch `{}` is listed twice", b.batch_id),
+            });
+        }
+        if b.basis != spec.basis || !b.volume_bbl.is_positive() {
+            return Err(BatchError::InvalidInput {
+                field: "volume_bbl",
+                detail: format!(
+                    "batch `{}` needs a positive volume on the segment's basis",
+                    b.batch_id
+                ),
+            });
+        }
         let Some(&rank) = grade_rank.get(b.grade.as_str()) else {
             return Err(BatchError::BatchBelowMinimum {
                 batch_id: b.batch_id.clone(),
@@ -265,8 +302,10 @@ pub fn sequence_cycle(
             .then_with(|| a.batch_id.cmp(&b.batch_id))
     });
 
-    let dur_secs_rat = spec.arrival_duration_seconds()?;
-    let dur_secs = i64::try_from(dur_secs_rat.round(RoundingMode::HalfUp)?.value).unwrap_or(0);
+    let transit = spec.arrival_duration_seconds()?;
+    let seconds_per_bbl = Rational::from_integer(i128::from(spec.seconds_per_time_unit))
+        .checked_div(spec.flow_rate_vol_per_time)?;
+    let mut pumped: Option<Rational> = None;
     let mut batches = Vec::with_capacity(ordered.len());
     let mut total_volume_bbl = Rational::ZERO;
 
@@ -274,21 +313,39 @@ pub fn sequence_cycle(
         b.sequence_position = u32::try_from(pos + 1).unwrap_or(u32::MAX);
         b.head_mile = Rational::ZERO;
         b.tail_mile = Rational::ZERO;
-        b.delivery_time_unix_secs = b.tender_time_unix_secs.checked_add(dur_secs);
+        let tendered = Rational::from_integer(i128::from(b.tender_time_unix_secs));
+        let enters = match pumped {
+            Some(clear) => max_rat(clear, tendered)?,
+            None => tendered,
+        };
+        pumped = Some(enters.checked_add(b.volume_bbl.checked_mul(seconds_per_bbl)?)?);
+        b.delivery_time_unix_secs = Some(whole_seconds(enters.checked_add(transit)?)?);
         total_volume_bbl = total_volume_bbl.checked_add(b.volume_bbl)?;
         batches.push(b);
     }
 
     let mut h = Hasher::new();
-    h.update(b"fpline.batch.cycle_seq.v1\0");
+    h.update(b"fpline.batch.cycle_seq.v2\0");
     hash_str(&mut h, &cycle.cycle_id);
     hash_str(&mut h, &cycle.segment_id);
     hash_str(&mut h, &cycle.period);
+    h.update(&(cycle.grade_sequence.len() as u64).to_le_bytes());
+    for grade in &cycle.grade_sequence {
+        hash_str(&mut h, grade);
+        match cycle.minimum_batch_sizes_bbl.get(grade) {
+            Some(minimum) => {
+                h.update(b"1");
+                hash_rat(&mut h, *minimum);
+            }
+            None => h.update(b"0"),
+        }
+    }
     hash_rat(&mut h, total_volume_bbl);
     for b in &batches {
         hash_str(&mut h, &b.batch_id);
         h.update(&b.sequence_position.to_le_bytes());
         hash_rat(&mut h, b.volume_bbl);
+        h.update(&b.delivery_time_unix_secs.unwrap_or_default().to_le_bytes());
     }
 
     Ok(SequencedCycle {

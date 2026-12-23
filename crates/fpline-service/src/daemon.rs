@@ -1197,6 +1197,12 @@ impl ServiceNode {
             "tariff.true_up.prepare" | "tariff.true_up.check" =>
                 self.tariff_preparation(&session, &req.verb, "trueup", &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m1")]
+            "batch.apportionment.prepare" | "batch.apportionment.check" =>
+                self.batch_preparation(&session, &req.verb, "apr", &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
+            "batch.cycle.prepare" | "batch.cycle.check" =>
+                self.batch_preparation(&session, &req.verb, "cyc", &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m1")]
             "prover.ppa.prepare" => self.prepare_ppa(&session, &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m1")]
             "prover.ppa.check" => self.check_ppa(&session, &req.verb, &req.args, req.idempotency_key.as_deref()),

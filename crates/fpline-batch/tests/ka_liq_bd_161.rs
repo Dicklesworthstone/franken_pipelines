@@ -601,6 +601,92 @@ fn ka_liq_03_constant_flow_arrival_and_cycle_sequencing() {
 }
 
 #[test]
+fn a_cycle_queues_its_batches_and_refuses_what_it_cannot_place() {
+    // 100 miles at 2,772 bbl/mile and 11,550 bbl/h: 24 h to cross, 1 h per 11,550 bbl pumped.
+    let spec = SegmentFlowSpec {
+        segment_id: "SEG-1".into(),
+        basis: LiqBasis::Gsv60F,
+        length: r(100),
+        area_vol_per_len: r(2_772),
+        flow_rate_vol_per_time: r(11_550),
+        time_unit: "hours".into(),
+        seconds_per_time_unit: 3_600,
+    };
+    let cycle = Cycle {
+        cycle_id: "cyc_queue".into(),
+        segment_id: "SEG-1".into(),
+        period: "NM2027-03".into(),
+        grade_sequence: vec!["MSW".into(), "WCS".into()],
+        minimum_batch_sizes_bbl: BTreeMap::from([("MSW".into(), r(10_000)), ("WCS".into(), r(10_000))]),
+    };
+    let t0 = 1_800_000_000_i64;
+    let batch = |id: &str, grade: &str, bbl: i128, after: i64| Batch {
+        batch_id: id.into(),
+        shipper_id: "SHIP-1".into(),
+        grade: grade.into(),
+        volume_bbl: r(bbl),
+        basis: LiqBasis::Gsv60F,
+        origin: "HARDISTY".into(),
+        destination: "CUSHING".into(),
+        tender_time_unix_secs: t0 + after,
+        sequence_position: 0,
+        head_mile: Rational::ZERO,
+        tail_mile: Rational::ZERO,
+        delivery_time_unix_secs: None,
+        delivery_ticket_legal_fact_id: None,
+        tracking_evidence_class: "ModelledSynthetic".into(),
+    };
+    let list = [
+        batch("btch_a", "WCS", 27_720, 0),
+        batch("btch_b", "WCS", 23_100, 1_800),
+        batch("btch_c", "MSW", 11_550, 3_600),
+        batch("btch_d", "WCS", 11_550, 50_000),
+    ];
+    let run = |list: &[Batch]| sequence_cycle(cycle.clone(), list, &spec);
+    let s = run(&list).unwrap();
+    let seen: Vec<_> = s
+        .batches
+        .iter()
+        .map(|b| (b.batch_id.as_str(), b.sequence_position, b.delivery_time_unix_secs.unwrap() - t0))
+        .collect();
+    // c enters at its tender and is pumped by 7,200 s. a follows until 15,840 s and b until
+    // 23,040 s, so d waits only for its own tender. Each head then takes 86,400 s.
+    assert_eq!(
+        seen,
+        [("btch_c", 1, 90_000), ("btch_a", 2, 93_600), ("btch_b", 3, 102_240), ("btch_d", 4, 136_400)]
+    );
+    assert_eq!(s.total_volume_bbl, r(73_920));
+    let mut shuffled = list.clone();
+    shuffled.reverse();
+    assert_eq!(run(&shuffled).unwrap().digest, s.digest);
+
+    // The minimums are part of what was agreed, so they are part of the digest.
+    let mut stricter = cycle.clone();
+    stricter.minimum_batch_sizes_bbl.insert("MSW".into(), r(11_000));
+    assert_ne!(sequence_cycle(stricter, &list, &spec).unwrap().digest, s.digest);
+
+    let refused = |result: Result<_, BatchError>, code: u16| {
+        let e: BatchError = Result::<fpline_batch::SequencedCycle, _>::err(result).unwrap();
+        assert_eq!(e.refusal_code(), code, "{e}");
+    };
+    refused(run(&[list[0].clone(), list[0].clone()]), 201);
+    let mut other_basis = list[0].clone();
+    other_basis.basis = LiqBasis::Nsv60F;
+    refused(run(&[other_basis]), 201);
+    refused(run(&[batch("btch_small", "MSW", 9_999, 0)]), 763);
+    let mut twice = cycle.clone();
+    twice.grade_sequence.push("MSW".into());
+    refused(sequence_cycle(twice, &list, &spec), 201);
+    let mut elsewhere = spec.clone();
+    elsewhere.segment_id = "SEG-2".into();
+    refused(sequence_cycle(cycle.clone(), &list, &elsewhere), 201);
+    // An arrival too late to write down must not come back as an instant one.
+    let mut crawl = spec.clone();
+    crawl.flow_rate_vol_per_time = frac(1, 1_000_000_000_000_000_000);
+    refused(sequence_cycle(cycle.clone(), &list[..1], &crawl), 201);
+}
+
+#[test]
 fn ka_liq_04_enbridge_nd_equal_share_multiconstraint_and_history_rules() {
     let m = Month::new(2027, 3).unwrap();
 

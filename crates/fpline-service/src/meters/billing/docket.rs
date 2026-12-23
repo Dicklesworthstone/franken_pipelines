@@ -20,6 +20,7 @@ pub(super) fn identity(
     let role = match kind {
         BILL => RoleKind::BillingIssuer,
         TRACK => RoleKind::TrackerFiler,
+        _ if batch::FAMILIES.iter().any(|f| f.kind == kind) => RoleKind::Scheduler,
         _ => return Err(Refusal(542)),
     };
     Effect::prepare(
@@ -51,10 +52,10 @@ pub(super) struct Entry {
 
 impl Entry {
     fn role(&self) -> ServiceRoleCap {
-        if self.key.family() == "bill" {
-            ServiceRoleCap::BillingIssuer
-        } else {
-            ServiceRoleCap::TrackerFiler
+        match self.key.family() {
+            "bill" => ServiceRoleCap::BillingIssuer,
+            "trueup" => ServiceRoleCap::TrackerFiler,
+            _ => ServiceRoleCap::Scheduler,
         }
     }
 
@@ -114,6 +115,12 @@ impl Journal {
             .map(|e| &e.data)
     }
 
+    /// The preparation this caller still has pending in one slot.
+    pub(super) fn held(&self, session: &VerifiedSession, slot: &str) -> Option<&Effect> {
+        let entry = &self.entries[*self.latest.get(slot)?];
+        (entry.visible(session) && entry.effect.phase().pending()).then_some(&entry.effect)
+    }
+
     pub(super) fn admit(
         &self,
         session: &VerifiedSession,
@@ -166,15 +173,26 @@ impl Journal {
         request: &str,
     ) -> Result<()> {
         let slot = field(&data, "slot")?;
-        let period = field(&data, "production_month")?;
         let system = field(&data, "system")?;
-        let (family, verb, subject, mut body) = if kind == BILL {
+        let liquids = batch::FAMILIES.iter().find(|f| f.kind == kind);
+        let period = match liquids {
+            Some(f) => format!("NM{}", field(&data, f.month)?),
+            None => field(&data, "production_month")?.to_owned(),
+        };
+        let (family, verb, subject, mut body) = if let Some(f) = liquids {
+            let segment = field(&data, "segment")?;
+            let body = Map::from([
+                ("seg".into(), J::string(segment)),
+                (f.month.into(), J::string(field(&data, f.month)?)),
+            ]);
+            (f.name, f.verb, segment.to_owned(), body)
+        } else if kind == BILL {
             let agreement = field(&data, "agreement")?;
             let mut body = Map::from([
                 ("system".into(), J::string(system)),
                 ("shipper".into(), J::string(field(&data, "shipper")?)),
                 ("agreement".into(), J::string(agreement)),
-                ("month".into(), J::string(period)),
+                ("month".into(), J::string(&period)),
             ]);
             let subject = if data.contains_key("adjustment_of") {
                 let source = field(&data, "source_vintage")?;
@@ -196,7 +214,7 @@ impl Journal {
                 tracker.to_owned(),
                 Map::from([
                     ("trk".into(), J::string(tracker)),
-                    ("period".into(), J::string(period)),
+                    ("period".into(), J::string(&period)),
                 ]),
             )
         };
@@ -368,7 +386,9 @@ impl ServiceNode {
                 break;
             }
             for d in &batch.deltas {
-                if !matches!(d.kind.as_str(), BILL | TRACK | WITHDRAW) {
+                if !matches!(d.kind.as_str(), BILL | TRACK | WITHDRAW)
+                    && !batch::FAMILIES.iter().any(|f| f.kind == d.kind)
+                {
                     continue;
                 }
                 let mut data = object(&d.payload)?;
@@ -426,6 +446,16 @@ impl ServiceNode {
     }
 
     fn witness_change(&self, entry: &Entry, witnesses: &mut Witnesses) -> Result<u64> {
+        if batch::FAMILIES.iter().any(|f| f.name == entry.key.family()) {
+            // The pinned plan is the only evidence, and no other plan can open this directory.
+            let made_from = field(&entry.data, "plan_digest")?;
+            return self
+                .liquids_plan
+                .as_ref()
+                .filter(|p| p.digest().to_hex() == made_from)
+                .map(|_| 0)
+                .ok_or(Refusal(542));
+        }
         let p = self.meter_plan.as_ref().ok_or(Refusal(542))?;
         let month = entry.key.time_coordinate();
         let mut latest = 0;
@@ -497,7 +527,7 @@ impl ServiceNode {
             .get("family")
             .map(|_| field(args, "family"))
             .transpose()?;
-        if !matches!(family, None | Some("bill" | "trueup")) {
+        if !matches!(family, None | Some("bill" | "trueup" | "apr" | "cyc")) {
             return Err(Refusal(201));
         }
         let (post, meas) = if args.contains_key("since") {
@@ -552,9 +582,12 @@ impl ServiceNode {
         {
             return Some(self.docket_error(session, verb, Refusal(305)));
         }
-        if !session.roles.contains(&ServiceRoleCap::BillingIssuer)
-            && !session.roles.contains(&ServiceRoleCap::TrackerFiler)
-        {
+        let preparers = [
+            ServiceRoleCap::BillingIssuer,
+            ServiceRoleCap::TrackerFiler,
+            ServiceRoleCap::Scheduler,
+        ];
+        if !preparers.iter().any(|role| session.roles.contains(role)) {
             return Some(self.docket_error(session, verb, Refusal(306)));
         }
         None
@@ -564,9 +597,12 @@ impl ServiceNode {
         let (c, t, m, exit) = docket_details(error);
         // This endpoint has neither an entitled Shadow target nor a
         // company binding from which to construct an agenda action.
-        let reason = if c == 305 && verb == "effect.list"
-            && matches!(session.world, WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. })
-        {
+        let reason = if c == 305
+            && verb == "effect.list"
+            && matches!(
+                session.world,
+                WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. }
+            ) {
             "Shadow has no minter or release docket. No visible target or bound company is available here."
         } else {
             m
@@ -694,7 +730,8 @@ impl ServiceNode {
                 let Ok(slot) = field(&data, "slot").map(str::to_owned) else {
                     return self.docket_error(session, verb, Refusal(542));
                 };
-                self.commit_effect_record(session, verb, WITHDRAW, slot, data, binding)
+                let human = "Withdrew the pending simulation effect.".into();
+                self.commit_effect_record(session, verb, WITHDRAW, slot, data, human, binding)
             }
             None => self.docket_error(session, verb, Refusal(542)),
         }
