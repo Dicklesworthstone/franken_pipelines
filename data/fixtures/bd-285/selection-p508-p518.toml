@@ -86,8 +86,13 @@ date_text_shapes = [
     { id = "iso_date", pattern = "YYYY-MM-DD" },
 ]
 
-# "In the report year" means a duration whose start and end both fall in the report
-# year's calendar year, or an instant in it.
+# Periods. For p.508 and p.518 facts, "in the report year" means a duration whose start
+# and end both fall in the report year's calendar year, or an instant in it: the taxonomy
+# does not say whether p.518 periods are the year or the peak days. For p.520 line 30,
+# "report-year" means only the report year's calendar duration, as in the Page 520
+# tranche, so its fourth-quarter column is never added in.
+# (Clarified in a second commit before any p.508, p.518 or p.520 fact was read for this
+# tranche; the first wording used "report-year" for both meanings.)
 
 # Rule 1. The named M0 gas systems: every filing, every vintage, of CID C000118 (Alliance,
 # SYS-GAS-1) and C000581 (Viking, SYS-GAS-2), report years 2021 to 2025.
@@ -114,8 +119,8 @@ years = [2025, 2024, 2023, 2022, 2021]
 hazards = [
     { id = "T1-total-row", what = "a p.508 fact whose station member text, trimmed, starts with the word total (any case)" },
     { id = "T2-structured-station", what = "a station typed member whose element holds child elements" },
-    { id = "T3-hours-form", what = "a report-year hours token not of the form PT<digits>H" },
-    { id = "T4-hours-over-year", what = "a report-year hours value above 8784" },
+    { id = "T3-hours-form", what = "an hours token in the report year not of the form PT<digits>H" },
+    { id = "T4-hours-over-year", what = "an hours value in the report year above 8784" },
     { id = "T5-peak-outside-year", what = "a DateOfStationPeak fact whose day is not in the report year" },
     { id = "T6-station-several-types", what = "one station member text under two or more CompressorTypesAxis members" },
     { id = "E1-structured-date-only", what = "a single-day StartDatePeakDeliveries fact and no DescriptiveStartDateForPeakDeliveries fact in the filing" },
@@ -126,7 +131,7 @@ hazards = [
     { id = "E6-iso_date", what = "a descriptive start date of shape iso_date" },
     { id = "E7-unrecognized", what = "a descriptive start date matching no shape" },
     { id = "E8-text-disagrees", what = "in one context, the first day of a recognized descriptive start date differs from the StartDatePeakDeliveries day" },
-    { id = "E9-deliveries-over-peak", what = "report-year p.520 line 30, summed over its facts, divided by 365, exceeds the single-day peak: the sum of report-year VolumesOfGasTransported, VolumesOfGasWithdrawnFromStorageUnderStorageContract and OtherOperationalActivities facts whose PeakDeliveryDayTypeAxis member is SingleDayPeakDeliveriesMember and which carry no typed dimension, using for each concept only its facts with a TransmissionSystemDeliveriesToAxis member when it has any; the peak must be above zero" },
+    { id = "E9-deliveries-over-peak", what = "report-year p.520 line 30, summed over its facts, divided by 365, exceeds the single-day peak: the sum of VolumesOfGasTransported, VolumesOfGasWithdrawnFromStorageUnderStorageContract and OtherOperationalActivities facts in the report year whose PeakDeliveryDayTypeAxis member is SingleDayPeakDeliveriesMember and which carry no typed dimension, using for each concept only its facts with a TransmissionSystemDeliveriesToAxis member when it has any; a filing where one concept's qualifying facts have more than one period is not tested; the peak must be above zero" },
     { id = "N1-nil", what = "a fact of these elements is xsi:nil" },
     { id = "N2-duplicate", what = "an element appears more than once in one context" },
     { id = "N3-resubmitted", what = "the company has two or more filings for the report year in the archive's rssfeed (every vintage is read)" },
