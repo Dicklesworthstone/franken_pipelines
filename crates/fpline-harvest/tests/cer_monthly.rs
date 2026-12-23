@@ -518,3 +518,87 @@ fn row_permutation_preserves_observations_and_changes_raw_provenance() {
     assert_eq!(a.rows()[0].key, b.rows()[1].key);
     assert_ne!(a.rows()[0].locator, b.rows()[1].locator);
 }
+
+/// Header and the three 2026-09 rows of CER's published `keystone-throughput-and-capacity.csv`,
+/// copied byte for byte (CRLF, quoting) on 2026-12-23. The `total` row leaves Direction Of Flow
+/// and Trade Type blank and carries contract volumes and available capacity, never throughput.
+const PUBLISHED_KEYSTONE_HEADER: &str = "Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Product,Throughput (1000 m3/d),Committed Volumes (1000 m3/d),Uncommitted Volumes (1000 m3/d),Nameplate Capacity (1000 m3/d),Available Capacity (1000 m3/d),Reason For Variance\r\n";
+const PUBLISHED_KEYSTONE_ROWS: [&str; 3] = [
+    "2026-09-01,9,2026,South Bow GP (Canada) Ltd.,Keystone pipeline,\"International boundary at or near Haskett, Manitoba\",48.9989,-97.9577,,,total,,91.59,4.98,,97.62,\"Capacity may vary month to month based on CER Regulatory Directive, Downstream Restrictions, Curtailment/Interruptions, Force Majeure and System Operating Factor\"\r\n",
+    "2026-09-01,9,2026,South Bow GP (Canada) Ltd.,Keystone pipeline,\"International boundary at or near Haskett, Manitoba\",48.9989,-97.9577,south,export,domestic heavy,96.57,,,,97.62,\"Capacity may vary month to month based on CER Regulatory Directive, Downstream Restrictions, Curtailment/Interruptions, Force Majeure and System Operating Factor\"\r\n",
+    "2026-09-01,9,2026,South Bow GP (Canada) Ltd.,Keystone pipeline,\"International boundary at or near Haskett, Manitoba\",48.9989,-97.9577,south,export,domestic light,0.0,,,,97.62,\"Capacity may vary month to month based on CER Regulatory Directive, Downstream Restrictions, Curtailment/Interruptions, Force Majeure and System Operating Factor\"\r\n",
+];
+fn published_keystone(rows: &[&str]) -> Result<CerOilSnapshot, CerError> {
+    let bytes = format!("{PUBLISHED_KEYSTONE_HEADER}{}", rows.concat());
+    CerOilSnapshot::parse(
+        bytes.as_bytes(),
+        oil_schema(
+            PUBLISHED_KEYSTONE_HEADER,
+            CerMonthlyDateConvention::MonthStart,
+        ),
+        capture(bytes.as_bytes(), 1, 0),
+    )
+}
+
+#[test]
+fn published_keystone_total_row_is_its_own_series_with_blank_direction_and_trade() {
+    let parsed = published_keystone(&PUBLISHED_KEYSTONE_ROWS).unwrap();
+    assert_eq!(parsed.rows().len(), 3);
+    let [total, heavy, light] = [&parsed.rows()[0], &parsed.rows()[1], &parsed.rows()[2]];
+    assert_eq!(total.key.direction.as_deref(), Some(""));
+    assert_eq!(total.key.trade_type.as_deref(), Some(""));
+    assert_eq!(total.key.product.as_deref(), Some("total"));
+    assert!(total.throughput.is_none());
+    assert_eq!(
+        total.available_capacity.as_ref().unwrap().value(),
+        Rational::new(9762, 100).unwrap()
+    );
+    // The published columns are contract volumes, not capacity: they stay source fields only.
+    assert!(total.committed_capacity.is_none() && total.uncommitted_capacity.is_none());
+    assert_eq!(total.fields["Committed Volumes (1000 m3/d)"].value, "91.59");
+    assert_eq!(total.fields["Uncommitted Volumes (1000 m3/d)"].value, "4.98");
+    for (row, product, volume) in [
+        (heavy, "domestic heavy", Rational::new(9657, 100).unwrap()),
+        (light, "domestic light", Rational::ZERO),
+    ] {
+        assert_eq!(row.key.direction.as_deref(), Some("south"));
+        assert_eq!(row.key.trade_type.as_deref(), Some("export"));
+        assert_eq!(row.key.product.as_deref(), Some(product));
+        assert_eq!(row.throughput.as_ref().unwrap().value(), volume);
+        assert_ne!(row.key, total.key);
+    }
+    assert_eq!(
+        total.key.point,
+        "International boundary at or near Haskett, Manitoba"
+    );
+}
+
+#[test]
+fn published_keystone_shape_still_refuses_blank_product_key_and_duplicate_totals() {
+    let [total, heavy, _] = PUBLISHED_KEYSTONE_ROWS;
+    let blank_product = total.replacen(",total,", ",,", 1);
+    let blank_point = heavy.replacen(
+        "\"International boundary at or near Haskett, Manitoba\"",
+        "",
+        1,
+    );
+    let blank_company = heavy.replacen("South Bow GP (Canada) Ltd.", " ", 1);
+    for bad in [blank_product, blank_point, blank_company] {
+        assert_eq!(
+            published_keystone(&[heavy, bad.as_str()]).unwrap_err(),
+            CerError::SchemaDrift
+        );
+    }
+    let restated = total.replacen(",91.59,", ",91.60,", 1);
+    for duplicate in [total, restated.as_str()] {
+        assert_eq!(
+            published_keystone(&[total, heavy, duplicate]).unwrap_err(),
+            CerError::Conflicted
+        );
+    }
+    // A blank direction is a distinct key value, not a wildcard for the directional series.
+    let blank_heavy = heavy.replacen(",south,export,", ",,,", 1);
+    let parsed = published_keystone(&[heavy, blank_heavy.as_str()]).unwrap();
+    assert_eq!(parsed.rows().len(), 2);
+    assert_ne!(parsed.rows()[0].key, parsed.rows()[1].key);
+}

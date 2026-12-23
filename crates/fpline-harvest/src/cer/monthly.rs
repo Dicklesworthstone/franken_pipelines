@@ -229,10 +229,13 @@ pub(super) fn parse_rows(
             }
             Ok(value.clone())
         };
+        // Product separates the oil series and must be present. Direction Of Flow and Trade Type
+        // keep their exact token, blank included: the published Keystone file carries a monthly
+        // `total` row (contract volumes and available capacity, no throughput) with both blank
+        // beside the directional `domestic heavy` and `domestic light` rows. A blank token stays
+        // `Some("")` in the key, so it never merges with or stands in for a directional series.
         if schema.kind == MonthlyKind::Oil {
-            for name in ["Direction Of Flow", "Trade Type", "Product"] {
-                required(name)?;
-            }
+            required("Product")?;
         }
         let optional = |name: &str| fields.get(name).map(|field| field.value.clone());
         let key = CerMonthlySeriesKey {
