@@ -739,7 +739,7 @@ for name, packet, expected, kind in entries:
              expected=dict(tl.capture_typed_value(expected), src="spec:BD-1007"),
              observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
              decision="refused" if denied else "accepted" if ok else "none",
-             reason=kind, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+             reason=None if ok else kind, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
 out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
     prefix="bd1007-", dir=os.environ.get("BIG_SCRATCH"))) / "explain.ndjson")
 report = log.finish_and_write(out)

@@ -1231,7 +1231,7 @@ def main():
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1017"),
                  observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if "refused" in actual else "accepted" if ok else "none",
-                 reason="station window " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+                 reason=None if ok else "station window " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1017-", dir=os.environ.get("BIG_SCRATCH"))) / "station.ndjson")
     report = log.finish_and_write(out)

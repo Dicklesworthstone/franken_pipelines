@@ -305,7 +305,7 @@ def main():
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1010"),
                  observed=tl.capture_typed_value(actual), cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision="refused" if "refused" in actual else "accepted" if ok else "none",
-                 reason="signed month " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+                 reason=None if ok else "signed month " + name, refusal=denied, fault=None, exec_rec=execution, elapsed_ms=elapsed)
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1010-", dir=os.environ.get("BIG_SCRATCH"))) / "month.ndjson")
     report = log.finish_and_write(out)
