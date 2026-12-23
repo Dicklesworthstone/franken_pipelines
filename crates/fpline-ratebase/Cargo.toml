@@ -16,5 +16,9 @@ fpline-money = { path = "../fpline-money" }
 fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
 
+[dev-dependencies]
+fpline-filing = { path = "../fpline-filing" }
+fpline-xbrl = { path = "../fpline-xbrl" }
+
 [lints]
 workspace = true

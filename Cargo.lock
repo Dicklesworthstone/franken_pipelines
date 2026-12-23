@@ -936,10 +936,12 @@ version = "0.0.1"
 dependencies = [
  "fpline-claim",
  "fpline-core",
+ "fpline-filing",
  "fpline-formats",
  "fpline-money",
  "fpline-time",
  "fpline-units",
+ "fpline-xbrl",
 ]
 
 [[package]]
