@@ -1,0 +1,85 @@
+# BD-285: selection rule for the hand-checked Form 6 Page 700 oracle set (first tranche).
+#
+# Written and committed before any fixture value was read. The reader applies this
+# rule mechanically; it does not choose a filing because of the amounts it reports.
+# Form 2 pages (110, 114, 313, 508, 518, 520) and the Keystone 2020 DBF row are not
+# in this tranche.
+
+schema = 1
+bead = "BD-285"
+captured_by = "NobleForest"
+# Agents recorded on BD-053 and BD-055 as working on fpline-xbrl and fpline-filing,
+# from the tracker's comment history. Git commits do not name the agent. Neither the
+# capturer nor the reviewer may be one of them.
+code_authors = ["PeachKite", "SagePine"]
+
+# Source: FERC's Form 6 XBRL filings as published on eCollection, in Catalyst
+# Cooperative's raw archive "PUDL Raw FERC Form 6" (Zenodo record 21965243). These
+# are the filed instance documents, unchanged. No value is taken from PUDL's tables
+# or from this repository's code. FERC's own site refuses scripted downloads (403).
+[source]
+record = "https://zenodo.org/records/21965243"
+archives = [
+    "ferc6-xbrl-2021.zip",
+    "ferc6-xbrl-2022.zip",
+    "ferc6-xbrl-2023.zip",
+    "ferc6-xbrl-2024.zip",
+    "ferc6-xbrl-2025.zip",
+]
+# Each archive's `rssfeed` member gives a filing's eCollection document id, its
+# publication time and every vintage FERC published for that company and year.
+
+# What is read from each selected filing: every fact of these ten Page 700 elements,
+# in the report year's column and the prior year's column, with its context, unit,
+# decimals, nil state and exact token.
+[page]
+form = "6"
+page = "700"
+concepts = [
+    { line = "1", local = "OperatingAndMaintenanceExpenses" },
+    { line = "2", local = "DepreciationExpense" },
+    { line = "3", local = "AfudcDepreciationExpense" },
+    { line = "4", local = "AmortizationOfDeferredEarnings" },
+    { line = "7c", local = "ReturnOnRateBase" },
+    { line = "8", local = "IncomeTaxAllowance" },
+    { line = "9", local = "CostOfService" },
+    { line = "10", local = "InterstateOperatingRevenues" },
+    { line = "11", local = "NumberOfBarrelsReceivedAndDeliveredOutInterstate" },
+    { line = "12", local = "NumberOfBarrelMilesReceivedAndDeliveredOutInterstate" },
+]
+
+# Rule 1. The named M0 company: every filing, every vintage, of the company whose
+# context entity is CID C001060 (Keystone, SYS-LIQ-1), report years 2021 to 2025.
+[[rule]]
+id = "R1-keystone"
+cid = "C001060"
+years = [2021, 2022, 2023, 2024, 2025]
+
+# Rule 2. Two ordinary filings as controls: in the 2025 archive, in member-name order,
+# the first two filings whose report-year column has every one of lines 1, 2, 3, 4,
+# 7c, 8 and 9 once, none of them nil, none negative and none finer than the filer's
+# decimals, from companies other than C001060.
+[[rule]]
+id = "R2-controls"
+year = 2025
+count = 2
+
+# Rule 3. One filing per hazard. Scan report years 2025, 2024, 2023, 2022, 2021 in that
+# order and, within a year, members in name order; take the first filing that has the
+# property, skipping any company already selected by an earlier rule or hazard.
+[[rule]]
+id = "R3-hazards"
+years = [2025, 2024, 2023, 2022, 2021]
+hazards = [
+    { id = "H1-blank-line", what = "the report-year column has no fact at all for line 8" },
+    { id = "H2-nil", what = "a report-year fact of lines 1-4, 7c, 8 or 9 is xsi:nil" },
+    { id = "H3-finer-than-stated", what = "a report-year fact of lines 1-4, 7c, 8 or 9 has nonzero fractional digits and decimals=\"0\"" },
+    { id = "H4-negative", what = "a report-year line 7c fact is negative" },
+    { id = "H5-duplicate", what = "a report-year element of lines 1-4, 7c, 8 or 9 appears more than once in one context" },
+    { id = "H6-resubmitted", what = "the company has two or more filings for the report year in the archive's rssfeed (every vintage is read)" },
+    { id = "H7-restated-prior-year", what = "a line of the prior-year column differs from the company's own filing for that year (both filings are read)" },
+]
+
+# Each selected filing gives one fixture, data/fixtures/bd-285/form6-p700/<oracle>.json,
+# with a FMT-ORACLE-1 capture record beside it. Oracle ids follow
+# filing-handcheck/6-700-<cid>-<year>-<eCollection document id>.
