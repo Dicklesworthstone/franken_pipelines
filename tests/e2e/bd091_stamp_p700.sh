@@ -75,7 +75,7 @@ if [[ $BIN_RC -ne 0 ]]; then
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD091_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD091_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep -o 'FPLINE_BD091_SUMMARY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD091_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "bd091_stamp_p700: probe stdout missing FPLINE_BD091_SUMMARY line" >&2
   exit 8

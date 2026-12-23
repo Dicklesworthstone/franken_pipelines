@@ -67,7 +67,7 @@ if [[ $RC_PASS -ne 0 ]]; then
   echo "mutation_framework: passing probe exited $RC_PASS: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
   exit "$RC_PASS"
 fi
-PASS_LINE="$({ printf '%s\n' "$OUT_PASS" | grep '^FPLINE_BD043_PASS:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_PASS://')"
+PASS_LINE="$({ printf '%s\n' "$OUT_PASS" | grep -o 'FPLINE_BD043_PASS:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_PASS://')"
 if [[ -z "$PASS_LINE" ]]; then
   echo "mutation_framework: missing FPLINE_BD043_PASS summary" >&2
   exit 8
@@ -86,7 +86,7 @@ if [[ $RC_MISS -ne 0 ]]; then
   echo "mutation_framework: planted-miss probe exited $RC_MISS: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
   exit "$RC_MISS"
 fi
-MISS_LINE="$({ printf '%s\n' "$OUT_MISS" | grep '^FPLINE_BD043_MISS:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_MISS://')"
+MISS_LINE="$({ printf '%s\n' "$OUT_MISS" | grep -o 'FPLINE_BD043_MISS:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_MISS://')"
 if [[ -z "$MISS_LINE" ]]; then
   echo "mutation_framework: missing FPLINE_BD043_MISS summary" >&2
   exit 8
@@ -131,7 +131,7 @@ if [[ $RC_REPLAY -ne 0 ]]; then
   echo "mutation_framework: replay probe exited $RC_REPLAY: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
   exit "$RC_REPLAY"
 fi
-REPLAY_LINE="$({ printf '%s\n' "$OUT_REPLAY" | grep '^FPLINE_BD043_REPLAY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_REPLAY://')"
+REPLAY_LINE="$({ printf '%s\n' "$OUT_REPLAY" | grep -o 'FPLINE_BD043_REPLAY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_REPLAY://')"
 if [[ -z "$REPLAY_LINE" ]]; then
   echo "mutation_framework: missing FPLINE_BD043_REPLAY summary" >&2
   exit 8

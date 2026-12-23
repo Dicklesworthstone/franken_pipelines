@@ -60,6 +60,34 @@ fn required(name: &str) -> String {
     std::env::var(format!("FPLINE_BD021_{name}")).unwrap_or_else(|_| panic!("missing {name}"))
 }
 
+/// The name of the Cargo profile folder that holds this test binary. Cargo writes
+/// <profile>/deps/<test>-<hash>, or with a build folder per unit, as the build
+/// workers do, <profile>/build/<package>/<hash>/out/<test>-<hash>.
+fn cargo_profile(exe: &Path) -> &str {
+    fn name(path: Option<&Path>) -> Option<&str> {
+        path?.file_name()?.to_str()
+    }
+    let dir = exe.parent();
+    let profile = match name(dir) {
+        Some("deps") => dir.and_then(Path::parent),
+        Some("out") => {
+            let unit = dir.and_then(Path::parent);
+            let package = unit.and_then(Path::parent);
+            let build = package.and_then(Path::parent);
+            let hash = name(unit).unwrap_or("");
+            let stem = exe.file_stem().and_then(|n| n.to_str()).unwrap_or("");
+            let laid_out = hash.len() == 16
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                && stem.ends_with(&format!("-{hash}"))
+                && name(package) == Some(env!("CARGO_PKG_NAME"))
+                && name(build) == Some("build");
+            build.and_then(Path::parent).filter(|_| laid_out)
+        }
+        _ => None,
+    };
+    name(profile).unwrap_or_else(|| panic!("{} is not where Cargo puts a test", exe.display()))
+}
+
 fn target() -> (&'static str, &'static str) {
     if cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")) {
         ("x86_64-unknown-linux-gnu", "x86_64-linux")
@@ -154,7 +182,7 @@ fn bd021_probe_gate_units_det() {
     let usd_bin = std::fs::read(root.join("fixtures/golden/formats/fmt-qty-1/v1/usd.bin")).unwrap();
     let cad_bin = std::fs::read(root.join("fixtures/golden/formats/fmt-qty-1/v1/cad.bin")).unwrap();
     let exe = std::env::current_exe().unwrap();
-    let profile = exe.parent().unwrap().parent().unwrap().file_name().unwrap().to_str().unwrap();
+    let profile = cargo_profile(&exe);
     let source = option_env!("RCH_BUILD_SOURCE").or(option_env!("GITHUB_SHA")).unwrap_or("");
     let mut base_inputs: BTreeMap<String, String> = BTreeMap::from([
         ("commit".into(), if source.is_empty() { required("COMMIT") } else { b3(source.as_bytes()) }),

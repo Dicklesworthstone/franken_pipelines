@@ -60,7 +60,7 @@ if [[ $BIN_RC -ne 0 ]]; then
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD106_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD106_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep -o 'FPLINE_BD106_SUMMARY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD106_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "live_dependency: probe stdout missing FPLINE_BD106_SUMMARY line" >&2
   exit 8

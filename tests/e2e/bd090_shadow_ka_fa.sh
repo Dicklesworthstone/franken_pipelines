@@ -65,7 +65,7 @@ if [[ $BIN_RC -ne 0 ]]; then
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD090_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD090_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep -o 'FPLINE_BD090_SUMMARY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD090_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "bd090_shadow_ka_fa: probe stdout missing FPLINE_BD090_SUMMARY line" >&2
   exit 8

@@ -60,7 +60,7 @@ if [[ $BIN_RC -ne 0 ]]; then
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD041_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD041_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep -o 'FPLINE_BD041_SUMMARY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD041_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "coupon_ka_runner: probe stdout missing FPLINE_BD041_SUMMARY line" >&2
   exit 8

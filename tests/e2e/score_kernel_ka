@@ -60,7 +60,7 @@ if [[ $BIN_RC -ne 0 ]]; then
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD039_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD039_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep -o 'FPLINE_BD039_SUMMARY:.*' || true; } | tail -n 1 | sed 's/^FPLINE_BD039_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "score_kernel_ka: probe stdout missing FPLINE_BD039_SUMMARY line" >&2
   exit 8
