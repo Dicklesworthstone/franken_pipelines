@@ -156,7 +156,7 @@ def main() -> int:
     elapsed_ms = (time.monotonic_ns() - t0) / 1e6
     probe_data = None
     for line in proc.stdout.splitlines():
-        if line.startswith("BD082_PROBE_JSON:"):
+        if "BD082_PROBE_JSON:" in line:
             try:
                 probe_data = json.loads(line.split("BD082_PROBE_JSON:", 1)[1])
             except Exception:

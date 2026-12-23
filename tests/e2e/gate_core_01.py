@@ -76,7 +76,7 @@ def main() -> int:
 
     probe_data = None
     for line in proc.stdout.splitlines():
-        if line.startswith("BD040_PROBE_JSON:"):
+        if "BD040_PROBE_JSON:" in line:
             try:
                 probe_data = json.loads(line.split("BD040_PROBE_JSON:", 1)[1])
             except Exception:

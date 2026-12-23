@@ -21,9 +21,9 @@ def fpath(rel: str) -> str:
 
 def parse_probe_json(stdout: str) -> dict:
     for line in stdout.splitlines():
-        if line.startswith("BD146_JSON:"):
+        if "BD146_JSON:" in line:
             try:
-                val = json.loads(line[len("BD146_JSON:"):])
+                val = json.loads(line.split("BD146_JSON:", 1)[1])
                 return val if isinstance(val, dict) else {}
             except (ValueError, TypeError):
                 return {}
@@ -106,6 +106,7 @@ writer = tl.TestlogWriter(
         "commit": commit_dig,
         "contract_cargo": contract_cargo_digest,
         "fault_library": fault_library_digest,
+        "mutation_library": fault_library_digest,
         "fixtures": manifest_digest,
         "flags_registry": flags_digest,
         "registry": budgets_digest,

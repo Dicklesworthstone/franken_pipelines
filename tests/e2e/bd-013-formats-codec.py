@@ -30,9 +30,9 @@ def sha256_file(path: str) -> str:
 
 def parse_probe_json(stdout: str) -> dict:
     for line in stdout.splitlines():
-        if line.startswith("BD013_JSON:"):
+        if "BD013_JSON:" in line:
             try:
-                return json.loads(line[len("BD013_JSON:"):])
+                return json.loads(line.split("BD013_JSON:", 1)[1])
             except Exception:
                 return {}
     return {}

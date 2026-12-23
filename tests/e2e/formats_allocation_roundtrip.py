@@ -25,9 +25,9 @@ def fpath(rel: str) -> str:
 
 def parse_probe_json(stdout: str) -> dict:
     for line in stdout.splitlines():
-        if line.startswith("BD816_JSON:"):
+        if "BD816_JSON:" in line:
             try:
-                val = json.loads(line[len("BD816_JSON:"):])
+                val = json.loads(line.split("BD816_JSON:", 1)[1])
                 return val if isinstance(val, dict) else {}
             except (ValueError, TypeError):
                 return {}
@@ -249,6 +249,7 @@ start_inputs: dict[str, str] = {
     "bin:bd816_probe": probe_digest,
     "commit": commit_dig,
     "fault_library": fault_library_digest,
+    "mutation_library": fault_library_digest,
     "fixtures": manifest_digest,
     "formats_cargo": formats_cargo_digest,
     "fuzz_registry": fuzz_reg_digest,

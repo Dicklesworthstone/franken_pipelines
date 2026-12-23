@@ -35,9 +35,9 @@ def fpath(rel: str) -> str:
 
 def parse_probe_json(stdout: str) -> dict[str, Any]:
     for line in stdout.splitlines():
-        if line.startswith("BD161_JSON:"):
+        if "BD161_JSON:" in line:
             try:
-                val = json.loads(line[len("BD161_JSON:") :])
+                val = json.loads(line.split("BD161_JSON:", 1)[1])
                 return val if isinstance(val, dict) else {}
             except (ValueError, TypeError):
                 return {}
