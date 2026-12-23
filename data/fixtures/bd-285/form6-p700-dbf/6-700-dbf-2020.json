@@ -1,0 +1,8580 @@
+{
+ "bead": "BD-285",
+ "form": "6",
+ "named_oracles": {
+  "oracle:keystone-dbf-2020-row110": {
+   "record_numbers": [
+    4748
+   ],
+   "respondent": 286,
+   "row_number": 110
+  }
+ },
+ "oracle_id": "filing-handcheck/6-700-dbf-2020",
+ "page": "700",
+ "reading": {
+  "method": "every record read by descriptor displacement and by declared widths in order, agreeing; every value re-encoded to its bytes",
+  "selection_sha256": "36a389e3e4809f02822c51950a5d699ca51420772dfee89cf31d05e6aa6f71c6",
+  "shared_tool": "scripts/oracle_p700_handcheck.py",
+  "shared_tool_sha256": "a75ac8a47676ca4450885109a72fc209c8a270336bfc7ec9eb20cc7a8c2ed9b7",
+  "tool": "scripts/oracle_p700_dbf_handcheck.py",
+  "tool_sha256": "d8b2be06876349d175493961104f76fbdf49d25df0fb4679ebde96494cdb2616"
+ },
+ "report_year": 2020,
+ "respondents": [
+  {
+   "flags": {
+    "D3-two-records-one-row": true
+   },
+   "name": "Centurion Pipeline L.P.",
+   "records": [
+    {
+     "byte_offset": 390016,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037333530333933352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7350393500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "0e13110e",
+       "value": {
+        "t": "int",
+        "v": "236000014"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203130363532383234342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "10652824400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "0f13110e",
+       "value": {
+        "t": "int",
+        "v": "236000015"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "0a000000",
+       "value": {
+        "t": "int",
+        "v": "10"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020300a0000002020202037333530333933352e30302020203130363532383234342e3030200e13110e0f13110e0c000000",
+     "record_number": 6600
+    },
+    {
+     "byte_offset": 390075,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202032383538363035382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2858605800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202032393430373032362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2940702600"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "14000000",
+       "value": {
+        "t": "int",
+        "v": "20"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030140000002020202032383538363035382e30302020202032393430373032362e30302000000000000000000c000000",
+     "record_number": 6601
+    },
+    {
+     "byte_offset": 390134,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020203939323130332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99210300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020203939303138322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99018200"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "1e000000",
+       "value": {
+        "t": "int",
+        "v": "30"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020301e0000002020202020203939323130332e30302020202020203939303138322e30302000000000000000000c000000",
+     "record_number": 6602
+    },
+    {
+     "byte_offset": 390193,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020333436383834312e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "346884100"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020333339323538392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "339258900"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "28000000",
+       "value": {
+        "t": "int",
+        "v": "40"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030280000002020202020333436383834312e30302020202020333339323538392e30302000000000000000000c000000",
+     "record_number": 6603
+    },
+    {
+     "byte_offset": 390252,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "32000000",
+       "value": {
+        "t": "int",
+        "v": "50"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030320000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6604
+    },
+    {
+     "byte_offset": 390311,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203839393930363738352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "89990678500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203838333731343537302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "88371457000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "33000000",
+       "value": {
+        "t": "int",
+        "v": "51"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030330000002020203839393930363738352e30302020203838333731343537302e30302000000000000000000c000000",
+     "record_number": 6605
+    },
+    {
+     "byte_offset": 390370,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "34000000",
+       "value": {
+        "t": "int",
+        "v": "52"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030340000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6606
+    },
+    {
+     "byte_offset": 390429,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039373137323431382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9717241800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039373938363330372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9798630700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "35000000",
+       "value": {
+        "t": "int",
+        "v": "53"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030350000002020202039373137323431382e30302020202039373938363330372e30302000000000000000000c000000",
+     "record_number": 6607
+    },
+    {
+     "byte_offset": 390488,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203939373037393230332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99707920300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203938313730303837372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "98170087700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "36000000",
+       "value": {
+        "t": "int",
+        "v": "54"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030360000002020203939373037393230332e30302020203938313730303837372e30302000000000000000000c000000",
+     "record_number": 6608
+    },
+    {
+     "byte_offset": 390547,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3c000000",
+       "value": {
+        "t": "int",
+        "v": "60"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303c0000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6609
+    },
+    {
+     "byte_offset": 390606,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202033332e3232",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3322"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202033302e3437",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3047"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3d000000",
+       "value": {
+        "t": "int",
+        "v": "61"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303d0000002020202020202020202033332e32322020202020202020202033302e34372000000000000000000c000000",
+     "record_number": 6610
+    },
+    {
+     "byte_offset": 390665,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202036362e3738",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6678"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202036392e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6953"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3e000000",
+       "value": {
+        "t": "int",
+        "v": "62"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303e0000002020202020202020202036362e37382020202020202020202036392e35332000000000000000000c000000",
+     "record_number": 6611
+    },
+    {
+     "byte_offset": 390724,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020342e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "471"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020352e3632",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "562"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3f000000",
+       "value": {
+        "t": "int",
+        "v": "63"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303f0000002020202020202020202020342e37312020202020202020202020352e36322000000000000000000c000000",
+     "record_number": 6612
+    },
+    {
+     "byte_offset": 390783,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "40000000",
+       "value": {
+        "t": "int",
+        "v": "64"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030400000002020202020202020202031312e35302020202020202020202031312e35302000000000000000000c000000",
+     "record_number": 6613
+    },
+    {
+     "byte_offset": 390842,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020392e3234",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "924"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020392e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "971"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "41000000",
+       "value": {
+        "t": "int",
+        "v": "65"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030410000002020202020202020202020392e32342020202020202020202020392e37312000000000000000000c000000",
+     "record_number": 6614
+    },
+    {
+     "byte_offset": 390901,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "46000000",
+       "value": {
+        "t": "int",
+        "v": "70"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030460000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6615
+    },
+    {
+     "byte_offset": 390960,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202031353630303931392e3430",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1560091940"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202031363831303738332e3236",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1681078326"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "47000000",
+       "value": {
+        "t": "int",
+        "v": "71"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030470000002020202031353630303931392e34302020202031363831303738332e32362000000000000000000c000000",
+     "record_number": 6616
+    },
+    {
+     "byte_offset": 391019,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037363537323639312e3535",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7657269155"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202037383439363331312e3237",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7849631127"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "48000000",
+       "value": {
+        "t": "int",
+        "v": "72"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030480000002020202037363537323639312e35352020202037383439363331312e32372000000000000000000c000000",
+     "record_number": 6617
+    },
+    {
+     "byte_offset": 391078,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039323137333631302e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9217361095"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039353330373039342e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9530709453"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "49000000",
+       "value": {
+        "t": "int",
+        "v": "73"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030490000002020202039323137333631302e39352020202039353330373039342e35332000000000000000000c000000",
+     "record_number": 6618
+    },
+    {
+     "byte_offset": 391137,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "50000000",
+       "value": {
+        "t": "int",
+        "v": "80"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030500000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6619
+    },
+    {
+     "byte_offset": 391196,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "51000000",
+       "value": {
+        "t": "int",
+        "v": "81"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030510000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6620
+    },
+    {
+     "byte_offset": 391255,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203139383732343534372e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "19872454795"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203233353632353133352e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "23562513553"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "5a000000",
+       "value": {
+        "t": "int",
+        "v": "90"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020305a0000002020203139383732343534372e39352020203233353632353133352e35332000000000000000000c000000",
+     "record_number": 6621
+    },
+    {
+     "byte_offset": 391314,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203130343834343230392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "10484420900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "0c13110e",
+       "value": {
+        "t": "int",
+        "v": "236000012"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203136373131343039302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "16711409000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "0d13110e",
+       "value": {
+        "t": "int",
+        "v": "236000013"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "64000000",
+       "value": {
+        "t": "int",
+        "v": "100"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030640000002020203130343834343230392e30302020203136373131343039302e3030200c13110e0d13110e0c000000",
+     "record_number": 6622
+    },
+    {
+     "byte_offset": 391373,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203131373535313739392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "11755179900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203135353032323434372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "15502244700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "6e000000",
+       "value": {
+        "t": "int",
+        "v": "110"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020306e0000002020203131373535313739392e30302020203135353032323434372e30302000000000000000000c000000",
+     "record_number": 6623
+    },
+    {
+     "byte_offset": 391432,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2031323436343038393639392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1246408969900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2032353234343037333431342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2524407341400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "78000000",
+       "value": {
+        "t": "int",
+        "v": "120"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030780000002031323436343038393639392e30302032353234343037333431342e30302000000000000000000c000000",
+     "record_number": 6624
+    },
+    {
+     "byte_offset": 391491,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037333530333933352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7350393500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203130323331343532342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "10231452400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "0a000000",
+       "value": {
+        "t": "int",
+        "v": "10"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020300a0000002020202037333530333933352e30302020203130323331343532342e30302000000000000000000c000000",
+     "record_number": 6625
+    },
+    {
+     "byte_offset": 391550,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202032383538363035382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2858605800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202032393430373032362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2940702600"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "14000000",
+       "value": {
+        "t": "int",
+        "v": "20"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030140000002020202032383538363035382e30302020202032393430373032362e30302000000000000000000c000000",
+     "record_number": 6626
+    },
+    {
+     "byte_offset": 391609,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020203939323130332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99210300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020203939303138322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99018200"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "1e000000",
+       "value": {
+        "t": "int",
+        "v": "30"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020301e0000002020202020203939323130332e30302020202020203939303138322e30302000000000000000000c000000",
+     "record_number": 6627
+    },
+    {
+     "byte_offset": 391668,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020333436383834312e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "346884100"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020333339323538392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "339258900"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "28000000",
+       "value": {
+        "t": "int",
+        "v": "40"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030280000002020202020333436383834312e30302020202020333339323538392e30302000000000000000000c000000",
+     "record_number": 6628
+    },
+    {
+     "byte_offset": 391727,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "32000000",
+       "value": {
+        "t": "int",
+        "v": "50"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030320000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6629
+    },
+    {
+     "byte_offset": 391786,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203839393930363738352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "89990678500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203838333731343537302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "88371457000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "33000000",
+       "value": {
+        "t": "int",
+        "v": "51"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030330000002020203839393930363738352e30302020203838333731343537302e30302000000000000000000c000000",
+     "record_number": 6630
+    },
+    {
+     "byte_offset": 391845,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "34000000",
+       "value": {
+        "t": "int",
+        "v": "52"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030340000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6631
+    },
+    {
+     "byte_offset": 391904,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039373137323431382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9717241800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039373938363330372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9798630700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "35000000",
+       "value": {
+        "t": "int",
+        "v": "53"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030350000002020202039373137323431382e30302020202039373938363330372e30302000000000000000000c000000",
+     "record_number": 6632
+    },
+    {
+     "byte_offset": 391963,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203939373037393230332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99707920300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203938313730303837372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "98170087700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "36000000",
+       "value": {
+        "t": "int",
+        "v": "54"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030360000002020203939373037393230332e30302020203938313730303837372e30302000000000000000000c000000",
+     "record_number": 6633
+    },
+    {
+     "byte_offset": 392022,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3c000000",
+       "value": {
+        "t": "int",
+        "v": "60"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303c0000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6634
+    },
+    {
+     "byte_offset": 392081,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202033332e3232",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3322"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202033302e3437",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3047"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3d000000",
+       "value": {
+        "t": "int",
+        "v": "61"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303d0000002020202020202020202033332e32322020202020202020202033302e34372000000000000000000c000000",
+     "record_number": 6635
+    },
+    {
+     "byte_offset": 392140,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202036362e3738",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6678"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202036392e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6953"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3e000000",
+       "value": {
+        "t": "int",
+        "v": "62"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303e0000002020202020202020202036362e37382020202020202020202036392e35332000000000000000000c000000",
+     "record_number": 6636
+    },
+    {
+     "byte_offset": 392199,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020342e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "471"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020352e3632",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "562"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3f000000",
+       "value": {
+        "t": "int",
+        "v": "63"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303f0000002020202020202020202020342e37312020202020202020202020352e36322000000000000000000c000000",
+     "record_number": 6637
+    },
+    {
+     "byte_offset": 392258,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "40000000",
+       "value": {
+        "t": "int",
+        "v": "64"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030400000002020202020202020202031312e35302020202020202020202031312e35302000000000000000000c000000",
+     "record_number": 6638
+    },
+    {
+     "byte_offset": 392317,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020392e3234",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "924"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020392e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "971"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "41000000",
+       "value": {
+        "t": "int",
+        "v": "65"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030410000002020202020202020202020392e32342020202020202020202020392e37312000000000000000000c000000",
+     "record_number": 6639
+    },
+    {
+     "byte_offset": 392376,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "46000000",
+       "value": {
+        "t": "int",
+        "v": "70"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030460000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6640
+    },
+    {
+     "byte_offset": 392435,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202031353630303931392e3430",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1560091940"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202031363831303738332e3236",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1681078326"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "47000000",
+       "value": {
+        "t": "int",
+        "v": "71"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030470000002020202031353630303931392e34302020202031363831303738332e32362000000000000000000c000000",
+     "record_number": 6641
+    },
+    {
+     "byte_offset": 392494,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037363537323639312e3535",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7657269155"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202037383439363331312e3237",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7849631127"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "48000000",
+       "value": {
+        "t": "int",
+        "v": "72"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030480000002020202037363537323639312e35352020202037383439363331312e32372000000000000000000c000000",
+     "record_number": 6642
+    },
+    {
+     "byte_offset": 392553,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039323137333631302e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9217361095"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039353330373039342e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9530709453"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "49000000",
+       "value": {
+        "t": "int",
+        "v": "73"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030490000002020202039323137333631302e39352020202039353330373039342e35332000000000000000000c000000",
+     "record_number": 6643
+    },
+    {
+     "byte_offset": 392612,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "50000000",
+       "value": {
+        "t": "int",
+        "v": "80"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030500000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6644
+    },
+    {
+     "byte_offset": 392671,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "51000000",
+       "value": {
+        "t": "int",
+        "v": "81"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030510000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6645
+    },
+    {
+     "byte_offset": 392730,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203139383732343534372e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "19872454795"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203233313431313431352e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "23141141553"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "5a000000",
+       "value": {
+        "t": "int",
+        "v": "90"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020305a0000002020203139383732343534372e39352020203233313431313431352e35332000000000000000000c000000",
+     "record_number": 6646
+    },
+    {
+     "byte_offset": 392789,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039323338343633322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9238463200"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203134323630333330352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "14260330500"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "64000000",
+       "value": {
+        "t": "int",
+        "v": "100"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030640000002020202039323338343633322e30302020203134323630333330352e30302000000000000000000c000000",
+     "record_number": 6647
+    },
+    {
+     "byte_offset": 392848,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203131373535313739392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "11755179900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203135353032323434372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "15502244700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "6e000000",
+       "value": {
+        "t": "int",
+        "v": "110"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020306e0000002020203131373535313739392e30302020203135353032323434372e30302000000000000000000c000000",
+     "record_number": 6648
+    },
+    {
+     "byte_offset": 392907,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2031323436343038393639392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1246408969900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2032353234343037333431342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2524407341400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "78000000",
+       "value": {
+        "t": "int",
+        "v": "120"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030780000002031323436343038393639392e30302032353234343037333431342e30302000000000000000000c000000",
+     "record_number": 6649
+    },
+    {
+     "byte_offset": 392966,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037333530333933352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7350393500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203130323331343532342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "10231452400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "0a000000",
+       "value": {
+        "t": "int",
+        "v": "10"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020300a0000002020202037333530333933352e30302020203130323331343532342e30302000000000000000000c000000",
+     "record_number": 6650
+    },
+    {
+     "byte_offset": 393025,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202032383538363035382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2858605800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202032393430373032362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2940702600"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "14000000",
+       "value": {
+        "t": "int",
+        "v": "20"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030140000002020202032383538363035382e30302020202032393430373032362e30302000000000000000000c000000",
+     "record_number": 6651
+    },
+    {
+     "byte_offset": 393084,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020203939323130332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99210300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020203939303138322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99018200"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "1e000000",
+       "value": {
+        "t": "int",
+        "v": "30"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020301e0000002020202020203939323130332e30302020202020203939303138322e30302000000000000000000c000000",
+     "record_number": 6652
+    },
+    {
+     "byte_offset": 393143,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020333436383834312e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "346884100"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020333339323538392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "339258900"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "28000000",
+       "value": {
+        "t": "int",
+        "v": "40"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030280000002020202020333436383834312e30302020202020333339323538392e30302000000000000000000c000000",
+     "record_number": 6653
+    },
+    {
+     "byte_offset": 393202,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "32000000",
+       "value": {
+        "t": "int",
+        "v": "50"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030320000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6654
+    },
+    {
+     "byte_offset": 393261,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203839393930363738352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "89990678500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203838333731343537302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "88371457000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "33000000",
+       "value": {
+        "t": "int",
+        "v": "51"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030330000002020203839393930363738352e30302020203838333731343537302e30302000000000000000000c000000",
+     "record_number": 6655
+    },
+    {
+     "byte_offset": 393320,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "34000000",
+       "value": {
+        "t": "int",
+        "v": "52"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030340000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6656
+    },
+    {
+     "byte_offset": 393379,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039373137323431382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9717241800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039373938363330372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9798630700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "35000000",
+       "value": {
+        "t": "int",
+        "v": "53"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030350000002020202039373137323431382e30302020202039373938363330372e30302000000000000000000c000000",
+     "record_number": 6657
+    },
+    {
+     "byte_offset": 393438,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203939373037393230332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "99707920300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203938313730303837372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "98170087700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "36000000",
+       "value": {
+        "t": "int",
+        "v": "54"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030360000002020203939373037393230332e30302020203938313730303837372e30302000000000000000000c000000",
+     "record_number": 6658
+    },
+    {
+     "byte_offset": 393497,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3c000000",
+       "value": {
+        "t": "int",
+        "v": "60"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303c0000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6659
+    },
+    {
+     "byte_offset": 393556,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202033332e3232",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3322"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202033302e3437",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3047"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3d000000",
+       "value": {
+        "t": "int",
+        "v": "61"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303d0000002020202020202020202033332e32322020202020202020202033302e34372000000000000000000c000000",
+     "record_number": 6660
+    },
+    {
+     "byte_offset": 393615,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202036362e3738",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6678"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202036392e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "6953"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3e000000",
+       "value": {
+        "t": "int",
+        "v": "62"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303e0000002020202020202020202036362e37382020202020202020202036392e35332000000000000000000c000000",
+     "record_number": 6661
+    },
+    {
+     "byte_offset": 393674,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020342e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "471"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020352e3632",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "562"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3f000000",
+       "value": {
+        "t": "int",
+        "v": "63"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020303f0000002020202020202020202020342e37312020202020202020202020352e36322000000000000000000c000000",
+     "record_number": 6662
+    },
+    {
+     "byte_offset": 393733,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "40000000",
+       "value": {
+        "t": "int",
+        "v": "64"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030400000002020202020202020202031312e35302020202020202020202031312e35302000000000000000000c000000",
+     "record_number": 6663
+    },
+    {
+     "byte_offset": 393792,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020392e3234",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "924"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020392e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "971"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "41000000",
+       "value": {
+        "t": "int",
+        "v": "65"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030410000002020202020202020202020392e32342020202020202020202020392e37312000000000000000000c000000",
+     "record_number": 6664
+    },
+    {
+     "byte_offset": 393851,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "46000000",
+       "value": {
+        "t": "int",
+        "v": "70"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030460000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6665
+    },
+    {
+     "byte_offset": 393910,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202031353630303931392e3430",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1560091940"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202031363831303738332e3236",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1681078326"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "47000000",
+       "value": {
+        "t": "int",
+        "v": "71"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030470000002020202031353630303931392e34302020202031363831303738332e32362000000000000000000c000000",
+     "record_number": 6666
+    },
+    {
+     "byte_offset": 393969,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202037363537323639312e3535",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7657269155"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202037383439363331312e3237",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "7849631127"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "48000000",
+       "value": {
+        "t": "int",
+        "v": "72"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030480000002020202037363537323639312e35352020202037383439363331312e32372000000000000000000c000000",
+     "record_number": 6667
+    },
+    {
+     "byte_offset": 394028,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039323137333631302e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9217361095"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202039353330373039342e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9530709453"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "49000000",
+       "value": {
+        "t": "int",
+        "v": "73"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030490000002020202039323137333631302e39352020202039353330373039342e35332000000000000000000c000000",
+     "record_number": 6668
+    },
+    {
+     "byte_offset": 394087,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "50000000",
+       "value": {
+        "t": "int",
+        "v": "80"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030500000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6669
+    },
+    {
+     "byte_offset": 394146,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "51000000",
+       "value": {
+        "t": "int",
+        "v": "81"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030510000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 6670
+    },
+    {
+     "byte_offset": 394205,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203139383732343534372e3935",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "19872454795"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203233313431313431352e3533",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "23141141553"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "5a000000",
+       "value": {
+        "t": "int",
+        "v": "90"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020305a0000002020203139383732343534372e39352020203233313431313431352e35332000000000000000000c000000",
+     "record_number": 6671
+    },
+    {
+     "byte_offset": 394264,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202039323338343633322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "9238463200"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203134323630333330352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "14260330500"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "64000000",
+       "value": {
+        "t": "int",
+        "v": "100"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030640000002020202039323338343633322e30302020203134323630333330352e30302000000000000000000c000000",
+     "record_number": 6672
+    },
+    {
+     "byte_offset": 394323,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203131373535313739392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "11755179900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203135353032323434372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "15502244700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "6e000000",
+       "value": {
+        "t": "int",
+        "v": "110"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e40700002020306e0000002020203131373535313739392e30302020203135353032323434372e30302000000000000000000c000000",
+     "record_number": 6673
+    },
+    {
+     "byte_offset": 394382,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2031323436343038393639392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1246408969900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2032353234343037333431342e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2524407341400"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "ec000000",
+       "value": {
+        "t": "int",
+        "v": "236"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "78000000",
+       "value": {
+        "t": "int",
+        "v": "120"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "20ec000000e4070000202030780000002031323436343038393639392e30302032353234343037333431342e30302000000000000000000c000000",
+     "record_number": 6674
+    }
+   ],
+   "respondent": 236,
+   "selected_by": [
+    "D3-two-records-one-row"
+   ]
+  },
+  {
+   "flags": {},
+   "name": "TransCanada Keystone Pipeline, LP",
+   "records": [
+    {
+     "byte_offset": 279391,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203431363930303930362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "41690090600"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203435343239303737302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "45429077000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "0a000000",
+       "value": {
+        "t": "int",
+        "v": "10"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020300a0000002020203431363930303930362e30302020203435343239303737302e30302000000000000000000c000000",
+     "record_number": 4725
+    },
+    {
+     "byte_offset": 279450,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203136303330363637352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "16030667500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203136303135313939352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "16015199500"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "14000000",
+       "value": {
+        "t": "int",
+        "v": "20"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030140000002020203136303330363637352e30302020203136303135313939352e30302000000000000000000c000000",
+     "record_number": 4726
+    },
+    {
+     "byte_offset": 279509,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202033303834313536302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3084156000"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202033303737303038302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "3077008000"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "1e000000",
+       "value": {
+        "t": "int",
+        "v": "30"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020301e0000002020202033303834313536302e30302020202033303737303038302e30302000000000000000000c000000",
+     "record_number": 4727
+    },
+    {
+     "byte_offset": 279568,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202031313735343935312e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1175495100"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202031303131363630392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1011660900"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "28000000",
+       "value": {
+        "t": "int",
+        "v": "40"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030280000002020202031313735343935312e30302020202031303131363630392e30302000000000000000000c000000",
+     "record_number": 4728
+    },
+    {
+     "byte_offset": 279627,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "32000000",
+       "value": {
+        "t": "int",
+        "v": "50"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030320000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 4729
+    },
+    {
+     "byte_offset": 279686,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020373538353133313932352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "758513192500"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020373932343334333337372e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "792434337700"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "33000000",
+       "value": {
+        "t": "int",
+        "v": "51"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030330000002020373538353133313932352e30302020373932343334333337372e30302000000000000000000c000000",
+     "record_number": 4730
+    },
+    {
+     "byte_offset": 279745,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "34000000",
+       "value": {
+        "t": "int",
+        "v": "52"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030340000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 4731
+    },
+    {
+     "byte_offset": 279804,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203530333234373436332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "50324746300"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203433383330313838352e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "43830188500"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "35000000",
+       "value": {
+        "t": "int",
+        "v": "53"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030350000002020203530333234373436332e30302020203433383330313838352e30302000000000000000000c000000",
+     "record_number": 4732
+    },
+    {
+     "byte_offset": 279863,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020383038383337393338382e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "808837938800"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020383336323634353236322e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "836264526200"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "36000000",
+       "value": {
+        "t": "int",
+        "v": "54"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030360000002020383038383337393338382e30302020383336323634353236322e30302000000000000000000c000000",
+     "record_number": 4733
+    },
+    {
+     "byte_offset": 279922,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3c000000",
+       "value": {
+        "t": "int",
+        "v": "60"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020303c0000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 4734
+    },
+    {
+     "byte_offset": 279981,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202034362e3839",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "4689"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202034372e3338",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "4738"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3d000000",
+       "value": {
+        "t": "int",
+        "v": "61"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020303d0000002020202020202020202034362e38392020202020202020202034372e33382000000000000000000c000000",
+     "record_number": 4735
+    },
+    {
+     "byte_offset": 280040,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202035332e3131",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "5311"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202035322e3632",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "5262"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3e000000",
+       "value": {
+        "t": "int",
+        "v": "62"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020303e0000002020202020202020202035332e31312020202020202020202035322e36322000000000000000000c000000",
+     "record_number": 4736
+    },
+    {
+     "byte_offset": 280099,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020342e3735",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "475"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020342e3735",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "475"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "3f000000",
+       "value": {
+        "t": "int",
+        "v": "63"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020303f0000002020202020202020202020342e37352020202020202020202020342e37352000000000000000000c000000",
+     "record_number": 4737
+    },
+    {
+     "byte_offset": 280158,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202031312e3530",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "1150"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "40000000",
+       "value": {
+        "t": "int",
+        "v": "64"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030400000002020202020202020202031312e35302020202020202020202031312e35302000000000000000000c000000",
+     "record_number": 4738
+    },
+    {
+     "byte_offset": 280217,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020382e3333",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "833"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020382e3330",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "830"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "41000000",
+       "value": {
+        "t": "int",
+        "v": "65"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030410000002020202020202020202020382e33332020202020202020202020382e33302000000000000000000c000000",
+     "record_number": 4739
+    },
+    {
+     "byte_offset": 280276,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202020302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "0"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "46000000",
+       "value": {
+        "t": "int",
+        "v": "70"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030460000002020202020202020202020302e30302020202020202020202020302e30302000000000000000000c000000",
+     "record_number": 4740
+    },
+    {
+     "byte_offset": 280335,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203138303135303435322e3031",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "18015045201"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203138383230353531322e3934",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "18820551294"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "47000000",
+       "value": {
+        "t": "int",
+        "v": "71"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030470000002020203138303135303435322e30312020203138383230353531322e39342000000000000000000c000000",
+     "record_number": 4741
+    },
+    {
+     "byte_offset": 280394,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203439343030393930332e3639",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "49400990369"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203530363034383735322e3734",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "50604875274"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "48000000",
+       "value": {
+        "t": "int",
+        "v": "72"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030480000002020203439343030393930332e36392020203530363034383735322e37342000000000000000000c000000",
+     "record_number": 4742
+    },
+    {
+     "byte_offset": 280453,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203637343136303335352e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "67416035571"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203639343235343236352e3638",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "69425426568"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "49000000",
+       "value": {
+        "t": "int",
+        "v": "73"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030490000002020203637343136303335352e37312020203639343235343236352e36382000000000000000000c000000",
+     "record_number": 4743
+    },
+    {
+     "byte_offset": 280512,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203134333638393836392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "14368986900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203135303133353333332e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "15013533300"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "50000000",
+       "value": {
+        "t": "int",
+        "v": "80"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030500000002020203134333638393836392e30302020203135303133353333332e30302000000000000000000c000000",
+     "record_number": 4744
+    },
+    {
+     "byte_offset": 280571,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020202020202020202032332e3334",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2334"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020202020202020202032332e3436",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "2346"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "51000000",
+       "value": {
+        "t": "int",
+        "v": "81"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030510000002020202020202020202032332e33342020202020202020202032332e34362000000000000000000c000000",
+     "record_number": 4745
+    },
+    {
+     "byte_offset": 280630,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020313433373635343331362e3731",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "143765431671"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020313439393731393035322e3638",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "149971905268"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "5a000000",
+       "value": {
+        "t": "int",
+        "v": "90"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020305a0000002020313433373635343331362e37312020313439393731393035322e36382000000000000000000c000000",
+     "record_number": 4746
+    },
+    {
+     "byte_offset": 280689,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020313238343736333038302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "128476308000"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "bb030c11",
+       "value": {
+        "t": "int",
+        "v": "286000059"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020313333343735313135312e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "133475115100"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "64000000",
+       "value": {
+        "t": "int",
+        "v": "100"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030640000002020313238343736333038302e30302020313333343735313135312e303020bb030c11000000000c000000",
+     "record_number": 4747
+    },
+    {
+     "byte_offset": 280748,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "2020203230363735363535392e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "20675655900"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "2020203230313434353833362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "20144583600"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "6e000000",
+       "value": {
+        "t": "int",
+        "v": "110"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e40700002020306e0000002020203230363735363535392e30302020203230313434353833362e30302000000000000000000c000000",
+     "record_number": 4748
+    },
+    {
+     "byte_offset": 280807,
+     "deleted": false,
+     "fields": {
+      "CURR_YR": {
+       "raw_hex": "3232343032343632353538302e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "22402462558000"
+       }
+      },
+      "CURR_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "PREV_YR": {
+       "raw_hex": "3232323538303033373033362e3030",
+       "value": {
+        "basis": "dbf N(15,2), no unit",
+        "scale": 2,
+        "t": "exact",
+        "v": "22258003703600"
+       }
+      },
+      "PREV_YR_F": {
+       "raw_hex": "00000000",
+       "value": {
+        "t": "int",
+        "v": "0"
+       }
+      },
+      "REPORT_PRD": {
+       "raw_hex": "0c000000",
+       "value": {
+        "t": "int",
+        "v": "12"
+       }
+      },
+      "REPORT_YEA": {
+       "raw_hex": "e4070000",
+       "value": {
+        "t": "int",
+        "v": "2020"
+       }
+      },
+      "RESPONDENT": {
+       "raw_hex": "1e010000",
+       "value": {
+        "t": "int",
+        "v": "286"
+       }
+      },
+      "ROW_NUMBER": {
+       "raw_hex": "78000000",
+       "value": {
+        "t": "int",
+        "v": "120"
+       }
+      },
+      "ROW_PRIV": {
+       "raw_hex": "20",
+       "value": {
+        "t": "str",
+        "v": " "
+       }
+      },
+      "SPPLMNT_NU": {
+       "raw_hex": "202030",
+       "value": {
+        "basis": "dbf N(3,0), no unit",
+        "scale": 0,
+        "t": "exact",
+        "v": "0"
+       }
+      }
+     },
+     "raw_hex": "201e010000e4070000202030780000003232343032343632353538302e30303232323538303033373033362e30302000000000000000000c000000",
+     "record_number": 4749
+    }
+   ],
+   "respondent": 286,
+   "selected_by": [
+    "R1-keystone"
+   ]
+  }
+ ],
+ "rule_log": [
+  {
+   "records": 25,
+   "respondent": 286,
+   "rule": "R1-keystone"
+  },
+  {
+   "note": "no 2020 respondent has this property",
+   "respondent": null,
+   "rule": "D1-supplement"
+  },
+  {
+   "note": "no 2020 respondent has this property",
+   "respondent": null,
+   "rule": "D2-deleted"
+  },
+  {
+   "respondent": 236,
+   "rule": "D3-two-records-one-row"
+  },
+  {
+   "note": "no 2020 respondent has this property",
+   "respondent": null,
+   "rule": "D4-blank-number"
+  }
+ ],
+ "schema": "fpline.filing-handcheck-dbf/1",
+ "source": {
+  "archive": "ferc6-2020.zip",
+  "archive_md5": "35b63993fe73385d2d5df7a63f0c7989",
+  "archive_sha256": "f72a33818b46185ca3671c2ff071e6ad419f32e853614d9be248ccb1327c3ac1",
+  "member": "UPLOADERS/FORM6/working/F6_ANNUAL_COST_SERV.DBF",
+  "member_bytes": 394442,
+  "member_sha256": "f0528977373aff7003328ae6675fdf6a10206a8cdab5e2bd6259d56da910d56a",
+  "respondent_member": "UPLOADERS/FORM6/working/F6_S0_RESPONDENT_ID.DBF",
+  "respondent_member_sha256": "c3f7011d888e0e8b093ec19d3fbb6855c8e1743f03d4928648bf8940fb8aca10"
+ },
+ "table": {
+  "fields": [
+   {
+    "decimals": 0,
+    "displacement": 1,
+    "flags": 4,
+    "length": 4,
+    "name": "RESPONDENT",
+    "type": "I"
+   },
+   {
+    "decimals": 0,
+    "displacement": 5,
+    "flags": 4,
+    "length": 4,
+    "name": "REPORT_YEA",
+    "type": "I"
+   },
+   {
+    "decimals": 0,
+    "displacement": 9,
+    "flags": 0,
+    "length": 3,
+    "name": "SPPLMNT_NU",
+    "type": "N"
+   },
+   {
+    "decimals": 0,
+    "displacement": 12,
+    "flags": 4,
+    "length": 4,
+    "name": "ROW_NUMBER",
+    "type": "I"
+   },
+   {
+    "decimals": 2,
+    "displacement": 16,
+    "flags": 0,
+    "length": 15,
+    "name": "CURR_YR",
+    "type": "N"
+   },
+   {
+    "decimals": 2,
+    "displacement": 31,
+    "flags": 0,
+    "length": 15,
+    "name": "PREV_YR",
+    "type": "N"
+   },
+   {
+    "decimals": 0,
+    "displacement": 46,
+    "flags": 0,
+    "length": 1,
+    "name": "ROW_PRIV",
+    "type": "C"
+   },
+   {
+    "decimals": 0,
+    "displacement": 47,
+    "flags": 4,
+    "length": 4,
+    "name": "CURR_YR_F",
+    "type": "I"
+   },
+   {
+    "decimals": 0,
+    "displacement": 51,
+    "flags": 4,
+    "length": 4,
+    "name": "PREV_YR_F",
+    "type": "I"
+   },
+   {
+    "decimals": 0,
+    "displacement": 55,
+    "flags": 4,
+    "length": 4,
+    "name": "REPORT_PRD",
+    "type": "I"
+   }
+  ],
+  "header_length": 616,
+  "last_update_bytes": [
+   21,
+   10,
+   4
+  ],
+  "record_length": 59,
+  "records": 6675,
+  "terminator_at": 352,
+  "trailer": "1a",
+  "version": 48
+ }
+}
