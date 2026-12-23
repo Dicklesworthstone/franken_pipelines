@@ -38,9 +38,11 @@ fn admitted(source: &str) -> (Fixture, HarvestPlan, SourceRequest) {
         endpoint: f.endpoint(),
         actions: BTreeSet::from([AcquisitionAction::Fetch]),
     };
+    // The synthetic catalogue's terms reference this ruling (source_common::registry); a decision they don't
+    // reference is refused before any archive budget is checked.
     f.spec
         .owner_decisions
-        .push(f.decision("odr_archive_test", scope));
+        .push(f.decision("OWNER-ARCHIVE", scope));
     let request = f.request();
     let spec = HarvestPlanSpec {
         dataset: id("archive"),
