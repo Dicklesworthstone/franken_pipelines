@@ -75,7 +75,21 @@ fn files_under(folder: &std::path::Path) -> Result<Vec<Vec<u8>>, String> {
     }
     Ok(files)
 }
-const EMBED_CONCEPT_MAP_TOML: &str = include_str!("../../../registries/ferc_xbrl_concepts/2025-v0.toml");
+/// Page 700 concept maps this build carries: the shared v0 map, then the reviewed map of each
+/// published Form 6 taxonomy. Without a `concept_map_toml` argument the draft uses the one whose
+/// SHA-256 the FilingSpec pins, and the loader refuses the digest when none matches.
+const EMBED_CONCEPT_MAPS_TOML: [&str; 5] = [
+    include_str!("../../../registries/ferc_xbrl_concepts/2025-v0.toml"),
+    include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2022-01-01.toml"),
+    include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2023-04-01.toml"),
+    include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2024-04-01.toml"),
+    include_str!("../../../registries/ferc_xbrl_concepts/form6-p700-2025-04-01.toml"),
+];
+fn embedded_concept_map(pinned_sha256: [u8; 32]) -> &'static str {
+    EMBED_CONCEPT_MAPS_TOML.into_iter()
+        .find(|text| fpline_core::hash::sha256_bytes(text.as_bytes()) == pinned_sha256)
+        .unwrap_or(EMBED_CONCEPT_MAPS_TOML[0])
+}
 
 pub(crate) use fpline_envelope::wire_args::parse_int_arg;
 use fpline_envelope::wire_args::{exit_for_code, json_u64, parse_opt_i128_arg, parse_str_arr, parse_str_map};
@@ -711,7 +725,7 @@ impl ServiceNode {
         let rec = st.p700_rules(&rules_id).map_err(|e| self.w_err(s, "CELL-DEC", v, e, false))?;
         let fspec = to_filing_spec(&rec.filing_spec);
         let cmap_src = optional_opt_str_arg(args, "concept_map_toml").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?;
-        let concept_map = ConceptMap::load(cmap_src.as_deref().unwrap_or(EMBED_CONCEPT_MAP_TOML), fspec.concept_map_sha256).map_err(|e| self.w_code(s, "CELL-DEC", v, e.refusal_code(), "ConceptMapError", e))?;
+        let concept_map = ConceptMap::load(cmap_src.as_deref().unwrap_or_else(|| embedded_concept_map(fspec.concept_map_sha256)), fspec.concept_map_sha256).map_err(|e| self.w_code(s, "CELL-DEC", v, e.refusal_code(), "ConceptMapError", e))?;
         let rules = self.build_p700_rules(s, "CELL-DEC", v, rec, &cut)?;
         let is_pub = audience == Audience::Public;
         let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-DEC", v, args, if is_pub { "public-stamp" } else { "internal-stamp" }, is_pub, &cut)?;
@@ -1653,4 +1667,24 @@ fn ecollection_row(row: &fpline_filing::ingest_codec::EcollectionSubmissionSumma
         ("documents".into(), JsonValue::Array(documents)),
     ]));
     (data, human)
+}
+
+#[cfg(test)]
+mod concept_map_tests {
+    use super::{EMBED_CONCEPT_MAPS_TOML, embedded_concept_map};
+    use fpline_core::hash::sha256_bytes;
+    use fpline_stamp::ConceptMap;
+
+    #[test]
+    fn the_default_map_is_the_one_the_filing_spec_pins() {
+        for text in EMBED_CONCEPT_MAPS_TOML {
+            let pinned = sha256_bytes(text.as_bytes());
+            assert_eq!(embedded_concept_map(pinned), text);
+            let map = ConceptMap::load(embedded_concept_map(pinned), pinned).expect("stamp loads every embedded map");
+            assert!(map.entry_for_line("7c").is_some() && map.entry_for_line("8").is_some());
+        }
+        // A digest no embedded map has still reaches the loader, which refuses it.
+        let unknown = sha256_bytes(b"no such concept map");
+        assert!(ConceptMap::load(embedded_concept_map(unknown), unknown).is_err());
+    }
 }
