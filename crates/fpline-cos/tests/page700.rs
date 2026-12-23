@@ -283,6 +283,49 @@ fn xbrl_equivalents_need_the_exact_pinned_mapping_and_one_dimensional_scope() {
 }
 
 #[test]
+fn xbrl_return_and_income_tax_bind_at_the_year_end_instant_as_ferc_files_them() {
+    // FERC's Form 6 taxonomies declare ReturnOnRateBase (7c) and IncomeTaxAllowance (8)
+    // with periodType instant, and filers report both at the end of the calendar year:
+    // the same moment the annual duration ends. Every other line stays a duration.
+    let period = annual_period(2025, 0).unwrap();
+    let year_end = FilingPeriod::Instant(period.end());
+    let mut f = fixture_with("C000001", 2025, MINOR, |line, fact, _| {
+        fact.key.cell.locator = FilingLocator::Xbrl {
+            element: FilingQName { namespace: "https://example.invalid/p700".into(),
+                local_name: format!("Line{}", line.printed_line()) },
+            context: if line.xbrl_year_end_instant() { "year-end" } else { "annual" }.into(),
+            dimensions: BTreeMap::new(),
+        };
+        if line.xbrl_year_end_instant() { fact.key.cell.period = year_end.clone(); }
+    });
+    let mut spec = f.rules.spec().clone();
+    for (binding, selected) in spec.bindings.iter_mut().zip(&f.selections) {
+        binding.cell = selected.fact().key().cell.clone();
+    }
+    assert_eq!([&spec.bindings[4].cell.period, &spec.bindings[5].cell.period], [&year_end, &year_end]);
+    f.rules = Page700Rules::from_admitted(spec.clone()).unwrap();
+    assert_eq!(view(&f, &calculate_fixture(&f).unwrap()).residual().minor(), -100);
+
+    // Any other instant, even the start of the same year, is outside the calendar year.
+    let mut other = spec.clone();
+    other.bindings[4].cell.period = FilingPeriod::Instant(period.start());
+    assert!(Page700Rules::from_admitted(other).is_err());
+    // A duration line cannot be bound at the instant.
+    let mut other = spec.clone();
+    other.bindings[0].cell.period = year_end.clone();
+    assert!(Page700Rules::from_admitted(other).is_err());
+    // Page-line (DBF) bindings stay annual durations on every line.
+    let mut page = fixture().rules.spec().clone();
+    page.bindings[4].cell.period = year_end.clone();
+    assert!(Page700Rules::from_admitted(page).is_err());
+    // An instant fact does not satisfy a duration binding for the same line.
+    let mut duration_bound = spec;
+    duration_bound.bindings[4].cell.period = FilingPeriod::Duration(period);
+    f.rules = Page700Rules::from_admitted(duration_bound).unwrap();
+    assert_eq!(calculate_fixture(&f).unwrap_err().refusal_code(), Some(242));
+}
+
+#[test]
 fn invalid_mappings_cannot_hide_missing_roles_or_mix_representations() {
     let f = fixture();
     let mut spec = f.rules.spec().clone();

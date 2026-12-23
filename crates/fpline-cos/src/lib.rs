@@ -78,9 +78,12 @@ pub(crate) fn calculate(
             return Err(CosError::Incompatible("filing vintage policy"));
         }
         let fact = selection.fact();
-        if fact.key().cell.respondent != spec.respondent
-            || fact.key().cell.form != fpline_claim::FilingForm::Form6
-            || fact.key().cell.period != fpline_claim::FilingPeriod::Duration(rules.period()) {
+        let cell = &fact.key().cell;
+        // The year-end instant enters only through an XBRL line 7c or 8 binding, which
+        // the exact binding match below requires.
+        if cell.respondent != spec.respondent || cell.form != fpline_claim::FilingForm::Form6
+            || (cell.period != fpline_claim::FilingPeriod::Duration(rules.period())
+                && cell.period != fpline_claim::FilingPeriod::Instant(rules.period().end())) {
             return Err(CosError::Incompatible("respondent, Form 6 or annual period"));
         }
         let Some(binding) = spec.bindings.iter().find(|binding| binding.cell == fact.key().cell) else {

@@ -25,6 +25,11 @@ impl Page700Line {
     pub const ALL: [Self; 7] = [Self::OperatingExpense, Self::Depreciation,
         Self::AfudcDepreciation, Self::DeferredEarningsAmortisation, Self::Return,
         Self::IncomeTax, Self::FiledTotal];
+    /// Lines whose XBRL facts FERC's Form 6 taxonomies declare with periodType instant:
+    /// 7c `ReturnOnRateBase` and 8 `IncomeTaxAllowance`, in every taxonomy from 2022-01-01
+    /// to 2025-04-01. Filers report them at the year-end instant, the moment the calendar
+    /// year's duration ends, and every 2025 filing does so.
+    pub const fn xbrl_year_end_instant(self) -> bool { matches!(self, Self::Return | Self::IncomeTax) }
     pub const fn printed_line(self) -> &'static str {
         match self {
             Self::OperatingExpense => "1", Self::Depreciation => "2",
@@ -104,6 +109,7 @@ impl Page700Rules {
             return Err(CosError::Invalid("canonical six-digit FERC CID"));
         }
         let period = annual_period(spec.calendar_year, spec.reporting_utc_offset_seconds)?;
+        let year_end = FilingPeriod::Instant(period.end());
         if spec.bindings.len() != Page700Line::ALL.len() {
             return Err(CosError::Invalid("exactly seven Page 700 binding rows required"));
         }
@@ -116,11 +122,12 @@ impl Page700Rules {
             if binding.line != expected || !cells.insert(binding.cell.clone()) {
                 return Err(CosError::Invalid("duplicate or missing Page 700 slot"));
             }
-            if binding.cell.respondent != spec.respondent || binding.cell.form != FilingForm::Form6
-                || binding.cell.period != FilingPeriod::Duration(period) {
+            let is_xbrl = matches!(binding.cell.locator, FilingLocator::Xbrl { .. });
+            let in_year = binding.cell.period == FilingPeriod::Duration(period)
+                || (is_xbrl && binding.line.xbrl_year_end_instant() && binding.cell.period == year_end);
+            if binding.cell.respondent != spec.respondent || binding.cell.form != FilingForm::Form6 || !in_year {
                 return Err(CosError::Invalid("mapping must bind one respondent, Form 6 and calendar year"));
             }
-            let is_xbrl = matches!(binding.cell.locator, FilingLocator::Xbrl { .. });
             if representation.is_some_and(|previous| previous != is_xbrl) {
                 return Err(CosError::Invalid("mixed page-line and XBRL representations"));
             }
