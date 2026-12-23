@@ -1,0 +1,1963 @@
+{
+ "url": "https://www.cer-rec.gc.ca/open/energy/throughput-capacity/keystone-throughput-and-capacity.csv",
+ "retrieved_utc": "2026-12-23T02:16:08Z",
+ "retrieved_utc_basis": "local file modification time of the single GET; not publication evidence",
+ "sha256": "cfdcb92df62b4da431b79d19caaf33e70cdb184a2a907863ca11f43402f39b95",
+ "bytes": 172460,
+ "kind": "actual-byte excerpt; not a complete official snapshot",
+ "publisher": "Canada Energy Regulator",
+ "licence_reference": "https://open.canada.ca/en/open-government-licence-canada",
+ "publication_vintage": "unproven; retrieval and HTTP metadata are not independent publication evidence",
+ "header_span": [
+  0,
+  270
+ ],
+ "excerpt_sha256": "e93fec0a09f545e925b9633e04b4243709dba702f03eb62a7ceea13408386d57",
+ "excerpt_bytes": 72834,
+ "records": [
+  {
+   "original_data_record": 289,
+   "span": [
+    90821,
+    91144
+   ],
+   "date": "2020-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 290,
+   "span": [
+    91144,
+    91486
+   ],
+   "date": "2020-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 291,
+   "span": [
+    91486,
+    91826
+   ],
+   "date": "2020-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 292,
+   "span": [
+    91826,
+    92149
+   ],
+   "date": "2020-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 293,
+   "span": [
+    92149,
+    92491
+   ],
+   "date": "2020-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 294,
+   "span": [
+    92491,
+    92831
+   ],
+   "date": "2020-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 295,
+   "span": [
+    92831,
+    93154
+   ],
+   "date": "2020-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 296,
+   "span": [
+    93154,
+    93496
+   ],
+   "date": "2020-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 297,
+   "span": [
+    93496,
+    93836
+   ],
+   "date": "2020-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 298,
+   "span": [
+    93836,
+    94159
+   ],
+   "date": "2020-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 299,
+   "span": [
+    94159,
+    94501
+   ],
+   "date": "2020-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 300,
+   "span": [
+    94501,
+    94843
+   ],
+   "date": "2020-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 301,
+   "span": [
+    94843,
+    95166
+   ],
+   "date": "2020-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 302,
+   "span": [
+    95166,
+    95508
+   ],
+   "date": "2020-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 303,
+   "span": [
+    95508,
+    95850
+   ],
+   "date": "2020-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 304,
+   "span": [
+    95850,
+    96173
+   ],
+   "date": "2020-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 305,
+   "span": [
+    96173,
+    96515
+   ],
+   "date": "2020-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 306,
+   "span": [
+    96515,
+    96856
+   ],
+   "date": "2020-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 307,
+   "span": [
+    96856,
+    97178
+   ],
+   "date": "2020-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 308,
+   "span": [
+    97178,
+    97519
+   ],
+   "date": "2020-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 309,
+   "span": [
+    97519,
+    97859
+   ],
+   "date": "2020-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 310,
+   "span": [
+    97859,
+    98182
+   ],
+   "date": "2020-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 311,
+   "span": [
+    98182,
+    98524
+   ],
+   "date": "2020-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 312,
+   "span": [
+    98524,
+    98865
+   ],
+   "date": "2020-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 313,
+   "span": [
+    98865,
+    99188
+   ],
+   "date": "2020-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 314,
+   "span": [
+    99188,
+    99530
+   ],
+   "date": "2020-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 315,
+   "span": [
+    99530,
+    99870
+   ],
+   "date": "2020-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 316,
+   "span": [
+    99870,
+    100194
+   ],
+   "date": "2020-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 317,
+   "span": [
+    100194,
+    100537
+   ],
+   "date": "2020-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 318,
+   "span": [
+    100537,
+    100878
+   ],
+   "date": "2020-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 319,
+   "span": [
+    100878,
+    101202
+   ],
+   "date": "2020-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 320,
+   "span": [
+    101202,
+    101545
+   ],
+   "date": "2020-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 321,
+   "span": [
+    101545,
+    101886
+   ],
+   "date": "2020-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 322,
+   "span": [
+    101886,
+    102210
+   ],
+   "date": "2020-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 323,
+   "span": [
+    102210,
+    102553
+   ],
+   "date": "2020-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 324,
+   "span": [
+    102553,
+    102895
+   ],
+   "date": "2020-12-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 325,
+   "span": [
+    102895,
+    103218
+   ],
+   "date": "2021-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 326,
+   "span": [
+    103218,
+    103560
+   ],
+   "date": "2021-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 327,
+   "span": [
+    103560,
+    103900
+   ],
+   "date": "2021-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 328,
+   "span": [
+    103900,
+    104223
+   ],
+   "date": "2021-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 329,
+   "span": [
+    104223,
+    104565
+   ],
+   "date": "2021-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 330,
+   "span": [
+    104565,
+    104905
+   ],
+   "date": "2021-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 331,
+   "span": [
+    104905,
+    105228
+   ],
+   "date": "2021-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 332,
+   "span": [
+    105228,
+    105570
+   ],
+   "date": "2021-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 333,
+   "span": [
+    105570,
+    105910
+   ],
+   "date": "2021-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 334,
+   "span": [
+    105910,
+    106233
+   ],
+   "date": "2021-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 335,
+   "span": [
+    106233,
+    106575
+   ],
+   "date": "2021-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 336,
+   "span": [
+    106575,
+    106915
+   ],
+   "date": "2021-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 337,
+   "span": [
+    106915,
+    107238
+   ],
+   "date": "2021-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 338,
+   "span": [
+    107238,
+    107580
+   ],
+   "date": "2021-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 339,
+   "span": [
+    107580,
+    107920
+   ],
+   "date": "2021-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 340,
+   "span": [
+    107920,
+    108243
+   ],
+   "date": "2021-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 341,
+   "span": [
+    108243,
+    108585
+   ],
+   "date": "2021-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 342,
+   "span": [
+    108585,
+    108925
+   ],
+   "date": "2021-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 343,
+   "span": [
+    108925,
+    109247
+   ],
+   "date": "2021-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 344,
+   "span": [
+    109247,
+    109587
+   ],
+   "date": "2021-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 345,
+   "span": [
+    109587,
+    109926
+   ],
+   "date": "2021-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 346,
+   "span": [
+    109926,
+    110249
+   ],
+   "date": "2021-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 347,
+   "span": [
+    110249,
+    110591
+   ],
+   "date": "2021-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 348,
+   "span": [
+    110591,
+    110931
+   ],
+   "date": "2021-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 349,
+   "span": [
+    110931,
+    111254
+   ],
+   "date": "2021-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 350,
+   "span": [
+    111254,
+    111596
+   ],
+   "date": "2021-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 351,
+   "span": [
+    111596,
+    111936
+   ],
+   "date": "2021-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 352,
+   "span": [
+    111936,
+    112260
+   ],
+   "date": "2021-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 353,
+   "span": [
+    112260,
+    112603
+   ],
+   "date": "2021-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 354,
+   "span": [
+    112603,
+    112944
+   ],
+   "date": "2021-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 355,
+   "span": [
+    112944,
+    113268
+   ],
+   "date": "2021-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 356,
+   "span": [
+    113268,
+    113611
+   ],
+   "date": "2021-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 357,
+   "span": [
+    113611,
+    113952
+   ],
+   "date": "2021-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 358,
+   "span": [
+    113952,
+    114276
+   ],
+   "date": "2021-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 359,
+   "span": [
+    114276,
+    114619
+   ],
+   "date": "2021-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 360,
+   "span": [
+    114619,
+    114960
+   ],
+   "date": "2021-12-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 361,
+   "span": [
+    114960,
+    115283
+   ],
+   "date": "2022-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 362,
+   "span": [
+    115283,
+    115625
+   ],
+   "date": "2022-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 363,
+   "span": [
+    115625,
+    115965
+   ],
+   "date": "2022-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 364,
+   "span": [
+    115965,
+    116288
+   ],
+   "date": "2022-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 365,
+   "span": [
+    116288,
+    116630
+   ],
+   "date": "2022-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 366,
+   "span": [
+    116630,
+    116970
+   ],
+   "date": "2022-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 367,
+   "span": [
+    116970,
+    117293
+   ],
+   "date": "2022-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 368,
+   "span": [
+    117293,
+    117635
+   ],
+   "date": "2022-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 369,
+   "span": [
+    117635,
+    117975
+   ],
+   "date": "2022-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 370,
+   "span": [
+    117975,
+    118298
+   ],
+   "date": "2022-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 371,
+   "span": [
+    118298,
+    118640
+   ],
+   "date": "2022-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 372,
+   "span": [
+    118640,
+    118980
+   ],
+   "date": "2022-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 373,
+   "span": [
+    118980,
+    119303
+   ],
+   "date": "2022-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 374,
+   "span": [
+    119303,
+    119645
+   ],
+   "date": "2022-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 375,
+   "span": [
+    119645,
+    119986
+   ],
+   "date": "2022-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 376,
+   "span": [
+    119986,
+    120309
+   ],
+   "date": "2022-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 377,
+   "span": [
+    120309,
+    120651
+   ],
+   "date": "2022-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 378,
+   "span": [
+    120651,
+    120992
+   ],
+   "date": "2022-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 379,
+   "span": [
+    120992,
+    121315
+   ],
+   "date": "2022-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 380,
+   "span": [
+    121315,
+    121657
+   ],
+   "date": "2022-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 381,
+   "span": [
+    121657,
+    121997
+   ],
+   "date": "2022-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 382,
+   "span": [
+    121997,
+    122320
+   ],
+   "date": "2022-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 383,
+   "span": [
+    122320,
+    122662
+   ],
+   "date": "2022-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 384,
+   "span": [
+    122662,
+    123002
+   ],
+   "date": "2022-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 385,
+   "span": [
+    123002,
+    123326
+   ],
+   "date": "2022-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 386,
+   "span": [
+    123326,
+    123670
+   ],
+   "date": "2022-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 387,
+   "span": [
+    123670,
+    124011
+   ],
+   "date": "2022-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 388,
+   "span": [
+    124011,
+    124336
+   ],
+   "date": "2022-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 389,
+   "span": [
+    124336,
+    124681
+   ],
+   "date": "2022-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 390,
+   "span": [
+    124681,
+    125023
+   ],
+   "date": "2022-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 391,
+   "span": [
+    125023,
+    125347
+   ],
+   "date": "2022-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 392,
+   "span": [
+    125347,
+    125690
+   ],
+   "date": "2022-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 393,
+   "span": [
+    125690,
+    126031
+   ],
+   "date": "2022-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 394,
+   "span": [
+    126031,
+    126355
+   ],
+   "date": "2022-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 395,
+   "span": [
+    126355,
+    126698
+   ],
+   "date": "2022-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 396,
+   "span": [
+    126698,
+    127040
+   ],
+   "date": "2022-12-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 397,
+   "span": [
+    127040,
+    127366
+   ],
+   "date": "2023-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 398,
+   "span": [
+    127366,
+    127708
+   ],
+   "date": "2023-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 399,
+   "span": [
+    127708,
+    128049
+   ],
+   "date": "2023-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 400,
+   "span": [
+    128049,
+    128375
+   ],
+   "date": "2023-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 401,
+   "span": [
+    128375,
+    128717
+   ],
+   "date": "2023-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 402,
+   "span": [
+    128717,
+    129058
+   ],
+   "date": "2023-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 403,
+   "span": [
+    129058,
+    129384
+   ],
+   "date": "2023-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 404,
+   "span": [
+    129384,
+    129726
+   ],
+   "date": "2023-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 405,
+   "span": [
+    129726,
+    130067
+   ],
+   "date": "2023-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 406,
+   "span": [
+    130067,
+    130393
+   ],
+   "date": "2023-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 407,
+   "span": [
+    130393,
+    130735
+   ],
+   "date": "2023-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 408,
+   "span": [
+    130735,
+    131076
+   ],
+   "date": "2023-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 409,
+   "span": [
+    131076,
+    131402
+   ],
+   "date": "2023-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 410,
+   "span": [
+    131402,
+    131744
+   ],
+   "date": "2023-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 411,
+   "span": [
+    131744,
+    132085
+   ],
+   "date": "2023-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 412,
+   "span": [
+    132085,
+    132411
+   ],
+   "date": "2023-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 413,
+   "span": [
+    132411,
+    132753
+   ],
+   "date": "2023-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 414,
+   "span": [
+    132753,
+    133093
+   ],
+   "date": "2023-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 415,
+   "span": [
+    133093,
+    133419
+   ],
+   "date": "2023-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 416,
+   "span": [
+    133419,
+    133761
+   ],
+   "date": "2023-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 417,
+   "span": [
+    133761,
+    134101
+   ],
+   "date": "2023-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 418,
+   "span": [
+    134101,
+    134427
+   ],
+   "date": "2023-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 419,
+   "span": [
+    134427,
+    134769
+   ],
+   "date": "2023-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 420,
+   "span": [
+    134769,
+    135110
+   ],
+   "date": "2023-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 421,
+   "span": [
+    135110,
+    135435
+   ],
+   "date": "2023-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 422,
+   "span": [
+    135435,
+    135776
+   ],
+   "date": "2023-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 423,
+   "span": [
+    135776,
+    136117
+   ],
+   "date": "2023-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 424,
+   "span": [
+    136117,
+    136444
+   ],
+   "date": "2023-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 425,
+   "span": [
+    136444,
+    136787
+   ],
+   "date": "2023-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 426,
+   "span": [
+    136787,
+    137128
+   ],
+   "date": "2023-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 427,
+   "span": [
+    137128,
+    137455
+   ],
+   "date": "2023-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 428,
+   "span": [
+    137455,
+    137798
+   ],
+   "date": "2023-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 429,
+   "span": [
+    137798,
+    138139
+   ],
+   "date": "2023-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 430,
+   "span": [
+    138139,
+    138466
+   ],
+   "date": "2023-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 431,
+   "span": [
+    138466,
+    138809
+   ],
+   "date": "2023-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 432,
+   "span": [
+    138809,
+    139150
+   ],
+   "date": "2023-12-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 433,
+   "span": [
+    139150,
+    139477
+   ],
+   "date": "2024-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 434,
+   "span": [
+    139477,
+    139820
+   ],
+   "date": "2024-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 435,
+   "span": [
+    139820,
+    140162
+   ],
+   "date": "2024-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 436,
+   "span": [
+    140162,
+    140489
+   ],
+   "date": "2024-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 437,
+   "span": [
+    140489,
+    140832
+   ],
+   "date": "2024-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 438,
+   "span": [
+    140832,
+    141174
+   ],
+   "date": "2024-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 439,
+   "span": [
+    141174,
+    141501
+   ],
+   "date": "2024-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 440,
+   "span": [
+    141501,
+    141845
+   ],
+   "date": "2024-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 441,
+   "span": [
+    141845,
+    142186
+   ],
+   "date": "2024-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 442,
+   "span": [
+    142186,
+    142513
+   ],
+   "date": "2024-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 443,
+   "span": [
+    142513,
+    142855
+   ],
+   "date": "2024-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 444,
+   "span": [
+    142855,
+    143197
+   ],
+   "date": "2024-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 445,
+   "span": [
+    143197,
+    143523
+   ],
+   "date": "2024-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 446,
+   "span": [
+    143523,
+    143865
+   ],
+   "date": "2024-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 447,
+   "span": [
+    143865,
+    144205
+   ],
+   "date": "2024-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 448,
+   "span": [
+    144205,
+    144530
+   ],
+   "date": "2024-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 449,
+   "span": [
+    144530,
+    144871
+   ],
+   "date": "2024-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 450,
+   "span": [
+    144871,
+    145210
+   ],
+   "date": "2024-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 451,
+   "span": [
+    145210,
+    145536
+   ],
+   "date": "2024-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 452,
+   "span": [
+    145536,
+    145877
+   ],
+   "date": "2024-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 453,
+   "span": [
+    145877,
+    146217
+   ],
+   "date": "2024-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 454,
+   "span": [
+    146217,
+    146543
+   ],
+   "date": "2024-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 455,
+   "span": [
+    146543,
+    146885
+   ],
+   "date": "2024-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 456,
+   "span": [
+    146885,
+    147225
+   ],
+   "date": "2024-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 457,
+   "span": [
+    147225,
+    147552
+   ],
+   "date": "2024-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 458,
+   "span": [
+    147552,
+    147895
+   ],
+   "date": "2024-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 459,
+   "span": [
+    147895,
+    148237
+   ],
+   "date": "2024-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 460,
+   "span": [
+    148237,
+    148564
+   ],
+   "date": "2024-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 461,
+   "span": [
+    148564,
+    148907
+   ],
+   "date": "2024-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 462,
+   "span": [
+    148907,
+    149248
+   ],
+   "date": "2024-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 463,
+   "span": [
+    149248,
+    149575
+   ],
+   "date": "2024-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 464,
+   "span": [
+    149575,
+    149918
+   ],
+   "date": "2024-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 465,
+   "span": [
+    149918,
+    150259
+   ],
+   "date": "2024-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 466,
+   "span": [
+    150259,
+    150586
+   ],
+   "date": "2024-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 467,
+   "span": [
+    150586,
+    150929
+   ],
+   "date": "2024-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 468,
+   "span": [
+    150929,
+    151271
+   ],
+   "date": "2024-12-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 469,
+   "span": [
+    151271,
+    151598
+   ],
+   "date": "2025-01-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 470,
+   "span": [
+    151598,
+    151942
+   ],
+   "date": "2025-01-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 471,
+   "span": [
+    151942,
+    152283
+   ],
+   "date": "2025-01-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 472,
+   "span": [
+    152283,
+    152610
+   ],
+   "date": "2025-02-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 473,
+   "span": [
+    152610,
+    152953
+   ],
+   "date": "2025-02-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 474,
+   "span": [
+    152953,
+    153295
+   ],
+   "date": "2025-02-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 475,
+   "span": [
+    153295,
+    153622
+   ],
+   "date": "2025-03-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 476,
+   "span": [
+    153622,
+    153965
+   ],
+   "date": "2025-03-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 477,
+   "span": [
+    153965,
+    154307
+   ],
+   "date": "2025-03-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 478,
+   "span": [
+    154307,
+    154633
+   ],
+   "date": "2025-04-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 479,
+   "span": [
+    154633,
+    154975
+   ],
+   "date": "2025-04-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 480,
+   "span": [
+    154975,
+    155316
+   ],
+   "date": "2025-04-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 481,
+   "span": [
+    155316,
+    155642
+   ],
+   "date": "2025-05-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 482,
+   "span": [
+    155642,
+    155984
+   ],
+   "date": "2025-05-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 483,
+   "span": [
+    155984,
+    156324
+   ],
+   "date": "2025-05-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 484,
+   "span": [
+    156324,
+    156650
+   ],
+   "date": "2025-06-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 485,
+   "span": [
+    156650,
+    156992
+   ],
+   "date": "2025-06-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 486,
+   "span": [
+    156992,
+    157332
+   ],
+   "date": "2025-06-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 487,
+   "span": [
+    157332,
+    157657
+   ],
+   "date": "2025-07-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 488,
+   "span": [
+    157657,
+    157999
+   ],
+   "date": "2025-07-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 489,
+   "span": [
+    157999,
+    158339
+   ],
+   "date": "2025-07-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 490,
+   "span": [
+    158339,
+    158665
+   ],
+   "date": "2025-08-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 491,
+   "span": [
+    158665,
+    159007
+   ],
+   "date": "2025-08-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 492,
+   "span": [
+    159007,
+    159347
+   ],
+   "date": "2025-08-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 493,
+   "span": [
+    159347,
+    159673
+   ],
+   "date": "2025-09-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 494,
+   "span": [
+    159673,
+    160015
+   ],
+   "date": "2025-09-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 495,
+   "span": [
+    160015,
+    160356
+   ],
+   "date": "2025-09-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 496,
+   "span": [
+    160356,
+    160683
+   ],
+   "date": "2025-10-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 497,
+   "span": [
+    160683,
+    161026
+   ],
+   "date": "2025-10-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 498,
+   "span": [
+    161026,
+    161367
+   ],
+   "date": "2025-10-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 499,
+   "span": [
+    161367,
+    161694
+   ],
+   "date": "2025-11-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 500,
+   "span": [
+    161694,
+    162037
+   ],
+   "date": "2025-11-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 501,
+   "span": [
+    162037,
+    162378
+   ],
+   "date": "2025-11-01",
+   "product": "domestic light"
+  },
+  {
+   "original_data_record": 502,
+   "span": [
+    162378,
+    162704
+   ],
+   "date": "2025-12-01",
+   "product": "total"
+  },
+  {
+   "original_data_record": 503,
+   "span": [
+    162704,
+    163045
+   ],
+   "date": "2025-12-01",
+   "product": "domestic heavy"
+  },
+  {
+   "original_data_record": 504,
+   "span": [
+    163045,
+    163385
+   ],
+   "date": "2025-12-01",
+   "product": "domestic light"
+  }
+ ]
+}

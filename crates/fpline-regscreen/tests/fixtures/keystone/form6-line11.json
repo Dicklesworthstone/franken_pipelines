@@ -1,0 +1,125 @@
+{
+ "what": "FERC Form 6 Page 700 line 11, interstate barrels, as filed for Keystone; KA-RB-03 denominators",
+ "source": "Catalyst Cooperative, PUDL Raw FERC Form 6, Zenodo record 21965243 (licence other-pd), archived FERC eCollection submissions; FERC's own site refuses scripted requests",
+ "record": "https://zenodo.org/records/21965243",
+ "record_publication_date": "2026-10-29",
+ "note": "Every later filing's prior-year column equals the earlier year's value, so no year was restated.",
+ "years": [
+  {
+   "year": 2020,
+   "value": "206756559",
+   "filed_token": "206756559.00",
+   "archive": "ferc6-2020.zip",
+   "archive_md5": "md5:35b63993fe73385d2d5df7a63f0c7989",
+   "member": "UPLOADERS/FORM6/working/F6_ANNUAL_COST_SERV.DBF",
+   "coordinate": {
+    "respondent": 286,
+    "respondent_name": "TransCanada Keystone Pipeline, LP",
+    "report_year": 2020,
+    "row_number": 110,
+    "column": "CURR_YR",
+    "report_period_months": 12
+   }
+  },
+  {
+   "year": 2021,
+   "value": "220029390",
+   "archive": "ferc6-xbrl-2021.zip",
+   "archive_md5": "md5:18f8019edff573c16f3703bd38e6fce4",
+   "member": "South_Bow_(USA)_LP_form6_Q4_1649790722.xbrl",
+   "member_sha256": "a72d8511e3cc8ed9017669733833a25323204af8f219392525eb08c6111ee16a",
+   "entity_identifier": "C001060",
+   "element": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "period": {
+    "startDate": "2021-01-01",
+    "endDate": "2021-12-31"
+   },
+   "decimals": "0",
+   "measures": [
+    "utr:bbl"
+   ],
+   "dimension_members": 0,
+   "prior_year_column": "206756559"
+  },
+  {
+   "year": 2022,
+   "value": "212391303",
+   "archive": "ferc6-xbrl-2022.zip",
+   "archive_md5": "md5:68f1c22dd564fc6e593a2a99545125ca",
+   "member": "South_Bow_(USA)_LP_form6_Q4_1681315391.xbrl",
+   "member_sha256": "a816d7dae8e56e3510d01bd1bf96b224d9189127cee4c4d3ad91a8bd707e1baa",
+   "entity_identifier": "C001060",
+   "element": "{http://ferc.gov/form/2022-01-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "period": {
+    "startDate": "2022-01-01",
+    "endDate": "2022-12-31"
+   },
+   "decimals": "0",
+   "measures": [
+    "utr:bbl"
+   ],
+   "dimension_members": 0,
+   "prior_year_column": "220029390"
+  },
+  {
+   "year": 2023,
+   "value": "217092645",
+   "archive": "ferc6-xbrl-2023.zip",
+   "archive_md5": "md5:4728e3850d2d23c1ff16e9578a684346",
+   "member": "South_Bow_(USA)_LP_form6_Q4_1712071699.xbrl",
+   "member_sha256": "5b3e33e3493b4307fae96eb6d11766f530ee3d2f1d77af49b96c65ebffb59eee",
+   "entity_identifier": "C001060",
+   "element": "{http://ferc.gov/form/2023-04-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "period": {
+    "startDate": "2023-01-01",
+    "endDate": "2023-12-31"
+   },
+   "decimals": "0",
+   "measures": [
+    "utr:bbl"
+   ],
+   "dimension_members": 0,
+   "prior_year_column": "212391303"
+  },
+  {
+   "year": 2024,
+   "value": "229108209",
+   "archive": "ferc6-xbrl-2024.zip",
+   "archive_md5": "md5:c5fba161b6675b3c15affe52625ab618",
+   "member": "South_Bow_(USA)_LP_form6_Q4_1742915658.xbrl",
+   "member_sha256": "62865443818ae2bb1ad6fb937c385465ebdcdab5716235f8c47d6ba4f126748d",
+   "entity_identifier": "C001060",
+   "element": "{http://ferc.gov/form/2024-04-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "period": {
+    "startDate": "2024-01-01",
+    "endDate": "2024-12-31"
+   },
+   "decimals": "0",
+   "measures": [
+    "utr:bbl"
+   ],
+   "dimension_members": 0,
+   "prior_year_column": "217092645"
+  },
+  {
+   "year": 2025,
+   "value": "213192975",
+   "archive": "ferc6-xbrl-2025.zip",
+   "archive_md5": "md5:8bc90b2b18b900bc52bd347df643ee6d",
+   "member": "South_Bow_(USA)_LP_form6_Q4_1774988914.xbrl",
+   "member_sha256": "47be6de01f3068762c221f4550f871ad05f743b9cb4f53288430eaa553d758fa",
+   "entity_identifier": "C001060",
+   "element": "{http://ferc.gov/form/2025-04-01/ferc}NumberOfBarrelsReceivedAndDeliveredOutInterstate",
+   "period": {
+    "startDate": "2025-01-01",
+    "endDate": "2025-12-31"
+   },
+   "decimals": "0",
+   "measures": [
+    "utr:bbl"
+   ],
+   "dimension_members": 0,
+   "prior_year_column": "229108209"
+  }
+ ]
+}
