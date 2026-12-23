@@ -34,7 +34,8 @@ fn directory(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let p = std::env::temp_dir().join(format!("liq-{label}-{}-{stamp}", std::process::id()));
+    // A worker's own temporary folder is so deep that a socket inside it exceeds Linux's path limit.
+    let p = PathBuf::from("/tmp").join(format!("liq-{label}-{}-{stamp}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
     p
 }

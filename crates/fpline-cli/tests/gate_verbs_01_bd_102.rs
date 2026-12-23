@@ -15,6 +15,8 @@ use fpline_verbs::{
 
 fn run_fpline(args: &[&str], env_overrides: &[(&str, &str)], expected_exit: i32) -> Envelope {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fpline"));
+    // The catalog's examples name files from the repository root.
+    cmd.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     cmd.args(args);
     cmd.env_remove("FPLINE_SOCKET");
     cmd.env_remove("FPLINE_CREDENTIAL_FILE");
@@ -161,6 +163,9 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
             "replay.bundle.check" => "fpline replay bundle prepare".to_owned(),
             "stamp.draft.check" => "fpline stamp draft prepare".to_owned(),
             "effect.check" => "fpline effect prepare".to_owned(),
+            "prover.ppa.check" => "fpline prover ppa prepare".to_owned(),
+            "tariff.bill.check" => "fpline tariff bill prepare".to_owned(),
+            "tariff.true-up.check" => "fpline tariff true-up prepare".to_owned(),
             other => format!("fpline {}", other.replace('.', " ")),
         };
         assert!(

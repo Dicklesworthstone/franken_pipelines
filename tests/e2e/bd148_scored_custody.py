@@ -184,7 +184,7 @@ def programs(probe=PROBE, prefix="FPLINE_BD148"):
         path = Path(os.environ[variable]).resolve(strict=True)
         require(path.name == name and path.is_file() and os.access(path, os.X_OK), "V-12")
         bins[name] = str(path)
-    require(Path(bins[SCORER]).parent == parent.parent.parent
+    require(Path(bins[SCORER]).parent == cargo_parent.profile_dir(parent)
             and Path(bins[DAEMON]).parent != Path(bins[SCORER]).parent, "V-12")
     return bins, False
 
