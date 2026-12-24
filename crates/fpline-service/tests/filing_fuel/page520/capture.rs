@@ -341,6 +341,13 @@ fn ledger_and_clause_must_agree_at_the_same_cut() {
     capture_log::evidence_log(&directory.unwrap(), &JsonValue::Object(frames));
 }
 
+/// A capture reply's data without `untrusted`, the list every envelope carries. The ledger embeds the data alone.
+fn attribution(reply: &ServiceReply) -> Args {
+    let mut data = reply.envelope.data().clone();
+    assert_eq!(data.remove("untrusted"), Some(JsonValue::Array(Vec::new())));
+    data
+}
+
 pub(super) fn frames() -> JsonValue {
     let mut results = BTreeMap::new();
     for case in [Case::Fixed, Case::Tracker, Case::Electric] {
@@ -357,7 +364,7 @@ pub(super) fn frames() -> JsonValue {
         assert_eq!(review.get("review_sha256"), Some(&text(&digest)));
         let reply = capture(&mut panel);
         ok(&reply);
-        let data = reply.envelope.data();
+        let data = attribution(&reply);
         assert_eq!(data["fuel_scope"], text("synthetic_replay"));
         assert!(reply.human.contains("Synthetic replay"));
         assert_eq!(data["review_sha256"], text(&digest));
@@ -432,7 +439,7 @@ fn amended_frame() -> JsonValue {
     ok(&ledger);
     let reply = capture(&mut panel);
     ok(&reply);
-    let result = JsonValue::Object(reply.envelope.data().clone());
+    let result = JsonValue::Object(attribution(&reply));
     let data = ledger.envelope.data();
     let row = &array(&data["rows"])[0];
     assert_eq!(data["tariff_capture"], result);
@@ -507,7 +514,7 @@ fn amended_frame() -> JsonValue {
         ("entitlement", data["tariff_capture"].clone()),
         ("coverage", data["coverage"].clone()),
         ("row", row.clone()),
-        ("replay", JsonValue::Object(again.envelope.data().clone())),
+        ("replay", JsonValue::Object(attribution(&again))),
         ("revoked", text(format!("{}: {}", reason.title(), reason.why()))),
     ])
 }

@@ -208,16 +208,18 @@ def main():
         if not log.step_fail and candidate is not None:
             start = time.monotonic_ns()
             raw = Path(candidate).read_bytes()
-            if tl.blake3_hex(raw) != inputs["fixtures"]:
+            if tl.blake3_bytes(raw) != inputs["fixtures"]:
                 raise ValueError("replay changed")
             frames = json.loads(raw)
             for step, passed in checks(frames):
-                refusal = frames[step.split(".")[1]] if step.startswith("refusal.") else None
-                record(step, passed, (time.monotonic_ns() - start) / 1e6, refusal=refusal)
+                frame = frames[step.split(".")[1]] if step.startswith("refusal.") else None
+                record(step, passed, (time.monotonic_ns() - start) / 1e6,
+                       refusal=dict(code=frame["code"], title=frame["title"]) if frame else None)
                 start = time.monotonic_ns()
         elif not log.step_fail:
             record("replay.required", False, 0)
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError) as error:
+        print(f"replay.invalid: {error!r}", file=sys.stderr)
         record("replay.invalid", False, 0)
     report = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
     print(json.dumps(report, sort_keys=True))
