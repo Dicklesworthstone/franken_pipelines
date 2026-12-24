@@ -75,7 +75,7 @@ pub(crate) enum Device {
     Station(Station),
     /// Holds its outlet at or below `outlet`. Stuck open, it passes whatever pressure reaches it.
     Regulator { outlet: f64, stuck: bool },
-    /// Open, it loses `loss`·ṁ|ṁ|/ρ Pa; shut, it passes nothing.
+    /// Open, it loses `loss`·ṁ|ṁ|/ρ Pa, with ρ the mean of its two ends; shut, it passes nothing.
     Valve { open: bool, loss: f64 },
 }
 

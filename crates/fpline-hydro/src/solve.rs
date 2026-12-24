@@ -177,11 +177,14 @@ fn law(gas: &Gas, device: &Device, scale: &Scale, p: [f64; 2], flow: f64) -> Law
     let (target, slope, mode) = match device {
         Device::Valve { open: false, .. } => return shut,
         Device::Valve { open: true, loss } => {
-            let (rho, d) = gas.density(p[0]);
+            // By the mean density, as in a pipe's cell, so that a valve drawn the other way round is the same valve.
+            let ((r0, d0), (r1, d1)) = (gas.density(p[0]), gas.density(p[1]));
+            let rho = 0.5 * (r0 + r1);
             let drop = loss * flow * flow.abs() / rho;
+            let by_density = -0.5 * drop / rho;
             return Law {
                 value: (p[1] - p[0] + drop) / sp,
-                slope: [(-1.0 - drop / rho * d) / sp, 1.0 / sp, 2.0 * loss * flow.abs() / rho / sp],
+                slope: [(by_density * d0 - 1.0) / sp, (by_density * d1 + 1.0) / sp, 2.0 * loss * flow.abs() / rho / sp],
                 mode: Mode::Open,
             };
         }

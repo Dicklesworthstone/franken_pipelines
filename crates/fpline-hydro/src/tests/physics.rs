@@ -2,10 +2,12 @@
 
 use super::fixtures::{GAS, MACHINE, METHANE, one_pipe, pipe, scale_case, station, trip_line, y_network};
 use crate::friction::{Drag, LAMINAR, ROUGH, colebrook, signed};
+use crate::math::ln;
 use crate::network::{Boundary, Device, Link, Network, Place, Relief};
 use crate::run::{Change, Day, Event, Plan, day};
 use crate::solve::{Mode, Solver, State, Step};
 use crate::Refused;
+use std::f64::consts::{LN_2, LN_10};
 
 fn steady(net: &Network) -> State {
     net.check().unwrap();
@@ -56,7 +58,7 @@ fn the_friction_factor_joins_up_between_laminar_and_rough_flow() {
     // Colebrook's own equation, met to rounding.
     for re in [4e3, 1e5, 1e7, 1e8] {
         let x = colebrook(re, height / bore).0.sqrt().recip();
-        assert!((x + 2.0 * (height / bore / 3.7 + 2.51 * x / re).log10()).abs() < 1e-12 * x);
+        assert!((x + 2.0 / LN_10 * ln(height / bore / 3.7 + 2.51 * x / re)).abs() < 1e-12 * x);
         assert!((at(re * (1.0 + 1e-12)).0 - 1.0 / (x * x)).abs() < 1e-10 / (x * x));
     }
 }
@@ -112,7 +114,7 @@ fn halving_the_step_gains_the_order_the_scheme_promises() {
     let exact = walk(&smooth, 7_200.0, 4_096, 0.5).pressure[1];
     let orders = |theta: f64| -> Vec<f64> {
         let gaps: Vec<f64> = [32, 64, 128, 256, 512].iter().map(|n| (walk(&smooth, 7_200.0, *n, theta).pressure[1] - exact).abs()).collect();
-        gaps.windows(2).map(|g| (g[0] / g[1]).log2()).collect()
+        gaps.windows(2).map(|g| ln(g[0] / g[1]) / LN_2).collect()
     };
     for (theta, order) in [(0.5, 2.0), (1.0, 1.0)] {
         let seen = orders(theta);
@@ -232,6 +234,53 @@ fn a_station_eases_off_when_its_inlet_reaches_the_floor() {
     let got = steady(&net);
     assert_eq!(Solver::new(&net).modes(&got), [Mode::Inlet]);
     assert!((got.pressure[1] - 3.5e6).abs() < 1.0 && got.pressure[2] < 3.0 * 3.5e6 && got.through[0] > 50.0);
+}
+
+/// Two lines joined by a valve, each with a held pressure at its far end.
+fn valved(ends: [f64; 2], open: bool) -> Network {
+    let mut places: Vec<Place> = ["west", "near", "beyond", "east"].map(Place::junction).into();
+    places[0].boundary = Boundary::Pressure(ends[0]);
+    places[3].boundary = Boundary::Pressure(ends[1]);
+    let pipes = vec![pipe("west line", 0, 1, 30e3, 0.6, 4), pipe("east line", 2, 3, 30e3, 0.6, 4)];
+    let links = vec![Link { name: "gate".into(), from: 1, to: 2, device: Device::Valve { open, loss: 2_000.0 } }];
+    Network { gas: GAS, places, pipes, links }
+}
+
+#[test]
+fn an_open_valve_takes_its_loss_whichever_way_the_gas_runs_and_a_shut_one_passes_nothing() {
+    let (east, west) = (steady(&valved([7.0e6, 5.0e6], true)), steady(&valved([5.0e6, 7.0e6], true)));
+    let flow = east.through[0];
+    let mean = 0.5 * (GAS.density(east.pressure[1]).0 + GAS.density(east.pressure[2]).0);
+    let drop = east.pressure[1] - east.pressure[2];
+    assert!(flow > 50.0 && drop > 1e5 && (drop - 2_000.0 * flow * flow / mean).abs() < 1.0, "{flow} kg/s, {drop} Pa");
+    // The same valve and lines seen from the other side carry the same gas back.
+    assert!((west.through[0] + flow).abs() < 1e-6 * flow, "{} against {flow}", west.through[0]);
+    assert!((west.pressure[1] - east.pressure[2]).abs() < 1.0 && (west.pressure[2] - east.pressure[1]).abs() < 1.0);
+    // Shut, it leaves each side at its own pressure.
+    let shut = steady(&valved([7.0e6, 5.0e6], false));
+    assert!(shut.through[0].abs() < 1e-6 && (shut.pressure[1] - 7.0e6).abs() < 1.0 && (shut.pressure[2] - 5.0e6).abs() < 1.0);
+}
+
+/// A valve that shuts leaves the customer on the gas already in the line: it has to fall by what they draw, and no more.
+#[test]
+fn a_customer_cut_off_by_a_valve_lives_on_the_linepack() {
+    const DRAWN: f64 = 20.0;
+    let mut net = valved([7.0e6, 7.0e6], true);
+    net.places[3].boundary = Boundary::Flow(DRAWN);
+    let at = |at, open| Event { at, change: Change::Valve { link: 0, open } };
+    let plan = Plan { length: 14_400.0, ..Plan::default() };
+    let d = day(&net, None, &[at(3_600.0, false)], plan).unwrap();
+    let solver = Solver::new(&net);
+    let [was, left] = [&d.first, &d.last].map(|s| solver.each(s).nth(1).unwrap());
+    // The first hour changes nothing, because the day starts settled.
+    let drawn = DRAWN * 10_800.0;
+    assert!((was - left - drawn).abs() < 1e-6 * drawn, "{was} kg fell to {left} kg, and {drawn} kg was drawn");
+    assert!(d.last.through[0].abs() < 1e-9);
+    assert!(d.receipt.leak <= 1e-12 && d.last.pressure[3] < d.first.pressure[3] - 1e6, "{:?}", d.last.pressure);
+    // Opened again, the line fills back up to where it began.
+    let long = Plan { length: 172_800.0, ..plan };
+    let back = day(&net, None, &[at(3_600.0, false), at(14_400.0, true)], long).unwrap();
+    assert!((back.last.pressure[3] - d.first.pressure[3]).abs() < 1e3, "{:?} against {:?}", back.last.pressure, d.first.pressure);
 }
 
 /// Hills and real-gas storage together: gas standing still in a rising pipe weighs on itself.
