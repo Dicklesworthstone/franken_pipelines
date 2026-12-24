@@ -1057,6 +1057,41 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "linepack.solve.run",
+        "linepack_solve_run",
+        "Run the installed gas network through its day: pressures, flows, stored gas, station work and every customer's lowest pressure.",
+        vec![],
+        None,
+    );
+    add_daemon(
+        "linepack.whatif.run",
+        "linepack_whatif_run",
+        "Run the same day with extra events, such as a station trip, and compare each customer's lowest pressure with the plan.",
+        vec![str_arg("events", "Events separated by semicolons, each an hour and what happens: `12 stop midway; 15 start midway`.", true)],
+        None,
+    );
+    add_daemon(
+        "linepack.inventory.get",
+        "linepack_inventory_get",
+        "Show the gas each pipe holds when the installed network has settled.",
+        vec![],
+        None,
+    );
+    add_daemon(
+        "linepack.capacity.run",
+        "linepack_capacity_run",
+        "Find the most gas one customer can take before a pressure floor, a station's power or another limit stops it.",
+        vec![str_arg("place", "The customer's place name in the installed network.", true)],
+        None,
+    );
+    add_daemon(
+        "linepack.surge.check",
+        "linepack_surge_check",
+        "Follow the pressure wave of a valve closing on a level liquid line and check its peak against the limit.",
+        vec![str_arg("line", "The line and its valve: length_m, bore_m, wave_m_s, density_kg_m3, friction, head_m, speed_m_s, shut_s and limit_pa, each as name=value.", true)],
+        None,
+    );
+    add_daemon(
         "books.book.list",
         "books_book_list",
         "List synthetic FERC books on the M1 daemon.",
@@ -2047,7 +2082,8 @@ mod tests {
                    "tariff.bill.prepare", "tariff.bill.check", "tariff.true-up.prepare", "tariff.true-up.check",
                    "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show",
                    "batch.apportionment.prepare", "batch.apportionment.check", "batch.cycle.prepare", "batch.cycle.check",
-                   "batch.apportionment.show", "batch.position.show", "batch.qbank.show", "batch.linefill.show"] {
+                   "batch.apportionment.show", "batch.position.show", "batch.qbank.show", "batch.linefill.show",
+                   "linepack.solve.run", "linepack.whatif.run", "linepack.inventory.get", "linepack.capacity.run", "linepack.surge.check"] {
             assert!(seen.contains(id), "missing {id}");
         }
     }

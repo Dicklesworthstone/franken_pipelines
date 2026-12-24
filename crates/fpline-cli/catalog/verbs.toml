@@ -899,6 +899,91 @@ mcp_cluster = "batch"
 tui_view = "batch"
 
 [[verbs]]
+id = "linepack.solve.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.solve.run:input:1"
+output_schema = "urn:fpline:linepack.solve.run:output:1"
+refusals = [130, 131, 132, 133, 134, 201, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Run the installed network through its day.", argv = ["fpline", "linepack", "solve", "run"] },
+  { description = "Run it and print the reply as JSON.", argv = ["fpline", "linepack", "solve", "run", "--json"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
+id = "linepack.whatif.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.whatif.run:input:1"
+output_schema = "urn:fpline:linepack.whatif.run:output:1"
+refusals = [130, 131, 132, 133, 134, 201, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Trip the station a second time, from hour 12 to hour 15.", argv = ["fpline", "linepack", "whatif", "run", "--events", "12 stop midway; 15 start midway"] },
+  { description = "Raise one customer's demand at hour four.", argv = ["fpline", "linepack", "whatif", "run", "--events", "4 take city 260"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
+id = "linepack.inventory.get"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.inventory.get:input:1"
+output_schema = "urn:fpline:linepack.inventory.get:output:1"
+refusals = [130, 131, 132, 134, 201, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Show the gas in every pipe.", argv = ["fpline", "linepack", "inventory", "get"] },
+  { description = "Print it as JSON.", argv = ["fpline", "linepack", "inventory", "get", "--json"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
+id = "linepack.capacity.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.capacity.run:input:1"
+output_schema = "urn:fpline:linepack.capacity.run:output:1"
+refusals = [130, 131, 132, 134, 201, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Find the most the city can take.", argv = ["fpline", "linepack", "capacity", "run", "--place", "city"] },
+  { description = "Print the binding limits as JSON.", argv = ["fpline", "linepack", "capacity", "run", "--place", "city", "--json"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
+id = "linepack.surge.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.surge.check:input:1"
+output_schema = "urn:fpline:linepack.surge.check:output:1"
+refusals = [132, 133, 201, 230, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Check a valve that closes over a minute.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=60 limit_pa=6e6"] },
+  { description = "Check the same valve closing over three minutes.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=180 limit_pa=6e6"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
 id = "books.book.list"
 class = "read"
 effect = "none"

@@ -76,6 +76,9 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["prover", "lauf-posterior", "run", ..]
         | ["batch", "apportionment" | "position" | "qbank" | "linefill", "show", ..]
         | ["batch", "apportionment" | "cycle", "prepare" | "check", ..]
+        | ["linepack", "solve" | "whatif" | "capacity", "run", ..]
+        | ["linepack", "inventory", "get", ..]
+        | ["linepack", "surge", "check", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
@@ -202,6 +205,11 @@ fn parse_daemon_command_opt(
         ["batch", "position", "show", rest @ ..] => ("batch.position.show", rest),
         ["batch", "qbank", "show", rest @ ..] => ("batch.qbank.show", rest),
         ["batch", "linefill", "show", rest @ ..] => ("batch.linefill.show", rest),
+        ["linepack", "solve", "run", rest @ ..] => ("linepack.solve.run", rest),
+        ["linepack", "whatif", "run", rest @ ..] => ("linepack.whatif.run", rest),
+        ["linepack", "inventory", "get", rest @ ..] => ("linepack.inventory.get", rest),
+        ["linepack", "capacity", "run", rest @ ..] => ("linepack.capacity.run", rest),
+        ["linepack", "surge", "check", rest @ ..] => ("linepack.surge.check", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
         ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
@@ -2314,6 +2322,11 @@ fn catalog_read_arguments(
         "batch.position.show" => &["fpline", "batch", "position", "show"],
         "batch.qbank.show" => &["fpline", "batch", "qbank", "show"],
         "batch.linefill.show" => &["fpline", "batch", "linefill", "show"],
+        "linepack.solve.run" => &["fpline", "linepack", "solve", "run"],
+        "linepack.whatif.run" => &["fpline", "linepack", "whatif", "run"],
+        "linepack.inventory.get" => &["fpline", "linepack", "inventory", "get"],
+        "linepack.capacity.run" => &["fpline", "linepack", "capacity", "run"],
+        "linepack.surge.check" => &["fpline", "linepack", "surge", "check"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
         "books.slot.check" => &["fpline", "books", "slot", "check"],
