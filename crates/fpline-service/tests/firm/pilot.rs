@@ -240,7 +240,7 @@ impl Host {
         let begin = Timer::now();
         let mut worker = open(ProcessRole::Harvester);
         let (receipts, early) = source.capture(&mut worker);
-        let anchor = worker.projection().cut().anchor_id.clone();
+        let anchor = captures::published(&mut worker);
         assert_ne!(anchor, early);
         trace.observe("capture", receipts.len(), begin);
         drop(worker);

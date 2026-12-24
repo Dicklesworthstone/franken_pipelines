@@ -9,6 +9,7 @@ use fpline_harvest::{
     response::{MAX_RESPONSE_BYTES, ReceivedResponse},
 };
 use fpline_service::{
+    ServiceRequest,
     ebb_ioc::{Read, Snapshot},
     harvest_store::{CaptureError, CaptureReceipt, CapturedBytes, PrepareOutcome},
     harvester::{HarvestTransport, LoopbackHttpTransport},
@@ -69,6 +70,28 @@ fn targets(p: Pilot, with_parent: bool) -> Vec<Target> {
         });
     }
     result
+}
+
+/// The newest published anchor, as `fpline anchor show` gives it. A capture publishes one without moving the
+/// projection's own cut.
+pub fn published(node: &mut ServiceNode) -> String {
+    let credential = node.sessions_mut().issue(
+        "reader",
+        BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Service,
+        "fplined",
+        501,
+    );
+    let reply = node.dispatch(ServiceRequest {
+        credential,
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "anchor.show".into(),
+        args: BTreeMap::new(),
+        idempotency_key: None,
+    });
+    assert!(reply.envelope.refusal().is_none(), "{}", reply.human);
+    reply.envelope.anchor().unwrap().to_owned()
 }
 
 pub struct Sources {
@@ -353,7 +376,7 @@ impl Sources {
             );
             assert!(receipts.insert(key, receipt).is_none());
             if key == SOURCE {
-                before_join = Some(node.projection().cut().anchor_id.clone());
+                before_join = Some(published(node));
             }
         }
         (receipts, before_join.unwrap())
