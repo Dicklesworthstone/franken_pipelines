@@ -52,8 +52,14 @@ The plan describes a system that keeps the evidence attached, end to end:
 - **The strongest real-data result runs in `web/`.** `web/src/engine.test.ts` reproduces both Commission RM26-6
   workpapers (−1.423294048624 pp proposed, −0.547985307557 pp final, with their 196/156 and 195/155 cohorts) to 15
   significant digits, from rows extracted into `web/filings/oil-index.json`, through `fpline-ratebase`'s Kahn kernel
-  compiled to wasm. The product's own `ratebase known-answer run KA-RB-01` still needs the owner-admitted workbook
-  captures (`BD-232`) and reports `known_answer_qualified: false`.
+  compiled to wasm. Since 2026-12-23 three of the site's real-data checks are also native tests:
+  - the same reproduction, in `crates/fpline-ratebase/tests/kahn_ferc_rm26.rs`;
+  - the ceiling chain against the two worked examples FERC printed in the Federal Register, in
+    `crates/fpline-tariff/tests/ceiling_fr_worked_examples.rs`;
+  - the Page 520 census on the site's 223 Form 2 rows, in `crates/fpline-ratebase/tests/page520_site_rows.rs`.
+
+  They type-check but have not run centrally yet. The product's own `ratebase known-answer run KA-RB-01` still
+  needs the owner-admitted workbook captures (`BD-232`) and reports `known_answer_qualified: false`.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
