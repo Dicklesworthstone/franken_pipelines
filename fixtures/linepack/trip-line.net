@@ -1,0 +1,16 @@
+# 200 km of line with a station halfway that trips for two hours. A made-up network, not a real pipeline.
+system SYS-TRIP-LINE
+gas molar_mass_kg_mol=0.0174 temperature_k=288.15 viscosity_pa_s=1.1e-5 z=0.88
+
+place inlet pressure_pa=7.0e6
+place suction
+place outlet limit_pa=7.2e6
+place city take_kg_s=220 floor_pa=5.0e6
+
+pipe upstream inlet suction length_m=100000 bore_m=0.8763 roughness_m=1.5e-5 cells=20
+station midway suction outlet outlet_pa=7.0e6 power_w=8.0e6 heat_rate_btu_hp_h=8500 higher_to_lower=1.108
+pipe downstream outlet city length_m=100000 bore_m=0.8763 roughness_m=1.5e-5 cells=20
+
+run hours=24
+at 2 stop midway
+at 4 start midway

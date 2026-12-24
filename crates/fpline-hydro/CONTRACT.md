@@ -1,0 +1,86 @@
+# Crate Contract: `fpline-hydro`
+
+- **Crate:** `fpline-hydro`
+- **Layer (§42.2):** `E`
+- **Subsystem (§42.3):** `Linepack (gas)`
+- **kLOC TARGET (§42.3):** `22.0`
+- **First-ship milestone (§42.3, §42.4):** `M3`
+- **Authoring bead:** `BD-209`
+- **Earliest consuming bead:** `BD-212`
+
+## Purpose
+
+Solve how gas settles and moves in a pipeline network: pressure at every place, flow through every pipe and station, and
+the gas held in the line, both at rest and through a day of station trips, valve moves and changing demand. It also finds
+the most a customer can take, and follows the pressure wave of a valve closing on a liquid line.
+
+## Inputs
+
+One network document, read by `Model::read`. It has one item to a line: `system`, `gas`, `place`, `pipe`, `station`,
+`regulator`, `valve`, `run` and `at`. The module `model` shows an example, and `fixtures/linepack/` holds two. Values are
+in SI units and each name says which. A misspelt name, a missing value or a repeated item is refused with its line.
+
+- Every connected part of the network needs a place whose pressure is held.
+- A pipe has a roughness or one Darcy friction factor. Its bore is the inside diameter.
+- A station needs at least one of an outlet pressure, a pressure ratio and a shaft power. It works to the tightest.
+- `Surge::read` takes one `surge` line: a tank, a level liquid line, and a valve that closes evenly.
+
+## Outputs
+
+`Snapshot`, `DayReport`, `CapacityReport` and `SurgeReport`. Every number is a `CanonicalF64` whose field name ends in its
+unit. A day carries a receipt: the digest of the network, θ, the step sizes, how many steps and iterations it took, steps
+shortened after events counted apart from steps halved for the solver, what held each station before and after every event,
+and the worst gain or loss of gas in any step.
+
+## Invariants
+
+- The steady state is the step with its storage and inertia terms removed, in one code path (INV-HYD-02).
+- A step changes the gas in the pipes by what crossed the boundary, to 1e-12 of the gas held (INV-HYD-01).
+- Stored gas follows the slope of the equation of state, never a constant Z where Z varies (A-02).
+- Friction opposes the flow, follows 64/Re below a Reynolds number of 2,300, and has a finite slope at rest (P-03).
+- A pressure above an operating limit is solved as it is and recorded. It is never held down to the limit (INV-HYD-13).
+- Every event starts a step of its own.
+- An answer that did not settle is a refusal with the worst places named, never a state (INV-HYD-10).
+
+## Refusals
+
+| Code | When |
+|---|---|
+| 130 | Newton's method did not settle |
+| 131 | No steady flow meets the conditions, or a customer falls below their floor; the places are named |
+| 132 | Gas faster than 0.3 of the speed of sound, or a Reynolds number above 1e8 |
+| 133 | A step within a day above 30 minutes, or a wave that crosses more than one cell in a step |
+| 134 | A station that keeps switching between two limits within one step |
+| 230 | A wave window that used its budget of steps before its end |
+| 490 | A setpoint above the limit where it delivers, or a surge above its limit |
+
+A document or option that cannot be used is a usage error and carries no code.
+
+## Determinism class
+
+Same input, same bits on one instruction set, on any number of threads. Powers and logarithms come from `fpline_core::det`,
+and every reduction runs in a fixed order.
+
+## Evidence class of outputs
+
+`ModelledUncalibrated`, exported as `EVIDENCE`. No named pipeline has passed GATE-HYD-CAL, so no output is a measurement or
+a statement about a real system's pressures (INV-HYD-05).
+
+## Validity domain
+
+Single-phase gas at one temperature. Steps of up to 30 minutes with θ from 0.50 to 0.55. At θ = 0.50 the scheme rings after
+a sudden trip; the default is 0.55. Up to 1,500 places. The surge check covers one level line with a tank at its start.
+
+## Oracles
+
+`scripts/hydro_reference.py` computes the known answers by other methods: closed forms for one pipe and one compressor,
+scipy's `root` on squared pressures for the 26-place Y network, and Radau on a staggered grid for the station trip. The
+tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a·v, with its period of 4L/a.
+
+## Known gaps
+
+- Temperature along the pipe, gas composition and quality tracking.
+- Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series.
+- The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
+- The 200-scenario comparison of coarse and fine steps (GATE-PHYS-ADEQ) and calibration (GATE-HYD-CAL).
+- Pumps, slack flow and column separation on liquid lines.

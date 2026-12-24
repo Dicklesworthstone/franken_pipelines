@@ -1,0 +1,58 @@
+# SYS-HYD-1: two arms join a trunk. A made-up network, not a real pipeline. scripts/hydro_reference.py solves it another way.
+system SYS-HYD-1
+gas molar_mass_kg_mol=0.0174 temperature_k=288.15 viscosity_pa_s=1.1e-5 z=0.88
+
+place P000 pressure_pa=6600000
+place P001
+place P002 take_kg_s=12 floor_pa=3.8e6
+place P003
+place P004
+place P005
+place P006
+place P007 take_kg_s=9 floor_pa=3.8e6
+place P008
+place P009 pressure_pa=6400000
+place P010
+place P011 take_kg_s=8 floor_pa=3.8e6
+place P012
+place P013
+place P014
+place P015 take_kg_s=10 floor_pa=3.8e6
+place P016
+place P017
+place P018
+place P019 take_kg_s=25 floor_pa=3.8e6
+place P020 take_kg_s=14 floor_pa=3.8e6
+place P021
+place P022
+place P023 take_kg_s=40 floor_pa=3.8e6
+place P024 take_kg_s=30 floor_pa=3.8e6
+place P025 take_kg_s=150 floor_pa=3.8e6
+
+pipe L000 P000 P001 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L001 P001 P002 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L002 P002 P003 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L003 P003 P004 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L005 P005 P006 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L006 P006 P007 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L007 P007 P008 length_m=24000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L009 P009 P010 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L010 P010 P011 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L011 P011 P012 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L013 P013 P014 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L014 P014 P015 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L015 P015 P016 length_m=28000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+pipe L017 P017 P018 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L018 P018 P019 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L019 P019 P020 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L020 P020 P021 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L022 P022 P023 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L023 P023 P024 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L024 P024 P025 length_m=22000 bore_m=0.9652 roughness_m=1.5e-5 cells=4
+pipe L008 P008 P017 length_m=20000 bore_m=0.7366 roughness_m=1.5e-5 cells=4
+pipe L016 P016 P017 length_m=26000 bore_m=0.6858 roughness_m=1.5e-5 cells=4
+station west P004 P005 outlet_pa=6.9e6
+station east P012 P013 ratio=1.25
+station trunk P021 P022 power_w=9.0e6
+
+run hours=24

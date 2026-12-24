@@ -19,6 +19,7 @@ fpline-claim = { path = "../../crates/fpline-claim" }
 fpline-core = { path = "../../crates/fpline-core" }
 fpline-forecast = { path = "../../crates/fpline-forecast" }
 fpline-formats = { path = "../../crates/fpline-formats" }
+fpline-hydro = { path = "../../crates/fpline-hydro" }
 fpline-money = { path = "../../crates/fpline-money" }
 fpline-prover = { path = "../../crates/fpline-prover" }
 fpline-ratebase = { path = "../../crates/fpline-ratebase" }

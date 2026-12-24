@@ -15,6 +15,7 @@ mod evidence;
 mod filing;
 mod forecast;
 mod gas;
+mod hydro;
 mod index;
 mod json;
 mod liquids;
@@ -88,6 +89,7 @@ fn dispatch(request: &str) -> Answer {
         "gas_day" => gas::gas_day(args),
         "allocate" => gas::allocate(args),
         "lauf" => gas::lauf(args),
+        "hydro" => hydro::solve(args),
         "apportion" => liquids::apportion(args),
         "quality" => liquids::quality(args),
         "train" => liquids::train(args),

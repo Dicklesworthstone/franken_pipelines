@@ -95,7 +95,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-forecast"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
 name = "fpline-formats"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
+name = "fpline-hydro"
 version = "0.0.1"
 dependencies = [
  "fpline-core",
@@ -117,6 +131,18 @@ dependencies = [
  "fpline-core",
  "fpline-formats",
  "fpline-registry",
+ "fpline-units",
+]
+
+[[package]]
+name = "fpline-ratebase"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-formats",
+ "fpline-money",
+ "fpline-time",
  "fpline-units",
 ]
 
@@ -171,13 +197,25 @@ dependencies = [
  "fpline-batch",
  "fpline-claim",
  "fpline-core",
+ "fpline-forecast",
  "fpline-formats",
+ "fpline-hydro",
  "fpline-money",
  "fpline-prover",
+ "fpline-ratebase",
  "fpline-tariff",
  "fpline-time",
  "fpline-units",
  "fpline-verbs",
+ "fpline-xbrl",
+]
+
+[[package]]
+name = "fpline-xbrl"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
 ]
 
 [[package]]

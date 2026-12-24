@@ -353,7 +353,8 @@ main_deps = ["numerics", "eos", "alignment", "formats (liquid interchange)"]
 kloc_target = 22.0
 first_ship = "M3"
 first_ship_slices = ["M3"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-hydro/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-liquids"
