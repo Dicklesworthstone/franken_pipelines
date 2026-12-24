@@ -147,7 +147,7 @@ impl End {
 
 impl Net {
     fn read(document: &str, start: &Snapshot, spacing: f64) -> (Net, Seats, Seats) {
-        let words: Vec<Vec<&str>> = document.lines().map(|l| l.split_whitespace().collect()).filter(|w: &Vec<&str>| !w.is_empty()).collect();
+        let words = words(document);
         let value = |line: &[&str], name: &str| -> Option<f64> {
             line.iter().find_map(|w| w.strip_prefix(name)?.strip_prefix('=')).map(|v| v.parse().unwrap())
         };
@@ -332,12 +332,16 @@ impl Line {
     }
 }
 
+/// The words of every line that has any, without comments.
+fn words(document: &str) -> Vec<Vec<&str>> {
+    document.lines().map(|l| l.split('#').next().unwrap().split_whitespace().collect()).filter(|w: &Vec<&str>| !w.is_empty()).collect()
+}
+
 /// Runs the 24 hours of `document` from the settled state in `start`, on cells of `spacing` m at most.
 pub(crate) fn day(document: &str, start: &Snapshot, spacing: f64) -> Seen {
     let (mut net, place_at, station_at) = Net::read(document, start, spacing);
-    let words = |l: &'_ str| -> Vec<String> { l.split_whitespace().map(ToOwned::to_owned).collect() };
-    let mut events: Vec<(f64, Vec<String>)> =
-        document.lines().map(words).filter(|w| w.first().is_some_and(|w| w == "at")).map(|w| (w[1].parse::<f64>().unwrap() * 3_600.0, w[2..].to_vec())).collect();
+    let mut events: Vec<(f64, Vec<&str>)> =
+        words(document).iter().filter(|w| w[0] == "at").map(|w| (w[1].parse::<f64>().unwrap() * 3_600.0, w[2..].to_vec())).collect();
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     let customers: Vec<usize> = (0..net.places.len()).filter(|v| net.places[*v].take > 0.0).collect();
     let mut seen = Seen { swing: 0.0, lows: vec![f64::MAX; customers.len()], work: vec![0.0; net.stations.len()] };
@@ -347,7 +351,6 @@ pub(crate) fn day(document: &str, start: &Snapshot, spacing: f64) -> Seen {
     let (mut at, mut next) = (0.0, 0);
     while at < DAY {
         while let Some((_, what)) = events.get(next).filter(|e| e.0 <= at) {
-            let what: Vec<&str> = what.iter().map(String::as_str).collect();
             match what.as_slice() {
                 ["stop", name] => net.stations[station_at[*name]].on = false,
                 ["start", name] => net.stations[station_at[*name]].on = true,
