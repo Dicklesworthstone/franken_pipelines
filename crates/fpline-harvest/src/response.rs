@@ -225,6 +225,12 @@ impl PreparedRequest {
         if !(200..=599).contains(&response.status) {
             return Err(invalid("expected one terminal HTTP response status"));
         }
+        // The endpoint binds the response to this reservation before its status or Retry-After can
+        // touch the reserved host's governor. A foreign response leaves the reservation pending,
+        // as fpline-service records it: an uncertain attempt, not a completion.
+        if response.endpoint != self.dispatch.endpoint() {
+            return Err(invalid("response endpoint differs from the reserved endpoint"));
+        }
         self.check_clock(response.retrieved_at, context.viewer.at())?;
         let parsed = headers::parse(response.headers, context.viewer.at())?;
         let received_bytes = u64::try_from(response.body.len())

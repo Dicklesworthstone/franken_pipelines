@@ -319,19 +319,36 @@ fn invalid_content_is_accounted_once_without_a_candidate_or_validator_poisoning(
     }
 }
 
+/// A response for another endpoint never reaches the reserved host's governor. A 200 does not clear
+/// that host's failure streak, a 503 with Retry-After does not set its cooldown, and the reservation
+/// stays pending until the caller settles it.
 #[test]
 fn a_response_cannot_be_assigned_to_a_different_reserved_endpoint() {
-    let mut case = Scenario::new(ConditionalGet::IfAvailable);
-    let mut received = response(200, CSV_HEADERS, BODY, 0);
-    received.endpoint = OTHER_YEAR;
-    let completed = case.finish(received);
-    assert_eq!(
-        completed.disposition(),
-        &ResponseDisposition::Rejected(ContentRejection::EndpointMismatch)
-    );
-    assert!(completed.candidate().is_none());
-    assert!(completed.representation().is_none());
-    assert_eq!(completed.observation().status(), Some(200));
+    let cases: &[(u16, &[(&str, &str)], &[u8])] =
+        &[(200, CSV_HEADERS, BODY), (503, &[("Retry-After", "86400")], b"")];
+    for (status, headers, body) in cases {
+        let mut case = Scenario::new(ConditionalGet::IfAvailable);
+        let request_id = case.plan.request_id(0, 0).unwrap();
+        let before = case.governor.checkpoint().unwrap();
+        let mut received = response(*status, headers, body, 0);
+        received.endpoint = OTHER_YEAR;
+        let result = case.prepared.finish_response(
+            &mut case.governor,
+            received,
+            &case.fixture.catalog,
+            &case.fixture.policy(),
+            &case.fixture.context(),
+        );
+        assert!(result.is_err(), "{status}");
+        assert_eq!(case.governor.checkpoint().unwrap(), before, "{status}");
+        assert!(case.governor.pending(request_id).is_some(), "{status}");
+        assert!(!case.governor.completed(request_id), "{status}");
+        // The same response at the reserved endpoint does settle it, so the refusal above is the
+        // endpoint binding and not some other check.
+        let settled = case.finish(response(*status, headers, body, 0));
+        assert!(case.governor.completed(request_id), "{status}");
+        assert_eq!(settled.observation().status(), Some(*status));
+    }
 }
 
 #[test]
