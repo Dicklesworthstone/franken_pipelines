@@ -5508,8 +5508,8 @@ mod tests {
                     continue;
                 }
                 // The catalog's file arguments are relative to the repository root, where an agent runs them;
-                // cargo runs this test in the crate's directory.
-                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                // cargo runs this test in the crate's directory. The reader refuses a path with `..` in it.
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repository root");
                 let rooted: Vec<String> = argv
                     .iter()
                     .enumerate()
