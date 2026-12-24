@@ -5510,6 +5510,11 @@ mod tests {
                     "tariff.cos.run" => "tariff.cos",
                     "ratebase.screen.run" => "ratebase.screen",
                     "ratebase.known-answer.run" => "ratebase.known_answer",
+                    "books.metric-bridge.run" => "books.metric_bridge.run",
+                    "books.trial-balance.show" => "books.trial_balance.show",
+                    "books.trial-balance.explain" => "books.trial_balance.explain",
+                    "prover.lauf-posterior.run" => "prover.lauf_posterior.run",
+                    "tariff.true-up.prepare" => "tariff.true_up.prepare",
                     other => other,
                 };
                 assert_eq!(inv.verb, expected, "verb routing mismatch for example {argv:?}");
@@ -5632,7 +5637,9 @@ mod tests {
         assert_eq!(uc.args.get("same_base"), Some(&JsonValue::Bool(true)));
 
         // Wave-13 W12-SD-2/3/16 + CLI parity tests (real error strings, conflict detection, file loading, new verbs).
-        let dir = std::env::temp_dir().join(format!("fpline_cli_w13_{}", std::process::id()));
+        // Under /tmp, not temp_dir(): this directory holds unix sockets, and a worker's TMPDIR can push their
+        // paths past SUN_LEN ("path must be shorter than SUN_LEN", rch trj).
+        let dir = Path::new("/tmp").join(format!("fpline_cli_w13_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pf = dir.join("pol.json");
