@@ -271,6 +271,7 @@ fn parse_daemon_command_opt(
         || verb.starts_with("gym.")
         || verb.starts_with("books.")
         || verb.starts_with("batch.")
+        || verb.starts_with("linepack.")
         || verb.starts_with("firm.")
         || verb.starts_with("prover.ppa.")
         || verb.starts_with("tariff.bill.") || verb.starts_with("tariff.true_up.")
@@ -5506,9 +5507,23 @@ mod tests {
                 if vid == "stack.show" {
                     continue;
                 }
-                let tail: Vec<&str> = argv[1..]
+                // The catalog's file arguments are relative to the repository root, where an agent runs them;
+                // cargo runs this test in the crate's directory.
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                let rooted: Vec<String> = argv
                     .iter()
-                    .copied()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        if i > 0 && argv[i - 1].ends_with("-file") && Path::new(t).is_relative() {
+                            root.join(t).to_string_lossy().into_owned()
+                        } else {
+                            (*t).to_owned()
+                        }
+                    })
+                    .collect();
+                let tail: Vec<&str> = rooted[1..]
+                    .iter()
+                    .map(String::as_str)
                     .filter(|t| !matches!(*t, "--json" | "--human"))
                     .collect();
                 let parsed = parse_daemon_command(&tail).unwrap_or_else(|e| {

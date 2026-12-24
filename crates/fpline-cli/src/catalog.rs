@@ -2061,7 +2061,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for row in rows.iter().filter(|v| v.id.starts_with("prover.") || v.id.starts_with("books.")
             || v.id.starts_with("tariff.bill.") || v.id.starts_with("tariff.true-up.")
-            || v.id.starts_with("batch.")
+            || v.id.starts_with("batch.") || v.id.starts_with("linepack.")
             || matches!(v.id.as_str(), "survey.coverage.show" | "tariff.capture.show")) {
             let mut distinct = BTreeSet::new();
             for example in &row.examples {
