@@ -129,9 +129,14 @@ pub(super) fn with_proposal(case: Case, earlier: Option<filing_support::Filing>,
     };
     let input = CeilingInput::from_captured(spec, Label::public(), &inputs[0]).unwrap();
     let pct = earlier.map(|prior| {
+        // PCT also reads the two filings, so its declaration must cover them and their witnesses.
+        let mut admission = input.spec.admission.clone();
+        for filed in &inputs[filing_source..] {
+            admission.restrictions = admission.restrictions.join(&filed.admission().restrictions).unwrap();
+        }
         let spec = PctSpec {
             id: input.spec.id.clone(), scope: scope.clone(), cut: cut.clone(),
-            policy: FilingVintagePolicy::LatestAsKnownAt(cut.at()), admission: input.spec.admission.clone(),
+            policy: FilingVintagePolicy::LatestAsKnownAt(cut.at()), admission,
             index_year: input.spec.index_year, reporting_utc_offset_seconds: 0,
             movement: input.spec.basis.movement.clone(),
             earlier_total: prior.slot_at(&rig, &scope, &anchor, last),
