@@ -1236,6 +1236,11 @@ def main():
         prefix="bd1017-", dir=os.environ.get("BIG_SCRATCH"))) / "station.ndjson")
     report = log.finish_and_write(out)
     print(json.dumps({k: str(v) for k, v in report.items()}))
+    if report["verdict"] != "PASS":
+        # The Rust caller (e2e_bd_1017.rs) shows stderr first; the log itself stays on the worker.
+        failed = [rec["step"] for rec in log.records
+                  if rec.get("step") not in (None, "run.start", "run.end") and rec.get("verdict") != "PASS"]
+        print("failed steps: " + (", ".join(failed) or "none recorded"), file=sys.stderr)
     sys.exit(int(report["verdict"] != "PASS"))
 
 
