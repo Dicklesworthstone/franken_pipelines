@@ -322,7 +322,7 @@ export async function open(spot: Spot): Promise<void> {
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
 <div class="nat-acts"><button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button><button type="button" class="btn sm" data-view="hill" aria-pressed="false">From a hill</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The cut, posts, inspector and any station are drawn in.</p></div>`;
+<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The cut, posts, inspector and any station are drawn in.${land.whole ? "" : " Some of the photographs didn’t come, and plain ground stands in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 

@@ -25,12 +25,16 @@ export const flat = (lon0: number, lat0: number) => ({
   from: (x: number, z: number): [lon: number, lat: number] => [lon0 + x / (rad * R * Math.cos(lat0 * rad)), lat0 - z / (rad * R)],
 });
 
+/** The publisher has no picture of this place, as over open sea. */
+class Nothing extends Error {}
 const picture = async (url: string) => {
   const r = await fetch(url);
+  if (r.status === 404) throw new Nothing();
   if (!r.ok) throw Error(`${new URL(url).host} answered ${r.status}`);
   return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
 };
-/** A block of tiles as one picture. A tile that doesn't come leaves its square as it was; none at all is an error. */
+/** A block of tiles as one picture, and how many of them never came. A tile that doesn't come leaves its square as it was;
+ *  none at all is an error. */
 async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number) {
   const canvas = new OffscreenCanvas(w * 256, h * 256), pen = canvas.getContext("2d", { willReadFrequently: true })!;
   const came = await Promise.allSettled(
@@ -43,6 +47,18 @@ async function mosaic(url: (x: number, y: number) => string, x0: number, y0: num
   const lost = came.filter((c) => c.status === "rejected");
   if (lost.length === came.length) throw (lost[0] as PromiseRejectedResult).reason;
   return { canvas, pen, lost: lost.length };
+}
+
+/** Paints the empty squares of a mosaic in the average colour of the rest. */
+function fill({ canvas, pen }: { canvas: OffscreenCanvas; pen: OffscreenCanvasRenderingContext2D }) {
+  const small = new OffscreenCanvas(1, 1).getContext("2d")!;
+  small.drawImage(canvas, 0, 0, 1, 1);
+  const [r, g, b, a] = small.getImageData(0, 0, 1, 1).data;
+  if (!a) return;
+  pen.globalCompositeOperation = "destination-over";
+  pen.fillStyle = `rgb(${r} ${g} ${b})`;
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.globalCompositeOperation = "source-over";
 }
 
 /** Heights over a block of tiles, in metres above the sea. */
@@ -93,6 +109,8 @@ export interface Ground {
   /** Metres above the sea at the chosen point. */
   sea: number;
   height(x: number, z: number): number;
+  /** Whether every photograph came. */
+  whole: boolean;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
 }
@@ -106,7 +124,11 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side), Heights.over(ring.heights, ...box)]);
       return { ring, box, photo, heights, corners: new Float32Array((ring.cells + 1) ** 2) };
     }),
-  );
+  ).catch((e) => {
+    throw e instanceof Nothing ? Error("there are no aerial photographs of this place. Try a line on land.") : e;
+  });
+  // Where a photograph is missing the ground takes the average colour of the ones that came.
+  for (const { photo } of loaded) if (photo.lost) fill(photo);
   const near = loaded[0]!, sea = near.heights.at(u, v), group = new THREE.Group();
   loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights, corners }, k) => {
     const inner = loaded[k - 1]?.box, n = ring.cells;
@@ -155,6 +177,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
   return {
     group,
     sea,
+    whole: loaded.every((l) => !l.photo.lost),
     height(x, z) {
       const [s, t] = share(x, z), ring = loaded.find(({ box }) => s >= box[0] && s <= box[2] && t >= box[1] && t <= box[3]) ?? loaded[2]!;
       const [u0, v0, u1, v1] = ring.box;
