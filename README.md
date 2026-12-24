@@ -33,7 +33,7 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **Implementation is actively underway (38 workspace crates: 37 in `crates/` plus `xtask`).** Shared identity,
+- **Implementation is actively underway (39 workspace crates: 38 in `crates/` plus `xtask`).** Shared identity,
   deterministic arithmetic, time/gas-day calendars, canonical TOML registries (`registries/*.toml` with 291
   refusal codes, of which the plan's canonical table lists 272, verbs, IDs, D-02 flags, 353 gates, questions,
   obligations, and 6 automata), typed envelopes,
