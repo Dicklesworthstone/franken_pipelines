@@ -538,3 +538,53 @@ fn a_reading_must_match_each_recorded_digest_its_time_and_its_declared_origin() 
         assert_eq!(admit(None, Some(changed)).unwrap_err(), refused(origin), "current {what}");
     }
 }
+
+#[test]
+fn each_malformed_source_state_is_refused_for_its_own_reason() {
+    type Edit = Box<dyn Fn(&mut SourcePolicySpec)>;
+    let one = Fixture::one();
+    let ebb = Fixture::many(&["ebb.archive"]);
+    let edgar = Fixture::many(&["sec.edgar.fixture"]);
+    let admit = |fixture: &Fixture, edit: &Edit| {
+        let mut spec = fixture.spec.clone();
+        edit(&mut spec);
+        SourcePolicy::from_admitted(&fixture.catalog, spec)
+    };
+    let unchanged: Edit = Box::new(|_| {});
+    for fixture in [&one, &ebb, &edgar] {
+        assert!(admit(fixture, &unchanged).is_ok());
+    }
+    let zero = fpline_core::Digest::from_bytes([0; 32]);
+    let other_pin = Fixture::many(&["fixture.two"]).catalog.pin();
+    assert_ne!(other_pin, one.catalog.pin());
+    let capture = one.spec.states[0].reading.as_ref().unwrap().documents.capture().clone();
+    let earlier = {
+        let mut capture = capture;
+        capture.fetched_at = at(-1);
+        PolicyDocuments::from_received_bytes(capture, LICENCE, TERMS, ROBOTS).unwrap()
+    };
+    let bounds = "nonzero epoch, exact catalogue pin and bounded rows are required";
+    let evidence = "observations must retain their nonzero evidence records";
+    let reading = "reading needs a witness and cannot precede its captured bytes";
+    let cases: Vec<(&Fixture, Edit, &str, &str)> = vec![
+        (&one, Box::new(|s| s.epoch = 0), "policy", bounds),
+        (&one, Box::new(move |s| s.catalog = other_pin), "policy", bounds),
+        (&one, Box::new(|s| s.states[0].source_key = "fixture.unregistered".into()), "policy",
+            "state names an unregistered source"),
+        (&one, Box::new(move |s| s.states[0].access.receipt = zero), "policy", evidence),
+        (&edgar, Box::new(move |s| s.states[0].contact = Some(DeclaredContact {
+            reference: id("owner-contact"), validity: validity(), receipt: zero })), "policy", evidence),
+        (&ebb, Box::new(|s| s.states[0].route = SourceRoute::Standard), "route",
+            "EBB sources need an explicit archive or customer-index classification"),
+        (&edgar, Box::new(|s| s.states[0].route = SourceRoute::Standard), "route",
+            "EDGAR cannot omit its declared-contact condition"),
+        (&one, Box::new(move |s| s.states[0].reading.as_mut().unwrap().witness = zero), "reading", reading),
+        (&one, Box::new(|s| s.states[0].reading.as_mut().unwrap().read_at = at(-1)), "reading", reading),
+        (&one, Box::new(move |s| s.states[0].current = Some(earlier.clone())), "current",
+            "current observation predates the reading's capture"),
+        (&one, Box::new(|s| s.states.push(s.states[0].clone())), "policy", "duplicate source state"),
+    ];
+    for (fixture, edit, field, reason) in &cases {
+        assert_eq!(admit(fixture, edit).unwrap_err(), HarvestError::Invalid { field, reason }, "{reason}");
+    }
+}
