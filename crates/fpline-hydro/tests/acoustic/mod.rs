@@ -2,14 +2,17 @@
 //!
 //! The crate drops the convective term and takes implicit steps of minutes. This keeps the term and takes explicit steps of
 //! seconds: second-order finite volumes with a two-wave flux, and at each place the one pressure at which the waves leaving
-//! the pipes there carry the right flow. It reads the document itself and has its own friction, gas and station laws. All it
-//! takes from the crate is the settled state the day starts from, which `scripts/hydro_reference.py` checks another way.
+//! the pipes there carry the right flow. It reads the document itself, has its own friction, gas and station laws, and finds
+//! its own settled state to start the day from. It takes nothing from the crate.
 //!
-//! It knows what the made-up days need and stops at anything else: level pipes, one compressibility factor, and stations
-//! that stop, start and change their outlet setting.
+//! The start has to be its own. The convective term makes the settled pressures a little different, so from the crate's
+//! start this solver drifts for a day by up to 0.04% of the gas in the pipes, and on a day with one small new load that is
+//! half the swing.
+//!
+//! It knows what the made-up days need and stops at anything else: level pipes, one compressibility factor, a tree of
+//! links fed from one held place or two, and stations that stop, start and change their outlet setting.
 
 use fpline_core::det;
-use fpline_hydro::Snapshot;
 use std::collections::BTreeMap;
 use std::f64::consts::{LN_10, PI};
 
@@ -36,6 +39,7 @@ struct Line {
     area: f64,
     bore: f64,
     cell: f64,
+    cells: u32,
     /// Darcy's factor at each rung of flow.
     factors: Vec<f64>,
     /// Density and momentum per volume in each cell.
@@ -146,7 +150,8 @@ impl End {
 }
 
 impl Net {
-    fn read(document: &str, start: &Snapshot, spacing: f64) -> (Net, Seats, Seats) {
+    /// The network of `document`, settled.
+    fn read(document: &str, spacing: f64) -> (Net, Seats, Seats) {
         let words = words(document);
         let value = |line: &[&str], name: &str| -> Option<f64> {
             line.iter().find_map(|w| w.strip_prefix(name)?.strip_prefix('=')).map(|v| v.parse().unwrap())
@@ -158,9 +163,8 @@ impl Net {
         let mut net = Net { square, sound: square.sqrt(), lines: Vec::new(), places: Vec::new(), stations: Vec::new() };
         for w in words.iter().filter(|w| w[0] == "place") {
             assert!(value(w, "height_m").is_none() && value(w, "relief_pa").is_none(), "{w:?}");
-            let pressure = start.places.iter().find(|p| p.name == w[1]).unwrap().pressure_pa.get();
             place_at.insert(w[1].to_owned(), net.places.len());
-            net.places.push(Place { held: value(w, "pressure_pa"), take: value(w, "take_kg_s").unwrap_or(0.0), pressure });
+            net.places.push(Place { held: value(w, "pressure_pa"), take: value(w, "take_kg_s").unwrap_or(0.0), pressure: 0.0 });
         }
         for w in &words {
             match w[0] {
@@ -170,14 +174,8 @@ impl Net {
                     let area = PI / 4.0 * bore * bore;
                     let cells = (3_u32..).find(|n| f64::from(*n) * spacing >= length).unwrap();
                     let factors = (0..=RUNGS).map(|k| darcy(RUNG * f64::from(k.max(1)), bore, height, of_gas("viscosity_pa_s"))).collect();
-                    let mut line = Line { from, to, area, bore, cell: length / f64::from(cells), factors, rho: Vec::new(), push: Vec::new() };
-                    // Settled, the square of the pressure falls evenly along a level pipe, and the fall gives the flow.
-                    let (a, b) = (net.places[from].pressure, net.places[to].pressure);
-                    let fall = a * a - b * b;
-                    let size = (0..60).fold(1.0_f64, |m, _| (fall.abs() * bore * area * area / (line.factor(m) * square * length)).sqrt());
-                    line.rho = (0..cells).map(|k| (a * a - fall * (f64::from(k) + 0.5) / f64::from(cells)).sqrt() / square).collect();
-                    line.push = vec![size.copysign(fall) / area; line.rho.len()];
-                    net.lines.push(line);
+                    let cell = length / f64::from(cells);
+                    net.lines.push(Line { from, to, area, bore, cell, cells, factors, rho: Vec::new(), push: Vec::new() });
                 }
                 "station" => {
                     assert!(value(w, "inlet_pa").is_none() && value(w, "polytropic").is_none(), "{w:?}");
@@ -191,14 +189,118 @@ impl Net {
                         power: value(w, "power_w").map_or(f64::INFINITY, |v| v * efficiency),
                         efficiency,
                         on: true,
-                        flow: start.links.iter().find(|l| l.name == w[1]).unwrap().flow_kg_s.get(),
+                        flow: 0.0,
                     });
                 }
                 "system" | "gas" | "place" | "at" => {}
                 _ => panic!("this reference doesn't know {w:?}"),
             }
         }
+        net.settle();
         (net, place_at, station_at)
+    }
+
+    /// The pressure `length` m on from `p` along a settled pipe that carries `flow` kg/s. The convective term gives the ln.
+    fn along(&self, line: &Line, p: f64, flow: f64, length: f64) -> f64 {
+        let push = flow / line.area;
+        let lost = line.factor(flow) * self.square * push * push * length / line.bore;
+        (0..40).fold(p, |q, _| (p * p - lost - 2.0 * push * push * self.square * det::ln(p / q).unwrap()).sqrt())
+    }
+
+    /// Every link's ends: the pipes', then the stations'.
+    fn links(&self) -> Vec<(usize, usize)> {
+        self.lines.iter().map(|l| (l.from, l.to)).chain(self.stations.iter().map(|s| (s.from, s.to))).collect()
+    }
+
+    /// The flow in every link when every take is met and the first held place gives `first` kg/s, the second the rest.
+    fn share(&self, links: &[(usize, usize)], held: &[usize], first: f64) -> Vec<f64> {
+        let mut need: Vec<f64> = self.places.iter().map(|p| p.take).collect();
+        let rest = need.iter().sum::<f64>() - first;
+        need[held[0]] -= first;
+        held.iter().skip(1).for_each(|v| need[*v] -= rest);
+        let mut flow = vec![None; links.len()];
+        // A place with one link left gets all it needs through that link.
+        while let Some((v, i)) = (0..need.len()).find_map(|v| {
+            let mut left = (0..links.len()).filter(|i| flow[*i].is_none() && (links[*i].0 == v || links[*i].1 == v));
+            let only = left.next()?;
+            left.next().is_none().then_some((v, only))
+        }) {
+            let (from, to) = links[i];
+            let (far, through) = if to == v { (from, need[v]) } else { (to, -need[v]) };
+            need[far] += need[v];
+            flow[i] = Some(through);
+        }
+        flow.into_iter().collect::<Option<_>>().expect("a tree of links")
+    }
+
+    /// The pressures those flows need, following the gas, and by how much two flows disagree where they meet.
+    fn follow(&self, links: &[(usize, usize)], flow: &[f64]) -> (Vec<f64>, f64) {
+        let mut at: Vec<Option<f64>> = self.places.iter().map(|p| p.held).collect();
+        let mut gap = 0.0;
+        let ends = |i: usize| if flow[i] < 0.0 { (links[i].1, links[i].0) } else { links[i] };
+        let mut left: Vec<usize> = (0..links.len()).collect();
+        while !left.is_empty() {
+            let ready = |i: &usize| at[ends(*i).0].is_some() && left.iter().all(|j| ends(*j).1 != ends(*i).0);
+            let i = left.remove(left.iter().position(ready).expect("gas from a held place"));
+            let (up, down) = ends(i);
+            let inlet = at[up].unwrap();
+            let outlet = if let Some(line) = self.lines.get(i) {
+                self.along(line, inlet, flow[i].abs(), line.cell * f64::from(line.cells))
+            } else {
+                assert!(flow[i] > 0.0, "a station starts the day passing gas");
+                self.reach(&self.stations[i - self.lines.len()], inlet, flow[i])
+            };
+            if let Some(p) = at[down] { gap = p - outlet } else { at[down] = Some(outlet) }
+        }
+        (at.into_iter().map(Option::unwrap).collect(), gap)
+    }
+
+    /// Puts the network at rest. With two held places, the split between them is the one at which their flows agree on the
+    /// pressure where they meet.
+    fn settle(&mut self) {
+        let links = self.links();
+        let held: Vec<usize> = (0..self.places.len()).filter(|v| self.places[*v].held.is_some()).collect();
+        let total: f64 = self.places.iter().map(|p| p.take).sum();
+        let first = match held.len() {
+            1 => total,
+            2 => {
+                let gap = |first: f64| self.follow(&links, &self.share(&links, &held, first)).1;
+                let mut last = (0.5 * total, gap(0.5 * total));
+                let mut now = (0.5 * total + 1.0, gap(0.5 * total + 1.0));
+                for _ in 0..60 {
+                    if now.1.abs() < 1e-3 {
+                        break;
+                    }
+                    let next = now.0 - now.1 * (now.0 - last.0) / (now.1 - last.1);
+                    (last, now) = (now, (next, gap(next)));
+                }
+                assert!(now.1.abs() < 1e-3, "the two flows are {} Pa apart where they meet", now.1);
+                now.0
+            }
+            n => panic!("this reference settles one held place or two, not {n}"),
+        };
+        let flow = self.share(&links, &held, first);
+        let (pressure, _) = self.follow(&links, &flow);
+        let inside: Vec<Vec<f64>> = self
+            .lines
+            .iter()
+            .zip(&flow)
+            .map(|(line, m)| {
+                let from = pressure[if *m < 0.0 { line.to } else { line.from }];
+                let cell = |k: u32| self.along(line, from, m.abs(), line.cell * (f64::from(k) + 0.5)) / self.square;
+                if *m < 0.0 { (0..line.cells).rev().map(cell).collect() } else { (0..line.cells).map(cell).collect() }
+            })
+            .collect();
+        for ((line, rho), m) in self.lines.iter_mut().zip(inside).zip(&flow) {
+            line.push = vec![m / line.area; rho.len()];
+            line.rho = rho;
+        }
+        for (s, m) in self.stations.iter_mut().zip(&flow[self.lines.len()..]) {
+            s.flow = *m;
+        }
+        for (place, p) in self.places.iter_mut().zip(pressure) {
+            place.pressure = p;
+        }
     }
 
     /// The pressure at which the pipes at a place bring `need` kg/s to it.
@@ -337,9 +439,9 @@ fn words(document: &str) -> Vec<Vec<&str>> {
     document.lines().map(|l| l.split('#').next().unwrap().split_whitespace().collect()).filter(|w: &Vec<&str>| !w.is_empty()).collect()
 }
 
-/// Runs the 24 hours of `document` from the settled state in `start`, on cells of `spacing` m at most.
-pub(crate) fn day(document: &str, start: &Snapshot, spacing: f64) -> Seen {
-    let (mut net, place_at, station_at) = Net::read(document, start, spacing);
+/// Runs the 24 hours of `document` from its settled state, on cells of `spacing` m at most.
+pub(crate) fn day(document: &str, spacing: f64) -> Seen {
+    let (mut net, place_at, station_at) = Net::read(document, spacing);
     let mut events: Vec<(f64, Vec<&str>)> =
         words(document).iter().filter(|w| w[0] == "at").map(|w| (w[1].parse::<f64>().unwrap() * 3_600.0, w[2..].to_vec())).collect();
     events.sort_by(|a, b| a.0.total_cmp(&b.0));

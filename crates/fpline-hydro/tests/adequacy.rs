@@ -198,8 +198,8 @@ fn a_step_that_ignores_events_breaks_the_contract() {
     assert!(days.iter().filter(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)).count() > 2, "{days:?}");
 }
 
-/// The cells of the acoustic reference, m. At a pipeline's speed of sound that is a step of 2.3 s.
-const CELL: f64 = 2_000.0;
+/// The cells of the acoustic reference, m. At a pipeline's speed of sound that is a step of 1.7 s.
+const CELL: f64 = 1_500.0;
 
 /// R2 against R3: the same hundred days of each network, by equations that keep every wave.
 #[test]
@@ -207,8 +207,7 @@ fn the_usual_step_keeps_its_contract_against_the_acoustic_solver() {
     for (name, day) in NETWORKS {
         let days = each(DAYS, |seed| {
             let text = day(seed);
-            let got = run(&text, "run hours=24");
-            apart(&seen(&got), &acoustic::day(&text, &got.start, CELL))
+            apart(&seen(&run(&text, "run hours=24")), &acoustic::day(&text, CELL))
         });
         assert_eq!(days.len(), 100);
         holds(&format!("{name} against R3"), &days, 1.0);
@@ -221,10 +220,23 @@ fn the_acoustic_solver_has_settled() {
     for (name, day) in NETWORKS {
         let days = each(4, |seed| {
             let text = day(seed);
-            let start = run(&text, "run hours=24").start;
-            apart(&acoustic::day(&text, &start, CELL), &acoustic::day(&text, &start, CELL / 2.0))
+            apart(&acoustic::day(&text, CELL), &acoustic::day(&text, CELL / 2.0))
         });
         holds(&format!("{name}, R3 on finer cells"), &days, 0.2);
+    }
+}
+
+/// With nothing happening the acoustic reference stays where it starts. Started from the crate's settled state instead,
+/// which leaves out the convective term, it moved by as much as 4e-4 of the gas in the pipes.
+#[test]
+fn the_acoustic_solver_starts_at_rest() {
+    for (name, day) in NETWORKS {
+        for seed in 0..2 {
+            let text: String = day(seed).lines().filter(|l| !l.starts_with("at ")).flat_map(|l| [l, "\n"]).collect();
+            let gas = run(&text, "run hours=24").start.linepack_kg.get();
+            let moved = acoustic::day(&text, CELL).swing / gas;
+            assert!(moved < 2e-5, "{name}, day {seed}: {moved} of the gas moved");
+        }
     }
 }
 
@@ -233,8 +245,7 @@ fn the_acoustic_solver_has_settled() {
 fn the_acoustic_solver_disagrees_about_a_different_pipe() {
     let days = each(8, |seed| {
         let text = line_day(seed);
-        let got = run(&text, "run hours=24");
-        apart(&seen(&got), &acoustic::day(&text.replace("roughness_m=1.5e-5", "roughness_m=6e-5"), &got.start, CELL))
+        apart(&seen(&run(&text, "run hours=24")), &acoustic::day(&text.replace("roughness_m=1.5e-5", "roughness_m=6e-5"), CELL))
     });
     assert!(days.iter().all(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)), "{days:?}");
 }
