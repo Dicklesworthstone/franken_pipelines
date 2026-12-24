@@ -43,7 +43,7 @@ The plan describes a system that keeps the evidence attached, end to end:
   (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`, read-only `question.run`, NS-10 orientation),
   `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk/stamp (`fpline-stamp`) and neutral D-12
   accounting outbox (`fpline-fa-bridge`) domain crates, and `xtask` governance checks are compiled and tested
-  remotely via `rch`. Landed is not the same as verified: at 15:00 UTC on 2026-12-24, 9 beads were waiting for a
+  remotely via `rch`. Landed is not the same as verified: at 16:20 UTC on 2026-12-24, 10 beads were waiting for a
   central test run and 4 were back in rework. 13 beads have closed: nine by 2026-12-03, then the freight reconciliation
   beads `BD-997`, `BD-998`, `BD-1000` and `BD-1002` on 2026-12-24, each on a central run.
 - **No M0 gate has a recorded pass yet, and M0 acceptance is due 2027-02-26 (§55.11).** The M0 delivery record
