@@ -1,0 +1,87 @@
+/** The national map's page: what stands around the map, and what a reader gets with no WebGL at all. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { copy, escape, eyebrow, flag, grouped, icon, title } from "../parts";
+import type { Facts, Layer } from "./data";
+import { LAYERS } from "./data";
+import { PRODUCT } from "./look";
+
+export const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
+const total = (key: "miles" | "features") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
+export const miles = grouped(Math.round(total("miles")));
+export const about = `All ${miles} miles of oil and gas pipeline on the federal map, with the country’s gas moving through it. Shut a line and watch the pressure fall, or stand beside it in 3D.`;
+const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
+const bcf = (v: number) => grouped(Math.round(Math.abs(v)));
+
+const layers = LAYERS.map(
+  (l: Layer) => `<button type="button" class="nat-layer" data-layer="${l}" aria-pressed="true" style="--c:${PRODUCT[l].colour}"><i></i><span>${PRODUCT[l].name}</span><small>${grouped(Math.round(facts.totals[l].miles))} mi</small></button>`,
+).join("");
+const colours = [["product", "Product"], ["flow", "Flow"], ["pressure", "Pressure"], ["size", "Size"], ["company", "Company"]]
+  .map(([v, text]) => `<button type="button" data-colour="${v}" aria-pressed="${v === "product"}">${text}</button>`)
+  .join("");
+
+/** The largest borders by reported flow. Direction follows what was reported. */
+const borders = [...facts.borders].sort((a, b) => Math.abs(b.reported) - Math.abs(a.reported)).slice(0, 24);
+const most = Math.max(...borders.map((b) => Math.max(Math.abs(b.reported), Math.abs(b.solved))));
+const table = borders
+  .map((b) => {
+    const [from, to] = b.reported >= 0 ? [b.from, b.to] : [b.to, b.from];
+    const solved = b.solved * Math.sign(b.reported || 1);
+    const bar = (v: number, kind: string) => `<span class="${kind}" style="--w:${((Math.max(0, v) / most) * 100).toFixed(1)}%">${solved < 0 && kind === "solved" ? `${bcf(v)} the other way` : bcf(v)}</span>`;
+    return `<tr><th scope="row">${escape(facts.states[from]!)} <i aria-hidden="true">→</i><span class="sr"> to </span> ${escape(facts.states[to]!)}</th><td>${bar(Math.abs(b.reported), "reported")}</td><td>${bar(solved, "solved")}</td></tr>`;
+  })
+  .join("");
+
+const SOURCES: [name: string, what: string, url: string][] = [
+  ["EIA pipeline maps", "The routes and owners of every line drawn", "https://www.eia.gov/maps/layer_info-m.php"],
+  ["EIA natural gas data", `Production, use, border trade and state-to-state flow, ${facts.year}`, "https://www.eia.gov/naturalgas/data.php"],
+  ["EIA Form 923", `Gas burned by each power plant, ${facts.year}`, "https://www.eia.gov/electricity/data/eia923/"],
+  ["PHMSA annual reports", `Each operator’s miles of pipe by size and its barrel-miles, ${facts.year}`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
+  ["HIFLD compressor stations", "Where stations stand, with units and horsepower", "https://catalog-old.data.gov/dataset/natural-gas-compressor-stations"],
+  ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
+  ["US Census Bureau", "State outlines", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
+];
+
+export const page = () => `<section class="nat" data-national aria-label="National pipeline map">
+<canvas class="nat-map" tabindex="0" role="application" aria-label="Map of the country’s pipelines. Arrow keys move it, plus and minus zoom, Enter picks the line at the centre."></canvas>
+<span class="nat-cross" aria-hidden="true"></span>
+<div class="nat-tip" data-slot="tip" hidden></div>
+<div class="nat-top">
+  <div class="nat-card nat-head">
+    <h1>${title("The country’s pipelines, *running*.")}</h1>
+    <p>${miles} miles from the federal map. The gas is solved on your device.</p>
+    <label class="nat-find">${icon("search")}<span class="sr">Find a company, station or state</span><input type="search" placeholder="Find a company, station or state" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="nat-found" aria-autocomplete="list"></label>
+    <ul id="nat-found" role="listbox" aria-label="Matches" hidden></ul>
+  </div>
+  <div class="nat-card nat-layers" role="group" aria-label="What to show">${layers}</div>
+  <div class="nat-card nat-colour"><div class="seg mini" role="group" aria-label="Colour lines by">${colours}</div></div>
+</div>
+<aside class="nat-card nat-side" aria-live="polite" data-slot="side" hidden></aside>
+<div class="nat-card nat-clock" data-slot="clock" hidden>
+  <button type="button" class="btn sm" data-do="play" aria-label="Pause">${icon("pause")}</button>
+  <dl><div><dt>Since it began</dt><dd data-slot="hours"></dd></div><div><dt>Gas delivered</dt><dd data-slot="served"></dd></div><div><dt>Gas in the pipes</dt><dd data-slot="pack"></dd></div></dl>
+  <button type="button" class="btn sm" data-do="reset">Put it back</button>
+</div>
+<div class="nat-foot"><div class="nat-card nat-legend" data-slot="legend"></div><div class="nat-card nat-need"><label for="nat-need">Demand <output data-slot="need">average</output></label><input id="nat-need" type="range" min="60" max="160" step="5" value="100"></div><div class="nat-zoom"><button type="button" data-do="in" aria-label="Zoom in">+</button><button type="button" data-do="out" aria-label="Zoom out">−</button><button type="button" data-do="all">US</button></div><div class="nat-scale" data-slot="scale" aria-hidden="true"></div></div>
+<p class="nat-word" data-slot="word" role="status">Loading ${miles} miles of pipeline…</p>
+<noscript><p class="nat-word">The map needs JavaScript. The state-to-state flows are below.</p></noscript>
+</section>
+<section class="wrap nat-more" id="flows">
+${eyebrow("Held to the record")}
+<h2>${title("The solver never sees these numbers. *It’s scored on them.*")}</h2>
+<p class="kicker">It gets each state’s production and use, every power plant’s burn, and what crosses the border. From those and the pipes it works out how gas moves between the states. EIA reports the same flows, so here they are side by side.</p>
+<div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div></div>
+<div class="nat-table"><table><caption class="sr">Gas carried between states in ${facts.year}, billion cubic feet</caption><thead><tr><th scope="col">Billion ft³ in ${facts.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${table}</tbody></table></div>
+</section>
+<section class="wrap nat-more" id="how">
+${eyebrow("How it works")}
+<h2>${title("Real routes, real accounts, *real physics*.")}</h2>
+<div class="nat-how">
+<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features"))} separate lines. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${pct(0.999)} of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
+<div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down, then scales each system to the capacity EIA reports at state borders. Sizes on the map are marked **Estimated**.")}</p></div>
+<div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines.")}</p></div>
+<div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
+</div>
+<h3>Sources</h3>
+<ul class="nat-sources">${SOURCES.map(([name, what, url]) => `<li><a class="txt" href="${url}">${name}</a><span>${what}</span></li>`).join("")}</ul>
+</section>`;

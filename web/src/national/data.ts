@@ -1,0 +1,146 @@
+/** Reads the national map's files, built by scripts/national/build.py. The format is the franken_railroads national map's. */
+
+type Numbers = Int32Array | Uint32Array | Uint16Array | Int16Array | Uint8Array | Float32Array;
+export interface Packed {
+  head: Record<string, any>;
+  arrays: Record<string, Numbers>;
+}
+const TYPES: Record<string, any> = { I: Uint32Array, i: Int32Array, H: Uint16Array, h: Int16Array, B: Uint8Array, f: Float32Array };
+
+/** Undoes the packing of an unzipped file: byte planes, then differences. */
+export function unpack(raw: Uint8Array): Packed {
+  if (new TextDecoder().decode(raw.subarray(0, 7)) !== "FRRNET2") throw Error("This isn't a network file.");
+  const n = new DataView(raw.buffer, raw.byteOffset).getUint32(8, true);
+  const head = JSON.parse(new TextDecoder().decode(raw.subarray(12, 12 + n)));
+  const arrays: Packed["arrays"] = {};
+  for (const [name, [at, count, fmt, delta]] of Object.entries(head.arrays as Record<string, [number, number, string, number]>)) {
+    const Type = TYPES[fmt]!;
+    const width = Type.BYTES_PER_ELEMENT as number;
+    const planes = raw.subarray(12 + n + at, 12 + n + at + count * width);
+    const bytes = new Uint8Array(count * width);
+    for (let k = 0; k < width; k++) for (let i = 0; i < count; i++) bytes[i * width + k] = planes[k * count + i]!;
+    const values = new Type(bytes.buffer);
+    for (let i = delta; delta && i < count; i++) values[i] += values[i - delta];
+    arrays[name] = values;
+  }
+  return { head, arrays };
+}
+export async function fetched(url: string): Promise<Packed> {
+  const r = await fetch(url);
+  if (!r.ok || !r.body) throw Error(`${url.split("?")[0]} didn't download (${r.status}).`);
+  return unpack(new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()));
+}
+
+export type Layer = "gas" | "crude" | "products" | "hgl";
+export const LAYERS: Layer[] = ["gas", "crude", "products", "hgl"];
+
+export interface Lines {
+  links: number;
+  /** Links 0 to gas − 1 are the gas network, which the solver knows. */
+  gas: number;
+  unit: number;
+  states: string[];
+  lower48: [number, number, number, number];
+  a: Uint32Array;
+  b: Uint32Array;
+  company: Uint16Array;
+  layer: Uint8Array;
+  /** 0 not given, 1 interstate, 2 intrastate, 3 gathering. */
+  kind: Uint8Array;
+  state: Uint8Array;
+  /** Thousandths of a mile. */
+  miles: Uint32Array;
+  /** Nominal size, and pipes side by side. Both estimated. */
+  inches: Uint8Array;
+  strands: Uint8Array;
+  /** 1 when the size comes from the company's own report of its miles by size. */
+  known: Uint8Array;
+  /** Each link's shape in metres on the map, x then y, from starts[i] to starts[i + 1] points. */
+  starts: Uint32Array;
+  points: Float32Array;
+}
+const unsigned = (v: Numbers) => new Uint32Array(v.buffer, v.byteOffset, v.length);
+
+export function lines({ head, arrays }: Packed): Lines {
+  const links = head.links as number, unit = head.unit as number;
+  const a = unsigned(arrays.a!), b = unsigned(arrays.b!), istart = unsigned(arrays.istart!), inner = arrays.inner!, nodes = arrays.nodes!;
+  const starts = new Uint32Array(links + 1);
+  for (let i = 0; i < links; i++) starts[i + 1] = starts[i]! + 2 + istart[i + 1]! - istart[i]!;
+  const points = new Float32Array(starts[links]! * 2);
+  for (let i = 0; i < links; i++) {
+    let k = starts[i]! * 2;
+    const put = (from: Numbers, j: number) => {
+      points[k++] = from[j * 2]! * unit;
+      points[k++] = from[j * 2 + 1]! * unit;
+    };
+    put(nodes, a[i]!);
+    for (let j = istart[i]!; j < istart[i + 1]!; j++) put(inner, j);
+    put(nodes, b[i]!);
+  }
+  const { company, layer, kind, state, miles, inches, strands, known } = arrays;
+  return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, known, starts, points } as Lines;
+}
+
+export interface Station {
+  name: string;
+  company: string;
+  x: number;
+  y: number;
+  hp?: number;
+  units?: number;
+  link?: number;
+  metres?: number;
+}
+export interface Company {
+  name: string;
+  miles: Partial<Record<Layer, number>>;
+  /** Average flow in 2025, from the barrel-miles the company reported over its miles of pipe. */
+  barrels_a_day?: Partial<Record<Layer, number>>;
+}
+export interface Border {
+  from: string;
+  to: string;
+  /** Billion cubic feet over the year, from the first state to the second. */
+  reported: number;
+  solved: number;
+  /** Million cubic feet a day. */
+  capacity: number;
+}
+export interface Facts {
+  built: string;
+  year: number;
+  totals: Record<Layer, { features: number; miles: number; sized: number }>;
+  companies: Company[];
+  stations: Station[];
+  states: Record<string, string>;
+  borders: Border[];
+  checks: { error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
+}
+
+/** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */
+export interface FlowFile {
+  places: number;
+  runs: number;
+  links: number;
+  a: Uint32Array;
+  b: Uint32Array;
+  flow: Float32Array;
+  /** For each gas link: its run plus one (0 for none), whether it is drawn against it, and the resistance before it. */
+  run: Uint32Array;
+  sign: Uint8Array;
+  before: Float32Array;
+  k: Float32Array;
+  /** Shaft horsepower of the stations listed at each place, plus one; 0 where there is none. */
+  pumping: Uint32Array;
+  /** The gas: density at standard conditions, kg/m³, and ZRT in the line, J/kg. */
+  gas: { rho: number; zrt: number };
+  arrays: Packed["arrays"];
+  head: Packed["head"];
+}
+export function flowFile({ head, arrays }: Packed): FlowFile {
+  return {
+    places: head.places, runs: head.runs, links: head.links, gas: { rho: head.rho, zrt: head.zrt }, head, arrays,
+    a: unsigned(arrays.a!), b: unsigned(arrays.b!), run: unsigned(arrays.run!), pumping: unsigned(arrays.pumping!),
+    flow: arrays.flow as Float32Array, sign: arrays.sign as Uint8Array, before: arrays.before as Float32Array, k: arrays.k as Float32Array,
+  };
+}

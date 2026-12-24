@@ -1,0 +1,110 @@
+/** Colours, widths and words for the national map, kept apart from the page so that they can be tested. */
+import type { Layer, Lines } from "./data";
+import { LAYERS } from "./data";
+import type { Painted } from "./flow";
+
+export type Colour = "product" | "flow" | "pressure" | "size" | "company";
+type RGB = [number, number, number];
+export const PRODUCT: Record<Layer, { name: string; colour: string }> = {
+  gas: { name: "Natural gas", colour: "#3fd9c7" },
+  crude: { name: "Crude oil", colour: "#ff9466" },
+  products: { name: "Fuels", colour: "#ffe04a" },
+  hgl: { name: "Gas liquids", colour: "#b8a1ff" },
+};
+const rgb = (hex: string): RGB => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)) as RGB;
+/** Dark to light in steps that read as equal, and told apart without telling red from green. */
+export const RAMP = ["#23386b", "#2b6a9b", "#2aa3a3", "#7fd07a", "#ffe04a"].map(rgb);
+export function ramp(t: number): RGB {
+  const x = Math.max(0, Math.min(1, t)) * (RAMP.length - 1), i = Math.min(RAMP.length - 2, Math.floor(x));
+  return RAMP[i]!.map((v, k) => Math.round(v + (RAMP[i + 1]![k]! - v) * (x - i))) as RGB;
+}
+const FAINT: RGB = [46, 66, 68];
+
+export const PSI = 6894.757;
+/** Standard cubic metres a second in a million cubic feet a day. */
+export const MMCFD = 28316.846592 / 86400;
+/** 0 to 1 over the flows a line can carry, 10 million to 3 billion cubic feet a day, by equal ratios. */
+export const flowShare = (q: number) => Math.log(Math.max(Math.abs(q) / MMCFD, 1e-6) / 10) / Math.log(300);
+export const pressureShare = (p: number) => (p / PSI - 400) / 600;
+export const sizeShare = (inches: number) => (inches - 4) / 38;
+/** The same scale for a liquids company's average, 10,000 to 2 million barrels a day. */
+export const barrelShare = (b: number) => Math.log(Math.max(b, 1) / 1e4) / Math.log(200);
+
+export const LEGEND: Record<Exclude<Colour, "product" | "company">, { name: string; marks: [share: number, text: string][] }> = {
+  flow: { name: "Gas flow a day", marks: [[0, "10 million ft³"], [flowShare(170 * MMCFD), "170 million"], [1, "3 billion"]] },
+  pressure: { name: "Gas pressure", marks: [[0, "400 psi"], [0.5, "700"], [1, "1,000"]] },
+  size: { name: "Pipe size", marks: [[0, "4 in"], [sizeShare(24), "24 in"], [1, "42 in"]] },
+};
+
+/** One texel a link: colour, and width in sixteenths of a pixel. Lines left out get no width. */
+export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted: Painted, barrels: (company: number, layer: Layer) => number | undefined): Uint8Array {
+  const out = new Uint8Array(Math.ceil(net.links / 512) * 512 * 4);
+  const plain = LAYERS.map((l) => rgb(PRODUCT[l].colour));
+  const hues = new Map<number, RGB>();
+  for (let i = 0; i < net.links; i++) {
+    const layer = LAYERS[net.layer[i]!]!;
+    if (!shown.has(layer)) continue;
+    let c: RGB = plain[net.layer[i]!]!, width = 0.75 + (net.inches[i]! / 42) * 1.35;
+    if (by === "size") c = ramp(sizeShare(net.inches[i]!));
+    else if (by === "company") {
+      const id = net.company[i]!;
+      if (!hues.has(id)) hues.set(id, hue(id));
+      c = hues.get(id)!;
+    } else if (by === "flow" || by === "pressure") {
+      const v = i >= net.gas ? (by === "flow" ? barrels(net.company[i]!, layer) : undefined) : by === "flow" ? painted.flow[i]! : painted.pressure[i];
+      const share = v === undefined || (i < net.gas && !v) ? undefined : i >= net.gas ? barrelShare(v) : by === "flow" ? flowShare(v) : pressureShare(v);
+      c = share === undefined ? FAINT : ramp(share);
+      width = by === "flow" ? 0.6 + Math.max(0, Math.min(1, share ?? 0)) * 2.2 : width;
+    }
+    out.set(c, i * 4);
+    out[i * 4 + 3] = Math.min(255, Math.max(1, Math.round((width / 16) * 255)));
+  }
+  return out;
+}
+/** A steady colour for a company, spread by the golden angle so that neighbours in the list differ. */
+export function hue(id: number): RGB {
+  const h = (id * 137.508) % 360, s = 0.62, l = 0.6 + 0.12 * ((id % 3) - 1), a = s * Math.min(l, 1 - l);
+  const f = (n: number) => Math.round(255 * (l - a * Math.max(-1, Math.min((n + h / 30) % 12 - 3, 9 - ((n + h / 30) % 12), 1))));
+  return [f(0), f(8), f(4)];
+}
+/** How fast marks run for a flow, 0.04 to 1, signed. */
+export const pace = (q: number) => (q === 0 ? 0 : Math.sign(q) * Math.max(0.04, Math.min(1, flowShare(q))));
+
+/** Inside diameter in metres for a nominal size, as scripts/national/model.py takes it. */
+export const bore = (inches: number) => (inches < 14 ? inches + 0.6 : inches) * 0.0254 * 0.975;
+/** Gas speed in m/s from flow, pressure, size and the number of pipes side by side. */
+export const speed = (q: number, p: number, inches: number, strands: number, gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * bore(inches) ** 2 * strands);
+
+const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
+/** A gas flow as people in the business say it. */
+export function gasFlow(q: number) {
+  const v = Math.abs(q) / MMCFD;
+  return v >= 1000 ? `${(v / 1000).toFixed(2)} billion ft³ a day` : `${v >= 10 ? n0(v) : v.toFixed(1)} million ft³ a day`;
+}
+export const long = (miles: number) => `${miles >= 100 ? n0(miles) : miles >= 0.95 ? miles.toFixed(1) : miles.toFixed(2)} miles`;
+
+/* ---------- The map's projection: Albers equal-area for the lower 48, as scripts/national/network.py ---------- */
+const R = 6371007.2, rad = Math.PI / 180;
+const P1 = 29.5 * rad, P2 = 45.5 * rad, LAT0 = 23 * rad, LON0 = -96 * rad;
+const N = (Math.sin(P1) + Math.sin(P2)) / 2, C = Math.cos(P1) ** 2 + 2 * N * Math.sin(P1), RHO0 = (R * Math.sqrt(C - 2 * N * Math.sin(LAT0))) / N;
+export function albers(lon: number, lat: number): [number, number] {
+  const t = N * (lon * rad - LON0), rho = (R * Math.sqrt(C - 2 * N * Math.sin(lat * rad))) / N;
+  return [rho * Math.sin(t), RHO0 - rho * Math.cos(t)];
+}
+export function lonlat(x: number, y: number): [number, number] {
+  const rho = Math.hypot(x, RHO0 - y), t = Math.atan2(x, RHO0 - y);
+  return [(LON0 + t / N) / rad, Math.asin((C - ((rho * N) / R) ** 2) / (2 * N)) / rad];
+}
+
+/** The nearest point of a shape to a place, and the way the shape runs there, in radians from east. */
+export function nearestOn(p: ArrayLike<number>, x: number, y: number) {
+  let best = { x: p[0]!, y: p[1]!, along: 0 }, near = Infinity;
+  for (let i = 0; i + 3 < p.length; i += 2) {
+    const ax = p[i]!, ay = p[i + 1]!, dx = p[i + 2]! - ax, dy = p[i + 3]! - ay, l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0, qx = ax + t * dx, qy = ay + t * dy, d = (qx - x) ** 2 + (qy - y) ** 2;
+    if (d >= near) continue;
+    near = d;
+    best = { x: qx, y: qy, along: Math.atan2(dy, dx) };
+  }
+  return best;
+}

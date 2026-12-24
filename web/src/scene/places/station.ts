@@ -18,7 +18,7 @@ export interface Options {
   /** Leaves the whole hall standing, for a view from the air. */
   whole?: boolean;
 }
-export async function station(kit: Kit, o: Options = {}): Promise<Place> {
+export async function station(kit: Pick<Kit, "machines" | "model" | "settle">, o: Options = {}): Promise<Place> {
   const names = ["engine", "compressor", "hall", "unit-yard", "cooler", "separator", "switchgear", "side-gate"];
   const [engine, compressor, hall, yard, cooler, filter, office, side] = await Promise.all(names.map((n) => kit.model(n)));
   const group = new THREE.Group();

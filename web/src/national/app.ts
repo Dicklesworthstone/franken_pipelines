@@ -1,0 +1,561 @@
+/** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
+import { $, $$, esc, fmt, reduced } from "../client/lib";
+import { type Facts, fetched, flowFile, type Layer, LAYERS, lines } from "./data";
+import { downstream, painted, type Painted, type Totals } from "./flow";
+import type { Asked, Told } from "./flow-worker";
+import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style } from "./look";
+import { type Box, fit, NationalMap, ruler } from "./map";
+
+declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, HILLS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+
+/** Seconds of the network's own time in each step of the solver. */
+const STEP = 1800;
+const el = $(document, "[data-national]");
+const slot = (name: string) => $(el, `[data-slot="${name}"]`);
+const canvas = $<HTMLCanvasElement>(el, ".nat-map");
+const side = slot("side"), word = slot("word"), tip = slot("tip");
+const say = (text: string) => {
+  word.textContent = text;
+  word.hidden = !text;
+};
+const tag = (kind: string, text: string) => `<span class="flag ${kind}">${text}</span>`;
+const PAUSE = "M9 5v14M15 5v14", PLAY = "M8 5.5v13l10.5-6.5z";
+const mark = (d: string) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+
+interface Chosen {
+  link: number;
+  /** Where on the map it was picked, metres. */
+  x: number;
+  y: number;
+}
+
+async function got<T>(url: string): Promise<T> {
+  const r = await fetch(url);
+  if (!r.ok) throw Error(`${url.split("?")[0]} answered ${r.status}`);
+  return r.json() as Promise<T>;
+}
+
+async function start() {
+  const [net, flow, facts, outlines] = await Promise.all([fetched(LINES_URL).then(lines), fetched(FLOW_URL).then(flowFile), got<Facts>(FACTS_URL), got<number[][]>(STATES_URL)]);
+  let map: NationalMap;
+  try {
+    map = new NationalMap(canvas, net);
+  } catch {
+    el.classList.add("nat-flat");
+    return say("This browser can’t draw the map: it needs WebGL 2. The flows between states are in the table below.");
+  }
+  // The hills are a backdrop. The map is complete without them.
+  fetch(HILLS_URL)
+    .then((r) => r.blob())
+    .then(createImageBitmap)
+    .then((image) => map.land(image))
+    .catch(() => undefined);
+
+  /* ---------- What is drawn ---------- */
+  const shown = new Set<Layer>(LAYERS);
+  let colour: Colour = "product", chosen: Chosen | null = null, company = -1;
+  let now: Painted = painted(flow, flow.flow);
+  const layerOf = (link: number) => LAYERS[net.layer[link]!]!;
+  const ownerOf = (link: number) => facts.companies[net.company[link]!]!;
+  const visible = (link: number) => shown.has(layerOf(link));
+  const every = (keep: (link: number) => boolean) => Array.from({ length: net.links }, (_, i) => i).filter(keep);
+  const lengths = Float32Array.from(net.miles.subarray(0, net.gas), (m) => m * 1.609344e-3);
+  const barrels = (c: number, layer: Layer) => facts.companies[c]!.barrels_a_day?.[layer];
+  const paint = () => map.setStyle(style(net, colour, shown, now, barrels));
+  const move = (flows: ArrayLike<number>) => {
+    const at = downstream(flow, flows, lengths), v = new Float32Array(net.links * 2);
+    for (let i = 0; i < net.gas; i++) {
+      v[i * 2] = at[i]!;
+      v[i * 2 + 1] = pace(now.flow[i]!);
+    }
+    map.setMotion(v);
+  };
+  const shutRuns = new Set<number>(), stopped = new Set<number>();
+  const along = (link: number, c: [number, number, number], width: number, out: number[]) => {
+    const p = map.shape(link);
+    for (let i = 0; i + 3 < p.length; i += 2) out.push(p[i]!, p[i + 1]!, p[i + 2]!, p[i + 3]!, ...c, width);
+  };
+  const strokes = () => {
+    const out: number[] = [], scale = map.view.scale;
+    for (const ring of outlines) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
+    if (company >= 0) for (const i of every((i) => net.company[i] === company && visible(i))) along(i, [1, 1, 1], 1.6, out);
+    if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
+    if (chosen) along(chosen.link, [1, 1, 1], 4.5, out);
+    if (shown.has("gas"))
+      for (const s of facts.stations) {
+        const big = Math.min(1, (s.hp ?? 3000) / 40000);
+        const w = scale > 1 / 1200 ? 6 + big * 7 : scale > 1 / 4500 ? 2.4 + big * 3 : 0;
+        // A stroke with no length is drawn as a square dot.
+        if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, 0.9, 1, 0.98, w);
+      }
+    map.setStrokes(new Float32Array(out));
+  };
+  const legend = () => {
+    const at = slot("legend");
+    if (colour === "product") at.innerHTML = `<b>By product</b><ul>${LAYERS.filter((l) => shown.has(l)).map((l) => `<li style="--c:${PRODUCT[l].colour}">${PRODUCT[l].name}</li>`).join("")}</ul>`;
+    else if (colour === "company") at.innerHTML = "<b>By company</b><p>Each owner has a colour of its own. Pick a line for its name.</p>";
+    else {
+      const { name, marks } = LEGEND[colour];
+      const note = { flow: `Gas ${tag("modelled", "Simulated")} Liquids ${tag("reported", "Company average")}`, pressure: tag("modelled", "Simulated"), size: tag("assumed", "Estimated") }[colour];
+      at.innerHTML = `<b>${name}</b><div class="nat-ramp" style="background:linear-gradient(90deg,${RAMP.map((c) => `rgb(${c})`).join()})"></div><div class="nat-marks">${marks.map(([x, text]) => `<span style="--x:${x}">${text}</span>`).join("")}</div><p>${note}</p>`;
+    }
+  };
+
+  /* ---------- The solver ---------- */
+  const worker = new Worker(FLOW_WORKER_URL, { type: "module" });
+  const ask = (a: Asked) => worker.postMessage(a);
+  const clock = slot("clock"), play = $<HTMLButtonElement>(clock, '[data-do="play"]');
+  let ready = false, playing = false, busy = false, hours = 0, need = 100, totals: Totals | undefined, base: Totals | undefined;
+  const changed = () => shutRuns.size + stopped.size > 0 || need !== 100;
+  const next = () => {
+    if (!playing || busy || !ready || document.hidden) return;
+    busy = true;
+    ask({ do: "step", seconds: STEP });
+  };
+  document.addEventListener("visibilitychange", next);
+  const run = (on: boolean) => {
+    playing = on;
+    play.innerHTML = mark(on ? PAUSE : PLAY);
+    play.setAttribute("aria-label", on ? "Pause" : "Carry on");
+    next();
+  };
+  const tell = () => {
+    clock.hidden = !changed() && !hours;
+    if (!totals || !base) return;
+    const days = Math.floor(hours / 24), change = (totals.pack / base.pack - 1) * 100;
+    slot("hours").textContent = `${days ? `${days} d ` : ""}${fmt(hours % 24, hours % 1 ? 1 : 0)} h`;
+    slot("served").textContent = `${fmt(totals.delivered * 100, 1)}%`;
+    slot("pack").textContent = `${change < -0.005 ? "−" : change > 0.005 ? "+" : ""}${fmt(Math.abs(change), 2)}%`;
+  };
+  const unsolved = () => {
+    el.classList.add("nat-still");
+    say("The live solver didn’t start, so the map shows the flows it was built with.");
+  };
+  worker.onerror = unsolved;
+  worker.onmessage = ({ data }: MessageEvent<Told>) => {
+    if (data.said === "refused") {
+      busy = false;
+      if (data.asked === "open") return unsolved();
+      run(false);
+      return say(`The solver stopped here: ${data.why}`);
+    }
+    if (data.said === "stopped") {
+      if (!data.count) stopped.delete(data.place);
+      return;
+    }
+    now = { flow: data.flow, pressure: data.pressure };
+    totals = data.totals;
+    if (data.because === "open") {
+      ready = true;
+      base = totals;
+      el.dataset.solved = data.ms.toFixed(0);
+      say("");
+    } else if (data.because === "step") {
+      busy = false;
+      if (changed() || hours) hours += STEP / 3600;
+      setTimeout(next, reduced ? 700 : 120);
+    }
+    move(data.flows);
+    paint();
+    tell();
+    if (chosen) facing();
+  };
+  const reset = () => {
+    shutRuns.clear();
+    stopped.clear();
+    hours = 0;
+    need = 100;
+    $<HTMLInputElement>(el, "#nat-need").value = "100";
+    slot("need").textContent = "average";
+    run(false);
+    ask({ do: "reset" });
+    say("");
+    strokes();
+    clock.hidden = true;
+  };
+
+  /* ---------- The picked line ---------- */
+  const runOf = (link: number) => (link < net.gas ? flow.run[link]! - 1 : -1);
+  const station = (link: number) => {
+    const r = runOf(link);
+    return r < 0 ? undefined : facts.stations.filter((s) => s.link !== undefined && runOf(s.link) === r).sort((a, b) => (b.hp ?? 0) - (a.hp ?? 0))[0];
+  };
+  /** The end of a link's run that has a listed station, or −1. */
+  const pumped = (link: number) => {
+    const r = runOf(link);
+    return r < 0 ? -1 : ([flow.a[r]!, flow.b[r]!].find((p) => flow.pumping[p]) ?? -1);
+  };
+  const facing = () => {
+    if (!chosen) return;
+    const i = chosen.link, layer = layerOf(i), owner = ownerOf(i), r = runOf(i), shut = shutRuns.has(r), place = pumped(i);
+    const rows: [name: string, value: string, tag: string][] = [];
+    if (i < net.gas) {
+      const q = now.flow[i]!, p = now.pressure[i] ?? 0;
+      rows.push(["Gas moving", shut ? "None: shut" : gasFlow(q), tag("modelled", "Simulated")]);
+      if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
+      if (p && !shut) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
+    } else {
+      const b = barrels(net.company[i]!, layer);
+      if (b) rows.push(["Company’s average flow", `${fmt(b)} barrels a day`, tag("reported", "Reported")]);
+    }
+    rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
+    const st = station(i);
+    if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
+    const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], state = facts.states[net.states[net.state[i]!]!];
+    const [lon, lat] = lonlat(chosen.x, chosen.y);
+    const act = (name: string, text: string, on?: boolean) => `<button type="button" class="btn sm" data-do="${name}"${on === undefined ? "" : ` aria-pressed="${on}"`}>${text}</button>`;
+    side.innerHTML = `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
+<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${state ? ` in ${esc(state)}` : " offshore"}, of ${long(owner.miles[layer] ?? 0)} on the map</p>
+<dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
+<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand">Stand here in 3D</button>${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
+<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`;
+    side.hidden = false;
+  };
+  const choose = (link: number, x: number, y: number) => {
+    chosen = link < 0 ? null : { link, x, y };
+    company = -1;
+    side.hidden = !chosen;
+    facing();
+    strokes();
+  };
+
+  /* ---------- Moving about ---------- */
+  /** The part of the canvas that no panel covers. */
+  const clear = (): Box => {
+    const r = canvas.getBoundingClientRect(), top = $(el, ".nat-top").getBoundingClientRect(), foot = $(el, ".nat-foot").getBoundingClientRect();
+    if (r.width <= 760) return [6, top.bottom - r.top, r.width - 6, (side.hidden ? foot.top : side.getBoundingClientRect().top) - r.top];
+    return [top.right - r.left + 8, 12, side.hidden ? r.width - 12 : side.getBoundingClientRect().left - r.left, r.height - 12];
+  };
+  let gliding = 0, size = 0, wrote = 0;
+  const looked = () => {
+    map.redraw();
+    const b = map.view.scale > 1 / 1200 ? 2 : map.view.scale > 1 / 4500 ? 1 : 0;
+    if (b !== size) {
+      size = b;
+      strokes();
+    }
+    const { miles, width } = ruler(map.view.scale, 120);
+    slot("scale").innerHTML = `<i style="width:${width.toFixed(0)}px"></i>${miles >= 1 ? fmt(miles) : miles} mi`;
+    clearTimeout(wrote);
+    wrote = window.setTimeout(() => {
+      const [lon, lat] = lonlat(map.view.x, map.view.y);
+      history.replaceState(null, "", `#at=${lon.toFixed(3)},${lat.toFixed(3)},${(1 / map.view.scale).toFixed(0)}`);
+    }, 400);
+  };
+  const go = (box: Box, atOnce = false) => {
+    const to = fit(box, map.width, map.height, clear()), from = { ...map.view };
+    cancelAnimationFrame(gliding);
+    if (atOnce || reduced) {
+      Object.assign(map.view, to);
+      return looked();
+    }
+    const began = performance.now();
+    const glide = () => {
+      const t = Math.min(1, (performance.now() - began) / 700), e = 1 - (1 - t) ** 3;
+      map.view.scale = from.scale * (to.scale / from.scale) ** e;
+      // The centre follows the zoom, so that a long flight in doesn't swing past its target.
+      const wide = 1 / to.scale - 1 / from.scale, s = Math.abs(wide) < 1 ? e : (1 / map.view.scale - 1 / from.scale) / wide;
+      map.view.x = from.x + (to.x - from.x) * s;
+      map.view.y = from.y + (to.y - from.y) * s;
+      looked();
+      if (t < 1) gliding = requestAnimationFrame(glide);
+    };
+    glide();
+  };
+  const [x0, y0, x1, y1] = net.lower48;
+  const country: Box = [Math.max(x0, -2_400_000), Math.max(y0, 250_000), Math.min(x1, 2_300_000), Math.min(y1, 3_200_000)];
+  const zoom = (by: number, sx = map.width / 2, sy = map.height / 2) => {
+    cancelAnimationFrame(gliding);
+    const [mx, my] = map.toMap(sx, sy);
+    map.view.scale = Math.min(1 / 4, Math.max(1 / 9000, map.view.scale * by));
+    const [nx, ny] = map.toMap(sx, sy);
+    map.view.x += mx - nx;
+    map.view.y += my - ny;
+    looked();
+  };
+  const boxed = (links: number[]): Box => {
+    const b: Box = [Infinity, Infinity, -Infinity, -Infinity], pad = 8000;
+    for (const i of links) {
+      const p = map.shape(i);
+      for (let k = 0; k < p.length; k += 2) {
+        b[0] = Math.min(b[0], p[k]!);
+        b[1] = Math.min(b[1], p[k + 1]!);
+        b[2] = Math.max(b[2], p[k]!);
+        b[3] = Math.max(b[3], p[k + 1]!);
+      }
+    }
+    return [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+  };
+  const show = (links: number[]) => {
+    if (links.length) go(boxed(links));
+  };
+  const whole = (id: number) => {
+    company = id;
+    strokes();
+    show(every((i) => net.company[i] === id && net.states[net.state[i]!] !== "AK"));
+  };
+
+  const touches = new Map<number, { x: number; y: number }>();
+  let moved = 0;
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId, local(e));
+    if (touches.size === 1) moved = 0;
+    cancelAnimationFrame(gliding);
+    tip.hidden = true;
+  });
+  const hover = (at: { x: number; y: number }) => {
+    const link = map.pick(at.x, at.y, 7, visible);
+    canvas.style.cursor = link < 0 ? "" : "pointer";
+    tip.hidden = link < 0;
+    if (link < 0) return;
+    const q = link < net.gas ? now.flow[link]! : 0;
+    tip.innerHTML = `<b>${esc(ownerOf(link).name)}</b>${PRODUCT[layerOf(link)].name}${q ? ` · ${gasFlow(q)}` : ""}`;
+    tip.style.translate = `${Math.max(8, Math.min(at.x + 14, map.width - 260))}px ${Math.max(8, at.y - 58)}px`;
+  };
+  canvas.addEventListener("pointermove", (e) => {
+    const was = touches.get(e.pointerId), at = local(e);
+    if (!was) {
+      if (e.pointerType === "mouse") hover(at);
+      return;
+    }
+    const other = [...touches].find(([id]) => id !== e.pointerId)?.[1];
+    touches.set(e.pointerId, at);
+    moved += Math.hypot(at.x - was.x, at.y - was.y);
+    // With two fingers each moves the map half as far, and the change in the gap between them zooms it.
+    const share = other ? 0.5 : 1;
+    map.view.x -= ((at.x - was.x) * share) / map.view.scale;
+    map.view.y += ((at.y - was.y) * share) / map.view.scale;
+    const gap = other ? Math.hypot(was.x - other.x, was.y - other.y) : 0;
+    if (other && gap > 4) zoom(Math.hypot(at.x - other.x, at.y - other.y) / gap, (at.x + other.x) / 2, (at.y + other.y) / 2);
+    else looked();
+  });
+  const lift = (e: PointerEvent) => {
+    const at = touches.get(e.pointerId);
+    touches.delete(e.pointerId);
+    if (!at || e.type !== "pointerup" || moved > 6 || touches.size) return;
+    choose(map.pick(at.x, at.y, e.pointerType === "touch" ? 18 : 9, visible), ...map.toMap(at.x, at.y));
+  };
+  canvas.addEventListener("pointerup", lift);
+  canvas.addEventListener("pointercancel", lift);
+  canvas.addEventListener("pointerleave", () => {
+    tip.hidden = true;
+  });
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const at = local(e);
+      zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.01 : 0.0016)), at.x, at.y);
+    },
+    { passive: false },
+  );
+  canvas.addEventListener("keydown", (e) => {
+    const far = 70 / map.view.scale;
+    if (e.key === "ArrowLeft") map.view.x -= far;
+    else if (e.key === "ArrowRight") map.view.x += far;
+    else if (e.key === "ArrowUp") map.view.y += far;
+    else if (e.key === "ArrowDown") map.view.y -= far;
+    else if (e.key === "+" || e.key === "=") zoom(1.5);
+    else if (e.key === "-") zoom(1 / 1.5);
+    else if (e.key === "Enter" || e.key === " ") choose(map.pick(map.width / 2, map.height / 2, 40, visible), map.view.x, map.view.y);
+    else if (e.key === "Escape") choose(-1, 0, 0);
+    else return;
+    e.preventDefault();
+    looked();
+  });
+
+  /* ---------- Controls ---------- */
+  const flip = (set: Set<number>, id: number) => {
+    const on = !set.delete(id);
+    if (on) set.add(id);
+    return on;
+  };
+  const act = (what: string | undefined) => {
+    if (what === "in") zoom(1.7);
+    else if (what === "out") zoom(1 / 1.7);
+    else if (what === "all") go(country);
+    else if (what === "close") {
+      choose(-1, 0, 0);
+      canvas.focus();
+    } else if (what === "play") run(!playing);
+    else if (what === "reset") reset();
+    else if (!chosen) return;
+    else if (what === "whole") whole(net.company[chosen.link]!);
+    else if (what === "stand") void stand(chosen);
+    else if (what === "shut" || what === "stop") {
+      const at = what === "shut" ? runOf(chosen.link) : pumped(chosen.link);
+      if (at < 0) return;
+      if (what === "shut") ask({ do: "shut", run: at, shut: flip(shutRuns, at) });
+      else ask({ do: "stop", place: at, off: flip(stopped, at) });
+      strokes();
+      facing();
+      tell();
+      run(true);
+    }
+  };
+  el.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest<HTMLElement>("button");
+    if (!b) return;
+    if (!b.dataset.layer && !b.dataset.colour) return act(b.dataset.do);
+    if (b.dataset.layer) {
+      const l = b.dataset.layer as Layer;
+      if (!shown.delete(l)) shown.add(l);
+      b.setAttribute("aria-pressed", String(shown.has(l)));
+      if (chosen && !visible(chosen.link)) choose(-1, 0, 0);
+    } else {
+      colour = b.dataset.colour as Colour;
+      for (const o of $$(el, "[data-colour]")) o.setAttribute("aria-pressed", String(o === b));
+    }
+    legend();
+    paint();
+    strokes();
+  });
+  $<HTMLInputElement>(el, "#nat-need").addEventListener("input", (e) => {
+    need = Number((e.target as HTMLInputElement).value);
+    slot("need").textContent = need === 100 ? "average" : `${need > 100 ? "+" : "−"}${Math.abs(need - 100)}%`;
+    if (!ready) return;
+    ask({ do: "need", scale: need / 100 });
+    run(true);
+    tell();
+  });
+
+  /* ---------- Finding ---------- */
+  const input = $<HTMLInputElement>(el, ".nat-find input"), list = $(el, "#nat-found");
+  interface Hit {
+    text: string;
+    under: string;
+    go: () => void;
+  }
+  let hits: Hit[] = [], on = 0;
+  const found = (q: string): Hit[] => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean), has = (s: string) => words.every((w) => s.toLowerCase().includes(w));
+    if (!words.length) return [];
+    const states = Object.entries(facts.states)
+      .filter(([c, n]) => has(n) && net.states.includes(c) && !["AK", "HI", "PR"].includes(c))
+      .slice(0, 3)
+      .map(([c, n]) => ({ text: n, under: "State", go: () => show(every((i) => net.states[net.state[i]!] === c)) }));
+    const companies = facts.companies
+      .map((c, id) => ({ c, id, miles: LAYERS.reduce((s, l) => s + (c.miles[l] ?? 0), 0) }))
+      .filter(({ c }) => has(c.name))
+      .sort((a, b) => b.miles - a.miles)
+      .slice(0, 6)
+      .map(({ c, id, miles }) => ({ text: c.name, under: `${long(miles)}, ${LAYERS.filter((l) => c.miles[l]).map((l) => PRODUCT[l].name.toLowerCase()).join(" and ")}`, go: () => whole(id) }));
+    const stations = facts.stations
+      .filter((s) => has(`${s.name} ${s.company}`))
+      .sort((a, b) => (b.hp ?? 0) - (a.hp ?? 0))
+      .slice(0, 5)
+      .map((s) => ({
+        text: `${s.name} station`,
+        under: `${s.company}${s.hp ? `, ${fmt(s.hp)} hp` : ""}`,
+        go: () => {
+          const x = s.x * 10, y = s.y * 10;
+          if (s.link !== undefined) choose(s.link, x, y);
+          go([x - 9000, y - 9000, x + 9000, y + 9000]);
+        },
+      }));
+    return [...states, ...companies, ...stations];
+  };
+  const listed = () => {
+    list.hidden = !input.value.trim();
+    input.setAttribute("aria-expanded", String(!list.hidden));
+    list.innerHTML = hits.length ? hits.map((h, i) => `<li role="option" id="nat-hit-${i}" aria-selected="${i === on}" data-hit="${i}"><b>${esc(h.text)}</b><small>${esc(h.under)}</small></li>`).join("") : '<li class="none">Nothing by that name</li>';
+    if (hits.length) input.setAttribute("aria-activedescendant", `nat-hit-${on}`);
+    else input.removeAttribute("aria-activedescendant");
+  };
+  const take = (i: number) => {
+    const hit = hits[i];
+    if (!hit) return;
+    input.value = "";
+    listed();
+    input.blur();
+    hit.go();
+  };
+  input.addEventListener("input", () => {
+    hits = found(input.value);
+    on = 0;
+    listed();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      on = (on + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % Math.max(1, hits.length);
+      listed();
+    } else if (e.key === "Enter") take(on);
+    else if (e.key === "Escape") {
+      input.value = "";
+      listed();
+    } else return;
+    e.preventDefault();
+  });
+  list.addEventListener("pointerdown", (e) => {
+    const li = (e.target as Element).closest<HTMLElement>("[data-hit]");
+    e.preventDefault();
+    if (li) take(Number(li.dataset.hit));
+  });
+
+  /* ---------- Standing beside it ---------- */
+  async function stand({ link, x, y }: Chosen) {
+    const b = $<HTMLButtonElement>(side, '[data-do="stand"]');
+    b.disabled = true;
+    b.textContent = "Loading the ground…";
+    try {
+      const { open } = await import("./stand");
+      const at = nearestOn(map.shape(link), x, y), st = station(link), reach = 6000;
+      const near = map.within(at.x, at.y, reach).filter((i) => {
+        const q = nearestOn(map.shape(i), at.x, at.y);
+        return Math.hypot(q.x - at.x, q.y - at.y) < reach;
+      });
+      map.moving = false;
+      await open({
+        at,
+        lines: near.map((i) => ({ link: i, layer: layerOf(i), points: map.shape(i) })),
+        link,
+        layer: layerOf(link),
+        owner: ownerOf(link).name,
+        inches: net.inches[link]!,
+        strands: net.strands[link]!,
+        bore: bore(net.inches[link]!),
+        flow: link < net.gas ? now.flow[link]! : 0,
+        pressure: link < net.gas ? (now.pressure[link] ?? 0) : 0,
+        barrels: barrels(net.company[link]!, layerOf(link)),
+        running: !stopped.has(pumped(link)),
+        gas: flow.gas,
+        station: st && Math.hypot(st.x * 10 - at.x, st.y * 10 - at.y) < 1500 ? st : undefined,
+      });
+    } catch (e) {
+      say(`The 3D view didn’t open: ${e instanceof Error ? e.message : e}`);
+    }
+    map.moving = !reduced;
+    map.redraw();
+    facing();
+  }
+
+  /* ---------- Begin ---------- */
+  new ResizeObserver(() => {
+    if (map.resize()) looked();
+  }).observe(canvas);
+  legend();
+  paint();
+  move(flow.flow);
+  const asked = location.hash.match(/^#at=(-?[\d.]+),(-?[\d.]+),([\d.]+)$/);
+  if (asked) {
+    const [x, y] = albers(Number(asked[1]), Number(asked[2]));
+    Object.assign(map.view, { x, y, scale: 1 / Math.min(9000, Math.max(4, Number(asked[3]))) });
+    looked();
+  } else go(country, true);
+  strokes();
+  new IntersectionObserver((seen) => {
+    map.moving = !reduced && seen.at(-1)!.isIntersecting;
+    map.redraw();
+  }).observe(canvas);
+  say("Solving the gas network on your device…");
+  el.dataset.ready = "";
+  ask({ do: "open", wasm: new URL(FLOW_WASM_URL, location.href).href, data: new URL(FLOW_URL, location.href).href });
+}
+
+start().catch((e) => say(`The map didn’t load: ${e instanceof Error ? e.message : e}`));

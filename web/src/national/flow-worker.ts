@@ -1,0 +1,58 @@
+/** The network solver in a thread of its own: one step of the national network can take a good part of a second. */
+import { fetched, flowFile, type FlowFile } from "./data";
+import { FlowNet, painted, type Totals } from "./flow";
+
+export type Asked =
+  | { do: "open"; wasm: string; data: string }
+  | { do: "step"; seconds: number }
+  | { do: "shut"; run: number; shut: boolean }
+  | { do: "stop"; place: number; off: boolean }
+  | { do: "need"; scale: number }
+  | { do: "reset" };
+export type Told =
+  | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; powers: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: "open" | "step" | "reset" }
+  | { said: "stopped"; place: number; count: number }
+  | { said: "refused"; why: string; asked: Asked["do"] };
+
+const page = self as unknown as { postMessage(told: Told, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<Asked>) => void) | null };
+let file: FlowFile, net: FlowNet;
+
+function state(ms: number, because: "open" | "step" | "reset") {
+  const flows = net.flows(), pressures = net.pressures(), served = net.served(), powers = net.powers();
+  const { flow, pressure } = painted(file, flows, pressures);
+  page.postMessage({ said: "state", flows, pressures, served, powers, flow, pressure, totals: net.totals(), ms, because }, [flows.buffer, pressures.buffer, served.buffer, powers.buffer, flow.buffer, pressure.buffer]);
+}
+
+// One at a time and in order: a step must not begin before the line it follows is shut.
+let queue = Promise.resolve();
+page.onmessage = ({ data }) => {
+  queue = queue.then(async () => {
+    try {
+      if (data.do === "open") {
+        const [packed, wasm] = await Promise.all([
+          fetched(data.data),
+          fetch(data.wasm).then((r) => {
+            if (!r.ok) throw Error(`${data.wasm.split("?")[0]} answered ${r.status}`);
+            return r.arrayBuffer();
+          }),
+        ]);
+        file = flowFile(packed);
+        const from = performance.now();
+        net = await FlowNet.open(wasm, file);
+        return state(performance.now() - from, "open");
+      }
+      const from = performance.now();
+      if (data.do === "step") {
+        net.step(data.seconds);
+        state(performance.now() - from, "step");
+      } else if (data.do === "reset") {
+        net.reset();
+        state(performance.now() - from, "reset");
+      } else if (data.do === "shut") net.shut(data.run, data.shut);
+      else if (data.do === "need") net.need(data.scale);
+      else page.postMessage({ said: "stopped", place: data.place, count: net.stop(data.place, data.off) });
+    } catch (e) {
+      page.postMessage({ said: "refused", why: e instanceof Error ? e.message : String(e), asked: data.do });
+    }
+  });
+};
