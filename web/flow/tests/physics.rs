@@ -1,0 +1,251 @@
+//! The solver against answers known without it: closed forms, symmetry, conservation and refusals.
+
+use fpline_web_flow::net::{BOTTOM, Net, PSI, TOP};
+use fpline_web_flow::pipe::{GRAVITY, Gas, Run, friction, fully_rough, liquid_loss, speed};
+
+const GAS: Gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
+const MILE: f64 = 1_609.344;
+
+fn net(runs: Vec<Run>, put: &[f64]) -> Net {
+    Net::new(GAS, runs, vec![0.0; put.len()], put.to_vec(), vec![false; put.len()]).unwrap()
+}
+fn close(a: f64, b: f64, within: f64) {
+    assert!((a - b).abs() <= within * b.abs().max(1e-300), "{a} is not within {within} of {b}");
+}
+
+#[test]
+fn friction_is_poiseuille_when_slow_and_colebrook_when_fast() {
+    for re in [0.01, 1.0, 100.0, 1_500.0] {
+        close(friction(re, 1e-5).0, 64.0 / re, 1e-3);
+    }
+    // Colebrook's equation solved to rest, over the range of real pipelines. Churchill is within a few per cent of it.
+    for re in [1e5, 1e6, 1e7, 5e7] {
+        for rough in [1e-5, 5e-5, 1e-3] {
+            let mut x: f64 = 8.0;
+            for _ in 0..60 {
+                x = -2.0 * (rough / 3.7 + 2.51 * x / re).log10();
+            }
+            close(friction(re, rough).0, x.powi(-2), 0.03);
+        }
+    }
+    close(friction(1e12, 1e-4).0, fully_rough(1e-4), 1e-4);
+    // The slope the solver steps by is the formula's own.
+    for re in [500.0, 3_000.0, 1e5, 1e7] {
+        let d = 1e-5;
+        let by_hand = (friction(re * (1.0 + d), 3e-5).0.ln() - friction(re * (1.0 - d), 3e-5).0.ln()) / (2.0 * d);
+        assert!((friction(re, 3e-5).1 - by_hand).abs() < 1e-3, "slope at {re}: {} against {by_hand}", friction(re, 3e-5).1);
+    }
+}
+
+#[test]
+fn one_pipe_falls_by_the_general_flow_equation() {
+    // Worked straight from d(p²)/dx = −f·ZRT·G²/D, with nothing of the crate's but the friction factor.
+    let (length, bore, q) = (70.0 * MILE, 0.8, 300.0);
+    let run = Run::pipe(&GAS, 0, 1, length, bore, 1.0);
+    let area = std::f64::consts::PI * bore * bore / 4.0;
+    let flux = GAS.rho * q / area;
+    let f = friction(flux * bore / GAS.mu, GAS.rough / bore).0;
+    let fall = f * GAS.zrt * flux * flux / bore * length;
+    close(run.head(&GAS, q).0, fall, 1e-9);
+    let mut n = net(vec![run], &[q, -q]);
+    let r = n.balance().unwrap();
+    close(n.flow[0], q, 1e-9);
+    assert!(r.imbalance < 1e-10);
+    n.pressurise();
+    close(n.pressure[1], (TOP * TOP - fall).sqrt(), 1e-9);
+    // Speed from mass: what passes a section each second is density times area times speed.
+    let p = n.pressure[1];
+    close(speed(&GAS, &run, q, p) * area * p / GAS.zrt, q * GAS.rho, 1e-12);
+}
+
+#[test]
+fn parallel_pipes_share_by_their_resistance_and_a_mesh_by_symmetry() {
+    let small = Run::pipe(&GAS, 0, 1, 1e5, 0.5, 1.0);
+    let large = Run::pipe(&GAS, 0, 1, 1e5, 0.9, 1.0);
+    let mut n = net(vec![small, large], &[400.0, -400.0]);
+    n.balance().unwrap();
+    close(small.head(&GAS, n.flow[0]).0, large.head(&GAS, n.flow[1]).0, 1e-7);
+    close(n.flow[0] + n.flow[1], 400.0, 1e-9);
+    assert!(n.flow[1] > 4.0 * n.flow[0]);
+    // A square fed at one corner and emptied at the opposite one: half goes each way, and nothing crosses the diagonal.
+    let p = |a, b| Run::pipe(&GAS, a, b, 1e5, 0.6, 1.0);
+    let mut n = net(vec![p(0, 1), p(1, 3), p(0, 2), p(2, 3), p(1, 2)], &[100.0, 0.0, 0.0, -100.0]);
+    n.balance().unwrap();
+    for i in 0..4 {
+        close(n.flow[i], 50.0, 1e-7);
+    }
+    assert!(n.flow[4].abs() < 1e-5, "{} crosses a level diagonal", n.flow[4]);
+}
+
+#[test]
+fn the_balance_spends_the_least_work_of_any_that_delivers() {
+    // Push extra gas round a loop either way: whatever still balances every place must cost more.
+    let runs = vec![Run::pipe(&GAS, 0, 1, 1e5, 0.6, 1.0), Run::pipe(&GAS, 1, 2, 2e5, 0.5, 1.0), Run::pipe(&GAS, 0, 2, 3e5, 0.7, 1.0)];
+    let mut n = net(runs.clone(), &[120.0, -30.0, -90.0]);
+    n.balance().unwrap();
+    // ∫ head dq, the content each run contributes; its minimum over loops is the network's own equations.
+    let content = |q: &[f64]| -> f64 {
+        runs.iter().zip(q).map(|(r, q)| (0..2_000).map(|k| r.head(&GAS, q * (f64::from(k) + 0.5) / 2_000.0).0 * q / 2_000.0).sum::<f64>()).sum()
+    };
+    let best = content(&n.flow);
+    for extra in [-2.0, -0.2, 0.2, 2.0] {
+        let round = [n.flow[0] + extra, n.flow[1] + extra, n.flow[2] - extra];
+        assert!(content(&round) > best, "sending {extra} round the loop should cost more");
+    }
+}
+
+#[test]
+fn gas_at_rest_follows_the_barometric_law() {
+    let climb = 600.0;
+    let run = Run::pipe(&GAS, 0, 1, 5e4, 0.6, 1.0);
+    let mut n = Net::new(GAS, vec![run], vec![0.0, climb], vec![1.0, -1.0], vec![false; 2]).unwrap();
+    n.balance().unwrap();
+    n.pressurise();
+    // One cubic metre a second is next to rest: friction takes under a millionth.
+    close(n.pressure[1], TOP * (-GRAVITY * climb / GAS.zrt).exp(), 2e-5);
+    // Downhill the pressure would pass the stations' own, and a regulator holds it there.
+    let mut n = Net::new(GAS, vec![run], vec![climb, 0.0], vec![1.0, -1.0], vec![false; 2]).unwrap();
+    n.balance().unwrap();
+    n.pressurise();
+    close(n.pressure[1], TOP, 1e-12);
+}
+
+fn trunk(stations: &[usize]) -> Net {
+    let count = 11;
+    let runs = (0..count - 1).map(|i| Run::pipe(&GAS, i, i + 1, 35.0 * MILE, 0.85, 1.0)).collect();
+    let mut put = vec![0.0; count];
+    put[0] = 420.0;
+    put[count - 1] = -420.0;
+    let mut n = Net::new(GAS, runs, vec![0.0; count], put, (0..count).map(|i| stations.contains(&i)).collect()).unwrap();
+    n.balance().unwrap();
+    n.pressurise();
+    n
+}
+
+#[test]
+fn a_base_state_stays_put_and_keeps_its_gas() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    assert_eq!(n.supposed, 0);
+    assert!(n.pressure.iter().all(|p| *p >= BOTTOM && *p <= TOP * (1.0 + 1e-12)));
+    let (before, pack) = (n.pressure.clone(), n.pack());
+    for _ in 0..24 {
+        assert!(n.step(3_600.0).unwrap().imbalance < 1e-7);
+    }
+    for (a, b) in n.pressure.iter().zip(&before) {
+        close(*a, *b, 1e-6);
+    }
+    close(n.pack(), pack, 1e-6);
+    close(n.delivered(), 1.0, 1e-12);
+}
+
+#[test]
+fn stored_gas_is_exactly_what_came_in_less_what_went_out() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    // Line pack by hand: volume times pressure over ZRT gives mass, and each run holds half at either end.
+    let by_hand: f64 = n.runs.iter().map(|r| r.volume * (n.pressure[r.a] + n.pressure[r.b]) / 2.0 / GAS.zrt / GAS.rho).sum();
+    close(n.pack(), by_hand, 1e-12);
+    n.need = 1.25;
+    let dt = 1_800.0;
+    for _ in 0..12 {
+        let was = n.pack();
+        n.step(dt).unwrap();
+        let moved: f64 = (0..n.put.len()).map(|i| n.put[i] * n.served[i] * if n.put[i] < 0.0 { 1.25 } else { 1.0 }).sum::<f64>() * dt;
+        assert!((n.pack() - was - moved).abs() < 1e-6 * n.pack(), "{} against {moved}", n.pack() - was);
+        assert!(n.pack() < was, "taking out more than comes in must draw the line down");
+    }
+}
+
+#[test]
+fn a_shut_line_starves_downstream_after_hours_and_fills_upstream() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    n.shut(5, true);
+    let start = n.pressure.clone();
+    n.step(600.0).unwrap();
+    assert!(n.pressure[6] < start[6] && n.pressure[5] > start[5]);
+    assert!(n.delivered() > 0.999, "the gas already in the line keeps deliveries whole at first");
+    for _ in 0..200 {
+        n.step(3_600.0).unwrap();
+    }
+    assert!(n.delivered() < 0.05, "with nothing coming, deliveries stop: {}", n.delivered());
+    assert_eq!(n.flow[5], 0.0);
+    // Opened again, it recovers.
+    n.shut(5, false);
+    for _ in 0..600 {
+        n.step(3_600.0).unwrap();
+    }
+    close(n.delivered(), 1.0, 1e-3);
+}
+
+#[test]
+fn a_smaller_step_changes_the_answer_less_and_less() {
+    let run = |steps: u32| {
+        let mut n = trunk(&[2, 4, 6, 8]);
+        n.shut(5, true);
+        for _ in 0..steps {
+            n.step(4.0 * 3_600.0 / f64::from(steps)).unwrap();
+        }
+        n.pressure[8]
+    };
+    let fine = run(192);
+    let (coarse, middle) = ((run(12) - fine).abs(), (run(24) - fine).abs());
+    // First order in time: half the step, about half the error.
+    assert!(middle < 0.65 * coarse, "{coarse} then {middle}");
+}
+
+#[test]
+fn stopping_a_station_lowers_what_lies_beyond_it_and_saves_its_power() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    let power: f64 = (0..n.runs.len()).map(|i| n.power(i)).sum();
+    assert!(power > 1e6, "four stations move real power: {power}");
+    let before = n.pressure[7];
+    assert_eq!(n.stop(6, true), 1);
+    assert_eq!(n.stop(5, true), 0, "there is no compressor at place 5");
+    for _ in 0..24 {
+        n.step(3_600.0).unwrap();
+    }
+    assert!(n.pressure[7] < before - 5.0 * PSI);
+    assert_eq!(n.power(5), 0.0);
+}
+
+#[test]
+fn a_station_never_lets_gas_run_back() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    // Take the feed away: beyond the stations gas would fall back toward the empty end if they let it.
+    n.put[0] = 0.0;
+    n.shut(0, true);
+    for _ in 0..48 {
+        n.step(3_600.0).unwrap();
+        for at in [1, 3, 5, 7] {
+            assert!(n.flow[at] > -1e-2, "run {at} runs back at {}", n.flow[at]);
+        }
+    }
+}
+
+#[test]
+fn a_long_line_without_stations_is_given_them_and_says_so() {
+    let n = trunk(&[]);
+    assert!(n.supposed >= 2, "350 miles needs stations: {}", n.supposed);
+    assert!(n.pressure.iter().all(|p| *p >= BOTTOM));
+}
+
+#[test]
+fn what_cannot_be_is_refused() {
+    let run = Run::pipe(&GAS, 0, 1, 1e5, 0.6, 1.0);
+    assert!(net(vec![run], &[10.0, -9.0]).balance().unwrap_err().contains("more than it gives out"));
+    let mut cut = net(vec![run], &[10.0, -10.0]);
+    cut.shut(0, true);
+    assert!(cut.balance().is_err(), "a shut line can't deliver");
+    assert!(Net::new(GAS, vec![Run { b: 0, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
+    assert!(Net::new(GAS, vec![Run { k: f64::NAN, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
+    assert!(cut.step(0.0).is_err());
+    assert!(cut.step(f64::NAN).is_err());
+}
+
+#[test]
+fn a_liquid_loses_darcys_head_and_pays_for_its_climb() {
+    // Water at 1 m/s in a smooth 0.5 m pipe: Re 500,000, f near 0.0132 (Moody chart), so 13.2 Pa a metre.
+    let q = std::f64::consts::PI / 4.0 * 0.25;
+    close(liquid_loss(q, 0.5, 1e-9, 1_000.0, 1_000.0, 1e-3, 0.0, 0.0), 0.0132 * 1_000.0 / 0.5 * 500.0, 0.02);
+    close(liquid_loss(0.0, 0.5, 1e-9, 1_000.0, 850.0, 1e-3, 10.0, 110.0), 850.0 * GRAVITY * 100.0, 1e-12);
+    assert!(liquid_loss(-q, 0.5, 1e-9, 1_000.0, 1_000.0, 1e-3, 0.0, 0.0) < 0.0);
+}
