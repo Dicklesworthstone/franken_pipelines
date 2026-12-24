@@ -19,7 +19,7 @@ bun run deploy   # build, then wrangler deploy to franken-pipelines.com and www
 | `src/client/` | The opening scene, the model company, search, share buttons, the dot charts (`swarm.ts`) and the bridge to the engine |
 | `src/data.ts` | Reads refusals, questions and crates from the repository, and the last commit, at build time |
 | `src/wording.ts` | Tidies registry text for display |
-| `src/styles/` | `1-base.css` for the page, `2-figures.css` for the figures, `3-places.css` for the model company, `4-stages.css` for the large demos |
+| `src/styles/` | `1-base.css` for the page, `2-figures.css` for the figures, `3-places.css` for the model company, `4-stages.css` for the large demos, `5-national.css` for the national map |
 | `engine/` | The Rust bridge, built as two modules: `engine.wasm` for the calculations and `terminal.wasm` for the `fpline` catalog and parser |
 | `filings/` | The public records the demos run on |
 | `src/places.ts` | Photographs the model company into `media/places/`, with the position of each label in `marks.json` |
@@ -37,6 +37,31 @@ Run `bun run wasm` after changing `engine/` or one of the crates it uses, then c
 | `filings/gas-accounts.json` | Form 2 page 520, lines 16, 30, 32 and 34, for 2024 and 2025, from the same project (doi 10.5281/zenodo.23296841) |
 
 FERC filings are public records. Values are as filed. Each pipeline carries the name in its latest Form 2 or Form 6 and the owners that filing lists on page 102: its main parent, or each joint owner. Capitals and obvious typing slips in names are tidied. People's names and contact details are left out. `src/panels.ts` runs the crates over all three files on every build and stops it if the oil index no longer matches FERC's workbook to 15 digits or a gas account no longer matches its filed arithmetic. `src/engine.test.ts` checks the same results.
+
+## The national map
+
+`/map/` draws every line in EIA's four pipeline layers and solves the gas network in the reader's browser.
+
+| Path | What it does |
+|---|---|
+| `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes and balances the flows, `check.py` scores the flows against EIA |
+| `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `facts.json` and `states.json` |
+| `data/openstreetmap/` | Lines in Canada and Mexico, under the Open Database License. Keep them in their own file |
+| `flow/` | The network solver, in Rust on FrankenSim's sparse factorization. `bun run wasm flow` builds it |
+| `src/national/` | The page: the WebGL2 map, the solver's worker and the 3D view |
+
+```bash
+python3 -B scripts/national/build.py TWIN SOURCES            # rebuild data/national
+python3 -B scripts/national/abroad.py SOURCES                # rebuild data/openstreetmap
+python3 -B scripts/national/check.py TWIN SOURCES 2025 2024  # score the flows
+python3 -B -m unittest discover -s scripts/national          # test the build
+```
+
+`TWIN` holds the captured EIA, PHMSA and Census files, and `SOURCES` the station list, terrain tiles and OpenStreetMap extracts.
+
+EIA's state-to-state flows are never an input. They are what `check.py` scores the model on, so keep them out of `model.py` and `gasnet.py`. Links the map doesn't draw are supposed by `ties.py` and never shown as pipe. The page tags pipe sizes Estimated and flows Simulated.
+
+The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map.
 
 ## Pictures
 
