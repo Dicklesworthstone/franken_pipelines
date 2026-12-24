@@ -25,7 +25,7 @@ use crate::moc::{Line, Window};
 use crate::network::{Boundary, Device, Link, Network, Pipe, Place, Relief, Station};
 use crate::run::{Change, Plan, day};
 use crate::solve::{Mode, Solver, State};
-use crate::{Binding, Refused, capacity, run};
+use crate::{Binding, Refused, capacity, choice, run};
 use fpline_core::numeric::CanonicalF64;
 use std::collections::BTreeMap;
 
@@ -40,7 +40,7 @@ fn bad(why: impl Into<String>) -> Refused {
 }
 
 /// A finite number for a caller. Adding zero turns −0 into 0.
-fn num(v: f64) -> Result<CanonicalF64, Refused> {
+pub(crate) fn num(v: f64) -> Result<CanonicalF64, Refused> {
     CanonicalF64::new(v + 0.0).map_err(|e| Refused::OutsideValidity(format!("an answer isn't a number: {e}")))
 }
 
@@ -375,6 +375,31 @@ impl Model {
                 worst_residual: num(r.gap)?,
             },
         })
+    }
+
+    /// The cheapest way to work out the planned run that is accurate enough, and why every other way was passed over.
+    ///
+    /// `within` says how far off an answer may be, as `swing_percent=1 pressure_pa=50000 work_percent=1`: the swing in stored
+    /// gas, any customer's lowest pressure and any station's work. Those are D-15's values, kept for any it leaves out. The
+    /// choice is measured on this network and these events, so other events need their own.
+    pub fn choose(&self, within: &str) -> Result<choice::Choice, Refused> {
+        let words: Vec<&str> = within.split_whitespace().collect();
+        let (mut p, usual) = (Pairs::of(within, &words)?, choice::Off::default());
+        let mut most = |name: &str, usual: f64, scale: f64| -> Result<f64, Refused> {
+            match p.maybe(name)? {
+                Some(v) if v > 0.0 => Ok(v / scale),
+                Some(_) => Err(bad(format!("{name} has to be more than nothing in: {within}"))),
+                None => Ok(usual),
+            }
+        };
+        let allowed = choice::Off {
+            swing: most("swing_percent", usual.swing, 100.0)?,
+            low: most("pressure_pa", usual.low, 1.0)?,
+            work: most("work_percent", usual.work, 100.0)?,
+        };
+        p.done()?;
+        let events: Vec<run::Event> = self.events.iter().map(|e| e.inner).collect();
+        choice::choose(&self.net, &events, self.plan, allowed)
     }
 
     /// The most `place` can take while every customer keeps their floor, and what stops it taking more.

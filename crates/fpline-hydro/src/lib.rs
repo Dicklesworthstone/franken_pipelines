@@ -2,7 +2,8 @@
 //!
 //! [`Model::read`] takes a network written one item to a line. Then [`Model::steady`] finds where it settles,
 //! [`Model::day`] runs it through its events, [`Model::capacity`] finds the most a place can take and what stops it taking
-//! more, and [`Surge::read`] follows the pressure wave of a valve closing on a liquid line.
+//! more, and [`Surge::read`] follows the pressure wave of a valve closing on a liquid line. [`Model::choose`] measures which
+//! steps are the cheapest that work the day out accurately enough.
 //!
 //! The steady state and the day use the same equations: the steady state is the step with its storage and inertia terms
 //! removed (INV-HYD-02). Everything is in SI units, and every public number names its unit. The numbers are a model's, not a
@@ -11,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod capacity;
+mod choice;
 mod compressor;
 mod friction;
 mod gas;
@@ -23,6 +25,7 @@ mod solve;
 #[cfg(test)]
 mod tests;
 
+pub use choice::{Accuracy, Choice, Way};
 pub use model::{
     CapacityReport, DayReport, Event, Excursion, LinkReading, Low, Model, PlaceReading, Receipt, Snapshot, StationDay, Surge, SurgeReport,
 };
@@ -66,7 +69,7 @@ pub enum Refused {
     StepTooLong(String),
     /// A station kept switching between two limits within one step.
     Chatter { station: String },
-    /// The output needs an event path that has not been validated.
+    /// The output needs evidence there isn't: an event path nobody has validated, or a run fine enough to judge by.
     Unvalidated(String),
     /// A command would take a place above its operating limit.
     AboveLimit(Binding),

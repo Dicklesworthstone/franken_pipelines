@@ -27,7 +27,7 @@ in SI units and each name says which. A misspelt name, a missing value or a repe
 
 ## Outputs
 
-`Snapshot`, `DayReport`, `CapacityReport` and `SurgeReport`. Every number is a `CanonicalF64` whose field name ends in its
+`Snapshot`, `DayReport`, `CapacityReport`, `SurgeReport` and `Choice`. Every number is a `CanonicalF64` whose field name ends in its
 unit. A day carries a receipt: the digest of the network, θ, the step sizes, how many steps and iterations it took, steps
 shortened after events counted apart from steps halved for the solver, what held each station before and after every event,
 and the worst gain or loss of gas in any step.
@@ -73,6 +73,10 @@ a sudden trip; the default is 0.55, with steps of 5 minutes that start at 30 sec
 holds that default to D-15's contract on 100 made-up days of each fixture network, against steps of a minute at most on a
 mesh four times as fine: 1% of the day's swing in linepack, 0.05 MPa on the lowest delivery and 1% of shaft work at the
 95th percentile. Up to 1,500 places. The surge check covers one level line with a tank at its start.
+
+`Model::choose` measures the same three on the caller's own network and events, for the settled state and for steps from
+30 minutes down to 2, and names the cheapest that is accurate enough. It judges the steps and the cells, not the
+equations. It refuses (230) when the finer run it judges by hasn't itself settled to a fifth of what is allowed.
 
 ## Oracles
 
