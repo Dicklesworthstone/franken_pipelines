@@ -240,7 +240,7 @@ fn publish_epochs(node: &mut ServiceNode, registry: u64, schema: u64) -> String 
     let anchor = publish_anchor(&node.ledger, &id, registry, schema, node.sessions.policy_epoch(), node.tz_snapshot_digest,
         node.stack_lock_digest, "diff-test", time()).unwrap();
     let stored = StoredAnchor { anchor, observed_at: time().observed_at().unix_seconds() };
-    stored.persist(&node.data_dir.join("ops"), node.sessions.active_world()).unwrap();
+    stored.persist(&node.data_dir, node.sessions.active_world()).unwrap();
     node.anchors.insert(id.clone(), stored);
     node.latest_anchor_id = Some(id.clone());
     id
