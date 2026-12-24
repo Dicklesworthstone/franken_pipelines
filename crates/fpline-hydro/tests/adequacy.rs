@@ -1,11 +1,14 @@
-//! GATE-PHYS-ADEQ, the part one solver can answer: whether the step a run takes when it isn't told otherwise is short
-//! enough (D-15). A hundred made-up days on each of two networks are run twice, as they come and against a reference with
-//! steps of a minute at most, 4 s after an event, on a mesh four times as fine. The contract is on the 95th percentile of
-//! each network's days: 1% of the day's swing in linepack, 0.05 MPa on any customer's lowest pressure and 1% of any
-//! station's work.
+//! GATE-PHYS-ADEQ: whether a run is close enough to the truth when it takes the step it takes unless told otherwise (D-15).
 //!
-//! The comparison with the acoustic solver (R3) isn't here: that solver doesn't exist yet.
+//! A hundred made-up days on each of two networks are held against two references. One is the same solver with steps of a
+//! minute at most, 4 s after an event, on a mesh four times as fine: it judges the step. The other is R3, the explicit
+//! solver in `acoustic`, which follows every sound wave and shares no code with the crate: it judges the equations too. The
+//! contract is on the 95th percentile of each network's days: 1% of the day's swing in linepack, 0.05 MPa on any customer's
+//! lowest pressure and 1% of any station's work.
 
+mod acoustic;
+
+use acoustic::Seen;
 use fpline_hydro::{DayReport, Model};
 use std::fmt::Write as _;
 
@@ -124,12 +127,21 @@ fn finer(day: &str, times: u32) -> String {
     })
 }
 
+fn seen(day: &DayReport) -> Seen {
+    Seen {
+        swing: day.swing_kg.get(),
+        lows: day.lows.iter().map(|l| l.pressure_pa.get()).collect(),
+        work: day.stations.iter().map(|s| s.work_j.get()).collect(),
+    }
+}
+
 /// How far `got` is from `want` in each of the contract's three.
-fn apart(got: &DayReport, want: &DayReport) -> [f64; 3] {
+fn apart(got: &Seen, want: &Seen) -> [f64; 3] {
+    assert!(got.lows.len() == want.lows.len() && got.work.len() == want.work.len());
     let share = |got: f64, want: f64| if want == 0.0 { if got == 0.0 { 0.0 } else { f64::INFINITY } } else { (got / want - 1.0).abs() };
-    let lows = got.lows.iter().zip(&want.lows).map(|(g, w)| (g.pressure_pa.get() - w.pressure_pa.get()).abs() / 1e6);
-    let work = got.stations.iter().zip(&want.stations).map(|(g, w)| share(g.work_j.get(), w.work_j.get()));
-    [share(got.swing_kg.get(), want.swing_kg.get()), lows.fold(0.0, f64::max), work.fold(0.0, f64::max)]
+    let lows = got.lows.iter().zip(&want.lows).map(|(g, w)| (g - w).abs() / 1e6);
+    let work = got.work.iter().zip(&want.work).map(|(g, w)| share(*g, *w));
+    [share(got.swing, want.swing), lows.fold(0.0, f64::max), work.fold(0.0, f64::max)]
 }
 
 /// Runs `check` on every seed, on up to eight threads.
@@ -157,7 +169,7 @@ fn the_usual_step_keeps_its_contract_on_a_hundred_days_of_each_network() {
     for (name, day) in NETWORKS {
         let days = each(DAYS, |seed| {
             let text = day(seed);
-            apart(&run(&text, "run hours=24"), &run(&finer(&text, 4), REFERENCE))
+            apart(&seen(&run(&text, "run hours=24")), &seen(&run(&finer(&text, 4), REFERENCE)))
         });
         assert_eq!(days.len(), 100);
         holds(name, &days, 1.0);
@@ -170,7 +182,7 @@ fn the_reference_has_settled() {
     for (name, day) in NETWORKS {
         let days = each(4, |seed| {
             let text = finer(&day(seed), 4);
-            apart(&run(&text, REFERENCE), &run(&finer(&text, 2), "run hours=24 step_s=30 event_step_s=2"))
+            apart(&seen(&run(&text, REFERENCE)), &seen(&run(&finer(&text, 2), "run hours=24 step_s=30 event_step_s=2")))
         });
         holds(name, &days, 0.2);
     }
@@ -181,7 +193,48 @@ fn the_reference_has_settled() {
 fn a_step_that_ignores_events_breaks_the_contract() {
     let days = each(24, |seed| {
         let text = y_day(seed);
-        apart(&run(&text, "run hours=24 step_s=1800 event_step_s=1800"), &run(&finer(&text, 4), REFERENCE))
+        apart(&seen(&run(&text, "run hours=24 step_s=1800 event_step_s=1800")), &seen(&run(&finer(&text, 4), REFERENCE)))
     });
     assert!(days.iter().filter(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)).count() > 2, "{days:?}");
+}
+
+/// The cells of the acoustic reference, m. At a pipeline's speed of sound that is a step of 2.3 s.
+const CELL: f64 = 2_000.0;
+
+/// R2 against R3: the same hundred days of each network, by equations that keep every wave.
+#[test]
+fn the_usual_step_keeps_its_contract_against_the_acoustic_solver() {
+    for (name, day) in NETWORKS {
+        let days = each(DAYS, |seed| {
+            let text = day(seed);
+            let got = run(&text, "run hours=24");
+            apart(&seen(&got), &acoustic::day(&text, &got.start, CELL))
+        });
+        assert_eq!(days.len(), 100);
+        holds(&format!("{name} against R3"), &days, 1.0);
+    }
+}
+
+/// The acoustic reference on cells half as long, and so with steps half as long: settled to a fifth of the contract.
+#[test]
+fn the_acoustic_solver_has_settled() {
+    for (name, day) in NETWORKS {
+        let days = each(4, |seed| {
+            let text = day(seed);
+            let start = run(&text, "run hours=24").start;
+            apart(&acoustic::day(&text, &start, CELL), &acoustic::day(&text, &start, CELL / 2.0))
+        });
+        holds(&format!("{name}, R3 on finer cells"), &days, 0.2);
+    }
+}
+
+/// The comparison notices a wrong pipe: one with walls four times as rough, given to R3 alone, breaks the contract.
+#[test]
+fn the_acoustic_solver_disagrees_about_a_different_pipe() {
+    let days = each(8, |seed| {
+        let text = line_day(seed);
+        let got = run(&text, "run hours=24");
+        apart(&seen(&got), &acoustic::day(&text.replace("roughness_m=1.5e-5", "roughness_m=6e-5"), &got.start, CELL))
+    });
+    assert!(days.iter().all(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)), "{days:?}");
 }
