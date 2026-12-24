@@ -37,6 +37,7 @@ def main():
                            replay_argv=["bash", PATHS["script"]])
     stage = "discover"
     failed = False
+    last = None  # the most recent reply, named on stderr if a step fails
 
     def emit(ok, ex=None, elapsed=0, refusal=None):
         nonlocal failed
@@ -51,7 +52,7 @@ def main():
             raise RuntimeError(stage)
 
     def run(step, words, anchor, check=None, reject=None):
-        nonlocal stage
+        nonlocal stage, last
         stage = step
         rc, frame, _, ex, ms = cli.invoke(reader, words, "ratebase.screen", {}, None, anchor_before=head)
         after = cli.current_anchor(reader)
@@ -60,6 +61,8 @@ def main():
             if word in ("--credential-file", "--socket"):
                 ex["argv"][i+1] = "<" + word[2:] + ">"
         d, refusal = frame["data"], frame.get("refusal")
+        last = {"rc": rc, "event": frame.get("event"), "refusal": refusal, "anchor_moved": head != after,
+                "data": json.dumps(d, sort_keys=True)[:1500]}
         ok = (frame["verb"] == "ratebase.screen" and head == after and len(frame["flags"]) == 10
               and all(v is False for v in frame["flags"].values()))
         if reject:
@@ -126,7 +129,7 @@ def main():
         run("empty", command + ["--year", "2023"] + vintage, end, reject=("FPLINE-REF-272", "RateBasisJoinMissing"))
         run("repeat", selection + ["--as-of", end], end, check=lambda d: d == result)
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
-        print(f"BD-999 {stage} failed ({type(exc).__name__})", file=sys.stderr)
+        print(f"BD-999 {stage} failed ({type(exc).__name__}: {exc}); last reply: {last}", file=sys.stderr)
         if not failed:
             log.emit(step=stage + ".unavailable", inputs={"fixture": pins["fixtures"]},
                      expected={"t": "bool", "v": True, "src": "spec:BD-999/" + stage},
