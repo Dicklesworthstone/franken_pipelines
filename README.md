@@ -43,8 +43,8 @@ The plan describes a system that keeps the evidence attached, end to end:
   (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`, read-only `question.run`, NS-10 orientation),
   `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk/stamp (`fpline-stamp`) and neutral D-12
   accounting outbox (`fpline-fa-bridge`) domain crates, and `xtask` governance checks are compiled and tested
-  remotely via `rch`. Landed is not the same as verified: 16 beads are waiting for a central test run, and 9 beads
-  have closed, the last on 2026-12-03.
+  remotely via `rch`. Landed is not the same as verified: on 2026-12-24, 13 beads were waiting for a central test
+  run and 3 were back in rework, and 9 beads have closed, the last on 2026-12-03.
 - **No M0 gate has a recorded pass yet, and M0 acceptance is due 2027-02-26 (§55.11).** The M0 delivery record
   (`BD-107`, GATE-DLV-00) and the KA-RB oracle runs (`BD-076`, `BD-080`, `BD-083`) are open. `xtask check-scope`
   (GATE-SCOPE-01) fails on five crates over their line limits: `fpline-service`, `xtask`, `fpline-harvest`,
@@ -58,7 +58,8 @@ The plan describes a system that keeps the evidence attached, end to end:
     `crates/fpline-tariff/tests/ceiling_fr_worked_examples.rs`;
   - the Page 520 census on the site's 223 Form 2 rows, in `crates/fpline-ratebase/tests/page520_site_rows.rs`.
 
-  They type-check but have not run centrally yet. The product's own `ratebase known-answer run KA-RB-01` still
+  All three passed in the verifier's central run at 14fbf1c5 on 2026-12-24: 6 tests, 0 failed. That is evidence
+  for BD-076, BD-083 and BD-089, not a close. The product's own `ratebase known-answer run KA-RB-01` still
   needs the owner-admitted workbook captures (`BD-232`) and reports `known_answer_qualified: false`.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
