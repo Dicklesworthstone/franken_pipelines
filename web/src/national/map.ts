@@ -49,7 +49,9 @@ void main() {
   vec2 along = len > 0.0 ? d / len : vec2(1, 0);
   vec2 side = vec2(-along.y, along.x);
   float w = width <= 0.0 ? 0.0 : max(width, 0.75) * 0.5 + 0.75;
-  vec2 p = mix(p0, p1, c.x) + along * (c.x * 2.0 - 1.0) * w * 0.5 + side * c.y * w;
+  // A line's ends reach out a little to cover its joints. With no length it is a mark, as wide as it is tall.
+  float reach = len > 0.0 ? w * 0.5 : width * 0.5;
+  vec2 p = mix(p0, p1, c.x) + along * (c.x * 2.0 - 1.0) * reach + side * c.y * w;
   gl_Position = vec4(p * 2.0 / size, 0, 1);
   colour = look;
   across = c.y * w;

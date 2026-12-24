@@ -96,6 +96,14 @@ def load(path):
     return lines
 
 
+def shapeless(path):
+    """How many features the federal map lists with no line to draw."""
+    db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    (every,), (drawn,) = db.execute("SELECT count(*) FROM features").fetchone(), db.execute("SELECT count(DISTINCT layer || ' ' || feature) FROM line_parts WHERE json_array_length(coordinates) > 1").fetchone()
+    db.close()
+    return every - drawn
+
+
 def nearest(p, a, b):
     """Distance from p to the segment a-b, and how far along it (0 to 1) the nearest point lies."""
     dx, dy = b[0] - a[0], b[1] - a[1]

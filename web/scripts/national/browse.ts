@@ -2,11 +2,11 @@
  * Uses the national map as a reader would, in three browsers and two sizes: bun scripts/national/browse.ts [folder]
  *
  * Runs on the built site in out/. Each pass finds a company, picks a line, shuts it, lets the solver run on, puts it back
- * and stands beside it in 3D. With a folder, it leaves a picture of every stage there. Any page error fails the run.
+ * and stands beside it in 3D. Then come the cases a reader seldom meets. With a folder, it leaves a picture of every stage there. Any page error fails the run.
  */
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Browser, type BrowserType, chromium, firefox, webkit } from "playwright-core";
+import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { serve } from "../../src/serve";
 
 const root = resolve(import.meta.dir, "../..");
@@ -20,9 +20,24 @@ const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["l
 ];
 const SIZES: [name: string, width: number, height: number][] = [["desk", 1440, 900], ["phone", 390, 844]];
 
+/** Waits until everything the page asked for has come. Playwright's own "networkidle" is met once a page and stays met. */
+function downloads(page: Page) {
+  let open = 0;
+  page.on("request", () => open++);
+  page.on("requestfinished", () => open--);
+  page.on("requestfailed", () => open--);
+  return async () => {
+    for (let quiet = 0, tries = 0; quiet < 4 && tries < 200; tries++) {
+      await page.waitForTimeout(150);
+      quiet = open ? 0 : quiet + 1;
+    }
+  };
+}
+
 async function pass(browser: Browser, name: string, width: number, height: number) {
   const failed: string[] = [], phone = width < 600;
   const page = await (await browser.newContext({ viewport: { width, height }, hasTouch: phone })).newPage();
+  const come = downloads(page);
   page.on("pageerror", (e) => failed.push(`page error: ${e.message}`));
   page.on("console", (m) => {
     if (m.type() === "error") failed.push(`console: ${m.text().slice(0, 200)}`);
@@ -49,8 +64,15 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.waitForTimeout(1800);
     await shot("2-company");
 
+    await page.locator(".nat-find input").fill("kingsgate");
+    await page.waitForSelector("#nat-found [data-hit]");
+    await page.keyboard.press("Enter");
+    need("a point in Canada gives its flow and way", /leaving Canada[\s\S]*billion ft³ a day/.test(await text("side")));
+    await page.waitForTimeout(1200);
+    await shot("2-canada");
+
     // Safari reports a download cut off by leaving the page as an error of the page's.
-    await page.waitForLoadState("networkidle");
+    await come();
     // Northern Border in Montana, a trunk line from Canada with no other line within 12 km.
     await page.goto(`${server.url.href}map/#at=-106.878,48.632,300`);
     await page.reload();
@@ -74,17 +96,25 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-slot="clock"]')!.hidden);
     need("the line opens again", !/None: shut/.test(await text("side")));
 
+    const asked = Date.now();
     await page.click('[data-do="stand"]');
     await page.waitForSelector(".nat-stand [data-view=pipe]", { timeout: 60_000 });
+    const opened = Date.now() - asked;
     await page.waitForTimeout(4000);
     await shot("5-pipe");
+    const rate = await page.evaluate(() => new Promise<number>((done) => {
+      const from = performance.now();
+      let frames = 0;
+      const tick = () => (performance.now() - from < 3000 ? (frames++, requestAnimationFrame(tick)) : done((frames * 1000) / (performance.now() - from)));
+      requestAnimationFrame(tick);
+    }));
     await page.click(".nat-stand [data-view=air]");
     await page.waitForTimeout(1200);
     await shot("6-air");
     need("the 3D view gives a gas speed", /mph/.test(await page.locator(".nat-stand").innerText()));
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
-    console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut`);
+    console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut, 3D open in ${opened} ms at ${rate.toFixed(0)} frames a second`);
   } catch (e) {
     failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
     await shot("failed").catch(() => undefined);
@@ -92,6 +122,54 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
   }
   for (const f of new Set(failed)) console.log(`  ${f}`);
   await page.context().close();
+  return failed.length;
+}
+
+/** What a reader seldom meets: a browser with no WebGL2, a line under the sea, and the 3D view opened again and again. */
+async function corners(browser: Browser, name: string) {
+  const failed: string[] = [], context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const word = '[data-slot="word"]', settled = "[data-national][data-solved]";
+  try {
+    const plain = await context.newPage();
+    await plain.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext as (...a: unknown[]) => unknown;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+        return a[0] === "webgl2" ? null : get.apply(this, a);
+      } as typeof HTMLCanvasElement.prototype.getContext;
+    });
+    await plain.goto(`${server.url.href}map/`);
+    await plain.waitForFunction((w) => /needs WebGL 2/.test(document.querySelector(w)!.textContent!), word, { timeout: 30_000 });
+    if (!(await plain.locator("#flows table").isVisible())) failed.push("with no WebGL2 the table of flows is missing");
+    await plain.close();
+
+    const page = await context.newPage(), come = downloads(page);
+    const stand = async (at: string) => {
+      await page.goto(`${server.url.href}map/#at=${at}`);
+      await page.reload();
+      await page.waitForSelector(settled, { timeout: 90_000 });
+      await page.locator(".nat-map").focus();
+      await page.keyboard.press("Enter");
+      await page.click('[data-do="stand"]', { timeout: 5000 });
+    };
+    await stand("-90.2,28.4,400");
+    await page.waitForFunction((w) => /no aerial photographs of this place/.test(document.querySelector(w)!.textContent!), word, { timeout: 30_000 });
+    await come();
+    // Browsers keep about sixteen WebGL contexts and drop the oldest, the map's own, when a page leaks them.
+    await stand("-106.878,48.632,300");
+    for (let i = 0; i < 17; i++) {
+      if (i) await page.click('[data-do="stand"]');
+      await page.waitForSelector(".nat-stand [data-view=pipe]", { timeout: 60_000 });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector(".nat-stand", { state: "detached" });
+      await page.waitForSelector('[data-do="stand"]:not([aria-busy])');
+    }
+    if (await page.evaluate(() => (document.querySelector(".nat-map") as HTMLCanvasElement).getContext("webgl2")!.isContextLost())) failed.push("opening the 3D view 17 times cost the map its graphics");
+  } catch (e) {
+    failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
+  }
+  console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea, and 17 visits to the 3D view`);
+  for (const f of failed) console.log(`  ${f}`);
+  await context.close();
   return failed.length;
 }
 
@@ -104,6 +182,8 @@ await Promise.all(
       const failed = await pass(browser, `${kind}-${size}`, width, height);
       bad += failed;
     }
+    const odd = await corners(browser, kind);
+    bad += odd;
     await browser.close();
   }),
 );

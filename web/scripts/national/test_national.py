@@ -11,7 +11,9 @@ import unittest
 
 import numpy as np
 
+import abroad
 import build
+import canada
 import facts
 import model
 import names
@@ -28,6 +30,57 @@ def north(p, metres):
     """A point so many metres further up the map."""
     x, y = albers(*p)
     return lonlat(x, y + metres)
+
+
+class Abroad(unittest.TestCase):
+    def way(self, *shape, layer="gas"):
+        return {"properties": {"layer": layer}, "geometry": {"coordinates": [list(p) for p in shape]}}
+
+    def test_a_line_names_the_nearest_federal_line_of_its_own_product_within_reach(self):
+        border, inland = (-107.5, 49.0), (-107.5, 49.4)
+        federal = {"gas": [line("FAR", north(border, 450), (-107.0, 49.1)), line("NEAR", north(border, -120), (-107.5, 48.0))], "crude": [line("OIL", border, (-107.6, 48.0))]}
+        ways = [self.way(border, inland)]
+        got = abroad.tie(ways, federal, lambda points: [True] * len(points))
+        (met,) = ways[0]["properties"]["meets"]
+        self.assertEqual((got["ends"], got["met"]), (2, 1))
+        self.assertAlmostEqual(met["metres"], 120, delta=2)
+        self.assertNotIn("OIL", met["company"].upper())
+
+    def test_nothing_is_tied_past_the_limit_or_away_from_the_border(self):
+        border, inland = (-107.5, 49.0), (-107.5, 49.4)
+        federal = {"gas": [line("NEAR", north(border, -abroad.MEET - 20), (-107.5, 48.0)), line("INLAND", inland, (-107.0, 49.5))]}
+        ways = [self.way(border, inland)]
+        self.assertEqual(abroad.tie(ways, federal, lambda points: [p[1] < 49.1 for p in points])["met"], 0)
+        self.assertNotIn("meets", ways[0]["properties"])
+
+    def test_an_end_that_carries_on_as_another_line_is_not_loose(self):
+        a, b, c = (-107.5, 49.0), (-107.5, 49.2), (-107.5, 49.4)
+        self.assertEqual(sorted(p for _, p in abroad.ends([self.way(a, b), self.way(b, c)])), [a, c])
+
+
+class Canada(unittest.TestCase):
+    def rows(self, system="alliance", months=range(1, 13), point="Border", lon="-101.588", volume=lambda m: 100.0, daily=True, **more):
+        for m in months:
+            for _ in range(canada.calendar.monthrange(2025, m)[1] if daily else 1):
+                yield system, {"Year": "2025", "Month": str(m), "Company": "Some Pipelines Ltd. on behalf of Some LP", "Pipeline": "Some pipeline", "Key Point": point, "Latitude": "49.0", "Longitude": lon, "Direction Of Flow": "south", "Trade Type": "export", canada.VOLUME: str(volume(m)), **more}
+
+    def test_a_year_is_averaged_over_its_days_not_its_months(self):
+        (p,), left = canada.points(self.rows(volume=lambda m: 310.0 if m == 2 else 0.0))
+        self.assertEqual(p["flows"][0]["volume"], round(310 * 28 / 365, 1))
+        self.assertEqual((p["layer"], p["company"], left), ("gas", "Some Pipelines Ltd.", []))
+
+    def test_a_point_missing_part_of_the_year_is_left_out_whole(self):
+        rows = [*self.rows(), *self.rows(months=range(1, 10), **{"Direction Of Flow": "north"})]
+        self.assertEqual(canada.points(rows), ([], ["alliance: Border"]))
+
+    def test_a_product_never_reported_does_not_cost_the_point_its_others(self):
+        rows = [*self.rows("keystone", daily=False, Product="domestic heavy"), *self.rows("keystone", daily=False, volume=lambda m: "", Product="foreign light")]
+        (p,), left = canada.points(rows)
+        self.assertEqual(([f["product"] for f in p["flows"]], p["layer"], left), (["domestic heavy"], "crude", []))
+
+    def test_a_longitude_without_its_minus_still_lands_in_canada(self):
+        (p,), _ = canada.points(self.rows(lon="110.481"))
+        self.assertEqual(p["lon"], -110.481)
 
 
 class Joining(unittest.TestCase):

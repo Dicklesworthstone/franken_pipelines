@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { abroad, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
+import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { mercator, surface, unmercator } from "./ground";
-import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, RAMP, ramp, speed, style, wide, within } from "./look";
+import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
@@ -183,6 +183,40 @@ test("the lines abroad stay in their own countries and carry their licence", () 
     // Canada's southernmost land lies at 41.7 N, and Mexico's northernmost at 32.7 N.
     if (country === "CA" ? lat < 41.6 || lon > -52 : lat > 32.8 || lon < -118) throw Error("way " + way + " lies outside " + country);
   }
+});
+
+test("a line abroad names a line on the federal map only where the two nearly touch", () => {
+  const source = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/openstreetmap/canada-mexico.geojson.gz")))));
+  const tied = abroad(source).about.filter((a) => a.meets);
+  // Fewer than a third may be there by chance.
+  expect(source.ties.by_chance).toBeLessThan(source.ties.met / 3);
+  expect(tied.flatMap((a) => a.meets!).length).toBe(source.ties.met);
+  for (const { metres, company } of tied.flatMap((a) => a.meets!)) if (metres > 500 || !company) throw Error(company + " at " + metres);
+});
+
+test("Canada's points: in Canada or on its border, and a border flow agrees with the line across it", () => {
+  const canada: Canada = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/canada.json"), "utf8"));
+  expect(canada.year).toBe(facts.year);
+  for (const p of canada.points) {
+    if (p.lat < 42 || p.lat > 70 || p.lon > -52 || p.lon < -141 || !p.flows.length) throw Error(p.name);
+    for (const f of p.flows) if (!(f.volume > 0) || !/^(north|south|east|west)/.test(f.way)) throw Error(p.name + " " + f.way);
+  }
+  // Northern Border takes over from Foothills at Monchy. EIA counts what comes in there and Canada what goes out.
+  const monchy = canada.points.find((p) => p.name === "Monchy")!, out = (monchy.flows[0]!.volume * 1000) / 86400;
+  const link = Array.from({ length: net.gas }, (_, i) => i).filter((i) => /^Northern Border/.test(facts.companies[net.company[i]!]!.name));
+  const [x, y] = albers(monchy.lon, monchy.lat), gap = (i: number) => {
+    const n = nearestOn(net.points.subarray(net.starts[i]! * 2, net.starts[i + 1]! * 2), x, y);
+    return Math.hypot(n.x - x, n.y - y);
+  };
+  const nearest = link.reduce((a, b) => (gap(b) < gap(a) ? b : a));
+  expect(gap(nearest)).toBeLessThan(5000);
+  expect(Math.abs(now.flow[nearest]!) / out).toBeCloseTo(1, 1);
+});
+
+test("a reported flow reads as a sentence, in the units its trade uses", () => {
+  const f = { way: "south", trade: "export", product: "", layer: "gas", volume: 72288 } as const;
+  expect(past(f)).toEqual(["South, leaving Canada", "2.55 billion ft³ a day"]);
+  expect(past({ ...f, product: "domestic light / ngl", layer: "crude", trade: "intracanada / export", way: "east & south", volume: 333.9 })).toEqual(["Domestic light and gas liquids: east and south, within Canada and leaving it", "2,100,000 barrels a day"]);
 });
 
 test("companies carry their whole names, and a trunk line keeps its trunk size", () => {

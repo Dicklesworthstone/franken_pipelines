@@ -1,5 +1,5 @@
 /** Colours, widths and words for the national map, kept apart from the page so that they can be tested. */
-import type { Layer, Lines } from "./data";
+import type { Layer, Lines, Reported } from "./data";
 import { LAYERS } from "./data";
 import type { Painted } from "./flow";
 
@@ -85,6 +85,14 @@ const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
 export function gasFlow(q: number) {
   const v = Math.abs(q) / MMCFD;
   return v >= 1000 ? `${(v / 1000).toFixed(2)} billion ft³ a day` : `${v >= 10 ? n0(v) : v.toFixed(1)} million ft³ a day`;
+}
+/** One flow past a point in Canada: which way and to where, then how much. */
+export function past(f: Reported): [what: string, amount: string] {
+  const trade = { export: "leaving Canada", import: "entering Canada", intracanada: "within Canada", "intracanada / export": "within Canada and leaving it" }[f.trade];
+  const product = f.product.replace(" / ngl", " and gas liquids").replace("petroleum products", "fuels");
+  const what = [f.at, product, `${f.way.replaceAll("&", "and")}, ${trade}`].filter(Boolean).join(": ");
+  // 6.2898 barrels to a cubic metre, given to the nearest thousand.
+  return [what[0]!.toUpperCase() + what.slice(1), f.layer === "gas" ? gasFlow((f.volume * 1000) / 86400) : `${n0(f.volume * 6.2898) + ",000"} barrels a day`];
 }
 export const long = (miles: number) => `${miles >= 100 ? n0(miles) : miles >= 0.95 ? miles.toFixed(1) : miles.toFixed(2)} miles`;
 

@@ -1,13 +1,13 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
-import { type Abroad, abroad, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
+import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style, wide, within } from "./look";
+import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, style, wide, within } from "./look";
 import { patch } from "./patch";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
-declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
@@ -85,6 +85,17 @@ async function start() {
       beyond();
     })
     .catch((e) => console.error("Canada and Mexico didn’t load.", e));
+  let canada: (Canada["points"][number] & { x: number; y: number })[] = [], reported: Canada | undefined, pointOn = -1;
+  got<Canada>(CANADA_URL)
+    .then((file) => {
+      reported = file;
+      canada = file.points.map((p) => {
+        const [x, y] = albers(p.lon, p.lat);
+        return { ...p, x, y };
+      });
+      strokes();
+    })
+    .catch((e) => console.error("Canada’s reported flows didn’t load.", e));
   const shutRuns = new Set<number>(), stopped = new Set<number>();
   const along = (link: number, c: [number, number, number], width: number, out: number[]) => {
     const p = map.shape(link);
@@ -103,6 +114,13 @@ async function start() {
         // A stroke with no length is drawn as a square dot.
         if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, 0.9, 1, 0.98, w);
       }
+    // Canada's reported points: a square in the product's colour, edged in white.
+    canada.forEach(({ x, y, layer }, i) => {
+      if (!shown.has(layer)) return;
+      const w = (scale > 1 / 700 ? 11 : scale > 1 / 2200 ? 9 : 6) + (i === pointOn ? 4 : 0);
+      const c = [1, 3, 5].map((k) => parseInt(PRODUCT[layer].colour.slice(k, k + 2), 16) / 255) as [number, number, number];
+      out.push(x, y, x, y, 1, 1, 1, w + 3, x, y, x, y, ...c, w);
+    });
     map.setStrokes(new Float32Array(out));
   };
   const legend = () => {
@@ -252,7 +270,7 @@ async function start() {
   };
   const choose = (link: number, x: number, y: number) => {
     chosen = link < 0 ? null : { link, x, y };
-    awayOn = -1;
+    awayOn = pointOn = -1;
     if (company >= 0) {
       company = -1;
       paint();
@@ -265,16 +283,40 @@ async function start() {
   const chooseAway = (i: number) => {
     choose(-1, 0, 0);
     awayOn = i;
-    const { layer, country, operator, name, diameter, way } = away!.about[i]!;
-    const rows = [["Name", name === operator ? undefined : name], ["Pipe", diameter && wide(diameter)]].filter((r) => r[1]).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v!)}</dd></div>`).join("");
+    const { layer, country, operator, name, diameter, way, meets } = away!.about[i]!;
+    const rows = [["Name", name === operator ? undefined : name], ["Pipe", diameter && wide(diameter)]].filter((r) => r[1]).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v!)}</dd></div>`).join("") + [...new Set(meets?.map((m) => m.company))].map((c) => `<div><dt>Meets at the US border</dt><dd>${esc(c)}</dd>${tag("assumed", "Matched on the map")}</div>`).join("");
     patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}</p>
 <h2>${esc(operator ?? "Operator not given")}</h2><p>A line in ${country === "CA" ? "Canada" : "Mexico"}, drawn by OpenStreetMap’s volunteers. <a class="txt" href="https://www.openstreetmap.org/way/${way}">See it there</a></p>${rows ? `<dl>${rows}</dl>` : ""}`);
     side.hidden = false;
     strokes();
   };
-  /** Picks whatever is at a point on the screen: the federal map first, then the lines beyond it. */
+  const choosePoint = (i: number) => {
+    choose(-1, 0, 0);
+    pointOn = i;
+    const { name, system, company, layer, lon, lat, flows } = canada[i]!;
+    patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name} · Flow point</p>
+<h2>${esc(name)}</h2><p>${esc(system)}, run by ${esc(company)}</p>
+<dl>${flows.map(past).map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd>${tag("reported", "Reported")}</div>`).join("")}</dl>
+<p>Average for ${reported!.year}, from what the pipeline reports to the <a class="txt" href="${reported!.source}">Canada Energy Regulator</a>.</p>
+<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
+    side.hidden = false;
+    strokes();
+  };
+  /** The nearest of Canada's points in reach of a place on the screen, or −1. */
+  const pointAt = (sx: number, sy: number, reach: number) => {
+    let best = -1, near = reach;
+    canada.forEach(({ x, y, layer }, i) => {
+      const [px, py] = map.toScreen(x, y), d = Math.hypot(px - sx, py - sy);
+      if (d <= near && shown.has(layer)) [best, near] = [i, d];
+    });
+    return best;
+  };
+  /** Picks whatever is at a point on the screen: a flow point first, then the federal map, then the lines beyond it. */
   const touch = (sx: number, sy: number, reach: number) => {
+    const point = pointAt(sx, sy, Math.min(reach, 18));
+    if (point >= 0) return choosePoint(point);
     const link = map.pick(sx, sy, reach, visible), far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
     if (far >= 0) chooseAway(far);
     else choose(link, ...map.toMap(sx, sy));
@@ -370,13 +412,18 @@ async function start() {
     tip.hidden = true;
   });
   const hover = (at: { x: number; y: number }) => {
-    const link = map.pick(at.x, at.y, 7, visible);
-    canvas.style.cursor = link < 0 ? "" : "pointer";
-    tip.hidden = link < 0;
-    if (link < 0) return;
+    const point = pointAt(at.x, at.y, 9), link = point < 0 ? map.pick(at.x, at.y, 7, visible) : -1;
+    canvas.style.cursor = link < 0 && point < 0 ? "" : "pointer";
+    tip.hidden = link < 0 && point < 0;
+    if (tip.hidden) return;
+    tip.style.translate = `${Math.max(8, Math.min(at.x + 14, map.width - 260))}px ${Math.max(8, at.y - 58)}px`;
+    if (point >= 0) {
+      const { name, flows } = canada[point]!;
+      tip.innerHTML = `<b>${esc(name)}</b>${past(flows[0]!)[1]}`;
+      return;
+    }
     const q = link < net.gas ? now.flow[link]! : 0;
     tip.innerHTML = `<b>${esc(ownerOf(link).name)}</b>${PRODUCT[layerOf(link)].name}${q ? ` · ${gasFlow(q)}` : ""}`;
-    tip.style.translate = `${Math.max(8, Math.min(at.x + 14, map.width - 260))}px ${Math.max(8, at.y - 58)}px`;
   };
   canvas.addEventListener("pointermove", (e) => {
     const was = touches.get(e.pointerId), at = local(e);
@@ -468,7 +515,7 @@ async function start() {
       const l = b.dataset.layer as Layer;
       if (!shown.delete(l)) shown.add(l);
       b.setAttribute("aria-pressed", String(shown.has(l)));
-      if (chosen && !visible(chosen.link)) choose(-1, 0, 0);
+      if ((chosen && !visible(chosen.link)) || (pointOn >= 0 && !shown.has(canada[pointOn]!.layer))) choose(-1, 0, 0);
     } else {
       colour = b.dataset.colour as Colour;
       for (const o of $$(el, "[data-colour]")) o.setAttribute("aria-pressed", String(o === b));
@@ -521,7 +568,19 @@ async function start() {
           go([x - 9000, y - 9000, x + 9000, y + 9000]);
         },
       }));
-    return [...states, ...companies, ...stations];
+    const points = canada
+      .map((p, i) => ({ p, i }))
+      .filter(({ p }) => has(`${p.name} ${p.system} ${p.company} Canada`))
+      .slice(0, 5)
+      .map(({ p, i }) => ({
+        text: p.name,
+        under: `Flow point in Canada, ${p.system}`,
+        go: () => {
+          choosePoint(i);
+          go([p.x - 60_000, p.y - 60_000, p.x + 60_000, p.y + 60_000]);
+        },
+      }));
+    return [...states, ...companies, ...stations, ...points];
   };
   const listed = () => {
     list.hidden = !input.value.trim();

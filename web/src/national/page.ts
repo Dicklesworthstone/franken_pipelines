@@ -2,11 +2,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { copy, escape, eyebrow, flag, grouped, icon, title } from "../parts";
-import type { Facts, Layer } from "./data";
+import type { Canada, Facts, Layer } from "./data";
 import { LAYERS } from "./data";
 import { PRODUCT } from "./look";
 
 export const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
+const canada: Canada = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/canada.json"), "utf8"));
 const total = (key: "miles" | "features") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
 export const miles = grouped(Math.round(total("miles")));
 export const about = `All ${miles} miles of oil and gas pipeline on the federal map, with the country’s gas moving through it. Shut a line and watch the pressure fall, or stand beside it in 3D.`;
@@ -41,6 +42,7 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
   ["USGS National Map", "The aerial photographs", "https://basemap.nationalmap.gov/"],
   ["OpenStreetMap", "Lines in Canada and Mexico, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
+  ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],
   ["US Census Bureau", "State outlines", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
 ];
 
@@ -80,7 +82,7 @@ ${eyebrow("Held to the record")}
 ${eyebrow("How it works")}
 <h2>${title("Real routes, real accounts, *real physics*.")}</h2>
 <div class="nat-how">
-<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features"))} separate lines. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
+<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features") + facts.checks.without_a_line)} separate lines, and all but ${facts.checks.without_a_line} come with a route to draw. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
 <div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down, then fits each system, from the sizes its owner has, to the capacity EIA reports at state borders. Sizes on the map are marked **Estimated**.")}</p></div>
 <div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines, and the model adds a station of its own wherever a line would fall under 500.")}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>

@@ -347,6 +347,7 @@ def main(twin, sources, out):
         # Billion cubic feet burned to move the gas. Never given to the solver.
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
         "checks": {
+            "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
             "in_one_piece": round(one_piece(n), 4),
             "error": round(check.error(got, truth), 4),
             "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),

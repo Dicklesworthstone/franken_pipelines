@@ -89,7 +89,23 @@ export interface Abroad {
   links: number;
   starts: Uint32Array;
   points: Float32Array;
-  about: { way: number; country: "CA" | "MX"; layer: Layer; operator?: string; name?: string; diameter?: string }[];
+  about: { way: number; country: "CA" | "MX"; layer: Layer; operator?: string; name?: string; diameter?: string; meets?: { company: string; metres: number; at: [number, number] }[] }[];
+}
+/** What went past one point on a Canadian pipeline, as the Canada Energy Regulator reports it. */
+export interface Reported {
+  /** The regulator's name for the point, where one place on the map stands for two. */
+  at?: string;
+  way: string;
+  trade: "export" | "import" | "intracanada" | "intracanada / export";
+  product: string;
+  layer: Layer;
+  /** Thousand cubic metres a day, average over the year. */
+  volume: number;
+}
+export interface Canada {
+  source: string;
+  year: number;
+  points: { name: string; system: string; company: string; layer: Layer; lon: number; lat: number; flows: Reported[] }[];
 }
 export function abroad(file: { features: { properties: Abroad["about"][number]; geometry: { coordinates: [number, number][] } }[] }): Abroad {
   const starts = new Uint32Array(file.features.length + 1);
@@ -136,7 +152,7 @@ export interface Facts {
   borders: Border[];
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
-  checks: { in_one_piece: number; error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
+  checks: { without_a_line: number; in_one_piece: number; error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
 }
 
 /** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */
