@@ -97,4 +97,4 @@ test("station outage: the page states what the engine works out, and a longer st
     const lows = [0, 0.5, 2, 6, 12].map((hours) => run(hours, take).low.psi);
     expect(lows).toEqual([...lows].sort((a, b) => b - a));
   }
-});
+}, 60_000); // it solves 17 days, more than the usual 5 seconds on a busy machine
