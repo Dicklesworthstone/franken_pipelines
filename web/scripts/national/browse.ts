@@ -2,7 +2,7 @@
  * Uses the national map as a reader would, in three browsers and two sizes: bun scripts/national/browse.ts [folder]
  *
  * Runs on the built site in out/. Each pass finds a company, picks a line, shuts it, lets the solver run on, puts it back
- * and stands beside it in 3D. Then come the cases a reader seldom meets. With a folder, it leaves a picture of every stage there. Any page error fails the run.
+ * and stands beside it in 3D. Then come the cases a reader seldom meets, photographs that fail among them. With a folder, it leaves a picture of every stage there. Any page error fails the run.
  */
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -163,11 +163,38 @@ async function corners(browser: Browser, name: string) {
       await page.waitForSelector(".nat-stand", { state: "detached" });
       await page.waitForSelector('[data-do="stand"]:not([aria-busy])');
     }
+    // Woods north of Houston. Every fifth photograph fails the first time it is asked for, and then one fails every time.
+    const asked = new Map<string, number>();
+    let broken = "";
+    await page.route("**/USGSImageryOnly/MapServer/tile/16/**", (route) => {
+      const url = route.request().url(), times = (asked.get(url) ?? 0) + 1;
+      if (!asked.has(url) && asked.size === 12) broken ||= url;
+      asked.set(url, times);
+      return (times === 1 && asked.size % 5 === 0) || (again && url === broken) ? route.abort() : route.continue();
+    });
+    let again = false;
+    const open = async () => {
+      await page.waitForSelector(".nat-stand[data-trees]", { timeout: 60_000 });
+      const box = page.locator(".nat-stand");
+      return { trees: Number(await box.getAttribute("data-trees")), foot: await box.innerText() };
+    };
+    await stand("-95.2,30.1,300");
+    const first = await open();
+    if (first.trees < 10_000) failed.push(`only ${first.trees} trees grew in the woods north of Houston`);
+    if (/didn’t come/.test(first.foot)) failed.push("a photograph that failed once was not asked for again");
+    if (folder) await page.screenshot({ path: join(folder, `${name}-woods.png`) });
+    again = true;
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('[data-do="stand"]:not([aria-busy])');
+    await stand("-95.2,30.1,300");
+    if (!/coarser ones stand in/.test((await open()).foot)) failed.push("the view doesn’t say that a photograph is missing");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".nat-stand", { state: "detached" });
     if (await page.evaluate(() => (document.querySelector(".nat-map") as HTMLCanvasElement).getContext("webgl2")!.isContextLost())) failed.push("opening the 3D view 17 times cost the map its graphics");
   } catch (e) {
     failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
   }
-  console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea, and 17 visits to the 3D view`);
+  console.log(`${name}: ${failed.length ? "FAILED" : "passed"} with no WebGL2, under the sea, 17 visits to the 3D view, and photographs that failed`);
   for (const f of failed) console.log(`  ${f}`);
   await context.close();
   return failed.length;

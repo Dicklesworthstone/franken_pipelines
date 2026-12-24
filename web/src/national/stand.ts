@@ -17,6 +17,7 @@ import { clouds, Stage } from "../scene/stage";
 import type { Layer, Station } from "./data";
 import { flat, type Ground, ground } from "./ground";
 import { gasFlow, lonlat, PRODUCT, PSI, speed } from "./look";
+import { Woods } from "./woods";
 
 declare const SOLVER_URL: string;
 
@@ -292,10 +293,10 @@ export async function open(spot: Spot): Promise<void> {
   box.setAttribute("aria-label", `${spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
-  const { half } = dig(spot.inches, spot.strands);
+  const { half } = dig(spot.inches, spot.strands), own = spot.lines.find((l) => l.link === spot.link)?.points ?? [];
   let land: Ground;
   try {
-    land = await ground(renderer, lon, lat, { turn, half });
+    land = await ground(renderer, lon, lat, { turn, half }, Array.from({ length: own.length / 2 }, (_, i) => local(own[i * 2]!, own[i * 2 + 1]!)));
   } catch (e) {
     renderer.dispose();
     throw e;
@@ -304,7 +305,7 @@ export async function open(spot: Spot): Promise<void> {
   const dug = trench(spot, land, turn, renderer), lines = routes(spot, land, local);
   scene.add(dug.group, grass(land, { turn, half }), lines.group, posts(spot, land, local));
 
-  let dirty = true;
+  let dirty = true, over = false;
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
   const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : ((spot.barrels ?? 0) * BARREL) / 86400 / ((Math.PI / 4) * spot.bore ** 2 * spot.strands);
@@ -322,7 +323,7 @@ export async function open(spot: Spot): Promise<void> {
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
 <div class="nat-acts"><button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button><button type="button" class="btn sm" data-view="hill" aria-pressed="false">From a hill</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The cut, posts, inspector and any station are drawn in.${land.whole ? "" : " Some of the photographs didn’t come, and plain ground stands in for them."}</p></div>`;
+<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The cut, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 
@@ -364,6 +365,18 @@ export async function open(spot: Spot): Promise<void> {
     }).catch((e) => console.error("The station didn’t load.", e));
   }
 
+  /* ---------- Trees where the photograph has them ---------- */
+  let woods: Woods | undefined;
+  const plant = async () => {
+    const from = [new THREE.Vector3(), ...(spot.station ? [stand] : [])], yard = spot.station ? 62 : 0;
+    const keep = (x: number, z: number) => Math.hypot(x, z) < 12 || Math.hypot(x - stand.x, z - stand.z) < yard;
+    woods = await Woods.plant(renderer, scene, camera, land, { lon, lat, from, keep, light: matchMedia("(pointer: coarse)").matches, over: () => over });
+    if (over) return woods?.stop();
+    if (woods) scene.add(woods.group);
+    box.dataset.trees = String(woods?.count ?? 0);
+    dirty = true;
+  };
+
   /* ---------- Looking about ---------- */
   const see = { target: new THREE.Vector3(), yaw: 0, pitch: 0, far: 10 };
   const views: Record<string, () => void> = {
@@ -374,7 +387,7 @@ export async function open(spot: Spot): Promise<void> {
     station: () => Object.assign(see, { target: stand.clone().add(new THREE.Vector3(0, 3, 0)), yaw: Math.PI / 2 + turn + 0.6, pitch: 0.3, far: 62 }),
   };
   views.pipe!();
-  let over = false, last = performance.now(), dash = 0;
+  let last = performance.now(), dash = 0;
   const aim = () => {
     see.pitch = Math.max(0.03, Math.min(1.5, see.pitch));
     see.far = Math.max(2.2, Math.min(24_000, see.far));
@@ -405,11 +418,13 @@ export async function open(spot: Spot): Promise<void> {
       if (lines.run) lines.run.dashOffset = dash -= dt * 60;
       inspector?.step(dt);
       if (works && spot.running) for (let left = dt; left > 1e-6; left -= 1 / 60) works.step(Math.min(left, 1 / 60));
-      dirty ||= !!stream || !!lines.run || !!works || !!inspector;
+      woods?.step(dt);
+      dirty ||= !!stream || !!lines.run || !!works || !!inspector || !!woods;
     }
     if (!dirty) return;
     dirty = false;
     aim();
+    woods?.face(camera, stage.towards, see.far);
     stage.draw();
   };
   const fingers = new Map<number, [number, number]>();
@@ -465,8 +480,11 @@ export async function open(spot: Spot): Promise<void> {
   watch.observe(box);
   size();
   requestAnimationFrame(tick);
+  // Once the view is up, so that the pipe is there to look at while the woods grow.
+  requestAnimationFrame(() => setTimeout(() => plant().catch((e) => console.error("The trees didn’t load.", e)), 60));
   await closed;
   over = true;
+  woods?.stop();
   watch.disconnect();
   scene.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;

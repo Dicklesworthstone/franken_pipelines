@@ -69,6 +69,7 @@ const script = async (entry: string) => {
 emit("assets/world.js", await script("src/client/world-worker.ts"));
 emit("assets/refund.js", await script("src/client/engine-worker.ts"));
 emit("assets/flow.js", await script("src/national/flow-worker.ts"));
+emit("assets/wind.js", await script("src/national/wind-worker.ts"));
 // Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
 const bundle = await Bun.build({
   entrypoints: [join(root, "src/client/home.ts"), join(root, "src/national/app.ts")],
@@ -86,6 +87,7 @@ const bundle = await Bun.build({
     SOLVER_URL: JSON.stringify(version("/wasm/machines.wasm")),
     FLOW_WASM_URL: JSON.stringify(version("/wasm/flow.wasm")),
     FLOW_WORKER_URL: JSON.stringify(version("/assets/flow.js")),
+    WIND_WORKER_URL: JSON.stringify(version("/assets/wind.js")),
     LINES_URL: JSON.stringify(version("/data/national/lines.bin.gz")),
     FLOW_URL: JSON.stringify(version("/data/national/flow.bin.gz")),
     FACTS_URL: JSON.stringify(version("/data/national/facts.json")),

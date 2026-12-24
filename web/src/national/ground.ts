@@ -27,14 +27,20 @@ export const flat = (lon0: number, lat0: number) => ({
 
 /** The publisher has no picture of this place, as over open sea. */
 class Nothing extends Error {}
-const picture = async (url: string) => {
-  const r = await fetch(url);
-  if (r.status === 404) throw new Nothing();
-  if (!r.ok) throw Error(`${new URL(url).host} answered ${r.status}`);
-  return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+const picture = async (url: string, left = 2): Promise<ImageBitmap> => {
+  try {
+    const r = await fetch(url);
+    if (r.status === 404) throw new Nothing();
+    if (!r.ok) throw Error(`${new URL(url).host} answered ${r.status}`);
+    return await createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  } catch (e) {
+    if (e instanceof Nothing || !left) throw e;
+    await new Promise((done) => setTimeout(done, 500 * (3 - left)));
+    return picture(url, left - 1);
+  }
 };
-/** A block of tiles as one picture, and how many of them never came. A tile that doesn't come leaves its square as it was;
- *  none at all is an error. */
+/** A block of tiles as one picture, and which of them never came. A tile that doesn't come leaves its square empty; none at
+ *  all is an error. */
 async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number) {
   const canvas = new OffscreenCanvas(w * 256, h * 256), pen = canvas.getContext("2d", { willReadFrequently: true })!;
   const came = await Promise.allSettled(
@@ -44,9 +50,115 @@ async function mosaic(url: (x: number, y: number) => string, x0: number, y0: num
       image.close();
     }),
   );
-  const lost = came.filter((c) => c.status === "rejected");
-  if (lost.length === came.length) throw (lost[0] as PromiseRejectedResult).reason;
-  return { canvas, pen, lost: lost.length };
+  const lost = came.flatMap((c, i) => (c.status === "rejected" ? [i] : []));
+  if (lost.length === came.length) throw (came[0] as PromiseRejectedResult).reason;
+  return { canvas, pen, lost };
+}
+
+/** Averages of a square picture over squares of 2r + 1 pixels, its edge pixels standing for what lies past them. */
+function blur(from: Float32Array, n: number, r: number): Float32Array {
+  const across = new Float32Array(n * n), out = new Float32Array(n * n), last = n - 1, share = 1 / (2 * r + 1);
+  for (let row = 0; row < n * n; row += n) {
+    let sum = from[row]! * (r + 1);
+    for (let i = 1; i <= r; i++) sum += from[row + i]!;
+    for (let i = 0; i < n; i++) {
+      across[row + i] = sum * share;
+      sum += from[row + (i + r < last ? i + r + 1 : last)]! - from[row + (i > r ? i - r : 0)]!;
+    }
+  }
+  // Down the columns, all of them a row at a time.
+  const sums = new Float64Array(n);
+  for (let j = -r; j <= r; j++) for (let i = 0, row = (j > 0 ? j : 0) * n; i < n; i++) sums[i] = sums[i]! + across[row + i]!;
+  for (let j = 0; j < n; j++) {
+    const row = j * n, next = (j + r < last ? j + r + 1 : last) * n, past = (j > r ? j - r : 0) * n;
+    for (let i = 0; i < n; i++) {
+      const sum = sums[i]!;
+      out[row + i] = sum * share;
+      sums[i] = sum + across[next + i]! - across[past + i]!;
+    }
+  }
+  return out;
+}
+/** Keeps what holds a square of 2r + 1 marked pixels, and clears what is thinner. */
+function broad(marks: Float32Array, n: number, r: number) {
+  const core = blur(marks, n, r);
+  for (let i = 0; i < core.length; i++) core[i] = core[i]! > 0.97 ? 1 : 0;
+  const near = blur(core, n, r + 1);
+  for (let i = 0; i < near.length; i++) if (near[i]! < 1e-6) marks[i] = 0;
+  return marks;
+}
+/**
+ * Where a photograph of n by n pixels, two metres each, shows the crowns of trees: 1 there and 0 elsewhere. Woods are dark,
+ * green for their brightness, and rough at the scale of a crown. Crops and water are smooth, and roads and roofs are bright.
+ *
+ * All in plain loops: Firefox took seconds over 1.6 million pixels with a function called for each.
+ */
+export function crowns(pixels: Uint8ClampedArray, n: number): Uint8Array {
+  const all = n * n, light = new Float32Array(all), square = new Float32Array(all), leaf = new Float32Array(all);
+  for (let i = 0, p = 0; i < all; i++, p += 4) {
+    const r = pixels[p]!, g = pixels[p + 1]!, b = pixels[p + 2]!, l = 0.3 * r + 0.59 * g + 0.11 * b;
+    light[i] = l;
+    square[i] = l * l;
+    leaf[i] = g - (r + b) / 2;
+  }
+  const mean = blur(light, n, 3), power = blur(square, n, 3), green = blur(leaf, n, 3), sure = new Float32Array(all), maybe = new Float32Array(all);
+  for (let i = 0; i < all; i++) {
+    const m = mean[i]!, over = 1 / (m + 12), g = green[i]! * over, spread = power[i]! - m * m;
+    if (m >= 142 || spread <= 0) continue;
+    const rough = Math.sqrt(spread) * over;
+    // Each test runs from 0, plainly not, to 1, plainly so.
+    let dark = (118 - m) / 40, leafy = (g + 0.015) / 0.05, uneven = (rough - 0.1) / 0.1;
+    if (dark > 0 && leafy > 0 && uneven > 0) sure[i] = (dark < 1 ? dark : 1) * (leafy < 1 ? leafy : 1) * (uneven < 1 ? uneven : 1) > 0.35 ? 1 : 0;
+    // Pale and leafless woods pass an easier one.
+    dark = (142 - m) / 34;
+    leafy = (g - 0.004) / 0.03;
+    uneven = (rough - 0.085) / 0.05;
+    if (dark > 0 && leafy > 0 && uneven > 0) maybe[i] = (dark < 1 ? dark : 1) * (leafy < 1 ? leafy : 1) * (uneven < 1 ? uneven : 1);
+  }
+  const wood = blur(maybe, n, 2);
+  for (let i = 0; i < all; i++) wood[i] = wood[i]! > 0.45 ? 1 : 0;
+  // Where dark crops meet something bright the edge is dark, green and rough too, but thin. So the darkest must be as wide
+  // as a crown, and the paler wider still.
+  broad(sure, n, 1);
+  broad(wood, n, 4);
+  const found = new Uint8Array(all);
+  for (let i = 0; i < all; i++) found[i] = sure[i] || wood[i] ? 1 : 0;
+  return found;
+}
+
+/** Half the width of the strip kept clear of trees over the pipe, metres. Companies keep about fifty feet. */
+const STRIP = 8;
+/** Paints open ground over the crowns along a line through the photograph, and takes them off the list. `path` is in pixels. */
+export function clear(pixels: Uint8ClampedArray, found: Uint8Array, n: number, path: readonly (readonly [number, number])[], wide: number) {
+  // The colour of the open ground there is, or of dry grass where it is woods from edge to edge.
+  const open = [0, 0, 0];
+  let seen = 0;
+  for (let i = 0; i < n * n; i += 7) {
+    const r = pixels[i * 4]!, g = pixels[i * 4 + 1]!, b = pixels[i * 4 + 2]!;
+    if (found[i] || g <= b || g < r - 12 || r + g + b < 225 || r + g + b > 480) continue;
+    open[0]! += r;
+    open[1]! += g;
+    open[2]! += b;
+    seen++;
+  }
+  const tone = seen > (n * n) / 700 ? open.map((c) => c / seen) : [122, 128, 84];
+  const share = new Float32Array(n * n), room = wide * 1.5 + 1;
+  for (let k = 1; k < path.length; k++) {
+    const [ax, ay] = path[k - 1]!, [bx, by] = path[k]!, dx = bx - ax, dy = by - ay, long = dx * dx + dy * dy || 1;
+    for (let y = Math.max(0, Math.floor(Math.min(ay, by) - room)); y <= Math.min(n - 1, Math.max(ay, by) + room); y++)
+      for (let x = Math.max(0, Math.floor(Math.min(ax, bx) - room)); x <= Math.min(n - 1, Math.max(ax, bx) + room); x++) {
+        const t = Math.max(0, Math.min(1, ((x + 0.5 - ax) * dx + (y + 0.5 - ay) * dy) / long)), off = Math.hypot(x + 0.5 - ax - dx * t, y + 0.5 - ay - dy * t);
+        const s = Math.max(0, Math.min(1, (wide * 1.35 - off) / (wide * 0.5)));
+        if (s > share[y * n + x]!) share[y * n + x] = s;
+      }
+  }
+  for (let i = 0; i < n * n; i++) {
+    const s = share[i]!;
+    if (!s || !found[i]) continue;
+    const mottle = 0.94 + 0.12 * Math.abs((Math.sin((i % n) * 12.9898 + Math.floor(i / n) * 78.233) * 43758.5453) % 1);
+    for (let c = 0; c < 3; c++) pixels[i * 4 + c] = pixels[i * 4 + c]! * (1 - s) + tone[c]! * mottle * s;
+    found[i] = 0;
+  }
 }
 
 /** Paints the empty squares of a mosaic in the average colour of the rest. */
@@ -74,7 +186,7 @@ export class Heights {
   static async over(z: number, u0: number, v0: number, u1: number, v1: number) {
     const n = 2 ** z, x0 = Math.floor(u0 * n - 0.01), y0 = Math.floor(v0 * n - 0.01), w = Math.floor(u1 * n + 0.01) - x0 + 1, h = Math.floor(v1 * n + 0.01) - y0 + 1;
     const { pen, lost } = await mosaic((x, y) => `${HEIGHTS}/${z}/${x}/${y}.png`, x0, y0, w, h);
-    if (lost) throw Error("Some of the ground’s heights didn’t download.");
+    if (lost.length) throw Error("Some of the ground’s heights didn’t download.");
     const { data } = pen.getImageData(0, 0, w * 256, h * 256), out = new Float32Array(w * h * 65536);
     for (let i = 0; i < out.length; i++) out[i] = data[i * 4]! * 256 + data[i * 4 + 1]! + data[i * 4 + 2]! / 256 - 32768;
     return new Heights(z, x0, y0, w * 256, h * 256, out);
@@ -111,11 +223,16 @@ export interface Ground {
   height(x: number, z: number): number;
   /** Whether every photograph came. */
   whole: boolean;
+  /** Metres from the chosen point to beyond the farthest corner of the closest photograph. */
+  reach: number;
+  /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
+  woods(x: number, z: number): number;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
 }
 
-export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut): Promise<Ground> {
+/** The ground about a point. `line` is the way the pipe runs through it, in metres, which is kept clear of trees. */
+export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, line: readonly (readonly [number, number])[] = []): Promise<Ground> {
   const [u, v] = mercator(lon, lat), plane = flat(lon, lat);
   const loaded = await Promise.all(
     RINGS.map(async (ring) => {
@@ -127,9 +244,37 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
   ).catch((e) => {
     throw e instanceof Nothing ? Error("there are no aerial photographs of this place. Try a line on land.") : e;
   });
-  // Where a photograph is missing the ground takes the average colour of the ones that came.
-  for (const { photo } of loaded) if (photo.lost) fill(photo);
+  // Where a photograph is missing the wider and coarser one stands in, and for the widest, its average colour.
+  for (let k = loaded.length - 1; k >= 0; k--) {
+    const { photo, ring, box } = loaded[k]!, under = loaded[k + 1];
+    if (!photo.lost.length) continue;
+    if (!under) {
+      fill(photo);
+      continue;
+    }
+    const scale = under.photo.canvas.width / (under.box[2] - under.box[0]), wide = scale / 2 ** ring.photo;
+    for (const i of photo.lost) {
+      const x = i % ring.side, y = Math.floor(i / ring.side);
+      photo.pen.drawImage(under.photo.canvas, (box[0] - under.box[0]) * scale + x * wide, (box[1] - under.box[1]) * scale + y * wide, wide, wide, x * 256, y * 256, 256, 256);
+    }
+  }
   const near = loaded[0]!, sea = near.heights.at(u, v), group = new THREE.Group();
+  const side = near.photo.canvas.width, share = (x: number, z: number) => mercator(...plane.from(x, z));
+  const pixel = (x: number, z: number): [number, number] => {
+    const [s, t] = share(x, z), [u0, v0, u1, v1] = near.box;
+    return [((s - u0) / (u1 - u0)) * side, ((t - v0) / (v1 - v0)) * side];
+  };
+  const image = near.photo.pen.getImageData(0, 0, side, side), pixels = image.data, found = crowns(pixels, side), metre = (pixel(100, 0)[0] - pixel(0, 0)[0]) / 100;
+  if (line.length > 1) clear(pixels, found, side, line.map(([x, z]) => pixel(x, z)), STRIP * metre);
+  // Close to, a photograph of treetops makes poor soil, so the floor of the woods is laid under the trees round the cut.
+  const [cx, cy] = pixel(0, 0), floor = [96, 86, 60], span = 60 * metre;
+  for (let y = Math.max(0, Math.floor(cy - span)); y < Math.min(side, cy + span); y++)
+    for (let x = Math.max(0, Math.floor(cx - span)); x < Math.min(side, cx + span); x++) {
+      const i = y * side + x, s = Math.max(0, Math.min(1, 2 - (2 * Math.hypot(x - cx, y - cy)) / span)) * 0.72;
+      if (found[i]) for (let c = 0; c < 3; c++) pixels[i * 4 + c] = pixels[i * 4 + c]! * (1 - s) + floor[c]! * s;
+    }
+  near.photo.pen.putImageData(image, 0, 0);
+  const about = blur(new Float32Array(found), side, Math.round(30 * metre));
   loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights, corners }, k) => {
     const inner = loaded[k - 1]?.box, n = ring.cells;
     const at: number[] = [], uv: number[] = [], index: number[] = [];
@@ -172,21 +317,27 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     group.add(mesh);
   });
 
-  const side = near.photo.canvas.width, pixels = near.photo.pen.getImageData(0, 0, side, side).data;
-  const share = (x: number, z: number) => mercator(...plane.from(x, z));
+  const spot = (x: number, z: number) => {
+    const [px, py] = pixel(x, z);
+    return px >= 0 && py >= 0 && px < side && py < side ? Math.floor(py) * side + Math.floor(px) : -1;
+  };
   return {
     group,
     sea,
-    whole: loaded.every((l) => !l.photo.lost),
+    whole: loaded.every((l) => !l.photo.lost.length),
+    reach: Math.max(...pixel(0, 0).flatMap((p) => [p, side - p])) * (Math.SQRT2 / metre),
+    woods(x, z) {
+      const i = spot(x, z);
+      return i >= 0 && found[i] ? about[i]! : 0;
+    },
     height(x, z) {
       const [s, t] = share(x, z), ring = loaded.find(({ box }) => s >= box[0] && s <= box[2] && t >= box[1] && t <= box[3]) ?? loaded[2]!;
       const [u0, v0, u1, v1] = ring.box;
       return surface(ring.corners, ring.ring.cells, (s - u0) / (u1 - u0), (t - v0) / (v1 - v0));
     },
     colour(x, z) {
-      const [s, t] = share(x, z), [u0, v0, u1, v1] = near.box;
-      const px = Math.max(0, Math.min(side - 1, Math.floor(((s - u0) / (u1 - u0)) * side))), py = Math.max(0, Math.min(side - 1, Math.floor(((t - v0) / (v1 - v0)) * side)));
-      return [...pixels.subarray((py * side + px) * 4, (py * side + px) * 4 + 3)] as [number, number, number];
+      const i = Math.max(0, spot(x, z)) * 4;
+      return [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
     },
   };
 }

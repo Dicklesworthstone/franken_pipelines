@@ -18,11 +18,13 @@ import { grow, SPRAY, type Tree } from "./tree";
 const SIDE = 14;
 const CELL = 45;
 /** The solver's trees as the shader reads them: a sheet for each of its three sizes of tree and one for limbs. */
+/** What the trees ask of the wind solver, wherever it runs. */
+export type Gusts = Pick<Machine, "index"> & { value(at: number): number };
 export class Breeze {
   readonly uniforms: { uSway: { value: THREE.DataArrayTexture } };
   private readonly data = new Uint16Array(SIDE * SIDE * 4 * 4);
   private readonly at: number[][] = [];
-  constructor(private readonly wind?: Machine) {
+  constructor(private readonly wind?: Gusts) {
     const t = new THREE.DataArrayTexture(this.data, SIDE, SIDE, 4);
     t.type = THREE.HalfFloatType;
     t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping;
@@ -495,7 +497,7 @@ export class Forest {
   private distant: Distant | undefined;
 
   /** `season` runs from 0, midsummer, to 1, the end of October. */
-  constructor(renderer: THREE.WebGLRenderer, o: { wind?: Machine; season?: number; cell?: number } = {}) {
+  constructor(renderer: THREE.WebGLRenderer, o: { wind?: Gusts; season?: number; cell?: number } = {}) {
     this.breeze = new Breeze(o.wind);
     if (o.season !== undefined) this.season.value = o.season;
     this.look = { uniforms: { ...this.breeze.uniforms, uSeason: this.season, uTurn: { value: -1 } }, sheet: sheet(renderer, o.cell), pieces: pieces(renderer), bark: bark() };
@@ -696,10 +698,11 @@ export class Forest {
       });
   }
   /** Draws these trees as pictures wherever they are too far to be drawn whole. */
-  picture(trees: Planted[], shots: Shots) {
+  picture(trees: Planted[], shots: Shots): THREE.Mesh {
     this.distant = new Distant(shots, trees, this.look.uniforms.uSeason!);
     this.group.add(this.distant.mesh);
     this.seen.set(1e9, 0, 0);
+    return this.distant.mesh;
   }
   get textures() {
     return this.look;

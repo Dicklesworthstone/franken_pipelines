@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
-import { mercator, surface, unmercator } from "./ground";
+import { clear, crowns, mercator, surface, unmercator } from "./ground";
 import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
+import { mixOf, stand } from "./woods";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
 const net = lines(unpack(Bun.gunzipSync(file("lines.bin.gz"))));
@@ -228,6 +229,65 @@ test("what stands on the ground meets the surface that is drawn", () => {
   expect(at(0.3, 0.2)).toBeCloseTo(6 + 0.4 * (3 - 6), 5);
   // Past the edge, the edge's own height holds.
   expect(at(-1, 5)).toBe(corners[6]!);
+});
+
+/** A picture of `n` by `n` pixels painted by `at`, and the share of a square of it that `found` marks. */
+const painting = (n: number, at: (x: number, y: number) => [number, number, number]) => {
+  const pixels = new Uint8ClampedArray(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) pixels.set([...at(x, y), 255], (y * n + x) * 4);
+  return pixels;
+};
+const marked = (found: Uint8Array, n: number, x0: number, y0: number, x1: number, y1: number) => {
+  let sum = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) sum += found[y * n + x]!;
+  return sum / ((x1 - x0) * (y1 - y0));
+};
+/** Treetops from above: a lit side and a dark side to every crown, four pixels across. */
+const treetops = (x: number, y: number): [number, number, number] => ((x >> 1) + (y >> 1)) % 2 ? [38, 52, 34] : [84, 108, 66];
+
+test("trees are told from crops, roads, water and roofs", () => {
+  const n = 240, pixels = painting(n, (x, y) => {
+    if (x < 120 && y < 120) return treetops(x, y);
+    // Dark crops with a pale road through them, beside a field of stubble.
+    if (x >= 120 && y < 120) return Math.abs(x - 160) < 3 ? [196, 190, 176] : x > 200 ? [170, 160, 130] : y < 60 ? [72, 104, 62] : [54, 82, 48];
+    if (x < 120) return [28, 44, 58]; // water
+    if (Math.hypot(x - 180, y - 180) < 5) return treetops(x, y); // one tree in pasture
+    return x > 215 ? ((x >> 2) + (y >> 2)) % 2 ? [120, 118, 116] : [205, 203, 200] : [126, 138, 92]; // roofs along the edge
+  });
+  const found = crowns(pixels, n);
+  expect(marked(found, n, 8, 8, 112, 112)).toBeGreaterThan(0.98);
+  expect(marked(found, n, 128, 8, 232, 112)).toBe(0);
+  expect(marked(found, n, 8, 128, 112, 232)).toBe(0);
+  expect(marked(found, n, 178, 178, 183, 183)).toBe(1);
+  expect(marked(found, n, 200, 128, 232, 232)).toBe(0);
+});
+
+test("the strip over the pipe is opened, and nothing beside it is touched", () => {
+  const n = 200, pixels = painting(n, treetops), was = pixels.slice(), found = new Uint8Array(n * n).fill(1);
+  clear(pixels, found, n, [[0, 60], [100, 60], [200, 160]], 4);
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const off = x < 100 ? Math.abs(y + 0.5 - 60) : Math.abs(y + 0.5 - (x + 0.5 - 40)) / Math.SQRT2, i = y * n + x;
+      if (Math.abs(x - 100) < 8) continue; // the bend
+      if (off < 3 && found[i]) throw Error(`a tree is left over the pipe at ${x}, ${y}`);
+      if (off < 3 && pixels[i * 4 + 1]! < 110) throw Error(`the treetops still show over the pipe at ${x}, ${y}`);
+      if (off > 7 && (!found[i] || pixels[i * 4 + 1] !== was[i * 4 + 1])) throw Error(`the woods beside the pipe changed at ${x}, ${y}`);
+    }
+});
+
+test("trees are planted where the crowns are, as thickly as woods grow, and kept off what must stay clear", () => {
+  const land = { reach: 300, height: () => 12, woods: (x: number) => (x < 0 && x > -300 ? 0.9 : 0) }, keep = (x: number, z: number) => Math.hypot(x, z) < 40;
+  const trees = stand(land, mixOf(-77.6, 41.3), keep, 1e6);
+  for (const { at: [x, , z] } of trees) if (x >= 0 || keep(x, z)) throw Error(`a tree stands at ${x}, ${z}`);
+  const acres = (300 * 600 - (Math.PI * 40 ** 2) / 2) / 4046.86;
+  expect(trees.length / acres).toBeGreaterThan(80);
+  expect(trees.length / acres).toBeLessThan(100);
+  // Thinned, it is the first part of the same list, and even over the ground.
+  const few = stand(land, mixOf(-77.6, 41.3), keep, 1000);
+  expect(few).toEqual(trees.slice(0, 1000));
+  const north = few.filter((t) => t.at[2] < 0).length;
+  expect(Math.abs(north - 500)).toBeLessThan(80);
+  expect(stand({ ...land, woods: () => 0 }, mixOf(-106.9, 48.6), keep, 1e6)).toEqual([]);
 });
 
 test("the lines abroad stay in their own countries and carry their licence", () => {
