@@ -3,11 +3,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { copy, escape, eyebrow, flag, grouped, icon, title } from "../parts";
 import type { Canada, Facts, Layer } from "./data";
-import { LAYERS } from "./data";
+import { LAYERS, lines, unpack } from "./data";
 import { PRODUCT } from "./look";
+import { average, moving } from "./oil";
 
 export const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
 const canada: Canada = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/canada.json"), "utf8"));
+const net = lines(unpack(Bun.gunzipSync(readFileSync(join(import.meta.dir, "../../data/national/lines.bin.gz")))));
+const oil = moving(net, facts);
+/** Miles an hour for the average barrel. */
+const walk = average(net, oil.of) * 2.236936;
 const total = (key: "miles" | "features") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
 export const miles = grouped(Math.round(total("miles")));
 export const about = `All ${miles} miles of oil and gas pipeline on the federal map, with the country’s gas moving through it. Shut a line and watch the pressure fall, or stand beside it in 3D.`;
@@ -85,6 +90,7 @@ ${eyebrow("How it works")}
 <div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features") + facts.checks.without_a_line)} separate lines, and all but ${facts.checks.without_a_line} come with a route to draw. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
 <div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down. Where EIA reports how much a system can carry over a state border, its pipes there are fitted to that, from the sizes its owner has. Sizes on the map are marked **Estimated**.")}</p></div>
 <div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines, and the model adds a station of its own wherever a line would fall under 500.")}</p></div>
+<div><h3>The oil</h3><p>${copy(`Oil and fuel travel at a slow walk. The average barrel makes ${walk.toFixed(1)} mph, so 100 miles takes it ${Math.round(100 / walk)} hours. Each company’s speed comes from the barrel-miles it reported and what its pipes hold, and on the Trans-Alaska line it lands within 1% of the operator’s own figures. ${oil.left} of the ${oil.reports} reports describe oil at speeds no working pipe could have, so the map leaves those out. What friction takes on the way is the solver’s work too.`)}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
 </div>
 <h3>Sources</h3>

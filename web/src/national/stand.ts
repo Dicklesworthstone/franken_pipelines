@@ -16,7 +16,8 @@ import { crewOf } from "../scene/set";
 import { clouds, Stage } from "../scene/stage";
 import type { Layer, Station } from "./data";
 import { flat, type Ground, ground, laid } from "./ground";
-import { gasFlow, lonlat, PRODUCT, PSI, speed } from "./look";
+import { drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
+import type { Moving } from "./oil";
 import { outlook, Woods } from "./woods";
 
 declare const SOLVER_URL: string;
@@ -34,8 +35,9 @@ export interface Spot {
   /** Gas flow along the way the line is drawn, standard m³/s, and pressure, Pa. */
   flow: number;
   pressure: number;
-  /** The company's average for a liquids line, barrels a day. */
-  barrels?: number;
+  /** What the company moves on average in a liquids line, and what friction takes there, Pa a metre. */
+  oil?: Moving;
+  loss?: number;
   gas: { rho: number; zrt: number };
   /** A compressor station listed close by, and whether it is running. */
   station?: Station;
@@ -48,7 +50,6 @@ const COVER = 0.91;
 const LENGTH = 13;
 /** Room to work beside the pipe, each side. */
 const ROOM = 1.15;
-const BARREL = 0.158987294928;
 
 /** Half the length and half the width of the cut, and the pitch between pipes side by side. */
 function dig(inches: number, strands: number) {
@@ -299,7 +300,7 @@ export async function open(spot: Spot): Promise<void> {
   let dirty = true, over = false;
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
-  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : ((spot.barrels ?? 0) * BARREL) / 86400 / ((Math.PI / 4) * spot.bore ** 2 * spot.strands);
+  const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
   const stream = pace ? new Stream(dug.window, (spot.bore / 2) * 0.96, pace, PRODUCT[spot.layer].colour) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
@@ -308,8 +309,9 @@ export async function open(spot: Spot): Promise<void> {
   const rows: [string, string, string, string][] = [];
   if (gas && spot.flow) rows.push(["Gas moving", gasFlow(spot.flow), "modelled", "Simulated"]);
   if (gas && spot.pressure) rows.push(["Pressure", `${fmt(spot.pressure / PSI)} psi`, "modelled", "Simulated"]);
-  if (!gas && spot.barrels) rows.push(["Company’s average flow", `${fmt(spot.barrels)} barrels a day`, "reported", "Reported"]);
-  if (pace) rows.push([gas ? "Gas speed" : "Speed at that flow", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
+  if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
+  if (spot.oil) rows.push(["Company’s average flow", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
+  if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
   rows.push(["Pipe", `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]);
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>

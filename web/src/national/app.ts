@@ -3,7 +3,8 @@ import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, style, wide, within } from "./look";
+import { albers, bore, type Colour, drag, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
+import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
@@ -55,8 +56,12 @@ async function start() {
   const visible = (link: number) => shown.has(layerOf(link));
   const every = (keep: (link: number) => boolean) => Array.from({ length: net.links }, (_, i) => i).filter(keep);
   const lengths = Float32Array.from(net.miles.subarray(0, net.gas), (m) => m * 1.609344e-3);
-  const barrels = (c: number, layer: Layer) => facts.companies[c]!.barrels_a_day?.[layer];
-  const paint = () => map.setStyle(style(net, colour, shown, now, barrels, company));
+  const oil = moving(net, facts).of;
+  const moves = (c: number, layer: Layer) => oil.get(c * LAYERS.length + LAYERS.indexOf(layer));
+  /** What friction takes in each line past the gas ones, Pa a metre, once the solver has said. */
+  let loss: Float64Array | undefined;
+  const lost = (link: number) => (moves(net.company[link]!, layerOf(link)) && loss?.[link - net.gas]) || undefined;
+  const paint = () => map.setStyle(style(net, colour, shown, now, (c, layer) => moves(c, layer)?.barrels, company));
   const move = (flows: ArrayLike<number>) => {
     const at = downstream(flow, flows, lengths), v = new Float32Array(net.links * 2);
     for (let i = 0; i < net.gas; i++) {
@@ -178,6 +183,8 @@ async function start() {
   worker.onmessage = ({ data }: MessageEvent<Told>) => {
     if (data.said === "refused") {
       if (data.asked === "open") return unsolved();
+      // It was asked for along with the opening, which has already said what is wrong.
+      if (data.asked === "friction") return;
       if (data.asked === "reset") returning--;
       busy = false;
       if (data.asked === "step" && returning) return next();
@@ -186,6 +193,11 @@ async function start() {
     }
     if (data.said === "stopped") {
       if (!data.count) stopped.delete(data.place);
+      return;
+    }
+    if (data.said === "friction") {
+      loss = data.loss;
+      if (chosen) facing();
       return;
     }
     if (data.because === "step" && returning) {
@@ -248,8 +260,9 @@ async function start() {
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
       if (p && !shut) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
-      const b = barrels(net.company[i]!, layer);
-      if (b) rows.push(["Company’s average flow", `${fmt(b)} barrels a day`, tag("reported", "Reported")]);
+      const m = moves(net.company[i]!, layer), l = lost(i);
+      if (m) rows.push(["Company’s average flow", `${fmt(m.barrels)} barrels a day`, tag("reported", "Reported")], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
+      if (l) rows.push(["Lost to friction", drag(l), tag("modelled", "Simulated")]);
     }
     rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
     const st = station(i);
@@ -643,7 +656,8 @@ async function start() {
         bore: bore(net.inches[link]!),
         flow: link < net.gas ? now.flow[link]! : 0,
         pressure: link < net.gas ? (now.pressure[link] ?? 0) : 0,
-        barrels: barrels(net.company[link]!, layerOf(link)),
+        oil: moves(net.company[link]!, layerOf(link)),
+        loss: lost(link),
         running: !stopped.has(pumped(link)),
         gas: flow.gas,
         station: st && Math.hypot(st.x * 10 - at.x, st.y * 10 - at.y) < 1500 ? st : undefined,
@@ -678,6 +692,7 @@ async function start() {
   say("Solving the gas network on your device…");
   el.dataset.ready = "";
   ask({ do: "open", wasm: new URL(FLOW_WASM_URL, location.href).href, data: new URL(FLOW_URL, location.href).href });
+  ask({ do: "friction", lines: liquids(net, oil) });
 }
 
 start().catch((e) => say(`The map didn’t load: ${e instanceof Error ? e.message : e}`));

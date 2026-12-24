@@ -80,6 +80,17 @@ export const bore = (inches: number) => (inches < 14 ? inches + 0.6 : inches) * 
 /** Gas speed in m/s from flow, pressure, size and the number of pipes side by side. */
 export const speed = (q: number, p: number, inches: number, strands: number, gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * bore(inches) ** 2 * strands);
 
+/** A speed, m/s, as miles an hour and the time a hundred miles takes. */
+export function stroll(v: number) {
+  const mph = v * 2.236936, hours = 100 / mph;
+  return `${mph.toFixed(mph < 0.095 ? 2 : 1)} mph: 100 miles in ${hours < 72 ? `${Math.round(hours)} hours` : `${Math.round(hours / 24)} days`}`;
+}
+/** What friction takes, Pa a metre, as pounds a square inch over a mile. */
+export function drag(loss: number) {
+  const psi = (loss * 1609.344) / PSI;
+  return `${psi < 0.1 ? "Under 0.1" : psi.toFixed(psi < 10 ? 1 : 0)} psi a mile`;
+}
+
 const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
 /** A gas flow as people in the business say it. */
 export function gasFlow(q: number) {

@@ -67,6 +67,13 @@ export class FlowNet {
   need(scale: number) {
     this.told(this.x.fl_need(scale));
   }
+  /** What friction takes from a liquid in each line, Pa a metre. Each has four numbers: speed, bore, density, viscosity. */
+  friction(lines: Float64Array) {
+    return Float64Array.from({ length: lines.length / 4 }, (_, i) => {
+      const [v, bore, rho, mu] = lines.subarray(i * 4, i * 4 + 4) as unknown as [number, number, number, number];
+      return this.x.fl_liquid(v * (Math.PI / 4) * bore ** 2, bore, this.file.head.rough, 1, rho, mu, 0, 0);
+    });
+  }
   /** Flow in each run, standard m³/s from a to b. The arrays are copies. */
   flows = () => this.out(0, this.file.runs).slice();
   pressures = () => this.out(1, this.file.places).slice();

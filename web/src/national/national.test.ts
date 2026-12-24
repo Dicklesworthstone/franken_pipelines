@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
-import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, style, wide, within } from "./look";
+import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
+import { average, moving, volume } from "./oil";
 import { mixOf, outlook, stand } from "./woods";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
@@ -181,6 +182,38 @@ test("flows read as the industry writes them", () => {
 test("gas speed: 1 billion cubic feet a day at 800 psi in a 36-inch line is about 27 feet a second", () => {
   // By hand: 327.7 m³/s × 0.72 kg/m³ ÷ (5.516 MPa ÷ 121,399 J/kg) ÷ 0.624 m² = 8.32 m/s.
   expect(speed(1000 * MMCFD, 800 * 6894.757, 36, 1, flow.gas)).toBeCloseTo(8.32, 1);
+});
+
+test("oil moves as fast as the companies' own figures say it does", () => {
+  const { of } = moving(net, facts);
+  const mph = (name: string, layer: Layer) => of.get(facts.companies.findIndex((c) => c.name === name) * LAYERS.length + LAYERS.indexOf(layer))!.speed * 2.236936;
+  // Alyeska's fact book: 9,059,057 barrels fill the 800 miles of 48-inch pipe. Its history of throughput: 462,821 barrels a
+  // day in 2025.
+  // https://alyeska-pipe.com/wp-content/uploads/2025/01/24-APSC-0352-FACTBOOK-UPDATE-FOR-WEB-FINAL1_AA.pdf
+  // https://alyeska-pipe.com/?p=1290
+  expect(Math.abs(volume(48, 1, 800) / 9_059_057 - 1)).toBeLessThan(0.01);
+  expect(Math.abs(mph("Alyeska Pipeline", "crude") / (800 / ((9_059_057 / 462_821) * 24)) - 1)).toBeLessThan(0.01);
+  // Colonial says gasoline in its first main line makes about 4 mph. Its whole system, branches too, has to come out slower.
+  // https://www.colpipe.com/news/in-the-news/colonial-pipeline-101-know-colonial
+  expect(mph("Colonial Pipeline Co", "products")).toBeGreaterThan(2);
+  expect(mph("Colonial Pipeline Co", "products")).toBeLessThan(4);
+  expect(average(net, of) * 2.236936).toBeCloseTo(2.3, 1);
+});
+
+test("a report that no pipe could match is left out, and only those", () => {
+  const { of, reports, left } = moving(net, facts);
+  const out = facts.companies.flatMap((c, i) => LAYERS.flatMap((l, k) => (c.barrels_a_day?.[l] && !of.has(i * LAYERS.length + k) ? [`${c.name}, ${l}`] : [])));
+  // Two would need oil at 14 and 30 mph. The third would take two and a half years to go 100 miles.
+  expect(out.sort()).toEqual(["Genesis Energy, crude", "Tallgrass Energy, crude", "Western Gas, crude"]);
+  expect([reports, left]).toEqual([77, 3]);
+  for (const { speed } of of.values()) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 5.1)) throw Error(`${speed} m/s`);
+});
+
+test("speeds and friction read as a person would say them", () => {
+  expect(stroll(1.243)).toBe("2.8 mph: 100 miles in 36 hours");
+  expect(stroll(0.0172)).toBe("0.04 mph: 100 miles in 108 days");
+  expect([drag(38), drag(8.6), drag(0.2)]).toEqual(["8.9 psi a mile", "2.0 psi a mile", "Under 0.1 psi a mile"]);
+  expect(drag(200)).toBe("47 psi a mile");
 });
 
 test("a mapper's pipe width reads in inches, whatever it was written in", () => {

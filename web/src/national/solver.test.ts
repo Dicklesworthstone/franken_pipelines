@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Facts, flowFile, unpack } from "./data";
 import { FlowNet } from "./flow";
+import { LIQUID } from "./oil";
 import { PSI } from "./look";
 
 const read = (path: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../..", path)));
@@ -105,3 +106,15 @@ test("a cold day draws the pipes down", () => {
   expect(net.totals().pack).toBeLessThan(start.pack);
   net.reset();
 }, 60_000);
+
+test("friction on oil is Darcy's, with Colebrook's factor", () => {
+  // Main lines and a small branch, for each liquid. Colebrook's equation is solved here by itself, by repeating it.
+  for (const [v, bore, { rho, mu }] of [[1.24, 0.99, LIQUID.products], [0.76, 1.19, LIQUID.crude], [2, 0.74, LIQUID.crude], [1.2, 0.16, LIQUID.hgl]] as const) {
+    const re = (rho * v * bore) / mu;
+    let f = 0.02;
+    for (let i = 0; i < 50; i++) f = (-2 * Math.log10(file.head.rough / bore / 3.7 + 2.51 / (re * Math.sqrt(f)))) ** -2;
+    const [got] = net.friction(Float64Array.of(v, bore, rho, mu));
+    expect(Math.abs(got! / ((f / bore) * rho * v * v * 0.5) - 1)).toBeLessThan(0.02);
+  }
+  expect([...net.friction(Float64Array.of(0, 0.5, 850, 8e-3))]).toEqual([0]);
+});

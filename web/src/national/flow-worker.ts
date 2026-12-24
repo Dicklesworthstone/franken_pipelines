@@ -8,10 +8,12 @@ export type Asked =
   | { do: "shut"; run: number; shut: boolean }
   | { do: "stop"; place: number; off: boolean }
   | { do: "need"; scale: number }
+  | { do: "friction"; lines: Float64Array }
   | { do: "reset" };
 export type Told =
   | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; powers: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: "open" | "step" | "reset" }
   | { said: "stopped"; place: number; count: number }
+  | { said: "friction"; loss: Float64Array }
   | { said: "refused"; why: string; asked: Asked["do"] };
 
 const page = self as unknown as { postMessage(told: Told, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<Asked>) => void) | null };
@@ -50,6 +52,7 @@ page.onmessage = ({ data }) => {
         state(performance.now() - from, "reset");
       } else if (data.do === "shut") net.shut(data.run, data.shut);
       else if (data.do === "need") net.need(data.scale);
+      else if (data.do === "friction") page.postMessage({ said: "friction", loss: net.friction(data.lines) });
       else page.postMessage({ said: "stopped", place: data.place, count: net.stop(data.place, data.off) });
     } catch (e) {
       page.postMessage({ said: "refused", why: e instanceof Error ? e.message : String(e), asked: data.do });
