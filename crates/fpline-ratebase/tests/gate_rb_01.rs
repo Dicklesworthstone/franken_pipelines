@@ -593,3 +593,30 @@ fn permutation_invariance_supersession_unrelated_subject_and_monotonicity() {
     assert_eq!(v_thr.disposition, CompositeDisposition::Pass);
     assert_ne!(v_thr.verdict_digest, v_fwd.verdict_digest);
 }
+
+#[test]
+fn each_blank_cut_field_and_zero_cut_digest_is_refused_before_any_witness_is_read() {
+    type Edit = fn(&mut GateRb01Cut);
+    assert!(evaluate_gate_rb01(&base_cut(), &[], 0).is_ok(), "the base cut is valid even with no witnesses");
+    let digests = "anchor_digest, registry_digest, and filing_cohort_digest must be non-zero";
+    let cases: [(Edit, &str); 9] = [
+        (|c| c.commit = String::new(), "commit must not be empty"),
+        (|c| c.build_profile = " ".into(), "build_profile must not be empty"),
+        (|c| c.anchor_id = "\t".into(), "anchor_id must not be empty"),
+        (|c| c.subject = String::new(), "subject and scope must not be empty"),
+        (|c| c.scope = "  ".into(), "subject and scope must not be empty"),
+        (|c| c.anchor_digest = Digest::from_bytes([0; 32]), digests),
+        (|c| c.registry_digest = Digest::from_bytes([0; 32]), digests),
+        (|c| c.filing_cohort_digest = Digest::from_bytes([0; 32]), digests),
+        // The first failing field is reported: a blank commit is named before a zero digest.
+        (|c| { c.commit = String::new(); c.anchor_digest = Digest::from_bytes([0; 32]); }, "commit must not be empty"),
+    ];
+    for (edit, reason) in cases {
+        let mut cut = base_cut();
+        edit(&mut cut);
+        // Witnesses minted for the valid cut must not mask the refusal.
+        let witnesses: Vec<_> = GateRb01Stage::BLOCKING.iter().enumerate()
+            .map(|(i, &slot)| witness_for(&base_cut(), slot, i as u64 + 1, ChildOutcome::Pass)).collect();
+        assert_eq!(evaluate_gate_rb01(&cut, &witnesses, 0).unwrap_err(), GateRb01Error::InvalidCut(reason), "{reason}");
+    }
+}
