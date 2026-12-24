@@ -66,6 +66,9 @@ SURFACES = [
         books.trial-balance.explain books.close.status books.metric-bridge.run
         books.metric.run prover.lauf-posterior.run
         batch.apportionment.show batch.position.show batch.qbank.show batch.linefill.show"""),
+    ("m3", "OperatorRead", """
+        linepack.solve.run linepack.whatif.run linepack.inventory.get linepack.capacity.run
+        linepack.surge.check"""),
     ("m1", "OperatorRead and family issuer", "effect.list effect.status effect.withdraw"),
     ("m1", "BillingIssuer", "tariff.bill.prepare tariff.bill.check"),
     ("m1", "TrackerFiler", "tariff.true-up.prepare tariff.true-up.check"),
@@ -73,7 +76,11 @@ SURFACES = [
         batch.apportionment.prepare batch.apportionment.check batch.cycle.prepare batch.cycle.check"""),
     ("m1", "MeasurementAuthority", "prover.ppa.prepare prover.ppa.check"),
     ("m1 for sys_, m0+m1 for Form 2", "OperatorRead", "prover.fuel.show"),
-    ("m0+m1", "OperatorRead", "tariff.capture.show"),
+    ("m0", "OperatorRead", "legal.show"),
+    ("m0+m1", "OperatorRead", "tariff.capture.show firm.right.show firm.event.list firm.ladder.show"),
+    ("m1 gym gateway", "Gym caller", """
+        gym.agent.register gym.agent.check gym.budget.check gym.receipt.show
+        effect.prepare effect.reconcile"""),
 ]
 
 

@@ -115,7 +115,7 @@ def main():
 
         objects = roots()
         cash = ("--reserve-usd", "8000000.01")
-        call("missing_calendar", file=None, refusal=(201, 2))
+        call("missing_calendar", file=None, refusal=(201, 3))
         full = call("principal", lambda d: d["kind"] == "refund_portfolio" and d["complete"]
                     and [d[k] for k in ("calendar_cases", "selected_cases", "quantified", "prospective_only",
                                          "withheld")] == [10, 10, 2, 8, 0]
@@ -150,15 +150,15 @@ def main():
              and d["supported_subtotal"] == interval(300000000, 700000000)
              and all(d[k] is None for k in ("shortfall", "headroom", "principal"))
              and d["cases"][-1]["principal"] is None, file=partial, extra=cash)
-        call("precision", extra=("--reserve-usd", "0.001"), refusal=(201, 2))
-        call("unknown_cid", extra=("--cid", "C999999"), refusal=(201, 2))
+        call("precision", extra=("--reserve-usd", "0.001"), refusal=(201, 3))
+        call("unknown_cid", extra=("--cid", "C999999"), refusal=(201, 3))
         call("stale", extra=("--as-of", "anc_9999999999999999"), refusal=(561, 6))
         for name, change in [
             ("duplicate", lambda r: r.append(r[0])),
             ("alias", lambda r: r[7].update(consolidated_dockets=[r[0]["docket"]])),
             ("currency", lambda r: r[0]["exposure"].update(currency="CAD")),
             ("snapshot", lambda r: r[0]["exposure"].update(anchor_id="anc_0000000000000002"))]:
-            call(name, file=variant(name, change), refusal=(201, 2))
+            call(name, file=variant(name, change), refusal=(201, 3))
         call("orphan", file=variant("orphan", lambda r: r[1].update(comeback_pev=None)), refusal=(151, 3))
         if accrual:
             bd_1001.exercise(call, variant, partial, full)

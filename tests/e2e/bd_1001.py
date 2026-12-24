@@ -111,7 +111,7 @@ def exercise(call, variant, partial, full):
          and d["accrual"]["claims"] == expected["claims"][:1]
          and d["accrual"]["total"] == expected["claims"][0]["total"],
          extra=(*carrier, *inline(single)))
-    refused = (201, 2)
+    refused = (201, 3)
     call("missing_rate", extra=inline(dict(schedule, prime=schedule["prime"][::2])), refusal=refused)
     call("bad_pin", extra=inline(dict(schedule, calendar_input_digest="0"*64)), refusal=refused)
     call("scope", extra=(*carrier, *file), refusal=refused)
