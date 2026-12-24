@@ -113,8 +113,15 @@ fn run(day: &str, plan: &str) -> DayReport {
     Model::read(&whole).and_then(|m| m.day()).unwrap_or_else(|why| panic!("{why}\n{whole}"))
 }
 
-fn finer(day: &str) -> String {
-    day.replace("cells=20", "cells=80").replace("cells=4", "cells=16")
+/// The same day with every pipe cut into `times` as many cells.
+fn finer(day: &str, times: u32) -> String {
+    day.lines().fold(String::new(), |all, line| {
+        if let Some((pipe, cells)) = line.split_once(" cells=") {
+            return format!("{all}{pipe} cells={}\n", times * cells.parse::<u32>().unwrap());
+        }
+        assert!(!line.starts_with("pipe "), "this pipe doesn't say how many cells it has: {line}");
+        all + line + "\n"
+    })
 }
 
 /// How far `got` is from `want` in each of the contract's three.
@@ -150,7 +157,7 @@ fn the_usual_step_keeps_its_contract_on_a_hundred_days_of_each_network() {
     for (name, day) in NETWORKS {
         let days = each(DAYS, |seed| {
             let text = day(seed);
-            apart(&run(&text, "run hours=24"), &run(&finer(&text), REFERENCE))
+            apart(&run(&text, "run hours=24"), &run(&finer(&text, 4), REFERENCE))
         });
         assert_eq!(days.len(), 100);
         holds(name, &days, 1.0);
@@ -162,10 +169,8 @@ fn the_usual_step_keeps_its_contract_on_a_hundred_days_of_each_network() {
 fn the_reference_has_settled() {
     for (name, day) in NETWORKS {
         let days = each(4, |seed| {
-            let text = finer(&day(seed));
-            let finest = text.replace("cells=80", "cells=160").replace("cells=16 ", "cells=32 ").replace("cells=16\n", "cells=32\n");
-            assert_ne!(finest, text);
-            apart(&run(&text, REFERENCE), &run(&finest, "run hours=24 step_s=30 event_step_s=2"))
+            let text = finer(&day(seed), 4);
+            apart(&run(&text, REFERENCE), &run(&finer(&text, 2), "run hours=24 step_s=30 event_step_s=2"))
         });
         holds(name, &days, 0.2);
     }
@@ -176,7 +181,7 @@ fn the_reference_has_settled() {
 fn a_step_that_ignores_events_breaks_the_contract() {
     let days = each(24, |seed| {
         let text = y_day(seed);
-        apart(&run(&text, "run hours=24 step_s=1800 event_step_s=1800"), &run(&finer(&text), REFERENCE))
+        apart(&run(&text, "run hours=24 step_s=1800 event_step_s=1800"), &run(&finer(&text, 4), REFERENCE))
     });
     assert!(days.iter().filter(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)).count() > 2, "{days:?}");
 }
