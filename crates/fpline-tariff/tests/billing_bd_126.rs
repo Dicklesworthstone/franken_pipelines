@@ -273,17 +273,28 @@ fn tracker_90_dth_and_late_ppa() {
 }
 #[test]
 fn tracker_capped_rate() {
+    // Plan §19.4: B_close = B_open + eligible recovery − eligible actual cost
+    // − separately settled credits. At the 8/1000 cap the period recovers
+    // 80 Dth against 100 Dth of cost, so each period leaves 20 Dth plus its
+    // settled credit unrecovered, and the shortfall carries forward:
+    // 10 + 80 − 100 − 0 = −10, then −10 + 80 − 100 − 1 = −31, then −53, −73.
     let mut t = tracker();
     t.filed = Q::new(8, 1000).unwrap();
     t.cap = t.filed;
     let mut balance = 10;
+    let mut closes = Vec::new();
     for i in 0..48 {
         t.opening = q(balance);
         t.separately_settled = q(i % 3);
         let u = t.reconcile().unwrap();
-        balance -= 10 + i % 3;
+        assert_eq!(u.fraction, t.cap);
+        balance += 80 - 100 - i % 3;
         assert_eq!((u.recovery, u.balance), (q(80), q(balance)));
+        closes.push(balance);
     }
+    assert_eq!(closes[..4], [-10, -31, -53, -73]);
+    // 48 periods of 20 Dth shortfall, plus 16 cycles of 0 + 1 + 2 settled.
+    assert_eq!(balance, 10 - 48 * 20 - 16 * 3);
 }
 fn order(first: &str, count: i64, amount: i128, final_day: &str, pay: &str) -> Order {
     let start = date(first);
