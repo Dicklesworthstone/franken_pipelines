@@ -45,6 +45,9 @@ fn t1_only_commits_once_and_reauthenticates_the_original_proof_after_restart() {
     let mut rig = rig.reopen();
     signed::log(&mut rig.node);
     rig.set_time(60);
+    // Opening the service publishes an anchor of its own. The replays and the refusals between them publish none.
+    let opened = register(&mut rig, args.clone(), Some(KEY));
+    assert_eq!(opened.exit, ExitCode::Ok, "{}", opened.human);
     let mut absent = args.clone();
     absent.remove("respondent_id");
     refused(register(&mut rig, absent, Some(KEY)), 201);
@@ -60,8 +63,12 @@ fn t1_only_commits_once_and_reauthenticates_the_original_proof_after_restart() {
     refused(register(&mut rig, downgrade, Some(&KEY.replace("C001060", "SYS-LIQ-1"))), 201);
     let replay = register(&mut rig, args, Some(KEY));
     assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
-    assert_eq!(replay.envelope.anchor(), recorded.envelope.anchor());
+    assert_eq!(replay.envelope.anchor(), opened.envelope.anchor());
     let data = replay.envelope.data();
+    // The replay rests on the very receipt that was recorded before the restart.
+    let receipt = recorded.envelope.data();
+    assert_eq!(data["receipt_cell_fcst_seq"], receipt["cell_fcst_seq"]);
+    assert_eq!(data["receipt_cas_blake3"], receipt["cas_blake3"]);
     for field in ["request_digest", "commitment_digest", "cell_fcst_seq", "registration_id", "outcome_json"] {
         assert_eq!(first[field], data[field], "{field}");
     }
