@@ -4,7 +4,7 @@
 
 [![Status](https://img.shields.io/badge/status-early%20implementation-orange)](#honest-status)
 [![Plan](https://img.shields.io/badge/plan-24%2C506%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
-[![Beads](https://img.shields.io/badge/beads-462%20%C2%B7%201%2C844%20edges-1f6feb)](.beads/issues.jsonl)
+[![Beads](https://img.shields.io/badge/beads-469%20%C2%B7%201%2C855%20edges-1f6feb)](.beads/issues.jsonl)
 [![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
@@ -80,9 +80,9 @@ The plan describes a system that keeps the evidence attached, end to end:
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: `plan_lint.py --require-lmeaning --require-reg-parity` passes in TOML mode with 0 errors,
   272 canonical refusal codes, and baseline parity.
-- **The bead graph holds 462 beads and 1,844 edges** on 2026-12-22 (0 cycles, counted by
-  `planning/tools/beads_check.py`): 434 open, 16 waiting for verification, 3 blocked and 9 closed (`BD-001`–`BD-007`
-  and two setup beads). Bridge beads `BD-950`–`BD-956` track end-to-end integration closure.
+- **The bead graph holds 469 beads and 1,855 edges** on 2026-12-24 (0 cycles, counted by
+  `planning/tools/beads_check.py`): 439 open, 10 waiting for verification, 4 in rework, 3 blocked and 13 closed
+  (`BD-001`–`BD-007`, two setup beads and the four freight beads). Bridge beads `BD-950`–`BD-956` track end-to-end integration closure.
 - **The statistics rules (D-21, D-24) are frozen but not converged.** No gym rank or interval is published until
   GATE-GYM-STATREV-01 closes.
 - **Some decisions are reserved for the owner, and each runs on a default until then.** They include whether real
