@@ -171,8 +171,10 @@ def diameters(busy, miles_long, operator, reported, everyone):
         strands[mine] = int(ratio) + (place < ratio % 1)
         order = sorted(stock.items(), reverse=True)
         edge = np.cumsum([m for _, m in order]) / total
-        carried = np.cumsum(miles_long[mine] * strands[mine]) - miles_long[mine] * strands[mine] / 2
-        inches[mine] = np.array([s for s, _ in order])[np.minimum(np.searchsorted(edge, carried / max(carried[-1] + 1e-9, 1e-9)), len(order) - 1)]
+        pipe = miles_long[mine] * strands[mine]
+        # Each link takes the size found at its own middle, along all of the operator's pipe laid end to end.
+        middle = (np.cumsum(pipe) - pipe / 2) / max(pipe.sum(), 1e-9)
+        inches[mine] = np.array([s for s, _ in order])[np.minimum(np.searchsorted(edge, middle), len(order) - 1)]
     return inches, strands
 
 

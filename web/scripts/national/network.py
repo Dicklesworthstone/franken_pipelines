@@ -54,6 +54,12 @@ def lonlat(x, y):
     return math.degrees(LON0 + t / N), math.degrees(math.asin(max(-1.0, min(1.0, (C - (rho * N / R) ** 2) / (2 * N)))))
 
 
+def between(a, b, t):
+    """The point a share t of the way from a to b, straight on the map, where every meeting and crossing is measured."""
+    (x, y), (u, v) = albers(*a), albers(*b)
+    return lonlat(x + (u - x) * t, y + (v - y) * t)
+
+
 def miles(a, b):
     """Great-circle miles between two (lon, lat) points."""
     la, lb = math.radians(a[1]), math.radians(b[1])
@@ -72,10 +78,15 @@ class Line:
         self.xy = [albers(*p) for p in self.geo]
 
 
+def whole(operator, label):
+    """EIA's fuels layer cuts the first word off one operator, and keeps it in the line's label."""
+    return f"{label.upper()} {operator}" if operator == "MIDSTREAM PARTNERS" and label else operator
+
+
 def load(path):
     """Every usable line of the four layers, read without writing to the database."""
     db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
-    about = {(l, f): (o or "", n or "") for l, f, o, n in db.execute("SELECT layer, feature, operator, label FROM features")}
+    about = {(l, f): (whole(o or "", n or ""), n or "") for l, f, o, n in db.execute("SELECT layer, feature, operator, label FROM features")}
     lines = {layer: [] for layer in LAYERS}
     for layer, feature, part, coordinates in db.execute("SELECT layer, feature, part, coordinates FROM line_parts ORDER BY layer, feature, part"):
         points = json.loads(coordinates) if coordinates else []
@@ -220,7 +231,7 @@ def join(lines):
                 if first or last:
                     here = ends[i, 1 if last else 0]
                 else:
-                    p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                    p = between(a, b, t)
                     here = node(p)
                     if points[-1] != p:
                         points.append(p)

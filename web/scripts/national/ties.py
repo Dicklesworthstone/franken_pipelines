@@ -1,13 +1,12 @@
 """Where the flow model lets gas pass between lines that the map does not join. Every one of these is an assumption.
 
 The map draws no interconnections. Real ones stand mostly where one company's line crosses or meets another's, so the
-model takes five kinds, and the page draws none of them as pipe:
+model takes four kinds, and the page draws none of them as pipe:
 
   gap        two ends of one company's line stop within OWN of each other: the drawing breaks off and starts again.
              Measured on the gas map: 1,049 such gaps, against 211 when each piece is moved 30 to 60 miles at random
   border     EIA's capacity table has a pipeline crossing a state line where the map breaks it, up to LOST apart
   crossing   two lines cross with no join there
-  hand-over  a line stops within HAND of another company's line, as where one pipeline delivers into the next
   reach      a piece of network still cut off from the rest is tied to the nearest line of another piece, up to FAR away
 
 `network.py` never uses these. What is drawn and measured as connected stays apart from what the model supposes.
@@ -18,10 +17,9 @@ from collections import defaultdict
 import numpy as np
 from scipy.spatial import cKDTree
 
-from network import CELL, MILE, Union, albers
+from network import CELL, MILE, Union, albers, between
 
 FAR = 25 * MILE
-HAND = 2 * MILE
 OWN = 2 * MILE
 LOST = 60 * MILE
 
@@ -35,7 +33,7 @@ def cut(nodes, links, at):
         node, start, done = a, [points[0]], 0  # the piece being drawn, and how many segments of the link it has passed
         for k, t, tag in sorted(marks):
             p, q = points[k], points[k + 1]
-            here = p if t == 0 else q if t == 1 else (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+            here = p if t == 0 else q if t == 1 else between(p, q, t)
             if t == 1 and k == len(points) - 2:
                 where[tag] = b
                 continue
@@ -137,24 +135,6 @@ def gaps(nodes, links, owner, state, crossed):
                 if find(ends[i]) != find(ends[j]):
                     union[find(ends[i])] = find(ends[j])
                     made.append((ends[i], ends[j], d, kind))
-    return made
-
-
-def handovers(nodes, links, owner):
-    """Ties each line end to the nearest line of another company within HAND. `owner` names each link's company.
-    Returns [(node, node, metres)]."""
-    degree = np.bincount([n for _, a, b, _ in links for n in (a, b)], minlength=len(nodes))
-    near = np.array([(m if k <= len(points) // 2 else n, i) for i, (_, m, n, points) in enumerate(links) for k in range(len(points))])
-    tree = cKDTree(np.array([albers(*p) for *_, points in links for p in points]))
-    made = []
-    for i, (_, a, b, _) in enumerate(links):
-        for n in (a, b):
-            if degree[n] != 1:
-                continue
-            hits = sorted(tree.query_ball_point(albers(*nodes[n][:2]), HAND), key=lambda e: math.dist(tree.data[e], albers(*nodes[n][:2])))
-            e = next((e for e in hits if owner[near[e][1]] != owner[i]), None)
-            if e is not None:
-                made.append((n, int(near[e][0]), math.dist(tree.data[e], albers(*nodes[n][:2]))))
     return made
 
 

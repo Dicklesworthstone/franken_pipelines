@@ -30,7 +30,7 @@ import facts
 import gasnet
 import model
 import network
-from names import FAMILY, key
+from names import FAMILY, key, spoken
 from network import MILE, albers
 
 UNIT = 10  # metres to one step of a stored position
@@ -97,16 +97,6 @@ def thin(points, tol):
     return [points[k] for k in sorted(keep)]
 
 
-def spoken(name):
-    """A company's name as a person would write it. The liquids layers have theirs in capitals."""
-    name = " ".join((name or "").split())
-    if not name:
-        return "Company not named on the map"
-    if name.isupper():
-        name = " ".join(w if w in ("BP", "CHS", "NGL", "MPLX", "DCP", "UNEV", "LOOP", "EPIC", "LLC", "LP", "ONEOK", "CITGO", "66", "II") else w.capitalize() if w not in ("OF", "AND") else w.lower() for w in name.split())
-    return re.sub(r"\bPL\b", "Pipeline", re.sub(r"\bTrans\b", "Transmission", name))
-
-
 def liquid(twin, layer, lines, states, sizes, barrels):
     """One liquids product: its links, with a size for each. No one reports how these lines divide their flow, so a line is
     taken to be busy if it lies between many of its product's line ends."""
@@ -137,9 +127,10 @@ def liquid(twin, layer, lines, states, sizes, barrels):
             for k in family:
                 stock.update(sizes[layer, k])
             reported[name] = stock
-            carried = sum(barrels.get((layer, k), 0) for k in family)
-            if carried:
-                moved[name] = carried / sum(stock.values()) / 365
+            # The average is over the pipe of those whose volume is known.
+            told = [k for k in family if barrels.get((layer, k))]
+            if told:
+                moved[name] = sum(barrels[layer, k] for k in told) / sum(sum(sizes[layer, k].values()) for k in told) / 365
     inches, strands = model.diameters(busy, miles, operator, reported, everyone)
     state = states.of([n[:2] for n in nodes])
     return nodes, links, miles, operator, inches, strands, reported, moved, state
@@ -208,14 +199,15 @@ def main(twin, sources, out):
     drawn = network.load(f"{twin}/Geography.sqlite")
     sizes, barrels = facts.sizes(twin), facts.barrel_miles(twin)
 
-    # Every company once, by the name on the map; the same company can move several products.
+    # Every company once, by its name as written here; the same company can move several products.
     names, company = {}, []
 
     def of(name):
-        if name not in names:
-            names[name] = len(names)
-            company.append({"name": spoken(name), "key": key(name), "miles": {}})
-        return names[name]
+        said = spoken(name) or "Company not named on the map"
+        if said not in names:
+            names[said] = len(names)
+            company.append({"name": said, "key": key(name), "miles": {}})
+        return names[said]
 
     columns = defaultdict(list)
     nodes, starts, inner = [], [0], []
@@ -263,7 +255,7 @@ def main(twin, sources, out):
         hits = sorted(tree.query_ball_point((x, y), ON_LINE), key=lambda e: math.dist(spot[e], (x, y)))
         own = [e for e in hits if n.operator[middle[e][0]] in (s["key"], s["owner"])]
         e = own[0] if own else None
-        entry = {"name": s["name"].title(), "company": s["operator"].title(), "x": round(x / UNIT), "y": round(y / UNIT)}
+        entry = {"name": s["name"].title(), "company": spoken(s["operator"], short=True), "x": round(x / UNIT), "y": round(y / UNIT)}
         if s["hp"]:
             entry["hp"] = round(s["hp"])
         if s["units"]:
@@ -288,7 +280,12 @@ def main(twin, sources, out):
     p.add("flow", "f", [r[4] for r in runs])
     p.add("bore", "f", [r[5] for r in runs])
     p.add("pipes", "f", [r[6] for r in runs])
-    p.add("put", "f", n.put[places])
+    # What enters at each place is read back from the solved flows. The accounts of a small piece cut off from the rest don't
+    # balance by themselves, and the solver in the browser refuses a network that takes in more than it gives out.
+    enters, through = np.zeros(len(places)), np.array([r[4] for r in runs])
+    np.add.at(enters, [r[0] for r in runs], through)
+    np.subtract.at(enters, [r[1] for r in runs], through)
+    p.add("put", "f", enters)
     p.add("height", "h", [round(max(h, 0)) if h is not None else 0 for h in heights], 1)
     p.add("pumping", "I", [round(pumping[g]) + 1 if g in pumping else 0 for g in places])
     p.add("x", "i", [round(albers(*n.nodes[first[g]][:2])[0] / UNIT) for g in places], 1)

@@ -49,6 +49,47 @@ RENAMED = {
     "KINETICA": "KINETICA ENERGY EXPRESS",
 }
 
+# Words that aren't written as a capital and small letters.
+WRITTEN = {
+    w.upper(): w
+    for w in (
+        "ANR BCE BP CEP CHS CITGO DCP EPIC ETC HPH II III IPOC KO LA LLC LNG LOOP LP MARS MBR ME MIGC MPLX NEXUS NFCDA NGL O&G ONEOK PNGTS SCOOP TC TPL TX UNEV URSA US USA UTOS VM WBI WFS XTO "
+        "AlaTenn CenterPoint EnLink ExxonMobil LaSalle MarkWest MidAmerican NorthWestern NuStar SemGas SoCalGas TransCanada TransColorado TransMontaigne TransOk "
+        "of and as"
+    ).split()
+}
+# Phrases the source runs together, cuts short or adds a note to.
+MENDED = [
+    (r"\bCOLONIALPIPELINE\b", "Colonial Pipeline"),
+    (r"\bTrans Pecos\b", "Trans-Pecos"),
+    (r"\s*\(Sold to[^)]*\)", ""),
+    (r"\bTrans\b(?!-)", "Transmission"),
+    (r"\bPL\b|\bP L\b", "Pipeline"),
+]
+FORM = re.compile(r"(,?\s+(L\.?L\.?C\.?|L\.?P\.?|G\.P\.|L\.?T\.?D\.?|INC\.?|CORPORATION|COMPANY))+$", re.I)
+
+
+def spoken(name, short=False):
+    """A company's name as a person would write it, from a source that may have it in capitals. `short` leaves off the legal form."""
+    name = " ".join((name or "").split())
+    shout = name.isupper()
+    for pattern, said in MENDED:
+        name = re.sub(pattern, said, name, flags=re.I if said == "Colonial Pipeline" else 0)
+    if short:
+        name = FORM.sub("", name)
+
+    def word(m):
+        w = m.group()
+        if w[0].isdigit():
+            return w
+        if w.upper() in WRITTEN and (w.isupper() or w.capitalize() == w):
+            return WRITTEN[w.upper()]
+        return w.capitalize() if shout or (w.isupper() and len(w) > 4) else w
+
+    name = re.sub(r"[A-Za-z0-9][A-Za-z0-9&]*(?:'[A-Za-z]+)?", word, name)
+    return name[:1].upper() + name[1:]
+
+
 # A liquids line on the map → the companies that report its pipe to PHMSA. The map names the parent, PHMSA the operator.
 FAMILY = {
     "PLAINS ALL AMERICAN": ["PLAINS", "PLAINS MARKETING", "PLAINS MIDCON"],

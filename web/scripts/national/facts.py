@@ -86,18 +86,35 @@ def sizes(twin):
 
 def barrel_miles(twin):
     """Barrel-miles moved in the year, for each liquid and operator (PHMSA annual report, Part C)."""
-    out = Counter()
-    for r in table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part A to E.csv"):
-        for layer, part in (("crude", "CRUDE"), ("products", "RPP"), ("hgl", "HVL")):
-            out[layer, key(r["PARTA2NAMEOFCOMP"])] += number(r.get(f"PARTCON{part}")) + number(r.get(f"PARTCOFF{part}"))
-    return {k: v for k, v in out.items() if v > 0}
+    return volumes(table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part A to E.csv"))
+
+
+def volumes(rows):
+    """An operator files one report for each liquid, and every report has a column for each. A few put a liquid's volume in
+    another's column. Only the report's own column counts. Where that is empty and another isn't, the operator's figures for
+    both are left out, because nothing says which of them the number belongs to."""
+    parts = {"Crude": ("crude", "CRUDE"), "Refined": ("products", "RPP"), "HVL": ("hgl", "HVL")}
+    own, stray = Counter(), defaultdict(set)
+    for r in rows:
+        kind = parts.get(re.split(r"\W", r["PARTA5COMMODITY"])[0])
+        for layer, part in parts.values():
+            moved = number(r.get(f"PARTCON{part}")) + number(r.get(f"PARTCOFF{part}"))
+            if kind and moved > 0:
+                if layer == kind[0]:
+                    own[layer, key(r["PARTA2NAMEOFCOMP"])] += moved
+                else:
+                    stray[kind[0], key(r["PARTA2NAMEOFCOMP"])].add(layer)
+    doubted = {(l, k) for (layer, k), others in stray.items() if not own[layer, k] for l in (layer, *others)}
+    return {k: v for k, v in own.items() if v > 0 and k not in doubted}
 
 
 def stations(sources):
     """The compressor stations in service in the lower 48: name, operator, place, horsepower and units (None if not given)."""
     out = []
     for path in sorted(glob.glob(f"{sources}/compressors-*.json")):
-        for r in json.load(open(path))["features"]:
+        with open(path) as f:
+            source = json.load(f)
+        for r in source["features"]:
             a = r["attributes"]
             if a["STATUS"] != "IN SERVICE" or a["COUNTRY"] != "USA":
                 continue
@@ -164,7 +181,8 @@ class Terrain:
             from PIL import Image
 
             try:
-                rgb = np.asarray(Image.open(f"{self.folder}/{x}/{y}.png").convert("RGB"), float)
+                with Image.open(f"{self.folder}/{x}/{y}.png") as tile:
+                    rgb = np.asarray(tile.convert("RGB"), float)
                 self.tiles[x, y] = rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
             except FileNotFoundError:
                 self.tiles[x, y] = None
