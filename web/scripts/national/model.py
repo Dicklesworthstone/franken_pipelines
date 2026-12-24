@@ -37,11 +37,15 @@ def bore(inches):
     return outside * 0.975
 
 
+# Miles. A drawn link of no length still has to have some resistance and hold some gas.
+SHORTEST = 0.01
+
+
 def resistance(miles_long, inches, strands):
     """K in p1² - p2² = K q|q|, with pressure in pascals and q in standard cubic metres a second."""
     d = bore(inches)
     f = (-1.8 * np.log10((ROUGH / d / 3.7) ** 1.11)) ** -2
-    return 16 * f * ZRT * RHO**2 * np.maximum(miles_long, 0.01) * MILE / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2
+    return 16 * f * ZRT * RHO**2 * np.maximum(miles_long, SHORTEST) * MILE / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2
 
 
 def merged(count, ties):
