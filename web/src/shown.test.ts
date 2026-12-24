@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { Engine, type Printed } from "./client/engine";
 import { page } from "./content";
+import { line, shaped, spell } from "./figures/outage";
 import { lit } from "./figures/terminal";
 
 const load = async (name: string) => Engine.fromBytes(await Bun.file(join(import.meta.dir, `../engine/dist/${name}.wasm`)).arrayBuffer());
@@ -78,4 +79,22 @@ test("quality bank: the light shipper is always due more, and the exact differen
       expect(left).toBeGreaterThan(0);
       expect(Math.abs(left - settled.residual)).toBeLessThanOrEqual(1);
     }
+});
+
+test("station outage: the page states what the engine works out, and a longer stop is never kinder to the city", () => {
+  const run = (hours: number, take: number) => shaped(engine.hydroDay(line(hours, take)));
+  const day = run(2, 910);
+  const wait = day.below! - 2;
+  expect(page()).toContain(`<em class="g">${spell(wait)}</em> later`);
+  expect(page()).toContain(`${Math.round(wait * 60)} min`);
+  // The pipe gives up gas while the station is down, and the city is lowest after it has fallen below its contract.
+  expect(day.drawn).toBeGreaterThan(0);
+  expect(day.low.at).toBeGreaterThan(day.below!);
+  // With the station running, nothing moves.
+  const steady = run(0, 910);
+  expect([steady.below, Math.round(steady.drawn * 1000)]).toEqual([null, 0]);
+  for (const take of [700, 850, 1000]) {
+    const lows = [0, 0.5, 2, 6, 12].map((hours) => run(hours, take).low.psi);
+    expect(lows).toEqual([...lows].sort((a, b) => b - a));
+  }
 });

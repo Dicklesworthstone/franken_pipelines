@@ -1059,6 +1059,93 @@ svg.share .who tspan {
 .legend .k-flow { --c: var(--gas); }
 
 /* ---------- 05 Allocation ---------- */
+.outage .time {
+  font-size: 20px;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  fill: #fff;
+}
+.outage .usual {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 5;
+}
+.outage .press {
+  fill: none;
+  stroke: var(--gas);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.outage .press.thin {
+  stroke-width: 2;
+}
+.outage .contract {
+  fill: none;
+  stroke: var(--marker);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+.outage .contract-text {
+  fill: var(--marker);
+  font-weight: 620;
+}
+.outage .pipe {
+  stroke: rgb(170 226 220 / 0.35);
+}
+.outage .unit circle {
+  fill: #0d2a2b;
+  stroke: var(--gas);
+  stroke-width: 2.5;
+}
+.outage .unit path {
+  fill: var(--gas);
+}
+.outage .unit.is-off circle {
+  stroke: var(--refuse);
+}
+.outage .unit.is-off path {
+  fill: var(--refuse);
+}
+.outage .state {
+  font-weight: 680;
+  fill: var(--gas);
+}
+.outage .state.is-off {
+  fill: var(--refuse);
+}
+.outage .off {
+  fill: rgb(255 255 255 / 0.07);
+}
+.outage .short {
+  fill: var(--refuse);
+  fill-opacity: 0.45;
+}
+.outage .cursor {
+  stroke: #fff;
+  stroke-opacity: 0.5;
+}
+.outage .dot {
+  fill: var(--gas);
+  stroke: #fff;
+  stroke-width: 2;
+}
+.outage .dot.is-short {
+  fill: var(--refuse);
+}
+.outage .dot-text {
+  fill: #fff;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: #061718;
+  stroke-width: 4px;
+}
+.outage .touch {
+  fill: transparent;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
 .alloc .in {
   fill: rgb(0 0 0 / 0.82);
   font-weight: 700;

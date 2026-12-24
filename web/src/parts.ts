@@ -141,7 +141,7 @@ export function section(o: { id: string; eyebrow: string; title: string; kicker?
 /* ---------- Figures ---------- */
 
 /** Where the numbers in a figure come from. A figure that runs the project's code names the crate. */
-export type Source = "tariff" | "batch" | "time" | "prover" | "claim" | "core" | "ratebase" | "xbrl" | "forecast" | "verbs" | "ferc" | "registry" | "example" | "golden" | "page" | "plan" | "repo";
+export type Source = "tariff" | "batch" | "time" | "prover" | "claim" | "core" | "ratebase" | "xbrl" | "forecast" | "verbs" | "hydro" | "ferc" | "registry" | "example" | "golden" | "page" | "plan" | "repo";
 const RUNS = "The project’s own Rust crate, compiled to WebAssembly and running in this page";
 const SOURCE: Record<Source, [name: string, what: string, live: boolean]> = {
   tariff: ["fpline-tariff", RUNS, true],
@@ -154,6 +154,7 @@ const SOURCE: Record<Source, [name: string, what: string, live: boolean]> = {
   xbrl: ["fpline-xbrl", RUNS, true],
   forecast: ["fpline-forecast", RUNS, true],
   verbs: ["fpline-verbs", RUNS, true],
+  hydro: ["fpline-hydro", RUNS, true],
   ferc: ["Public FERC records", "Real numbers from FERC’s public records", false],
   registry: ["registries/", "Read from the repository when this page was built", false],
   repo: ["Cargo.toml", "Read from the repository when this page was built", false],

@@ -21,6 +21,7 @@ const figures: Record<string, () => Promise<Start>> = {
   quality: async () => (await liquids()).quality,
   clock: async () => (await gasday()).clock,
   allocate: async () => (await gasday()).allocate,
+  outage: async () => (await import("../figures/outage")).outage,
   correction: async () => (await import("../figures/books")).correction,
   envelope: async () => (await agents()).envelope,
   release: async () => (await agents()).release,

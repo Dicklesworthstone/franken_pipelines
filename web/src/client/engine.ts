@@ -51,6 +51,10 @@ export class Engine {
   allocate(o: { method: string; measured: number; corrected?: number; late?: boolean; scheduled: number[] }) {
     return this.call<Allocation>("allocate", o.method, o.measured, o.corrected ?? "", o.late ? 1 : 0, ...o.scheduled);
   }
+  /** Runs a gas network through its day. The document is `fpline-hydro`'s own: places, pipes, stations and events. */
+  hydroDay(document: string) {
+    return this.call<HydroDay>("hydro", "day", document);
+  }
   lauf(dth: number | null, use: "screen" | "cause" | "balance") {
     return this.call<{ screen: string }>("lauf", dth ?? "", use).screen;
   }
@@ -202,6 +206,15 @@ export interface GasDay {
   end: At;
   tz_digest: string;
   cycles: Cycle[];
+}
+export interface HydroDay {
+  swing_kg: number;
+  /** At the end of every step: the hour, and the gas in the pipes. */
+  linepack_kg: [hour: number, kg: number][];
+  /** Absolute pressure at each place, in the document's order, at those same hours. */
+  pressures_pa: [place: string, pascals: number[]][];
+  lows: { place: string; pressure_pa: number; hour: number; floor_pa: number | null; below_from_hour: number | null }[];
+  worst_mass_error: number;
 }
 export interface Settlement {
   measured: number;

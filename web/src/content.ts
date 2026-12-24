@@ -248,7 +248,7 @@ const gasday: Chapter = {
   title: "Close the gas day *to the meter*.",
   thesis:
     "A gas day starts at 9 a.m. Central, and twice a year it’s an hour short or an hour long. The shares below follow the clock and add up to the meter exactly.",
-  blurb: "Gas days of 23, 24 and 25 hours, five nomination cycles, and shippers’ shares that add up exactly to the meter reading.",
+  blurb: "Gas days of 23, 24 and 25 hours, shippers’ shares that add up exactly to the meter, and a compressor station you can shut down.",
   place: {
     name: "power",
     alt: "A gas-fired power plant in a river valley, with its turbine hall opened to show the gas turbine turning.",
@@ -258,7 +258,7 @@ const gasday: Chapter = {
   tiles: [
     { label: "The clock", value: "23 h", says: "in the gas day that starts March 13, 2027", to: "clock" },
     { label: "Allocation", value: "±0 Dth", says: "between the shippers’ shares and the meter", to: "allocate" },
-    { label: "Nominations", value: "5 cycles", says: "with every deadline in Central time", to: "clock" },
+    { label: "Line pack", value: "89 min", says: "from a station’s stop to the city’s contract limit", to: "outage" },
   ],
   sections: [
     section({
@@ -292,6 +292,23 @@ const gasday: Chapter = {
         foot: "The first statement stays on file. A correction after the window closes is refusal 142.",
         chips: ["sample shippers", "whole Dth"],
         how: "Shares are split in whole units. Leftover units go to the largest fractions first, so the total always equals the meter. Shares that don’t add up to the meter are refusal 101.",
+      }),
+    }),
+    section({
+      id: "outage",
+      eyebrow: "Line pack",
+      title: "Stop a compressor and *the pipe itself feeds the city*.",
+      kicker: "A gas line holds hours of supply under pressure. Shut its compressor station down and find out how long that lasts.",
+      body: figure({
+        name: "outage",
+        finding: "Stop the station and the city drops below its contract pressure *1 hour 29 minutes* later",
+        hint: "Change how long the station is down, or drag along the city’s day",
+        source: ["hydro"],
+        room: [900, 760],
+        body: `<div class="controls three">${range("hours", "The station stops at 11 a.m. for", 0, 12, 0.5, 2, "2 hours")}${range("take", "The city takes", 700, 1000, 10, 910, "910 million ft³ a day")}${range("at", "Time shown", 0, 24, 0.05, 0, "9 a.m.")}</div><div class="row between"><button type="button" class="btn sm" data-do="play" aria-pressed="false">${icon("play")}<span data-slot="word">Play the day</span></button></div><div class="plot" data-slot="plot"></div><div class="reads three">${read("below", "City falls below 700 psi")}${read("low", "Lowest pressure at the city")}${read("drawn", "Gas the pipe gave up")}</div>`,
+        foot: "A sample line: 124 miles of 36-inch pipe with one 10,700-horsepower station halfway.",
+        chips: ["sample line", "a day in milliseconds"],
+        how: "The crate cuts the line into six-mile cells and solves the pressure and flow in all of them together. It moves in steps of 15 minutes, and of 30 seconds right after the station changes. In every step, the gas that came in, went out and stayed balances to one part in a trillion. On the repository’s station-trip case its lowest pressure is within 1 psi of a separate solver written in Python. The city keeps taking its full amount below 700 psi.",
       }),
     }),
   ],
