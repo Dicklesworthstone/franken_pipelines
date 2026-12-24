@@ -55,6 +55,7 @@ pub fn solve(mut args: Args) -> Answer {
                 ("end", snapshot(&d.end)),
                 ("swing_kg", n(d.swing_kg)),
                 ("linepack_kg", list(&d.linepack_kg, |(hour, kg)| json::array([n(*hour), n(*kg)]))),
+                ("pressures_pa", list(&d.pressures_pa, |(place, all)| json::array([json::text(place), list(all, |p| n(*p))]))),
                 (
                     "lows",
                     list(&d.lows, |l| {
