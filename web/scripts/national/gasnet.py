@@ -1,0 +1,68 @@
+"""The national gas network for one year: joined, tied, sized, loaded and solved. `build.py` packs it and `check.py` scores it."""
+from collections import Counter
+from functools import cache
+from types import SimpleNamespace
+
+import numpy as np
+
+import facts
+import model
+import network
+import ties
+from names import key
+
+ROUNDS = 3  # sizes depend on flows and flows on sizes; after three rounds the score moves by less than a point
+
+
+@cache
+def joined(twin):
+    """The gas lines joined and cut at their crossings. The same for every year."""
+    lines = network.load(f"{twin}/Geography.sqlite")["gas"]
+    nodes, links, report = network.join(lines)
+    drawn = len(links)
+    crossed = ties.crossings(nodes, links)
+    states = facts.States(twin)
+    return lines, nodes, links, report, drawn, crossed, states, states.of([n[:2] for n in nodes])
+
+
+def build(twin, sources):
+    lines, nodes, links, report, drawn, crossed, states, state = joined(twin)
+    operator = np.array([key(lines[l[0]].operator) for l in links])
+    code = {n: c for c, n in states.names.items()}
+    room = {(o, *sorted((code[s], code[t]))): c for (o, s, t), c in facts.capacities(twin).items() if s in code and t in code and c > 0}
+    gaps = ties.gaps(nodes, links, operator, state, list(room))
+    far = ties.reach(nodes, links, [*crossed, *gaps])
+    group = model.merged(len(nodes), [*crossed, *gaps, *far])
+    count = int(group.max()) + 1
+    a, b = group[[l[1] for l in links]], group[[l[2] for l in links]]
+    miles = np.array([network.length(points) for *_, points in links])
+
+    # Tied nodes are one place to the gas. A place counts as inside a state if any of its nodes is.
+    first = np.zeros(count, int)
+    first[group[::-1]] = np.arange(len(nodes))[::-1]
+    group_state = state[first].copy()
+    for n in np.flatnonzero(state != ""):
+        if group_state[group[n]] == "":
+            group_state[group[n]] = state[n]
+    degree = np.bincount(np.concatenate([a, b]), minlength=count)
+    year = facts.GasYear(twin)
+    account = {s: year.account(s) for s in year.states if s not in ("AK", "HI")}
+    stations = facts.stations(sources)
+    put, kinds, notes = model.place([nodes[i] for i in first], group_state, degree, group_state != "", account, year.offshore(), year.points(), facts.PLACES, facts.SMALL, facts.plants(twin), stations, set(operator))
+
+    reported = {k: v for (layer, k), v in facts.sizes(twin).items() if layer == "gas"}
+    everyone = Counter()
+    for v in reported.values():
+        everyone.update(v)
+    a_state, b_state = state[[l[1] for l in links]], state[[l[2] for l in links]]
+    moving = a != b
+    inches, strands, factor, last = np.full(len(links), 24.0), np.ones(len(links), int), np.ones(len(links)), None
+    for r in range(ROUNDS):
+        k = model.resistance(miles, inches, strands) / factor**2
+        last, potential, solved = model.flows(count, a[moving], b[moving], k[moving], put, last)
+        q = np.zeros(len(links))
+        q[moving] = last
+        if r < ROUNDS - 1:
+            inches, strands = model.diameters(np.abs(q), miles, operator, reported, everyone)
+            factor = model.border_factors(a_state, b_state, operator, inches, strands, room)
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, reported=reported, inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree)

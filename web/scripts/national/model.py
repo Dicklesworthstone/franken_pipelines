@@ -1,0 +1,214 @@
+"""Puts a year of gas on the joined network: where it enters, where it leaves, and how big each pipe probably is.
+
+EIA reports production, use and border trade by state or by crossing, never by place on a line. So this places them:
+
+  production     on the field compressor stations of the state (those of companies with no line on the map), by horsepower
+  offshore gas   on the outer ends of the lines in federal waters
+  power plants   on the line nearest each plant, by the gas each burned
+  other use      on the ends of the branch lines of the state, evenly
+  border trade   on the line nearest each crossing or terminal
+
+PHMSA reports each operator's miles of pipe by diameter, not which line has which. `diameters` gives the operator's largest
+pipe to its busiest line, down to its smallest pipe on its quietest, so each operator's reported miles by size are kept.
+
+The flow is the one that carries the gas for the least work against friction, which is what the pressure equations of an
+unthrottled network also give. The state-to-state flows EIA reports are never used here: they are what the result is held to.
+"""
+from collections import defaultdict
+
+import numpy as np
+from scipy.sparse import coo_matrix, csc_matrix
+from scipy.sparse.linalg import splu
+from scipy.spatial import cKDTree
+
+from network import MILE, Union, albers
+
+M3S = 28316.846592 / (365 * 86400)  # a million cubic feet a year, in cubic metres a second at standard conditions
+INCH = 0.0254
+# Pipeline gas at about 60 °F: density at standard conditions (kg/m³), Z·R·T/M in the line (m²/s²), and a commercial
+# pipe's roughness (m). The browser's solver works friction out from the flow; the build uses the fully rough limit.
+RHO, ZRT, ROUGH = 0.72, 0.88 * 8.314462618 / 0.0174 * 288.7, 1.8e-5
+NEAR = 20 * MILE
+
+
+def bore(inches):
+    """Inside diameter in metres for a nominal pipe size, taking a wall of 1.25% of the outside diameter on each side."""
+    outside = np.where(np.asarray(inches) < 14, np.asarray(inches) + 0.6, inches) * INCH
+    return outside * 0.975
+
+
+def resistance(miles_long, inches, strands):
+    """K in p1² - p2² = K q|q|, with pressure in pascals and q in standard cubic metres a second."""
+    d = bore(inches)
+    f = (-1.8 * np.log10((ROUGH / d / 3.7) ** 1.11)) ** -2
+    return 16 * f * ZRT * RHO**2 * np.maximum(miles_long, 0.01) * MILE / (np.pi**2 * d**5) / np.asarray(strands, float) ** 2
+
+
+def merged(count, ties):
+    """One number for every group of nodes tied together."""
+    union = Union()
+    for _ in range(count):
+        union.add()
+    for t in ties:
+        union.join(t[0], t[1])
+    number = {}
+    return np.array([number.setdefault(union.find(n), len(number)) for n in range(count)])
+
+
+def place(nodes, state, degree, onshore, gas, offshore, points, places, small, plants, stations, mapped):
+    """Net gas put in at each node (standard m³/s; below zero where it leaves), balanced over the whole network, and what
+    each part came to. `onshore` marks nodes inside a state; `mapped` holds the operators that have a line on the map."""
+    put = np.zeros(len(nodes))
+    xy = np.array([albers(*n[:2]) for n in nodes])
+    tree = cKDTree(xy)
+    by_state = defaultdict(list)
+    for n in np.flatnonzero((degree == 1) & onshore):
+        by_state[state[n]].append(n)
+    kinds = {"field": np.zeros(len(nodes)), "offshore": np.zeros(len(nodes)), "power": np.zeros(len(nodes)), "other": np.zeros(len(nodes)), "border": np.zeros(len(nodes))}
+    missed = defaultdict(float)
+    field = defaultdict(list)
+    typical = np.median([s["hp"] for s in stations if s["hp"]])
+    for s in stations:
+        if s["key"] in mapped or s["owner"] in mapped:
+            continue
+        d, n = tree.query(albers(*s["at"]))
+        if d < NEAR and state[n]:
+            field[state[n]].append((n, s["hp"] or typical))
+    for code, a in gas.items():
+        if code not in by_state:
+            missed["production"] += a["production"]
+            missed["use"] += a["consumption"]
+            continue
+        spots = field.get(code) or [(n, 1.0) for n in by_state[code]]
+        total = sum(w for _, w in spots)
+        for n, w in spots:
+            kinds["field"][n] += a["production"] * w / total
+        here = []
+        for p in plants:
+            if p["state"] == code:
+                d, n = tree.query(albers(*p["at"]))
+                if d < NEAR:
+                    here.append((n, p["mmcf"]))
+        burned = sum(v for _, v in here)
+        for n, v in here:
+            kinds["power"][n] -= a["power"] * v / burned
+        rest = a["consumption"] - (a["power"] if burned else 0) - a["from_storage"]
+        for n in by_state[code]:
+            kinds["other"][n] -= rest / len(by_state[code])
+    sea = np.flatnonzero((degree == 1) & ~onshore & (xy[:, 1] < albers(-90, 29.8)[1]) & (np.array([n[0] for n in nodes]) > -97.5) & (np.array([n[0] for n in nodes]) < -87))
+    kinds["offshore"][sea] = offshore / len(sea)
+    for (town, _, kind), v in points.items():
+        if town not in places and v <= small:
+            missed["border"] += v
+            continue
+        d, n = tree.query(albers(*places[town]))
+        if d < 2 * NEAR:
+            kinds["border"][n] += v if kind == "pipe-in" else -v
+        else:
+            missed["border"] += v
+    inflow = kinds["field"].sum() + kinds["offshore"].sum() + np.maximum(kinds["border"], 0).sum()
+    out = -np.minimum(kinds["border"], 0).sum() - kinds["power"].sum()
+    scale = (inflow - out) / -kinds["other"].sum()
+    kinds["other"] *= scale
+    for v in kinds.values():
+        put += v
+    return put * M3S, {k: v * M3S for k, v in kinds.items()}, {"other use scaled by": scale, **missed}
+
+
+def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60):
+    """Flow on each link (from a to b) that balances every node and spends the least Σ K|q|³.
+
+    Newton's method on the network's own equations (Todini and Pilati's form): each round solves one symmetric sparse
+    system for the potentials. Links are held away from zero slope by `soft`, far below any flow that matters.
+    """
+    m = len(a)
+    scale = np.abs(put).sum() / 2
+    soft = 1e-7 * scale
+    q = np.full(m, 1e-2 * scale) if start is None else start.copy()
+    # One node of every connected piece is held at zero; pieces with nothing to balance are left still.
+    union = merged(count, zip(a, b))
+    _, ground = np.unique(union, return_index=True)
+    free = np.setdiff1d(np.arange(count), ground)
+    at = np.full(count, -1)
+    at[free] = np.arange(len(free))
+    off = np.zeros(union.max() + 1)
+    np.add.at(off, union, put)
+    size = np.bincount(union)
+    put = put - (off / size)[union]
+    rows, cols = np.concatenate([a, b]), np.concatenate([np.arange(m)] * 2)
+    A = coo_matrix((np.concatenate([np.ones(m), -np.ones(m)]), (rows, cols)), shape=(count, m)).tocsr()[free]
+    for r in range(rounds):
+        slope = 2 * k * np.sqrt(q * q + soft * soft)
+        head = k * q * np.sqrt(q * q + soft * soft)
+        W = csc_matrix((1 / slope, (np.arange(m), np.arange(m))), shape=(m, m))
+        step = splu((A @ W @ A.T).tocsc(), permc_spec="MMD_AT_PLUS_A", options={"SymmetricMode": True}, diag_pivot_thresh=0.0).solve(put[free] - A @ (q - head / slope))
+        potential = np.zeros(count)
+        potential[free] = step
+        new = q - head / slope + (potential[a] - potential[b]) / slope
+        change = np.abs(new - q).sum() / np.abs(new).sum()
+        q = new
+        if change < tolerance:
+            break
+    return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale)}
+
+
+def diameters(busy, miles_long, operator, reported, everyone):
+    """Nominal size and number of parallel pipes for each link, from its operator's reported miles by size.
+
+    busy      how much each link carries
+    reported  {operator: {inches: miles}}; `everyone` stands in for an operator that reports nothing under its map name
+    """
+    inches, strands = np.zeros(len(busy)), np.ones(len(busy), int)
+    for name in np.unique(operator):
+        mine = np.flatnonzero(operator == name)
+        mine = mine[np.argsort(-busy[mine], kind="stable")]
+        drawn = miles_long[mine].sum()
+        stock = reported.get(name) or everyone
+        total = sum(stock.values())
+        # An operator with more pipe than drawn line runs pipes side by side. The extra ones go on its busiest lines.
+        ratio = min(4.0, max(1.0, total / drawn)) if name in reported and drawn > 0 else 1.0
+        place = (np.cumsum(miles_long[mine]) - miles_long[mine] / 2) / max(drawn, 1e-9)
+        strands[mine] = int(ratio) + (place < ratio % 1)
+        order = sorted(stock.items(), reverse=True)
+        edge = np.cumsum([m for _, m in order]) / total
+        carried = np.cumsum(miles_long[mine] * strands[mine]) - miles_long[mine] * strands[mine] / 2
+        inches[mine] = np.array([s for s, _ in order])[np.minimum(np.searchsorted(edge, carried / max(carried[-1] + 1e-9, 1e-9)), len(order) - 1)]
+    return inches, strands
+
+
+# How hard a trunk line is worked at its rated capacity: from 1,000 to 750 lb/in² between stations 70 miles apart.
+PSI = 6894.757
+RATED = ((1000 * PSI) ** 2 - (750 * PSI) ** 2) / 70
+DAY = 28316.846592 / 86400  # a million cubic feet a day, in standard cubic metres a second
+
+
+def capacity(inches, strands):
+    """What a link can carry at the rated drop in pressure, in million cubic feet a day."""
+    return np.sqrt(RATED / resistance(np.ones(len(inches)), inches, strands)) / DAY
+
+
+def border_factors(a_state, b_state, operator, inches, strands, reported):
+    """How far each link's size has to be scaled so that its operator can carry what EIA reports over each state border.
+
+    The factor found at a border is applied to the operator's links in both states, averaged where a state has several
+    borders. An operator with no reported border capacity keeps its sizes. Returns a multiplier of each link's capacity.
+    """
+    own = capacity(inches, strands)
+    factor = np.ones(len(inches))
+    found = defaultdict(list)
+    lo, hi = np.where(a_state < b_state, a_state, b_state), np.where(a_state < b_state, b_state, a_state)
+    across = np.flatnonzero((lo != hi) & (lo != ""))
+    carried = defaultdict(float)
+    for i in across:
+        carried[operator[i], lo[i], hi[i]] += own[i]
+    for (name, s, t), c in reported.items():
+        have = carried.get((name, s, t), 0)
+        if c > 0 and have > 0:
+            for state in (s, t):
+                found[name, state].append((c / have, c))
+    where = np.where(a_state != "", a_state, b_state)
+    for (name, state), fs in found.items():
+        weight = sum(c for _, c in fs)
+        f = np.exp(sum(c * np.log(x) for x, c in fs) / weight)
+        factor[(operator == name) & (where == state)] = np.clip(f, 0.25, 4.0)
+    return factor

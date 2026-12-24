@@ -1,0 +1,262 @@
+"""Reads what is reported about the pipelines, from files already on disk. Nothing here downloads anything.
+
+`twin` is the research twin's folder (EIA, PHMSA and Census files) and `sources` holds the compressor stations and terrain
+tiles fetched for the national map. Every reader returns plain Python values; `build.py` puts them on the lines.
+"""
+import csv
+import glob
+import io
+import json
+import math
+import re
+import sqlite3
+import struct
+import zipfile
+from collections import Counter, defaultdict
+
+import numpy as np
+
+from names import key
+
+YEAR = 2025
+PIPE_SIZES = [4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 52, 56, 58]
+# Where EIA's border and export points are: the town or terminal's own position, to about a mile. EIA gives only names.
+PLACES = {
+    "Eastport": (-116.18, 49.0), "Noyes": (-97.2, 49.0), "Sherwood": (-101.63, 49.0), "Sumas": (-122.26, 49.0),
+    "Waddington": (-75.2, 44.86), "Port of Morgan": (-107.83, 49.0), "Pittsburg": (-71.5, 45.01), "St. Clair": (-82.49, 42.82),
+    "Calais": (-67.28, 45.19), "Babb": (-113.4, 49.0), "Grand Island": (-78.96, 43.02), "Highgate Springs": (-73.1, 45.01),
+    "Champlain": (-73.45, 45.0), "Warroad": (-95.35, 49.0), "Massena": (-74.87, 44.98), "Detroit": (-83.1, 42.3),
+    "Niagara Falls": (-79.04, 43.17), "Whitlash": (-111.25, 49.0), "Galvan Ranch": (-99.7, 27.6), "Havre": (-109.7, 49.0),
+    "Portal": (-102.55, 49.0), "Rio Grande": (-98.82, 26.38), "Brownsville": (-97.4, 25.93), "Presidio": (-104.37, 29.56),
+    "San Elizario": (-106.27, 31.58), "Ogilby": (-114.72, 32.72), "Roma": (-99.02, 26.4), "Laredo": (-99.5, 27.5),
+    "Hidalgo": (-98.26, 26.1), "El Paso": (-106.45, 31.76), "Rio Bravo": (-98.05, 26.06), "Douglas": (-109.55, 31.34),
+    "McAllen": (-98.27, 26.1), "Clint": (-106.23, 31.59), "Calexico": (-115.5, 32.67), "Sasabe": (-111.54, 31.49),
+    "Alamo": (-98.11, 26.07), "Eagle Pass": (-100.5, 28.71), "Sault St Marie": (-84.35, 46.5), "Del Rio": (-100.93, 29.33),
+    "Nogales": (-110.94, 31.34), "Penitas": (-98.45, 26.23), "Sabine Pass": (-93.87, 29.75), "Corpus Christi": (-97.27, 27.88),
+    "Freeport": (-95.31, 28.94), "Cameron": (-93.33, 30.04), "Cameron (Calcasieu Pass)": (-93.34, 29.77), "Plaquemines": (-89.89, 29.6),
+    "Cove Point": (-76.41, 38.39), "Elba Island": (-80.99, 32.08), "Fort Lauderdale": (-80.12, 26.09),
+    "Otay Mesa": (-116.94, 32.55), "Marysville": (-82.47, 42.91), "Port of Del Bonita": (-112.79, 49.0), "Port Huron": (-82.42, 42.98),
+}
+SMALL = 100  # a point with no position here may carry up to this much, in million cubic feet: truck and barge loads
+
+
+def table(archive, member):
+    """The rows of one of PHMSA's CSV files, whose header is the fullest of its first lines."""
+    with zipfile.ZipFile(archive) as z, z.open(member) as f:
+        rows = list(csv.reader(io.TextIOWrapper(f, encoding="utf-8-sig", errors="replace", newline="")))
+    head = max(range(4), key=lambda k: sum(1 for c in rows[k] if c))
+    return [dict(zip(rows[head], r)) for r in rows[head + 1 :] if any(r)]
+
+
+def number(text):
+    try:
+        return float(str(text).replace(",", ""))
+    except ValueError:
+        return 0.0
+
+
+def layer_of(commodity):
+    c = (commodity or "").lower()
+    if "natural gas" in c:
+        return "gas"
+    if "crude" in c:
+        return "crude"
+    if "refined" in c:
+        return "products"
+    if "hvl" in c or "volatile" in c:
+        return "hgl"
+    return None
+
+
+def sizes(twin):
+    """Miles of pipe by nominal diameter, for each product and operator: {(layer, operator key): {inches: miles}}."""
+    out = defaultdict(Counter)
+    for archive, member in (("phmsagas_gas_transmission_gathering_2010_present.zip", f"GT AR {YEAR} Part H.csv"), ("phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part H.csv")):
+        for r in table(f"{twin}/sources/{archive}", member):
+            layer = layer_of(r["PARTA5COMMODITY"])
+            if not layer:
+                continue
+            for inches in PIPE_SIZES:
+                name = {4: "4LESS", 58: "58OVER"}.get(inches, str(inches))
+                m = number(r.get(f"PARTHON{name}")) + number(r.get(f"PARTHOFF{name}"))
+                if m > 0:
+                    out[layer, key(r["PARTA2NAMEOFCOMP"])][inches] += m
+    return out
+
+
+def barrel_miles(twin):
+    """Barrel-miles moved in the year, for each liquid and operator (PHMSA annual report, Part C)."""
+    out = Counter()
+    for r in table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part A to E.csv"):
+        for layer, part in (("crude", "CRUDE"), ("products", "RPP"), ("hgl", "HVL")):
+            out[layer, key(r["PARTA2NAMEOFCOMP"])] += number(r.get(f"PARTCON{part}")) + number(r.get(f"PARTCOFF{part}"))
+    return {k: v for k, v in out.items() if v > 0}
+
+
+def stations(sources):
+    """The compressor stations in service in the lower 48: name, operator, place, horsepower and units (None if not given)."""
+    out = []
+    for path in sorted(glob.glob(f"{sources}/compressors-*.json")):
+        for r in json.load(open(path))["features"]:
+            a = r["attributes"]
+            if a["STATUS"] != "IN SERVICE" or a["COUNTRY"] != "USA":
+                continue
+            hp, units = a["CERT_HP"], a["NUM_UNITS"]
+            out.append({"name": a["NAME"], "operator": a["OPERATOR"], "key": key(a["OPERATOR"]), "owner": key(a["PIPECO"]), "at": (a["LONGITUDE"], a["LATITUDE"]), "hp": hp if hp and hp > 0 else None, "units": units if units and units > 0 else None})
+    return out
+
+
+class States:
+    """Which state a point is in, from the Census Bureau's 1:20,000,000 outlines."""
+
+    def __init__(self, twin):
+        with zipfile.ZipFile(f"{twin}/baseline/research-twin/sources/cb_2024_us_state_20m.zip") as z:
+            shp, dbf = z.read("cb_2024_us_state_20m.shp"), z.read("cb_2024_us_state_20m.dbf")
+        count, head, width = struct.unpack("<IHH", dbf[4:12])
+        fields, at = [], 1
+        for k in range(32, head - 1, 32):
+            fields.append((dbf[k : k + 11].split(b"\0")[0].decode(), at, dbf[k + 16]))
+            at += dbf[k + 16]
+        get = {n: (a, w) for n, a, w in fields}
+        text = lambda i, n: dbf[head + i * width + get[n][0] :][: get[n][1]].decode("latin-1").strip()
+        self.codes = [text(i, "STUSPS") for i in range(count)]
+        self.names = {text(i, "STUSPS"): text(i, "NAME") for i in range(count)}
+        self.rings, at = [], 100
+        while at < len(shp):
+            size = struct.unpack(">i", shp[at + 4 : at + 8])[0] * 2
+            body = shp[at + 8 : at + 8 + size]
+            parts, points = struct.unpack("<ii", body[36:44])
+            starts = [*struct.unpack(f"<{parts}i", body[44 : 44 + 4 * parts]), points]
+            xy = np.frombuffer(body, "<f8", points * 2, 44 + 4 * parts).reshape(-1, 2)
+            self.rings.append([xy[a:b] for a, b in zip(starts, starts[1:])])
+            at += 8 + size
+
+    def of(self, points):
+        """The state code of each (lon, lat), or "" outside every state."""
+        p = np.asarray(points, float)
+        out = np.full(len(p), "", dtype="<U2")
+        for code, rings in zip(self.codes, self.rings):
+            every = np.concatenate(rings)
+            box = np.flatnonzero((p[:, 0] >= every[:, 0].min()) & (p[:, 0] <= every[:, 0].max()) & (p[:, 1] >= every[:, 1].min()) & (p[:, 1] <= every[:, 1].max()))
+            inside = np.zeros(len(box), bool)
+            x, y = p[box, 0], p[box, 1]
+            for ring in rings:
+                for (x0, y0), (x1, y1) in zip(ring, ring[1:]):
+                    if y0 != y1:
+                        inside ^= ((y0 > y) != (y1 > y)) & (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0)
+            out[box[inside]] = code
+        return out
+
+    def outline(self, code):
+        return self.rings[self.codes.index(code)]
+
+
+class Terrain:
+    """Ground height in metres from the zoom-8 terrain tiles, about 600 m to a pixel at the ground."""
+
+    ZOOM = 8
+
+    def __init__(self, sources):
+        self.folder, self.tiles = f"{sources}/terrarium/{self.ZOOM}", {}
+
+    def tile(self, x, y):
+        if (x, y) not in self.tiles:
+            from PIL import Image
+
+            try:
+                rgb = np.asarray(Image.open(f"{self.folder}/{x}/{y}.png").convert("RGB"), float)
+                self.tiles[x, y] = rgb[..., 0] * 256 + rgb[..., 1] + rgb[..., 2] / 256 - 32768
+            except FileNotFoundError:
+                self.tiles[x, y] = None
+        return self.tiles[x, y]
+
+    def height(self, lon, lat):
+        """Height between the four nearest pixels, or None where no tile was fetched."""
+        s = 2**self.ZOOM * 256
+        px = (lon + 180) / 360 * s - 0.5
+        py = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * s - 0.5
+        total = 0.0
+        for i, wx in ((math.floor(px), 1 - px % 1), (math.floor(px) + 1, px % 1)):
+            for j, wy in ((math.floor(py), 1 - py % 1), (math.floor(py) + 1, py % 1)):
+                t = self.tile(i // 256, j // 256)
+                if t is None:
+                    return None
+                total += wx * wy * t[j % 256, i % 256]
+        return total
+
+
+class GasYear:
+    """The year's gas account for each state, and what crossed the border at each point, in million cubic feet (EIA)."""
+
+    def __init__(self, twin):
+        self.series = {}
+        with zipfile.ZipFile(f"{twin}/baseline/research-twin/sources/NG.zip") as z, z.open("NG.txt") as f:
+            for line in f:
+                s = json.loads(line)
+                if s.get("f") == "A" and s.get("units") == "Million Cubic Feet":
+                    self.series[s["series_id"]] = s
+        self.states = sorted({m[1] for i in self.series if (m := re.fullmatch(r"NG\.NA1490_S(\w\w)_2\.A", i))})
+
+    def value(self, series, missing=0.0):
+        s = self.series.get(series)
+        v = next((v for y, v in s["data"] if y == str(YEAR)), None) if s else None
+        return missing if v is None else float(v)
+
+    def account(self, state):
+        return {
+            "production": self.value(f"NG.NA1160_S{state}_2.A"),
+            "consumption": self.value(f"NG.NA1490_S{state}_2.A"),
+            "power": self.value(f"NG.N3045{state}2.A"),
+            "from_storage": self.value(f"NG.N5070{state}2.A"),
+            "from_states": self.value(f"NG.NA1260_S{state}_2.A"),
+            "from_abroad": self.value(f"NG.NA1290_S{state}_2.A"),
+        }
+
+    def offshore(self):
+        """Gas brought ashore from federal waters of the Gulf."""
+        return self.value("NG.N9050FX2.A")
+
+    def points(self):
+        """Border and export points: {(name, state, kind): volume}, kind being pipe-in, pipe-out or ship-out. Where EIA gives
+        a terminal's shipments only by country, the countries are added up."""
+        out, by_country = Counter(), Counter()
+        for i, s in self.series.items():
+            if not (m := re.match(r"([A-Z][\w .'&()-]+), ([A-Z]{2})\s+(.*), Annual$", s["name"])):
+                continue
+            town, state, what = m.groups()
+            if re.fullmatch(r"Natural Gas Pipeline Imports From (Canada|Mexico)", what, re.I):
+                kind = "pipe-in"
+            elif re.fullmatch(r"Natural Gas Pipeline Exports to (Canada|Mexico)", what, re.I):
+                kind = "pipe-out"
+            elif re.fullmatch(r"Liquefied Natural Gas Exports( to All Countries)?", what, re.I):
+                kind = "ship-out"
+            elif re.fullmatch(r"(Liquefied Natural Gas )?Exports to [\w .]+?( Liquefied Natural Gas)?", what, re.I) and "Liquefied" in what:
+                by_country[town, state, "ship-out"] += self.value(i)
+                continue
+            else:
+                continue
+            if v := self.value(i):
+                out[town, state, kind] = max(out[town, state, kind], v)
+        return {**{k: v for k, v in by_country.items() if v and k not in out}, **out}
+
+
+def state_flows(twin):
+    """Gas carried from state to state in the year: {(from, to): (million cubic feet, year-end capacity in million cubic feet a day)}."""
+    db = sqlite3.connect(f"file:{twin}/Scenarios.sqlite?mode=ro&immutable=1", uri=True)
+    return {(a, b): (v, c) for a, b, v, c in db.execute("SELECT origin, destination, annual_mmcf, year_end_capacity FROM corridor WHERE year = ?", (YEAR,))}
+
+
+def capacities(twin):
+    """What each pipeline can carry over each state border, both ways together: {(operator key, state, state): million cubic
+    feet a day}, the two states in alphabetical order of name (EIA)."""
+    db = sqlite3.connect(f"file:{twin}/Scenarios.sqlite?mode=ro&immutable=1", uri=True)
+    out = Counter()
+    for a, b, p, c in db.execute("SELECT origin, destination, pipeline, mmcfd FROM capacity_inputs WHERE year = ?", (YEAR,)):
+        out[key(p), min(a, b), max(a, b)] = max(out[key(p), min(a, b), max(a, b)], c or 0)
+    return dict(out)
+
+
+def plants(twin):
+    """Gas-fired plants with a position and the gas each burned in the year, in million cubic feet."""
+    db = sqlite3.connect(f"file:{twin}/study/Power.sqlite?mode=ro&immutable=1", uri=True)
+    return [{"name": n, "state": s, "at": (x, y), "mmcf": g / 1000} for n, s, x, y, g in db.execute("SELECT coalesce(plant_name, name), state, longitude, latitude, gas_mcf FROM sites WHERE year = ? AND gas_mcf > 0 AND latitude IS NOT NULL", (YEAR,))]

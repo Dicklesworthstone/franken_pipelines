@@ -1,0 +1,344 @@
+"""Builds the national map's data from files already on disk.
+
+    python3 -B web/scripts/national/build.py TWIN SOURCES [OUT]
+
+TWIN is the research twin's folder (EIA lines and gas accounts, PHMSA reports, Census outlines); SOURCES holds the compressor
+stations and terrain tiles. Writes to web/data/national by default:
+
+  lines.bin.gz   every mapped line of the four products, cut at its joins, with its company, state, miles and pipe size
+  flow.bin.gz    the gas network as the solver takes it, with what enters and leaves, and the year's solved flows
+  states.json    the lower 48's outlines (Census Bureau)
+  facts.json     companies, stations, state-to-state flows as reported and as solved, sources, and the build's own checks
+
+The format of the .bin.gz files is that of the franken_railroads national map ("FRRNET2"), and so is the code that reads it.
+"""
+import gzip
+import json
+import math
+import os
+import re
+import struct
+import sys
+from collections import Counter, defaultdict
+from datetime import date
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+import check
+import facts
+import gasnet
+import model
+import network
+from names import FAMILY, key
+from network import MILE, albers
+
+UNIT = 10  # metres to one step of a stored position
+TOLERANCE = 60  # metres a drawn line may leave its source by
+ON_LINE = 3000  # metres a station may stand from the line it is put on
+LAYERS = network.LAYERS
+
+
+class Packer:
+    """Little-endian arrays after a JSON header, gzipped. An array may be stored as differences from the value `delta`
+    places before it, and wider numbers are stored a byte plane at a time, which lets gzip find the repeats."""
+
+    def __init__(self):
+        self.parts, self.size, self.index = [], 0, {}
+
+    def add(self, name, fmt, values, delta=0):
+        kind = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1", "f": "<f4"}[fmt]
+        v = np.asarray(values)
+        if fmt != "f":
+            low, high = (int(v.min()), int(v.max())) if len(v) else (0, 0)
+            if low < np.iinfo(kind).min or high > np.iinfo(kind).max:
+                raise ValueError(f"{name} runs from {low} to {high}, beyond {fmt}")
+            v = v.astype(np.int64)
+            if delta:
+                v = np.concatenate([v[:delta], v[delta:] - v[:-delta]])
+                fmt = {"I": "i", "H": "h"}.get(fmt, fmt)
+                kind = {"I": "<u4", "i": "<i4", "H": "<u2", "h": "<i2", "B": "u1"}[fmt]
+                if len(v) and (v.min() < np.iinfo(kind).min or v.max() > np.iinfo(kind).max):
+                    raise ValueError(f"{name}'s differences don't fit {fmt}")
+        data = v.astype(kind)
+        raw = np.frombuffer(data.tobytes(), "u1").reshape(-1, data.itemsize).T.tobytes()
+        self.index[name] = [self.size, len(v), fmt, delta]
+        raw += b"\0" * (-len(raw) % 4)
+        self.parts.append(raw)
+        self.size += len(raw)
+
+    def write(self, path, header):
+        head = json.dumps({**header, "arrays": self.index}, separators=(",", ":")).encode()
+        head += b" " * (-(12 + len(head)) % 4)
+        data = gzip.compress(b"FRRNET2\0" + struct.pack("<I", len(head)) + head + b"".join(self.parts), 9, mtime=0)
+        with open(path, "wb") as f:
+            f.write(data)
+        return len(data)
+
+
+def thin(points, tol):
+    """Douglas-Peucker on projected points, keeping both ends."""
+    keep, stack = {0, len(points) - 1}, [(0, len(points) - 1)]
+    p = np.asarray(points)
+    while stack:
+        i, j = stack.pop()
+        if j - i < 2:
+            continue
+        a, d = p[i], p[j] - p[i]
+        w = p[i + 1 : j] - a
+        l2 = d @ d
+        u = np.clip(w @ d / l2, 0, 1) if l2 else np.zeros(len(w))
+        far = np.hypot(*(w - u[:, None] * d).T)
+        k = int(far.argmax())
+        if far[k] > tol:
+            k += i + 1
+            keep.add(k)
+            stack += [(i, k), (k, j)]
+    return [points[k] for k in sorted(keep)]
+
+
+def spoken(name):
+    """A company's name as a person would write it. The liquids layers have theirs in capitals."""
+    name = " ".join((name or "").split())
+    if not name:
+        return "Company not named on the map"
+    if name.isupper():
+        name = " ".join(w if w in ("BP", "CHS", "NGL", "MPLX", "DCP", "UNEV", "LOOP", "EPIC", "LLC", "LP", "ONEOK", "CITGO", "66", "II") else w.capitalize() if w not in ("OF", "AND") else w.lower() for w in name.split())
+    return re.sub(r"\bPL\b", "Pipeline", re.sub(r"\bTrans\b", "Transmission", name))
+
+
+def liquid(twin, layer, lines, states, sizes, barrels):
+    """One liquids product: its links, with a size for each. No one reports how these lines divide their flow, so a line is
+    taken to be busy if it lies between many of its product's line ends."""
+    nodes, links, _ = network.join(lines)
+    miles = np.array([network.length(p) for *_, p in links])
+    operator = np.array([key(lines[l[0]].operator) for l in links])
+    a, b = np.array([l[1] for l in links]), np.array([l[2] for l in links])
+    ends = np.flatnonzero(np.bincount(np.concatenate([a, b]), minlength=len(nodes)) == 1)
+    group = model.merged(len(nodes), zip(a, b))
+    rng, busy = np.random.default_rng(20261223), np.zeros(len(links))
+    moving = a != b
+    for _ in range(16):
+        put = np.zeros(len(nodes))
+        put[ends] = rng.normal(size=len(ends))
+        for g in np.unique(group[ends]):
+            mine = ends[group[ends] == g]
+            put[mine] -= put[mine].mean()
+        q, _, _ = model.flows(len(nodes), a[moving], b[moving], np.maximum(miles[moving], 0.01), put, tolerance=1e-4)
+        busy[moving] += np.abs(q)
+    everyone, reported, moved = Counter(), {}, {}
+    for (l, k), v in sizes.items():
+        if l == layer:
+            everyone.update(v)
+    for name in np.unique(operator):
+        family = [k for k in FAMILY.get(name, [name]) if (layer, k) in sizes]
+        if family:
+            stock = Counter()
+            for k in family:
+                stock.update(sizes[layer, k])
+            reported[name] = stock
+            carried = sum(barrels.get((layer, k), 0) for k in family)
+            if carried:
+                moved[name] = carried / sum(stock.values()) / 365
+    inches, strands = model.diameters(busy, miles, operator, reported, everyone)
+    state = states.of([n[:2] for n in nodes])
+    return nodes, links, miles, operator, inches, strands, reported, moved, state
+
+
+def reduced(n, stations):
+    """The gas network with every plain joint taken out: a run of links with nothing entering, leaving or pumping between
+    them carries one flow. Returns the short network and where each link lies in it."""
+    moving = np.flatnonzero(n.a != n.b)
+    beside = defaultdict(list)
+    for i in moving:
+        beside[n.a[i]].append(i)
+        beside[n.b[i]].append(i)
+    fixed = {g for g, mine in beside.items() if len(mine) != 2 or n.put[g] != 0 or g in stations or mine[0] == mine[1]}
+    run, sign, before = np.full(len(n.links), -1), np.zeros(len(n.links), int), np.zeros(len(n.links))
+    runs = []
+
+    def walk(start, i):
+        at, total, volume, bore, pipes, mine = start, 0.0, 0.0, 0.0, 0.0, []
+        while True:
+            s = 1 if n.a[i] == at else -1
+            run[i], sign[i], before[i] = len(runs), s, total
+            total += n.k[i]
+            volume += model.bore(n.inches[i]) ** 2 * math.pi / 4 * n.miles[i] * MILE * n.strands[i]
+            bore += n.k[i] * model.bore(n.inches[i])
+            pipes += n.k[i] * n.strands[i]
+            mine.append(i)
+            at = n.b[i] if s == 1 else n.a[i]
+            if at in fixed or at == start:
+                break
+            i = next(j for j in beside[at] if run[j] < 0)
+        runs.append((start, at, total, volume, n.q[mine[0]] * sign[mine[0]], bore / total, pipes / total))
+
+    for g in sorted(fixed):
+        for i in beside[g]:
+            if run[i] < 0:
+                walk(g, i)
+    for i in moving:  # closed loops with no fixed place on them
+        if run[i] < 0:
+            fixed.add(n.a[i])
+            walk(n.a[i], i)
+    places = sorted(fixed)
+    number = {g: k for k, g in enumerate(places)}
+    return places, [(number[s], number[t], *rest) for s, t, *rest in runs], run, sign, before
+
+
+def outlines(states, out):
+    """The lower 48's outlines, thinned to a mile, in units of 100 m: one flat list of x, y for each ring."""
+    rings = []
+    for code in states.codes:
+        if code in ("AK", "HI", "PR"):
+            continue
+        for ring in states.outline(code):
+            shape = thin([albers(*p) for p in ring], MILE)
+            if len(shape) > 3:
+                rings.append([round(v / 100) for p in shape for v in p])
+    with open(f"{out}/states.json", "w") as f:
+        json.dump(rings, f, separators=(",", ":"))
+
+
+def main(twin, sources, out):
+    os.makedirs(out, exist_ok=True)
+    outlines(facts.States(twin), out)
+    n = gasnet.build(twin, sources)
+    ground = facts.Terrain(sources)
+    drawn = network.load(f"{twin}/Geography.sqlite")
+    sizes, barrels = facts.sizes(twin), facts.barrel_miles(twin)
+
+    # Every company once, by the name on the map; the same company can move several products.
+    names, company = {}, []
+
+    def of(name):
+        if name not in names:
+            names[name] = len(names)
+            company.append({"name": spoken(name), "key": key(name), "miles": {}})
+        return names[name]
+
+    columns = defaultdict(list)
+    nodes, starts, inner = [], [0], []
+    kinds = {"Interstate": 1, "Intrastate": 2, "Gathering": 3}
+    codes = [""] + sorted(n.states.codes)
+    totals, liquids = {}, {}
+
+    def lay(layer, lines, layer_nodes, links, miles, inches, strands, known, state):
+        base = len(nodes)
+        nodes.extend((round(x / UNIT), round(y / UNIT)) for x, y in (albers(*p[:2]) for p in layer_nodes))
+        for i, (line, a, b, points) in enumerate(links):
+            shape = thin([albers(*p) for p in points], TOLERANCE)[1:-1]
+            inner.extend((round(x / UNIT), round(y / UNIT)) for x, y in shape)
+            starts.append(len(inner))
+            where = state[a] or state[b]
+            c = of(lines[line].operator)
+            company[c]["miles"][layer] = company[c]["miles"].get(layer, 0) + float(miles[i])
+            for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(where)), ("miles", round(miles[i] * 1000)), ("inches", int(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
+                columns[name].append(v)
+
+    known = np.array([o in n.reported for o in n.operator])
+    lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, known, n.state)
+    gas_links = len(n.links)
+    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[known].sum())}
+    for layer in LAYERS[1:]:
+        layer_nodes, links, miles, operator, inches, strands, reported, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
+        known = np.array([o in reported for o in operator])
+        lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
+        totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known].sum())}
+        liquids[layer] = moved
+    for c in company:
+        k = c.pop("key")
+        c["miles"] = {l: round(m, 1) for l, m in c["miles"].items()}
+        flow = {l: round(liquids[l][k]) for l in liquids if k in liquids[l] and l in c["miles"]}
+        if flow:
+            c["barrels_a_day"] = flow
+
+    # Stations go on their own company's line where one is near, or else on any line.
+    middle = [(i, k) for i, (*_, points) in enumerate(n.links) for k in range(len(points))]
+    spot = np.array([albers(*p) for *_, points in n.links for p in points])
+    tree = cKDTree(spot)
+    pumping, listed = {}, []
+    for s in n.stations:
+        x, y = albers(*s["at"])
+        hits = sorted(tree.query_ball_point((x, y), ON_LINE), key=lambda e: math.dist(spot[e], (x, y)))
+        own = [e for e in hits if n.operator[middle[e][0]] in (s["key"], s["owner"])]
+        e = own[0] if own else None
+        entry = {"name": s["name"].title(), "company": s["operator"].title(), "x": round(x / UNIT), "y": round(y / UNIT)}
+        if s["hp"]:
+            entry["hp"] = round(s["hp"])
+        if s["units"]:
+            entry["units"] = s["units"]
+        if e is not None:
+            i, k = middle[e]
+            entry["link"], entry["metres"] = i, round(math.dist(spot[e], (x, y)))
+            g = int(n.group[n.links[i][1] if k <= len(n.links[i][3]) // 2 else n.links[i][2]])
+            pumping[g] = pumping.get(g, 0) + (s["hp"] or 0)
+        listed.append(entry)
+
+    places, runs, run, sign, before = reduced(n, pumping)
+    first = np.zeros(n.count, int)
+    first[n.group[::-1]] = np.arange(len(n.nodes))[::-1]
+    heights = [ground.height(*n.nodes[first[g]][:2]) for g in places]
+    low = [h is None for h in heights]
+    p = Packer()
+    p.add("a", "I", [r[0] for r in runs], 1)
+    p.add("b", "I", [r[1] for r in runs], 1)
+    p.add("k", "f", [r[2] for r in runs])
+    p.add("volume", "f", [r[3] for r in runs])
+    p.add("flow", "f", [r[4] for r in runs])
+    p.add("bore", "f", [r[5] for r in runs])
+    p.add("pipes", "f", [r[6] for r in runs])
+    p.add("put", "f", n.put[places])
+    p.add("height", "h", [round(max(h, 0)) if h is not None else 0 for h in heights], 1)
+    p.add("pumping", "I", [round(pumping[g]) + 1 if g in pumping else 0 for g in places])
+    p.add("x", "i", [round(albers(*n.nodes[first[g]][:2])[0] / UNIT) for g in places], 1)
+    p.add("y", "i", [round(albers(*n.nodes[first[g]][:2])[1] / UNIT) for g in places], 1)
+    p.add("run", "I", run + 1, 1)
+    p.add("sign", "B", np.where(sign < 0, 1, 0))
+    p.add("before", "f", before)
+    flow_bytes = p.write(f"{out}/flow.bin.gz", {"places": len(places), "runs": len(runs), "links": gas_links, "unit": UNIT, "year": facts.YEAR, "zrt": model.ZRT, "rho": model.RHO, "rough": model.ROUGH})
+
+    p = Packer()
+    for name in ("a", "b"):
+        p.add(name, "I", columns[name], 1)
+    for name, fmt, delta in (("company", "H", 0), ("layer", "B", 0), ("kind", "B", 0), ("state", "B", 0), ("miles", "I", 0), ("inches", "B", 0), ("strands", "B", 0), ("known", "B", 0), ("feature", "I", 1)):
+        p.add(name, fmt, columns[name], delta)
+    p.add("istart", "I", starts, 1)
+    p.add("inner", "i", np.array(inner).ravel(), 2)
+    p.add("nodes", "i", np.array(nodes).ravel(), 2)
+    # The box of the lower 48: everything but Alaska's lines.
+    xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
+    line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
+
+    got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.count)
+    truth, room = check.reported(twin, n.states.names)
+    balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
+    totals["year"] = facts.YEAR
+    body = {
+        "built": date.today().isoformat(),
+        "year": facts.YEAR,
+        "totals": {k: {a: round(b, 1) for a, b in v.items()} if isinstance(v, dict) else v for k, v in totals.items()},
+        "companies": company,
+        "stations": listed,
+        "states": {c: n.states.names[c] for c in n.states.codes},
+        # From the first state to the second, in billion cubic feet over the year.
+        "borders": [{"from": s, "to": t, "reported": round(truth.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
+        "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
+        "checks": {
+            "error": round(check.error(got, truth), 4),
+            "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),
+            "imbalance": n.solved["imbalance"],
+            "joined": n.report["joins"],
+            "joined_by_chance": n.report["by_chance"],
+            "supposed": {"crossings": len(n.crossed), "gaps": len(n.gaps), "reaches": len(n.far)},
+            "stations_on_lines": sum(1 for s in listed if "link" in s),
+            "places_without_height": sum(low),
+        },
+    }
+    with open(f"{out}/facts.json", "w") as f:
+        json.dump(body, f, separators=(",", ":"), ensure_ascii=False)
+    print(json.dumps({"lines.bin.gz": line_bytes, "flow.bin.gz": flow_bytes, "links": len(columns["a"]), "points": len(inner), "places": len(places), "runs": len(runs), "companies": len(company), "totals": body["totals"], "checks": body["checks"]}, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else os.path.join(os.path.dirname(__file__), "../../data/national"))
