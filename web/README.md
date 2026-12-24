@@ -55,6 +55,8 @@ python3 -B scripts/national/build.py TWIN SOURCES            # rebuild data/nati
 python3 -B scripts/national/abroad.py SOURCES                # rebuild data/openstreetmap
 python3 -B scripts/national/check.py TWIN SOURCES 2025 2024  # score the flows
 python3 -B -m unittest discover -s scripts/national          # test the build
+bun scripts/national/browse.ts [FOLDER]                      # use the built page in Chrome, Safari and Firefox, and keep pictures
+bun scripts/national/alliance.ts TWIN/study/Gas.sqlite       # score the solver on Alliance's reported compressor fuel
 ```
 
 `TWIN` holds the captured EIA, PHMSA and Census files, and `SOURCES` the station list, terrain tiles and OpenStreetMap extracts.
