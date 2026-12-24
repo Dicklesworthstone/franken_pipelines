@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tomllib
 
 import testlog_v1 as tl
 
@@ -12,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = "fplined"
 TOL = "TOL-TRF-03-SYNTHETIC"
 TEXT = "Shippers furnish compressor fuel & LAUF retention per Rate Schedule FT-1."
+# A logged refusal carries its code's registered name (FMT-TESTLOG-1 V09).
+REFUSAL_NAMES = {row["id"]: row["name"] for row in
+                 tomllib.loads((ROOT / "registries/refusals.toml").read_text())["refusal"]}
 
 
 def sha(value):
@@ -196,7 +200,7 @@ def main():
             fault = {"class": name, "trial": trial, "control": "manifest." + name if ok else "missed",
                      "library": inputs["mutation_library"]}
             if code and ok:
-                refusal = {"code": f"FPLINE-REF-{code}", "title": name}
+                refusal = {"code": f"FPLINE-REF-{code}", "title": REFUSAL_NAMES[f"FPLINE-REF-{code}"]}
         if proc.stdout and args[0] == "review":
             inputs["manifest"] = tl.blake3_bytes(proc.stdout.encode())
         log.emit(step=("fault." if fault else "") + name, gate="GATE-TRF-03", inputs=inputs,

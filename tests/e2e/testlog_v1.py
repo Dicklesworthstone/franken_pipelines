@@ -307,6 +307,24 @@ def canonical_json(obj: Any) -> str:
     )
 
 
+# FMT-TESTLOG-1 fixes the key order of these nested objects. The Rust codec
+# (fpline-formats testlog.rs, `shape`) puts them in this order before it
+# re-encodes a record, so a line written in any other order fails the Rust
+# validator's V-20 byte comparison even though every key and value is right.
+REFUSAL_KEYS = ("code", "title")
+FAULT_KEYS = ("class", "library", "trial", "control")
+
+
+def wire_ordered(value: Any, keys: tuple[str, ...]) -> Any:
+    """Return `value` in wire key order when it has exactly `keys`.
+
+    Anything else comes back unchanged, so the validators still reject it.
+    """
+    if isinstance(value, dict) and len(value) == len(keys) and set(value) == set(keys):
+        return {k: value[k] for k in keys}
+    return value
+
+
 def capture_typed_value(value: Any) -> dict[str, Any]:
     """Encode diagnostic JSON fields as FMT-TESTLOG-1 values."""
     if value is None:
@@ -634,8 +652,8 @@ class TestlogWriter:
             "verdict": verdict,
             "decision": decision,
             "reason": reason,
-            "refusal": refusal,
-            "fault": fault,
+            "refusal": wire_ordered(refusal, REFUSAL_KEYS),
+            "fault": wire_ordered(fault, FAULT_KEYS),
             "exec": exec_rec,
             "vt_ns": vt_ns,
             "elapsed_ms": round(max(0.0, elapsed_ms), 3),
