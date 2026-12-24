@@ -123,7 +123,7 @@
 .nat-more h3 { font-size: 1.05rem; margin-bottom: 0.35rem; }
 .nat-more .kicker { max-width: 62ch; color: var(--soft); margin-top: 1rem; }
 .nat-score { display: flex; flex-wrap: wrap; gap: 1rem 3rem; margin: 1.8rem 0; }
-.nat-score > div { display: flex; align-items: baseline; gap: 0.8rem; max-width: 27rem; }
+.nat-score > div { display: flex; align-items: baseline; gap: 0.8rem; max-width: 25rem; }
 .nat-score b { font-size: 2.6rem; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .nat-score span { color: var(--soft); }
 .nat-table { overflow-x: auto; }
@@ -182,7 +182,11 @@
   .nat-clock dd { min-width: 0; font-size: 0.9rem; }
   .nat-word { top: 14.8rem; width: calc(100% - 2rem); }
   .nat:has(.nat-clock:not([hidden])) .nat-word { top: 19rem; }
-  .nat-table td { width: auto; min-width: 7.5rem; }
+  .nat-table table { table-layout: fixed; }
+  .nat-table thead th + th { width: 6.6rem; }
+  .nat-table th, .nat-table td { padding-right: 0.5rem; }
+  .nat-table tbody th { white-space: normal; }
+  .nat-table td { width: auto; }
   .nat-stand-foot dl { gap: 0.4rem 1.1rem; }
   .nat-stand-foot dd { font-size: 0.875rem; }
   .nat-stand-foot .flag { display: none; }
