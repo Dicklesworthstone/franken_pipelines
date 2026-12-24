@@ -588,3 +588,41 @@ fn each_malformed_source_state_is_refused_for_its_own_reason() {
         assert_eq!(admit(fixture, edit).unwrap_err(), HarvestError::Invalid { field, reason }, "{reason}");
     }
 }
+
+#[test]
+fn each_malformed_permission_row_is_refused_for_its_own_reason() {
+    type Edit = Box<dyn Fn(&mut SourcePolicySpec)>;
+    let fixture = Fixture::one();
+    let row = |operation| fixture.spec.permissions.iter().position(|p| p.operation == operation).unwrap();
+    let (acquire, fit) = (row(SourceOperation::Acquire), row(SourceOperation::FitInternal));
+    let grants = fixture.catalog.terms(fixture.spec.permissions[acquire].source.source_key()).unwrap().grants.len();
+    let admit = |edit: &Edit| {
+        let mut spec = fixture.spec.clone();
+        edit(&mut spec);
+        SourcePolicy::from_admitted(&fixture.catalog, spec)
+    };
+    let endpoints = |count: usize| (0..count).map(|i| format!("https://example.invalid/e{i}")).collect::<BTreeSet<_>>();
+    // Controls: the fixture as built, and an acquisition row at the 64-endpoint bound.
+    let unchanged: Edit = Box::new(|_| {});
+    let at_bound: Edit = Box::new(move |s| s.permissions[acquire].endpoints = endpoints(64));
+    assert!(admit(&unchanged).is_ok());
+    assert!(admit(&at_bound).is_ok());
+
+    let binding = ("permission", "source, grant, endpoint or evidence binding is invalid");
+    let cases: Vec<(Edit, (&str, &str))> = vec![
+        (Box::new(move |s| s.permissions[acquire].evidence = fpline_core::Digest::from_bytes([0; 32])), binding),
+        (Box::new(move |s| s.permissions[acquire].rights.source =
+            SourceRights { source: digest("another source"), terms: digest("another source's terms") }), binding),
+        (Box::new(move |s| s.permissions[acquire].registry_grant = grants), binding),
+        (Box::new(move |s| s.permissions[acquire].endpoints = endpoints(65)), binding),
+        (Box::new(move |s| { s.permissions[fit].endpoints.insert("https://example.invalid/e0".into()); }), binding),
+        (Box::new(move |s| { let copy = s.permissions[acquire].clone(); s.permissions.push(copy); }),
+            ("permission", "duplicate exact-operation permission identity")),
+        // Parses, but its canonical form adds the path "/".
+        (Box::new(move |s| { s.permissions[acquire].endpoints.insert("https://example.invalid".into()); }),
+            ("endpoint", "policy endpoint must already be canonical")),
+    ];
+    for (edit, (field, reason)) in &cases {
+        assert_eq!(admit(edit).unwrap_err(), HarvestError::Invalid { field, reason }, "{reason}");
+    }
+}
