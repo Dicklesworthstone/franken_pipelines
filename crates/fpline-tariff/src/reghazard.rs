@@ -149,7 +149,7 @@ pub enum RegHazardError {
     /// `FPLINE-REF-601 SealedTruthAccess` (exit 7): caller attempted direct read of sealed Gym
     /// regulator hazard law (`D-20`, `L10-09`).
     SealedTruthAccess { detail: String },
-    /// `FPLINE-REF-201` (exit 2): malformed input, horizon, prefix, or non-finite arithmetic.
+    /// `FPLINE-REF-201` (exit 3): malformed input, horizon, prefix, or non-finite arithmetic.
     InvalidInput { field: &'static str, detail: String },
     /// Structural invariant violation caught by C-11, C-16, or M1 evidence-class guards.
     StructuralViolation { rule: &'static str, detail: String },
@@ -184,8 +184,7 @@ impl RegHazardError {
         match self {
             Self::OrphanRight { .. } | Self::VintageUnspecified { .. } => 3,
             Self::SealedTruthAccess { .. } => 7,
-            Self::InvalidInput { .. } => 2,
-            Self::MissingExposureClaim { .. } | Self::StructuralViolation { .. } => 3,
+            Self::InvalidInput { .. } | Self::MissingExposureClaim { .. } | Self::StructuralViolation { .. } => 3,
         }
     }
 }
