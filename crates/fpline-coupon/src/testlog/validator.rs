@@ -1656,6 +1656,11 @@ pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, mo
                         Some(ExecOutcome::Envelope) => {
                             let ok_ev = match (env_ev, exit) {
                                 (Some("result"), Some(0)) => top_refusal_code.is_none(),
+                                // §44.2 gives usage errors exit 2 and a parser family of refusals, but none is registered.
+                                // Until one is, the command line reports them as a result, `faceplate.diagnostic`.
+                                (Some("result"), Some(2)) => {
+                                    ex.get("bin").and_then(Value::as_str) == Some("fpline") && top_refusal_code.is_none()
+                                }
                                 (Some("refusal"), Some(c)) if (2..=9).contains(&c) => {
                                     top_refusal_code.is_some_and(|rc| {
                                         refusals.tombstone(rc).is_none()

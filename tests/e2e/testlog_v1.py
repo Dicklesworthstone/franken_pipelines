@@ -1068,7 +1068,10 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
             raise AssertionError(f"seq {idx}: envelope outcome requires blake3 envelope_digest (V-13)")
         if env_ev not in ("result", "refusal"):
             raise AssertionError(f"seq {idx}: envelope outcome requires envelope_event result|refusal (V-13)")
-        if (env_ev == "result" and exit_code != 0) or (env_ev == "refusal" and not 2 <= exit_code <= 9):
+        # §44.2 gives usage errors exit 2 and a parser family of refusals, but none is registered. Until one is, the command
+        # line reports them as a result, `faceplate.diagnostic`.
+        usage = exit_code == 2 and exec_rec["bin"] == "fpline"
+        if (env_ev == "result" and exit_code != 0 and not usage) or (env_ev == "refusal" and not 2 <= exit_code <= 9):
             raise AssertionError(f"seq {idx}: V-13 {env_ev} envelope disagrees with exit {exit_code}")
     elif env_dig is not None or env_ev is not None:
         raise AssertionError(f"seq {idx}: non-envelope outcome {outcome!r} forbids envelope_digest/envelope_event (V-13)")
@@ -1964,11 +1967,12 @@ def evidence_self_test() -> int:
         "anchor_after": None, "certs": [],
     }
     rows[1]["exec"] = exec_rec
+    pins = {"xtask": pin}
 
     def validate(**requirements):
         return validate_log_bytes(
             ("\n".join(canonical_json(row) for row in rows) + "\n").encode(),
-            expected_bead="BD-001", expected_bin_digests={"xtask": pin},
+            expected_bead="BD-001", expected_bin_digests=pins,
             **requirements,
         )
 
@@ -2002,6 +2006,34 @@ def evidence_self_test() -> int:
     reject(validate, "V-13 envelope event")
     rows[1]["refusal"] = {"code": "FPLINE-REF-305", "title": "WorldMismatch"}
     validate(registries=registries)
+    for wrong in (0, 1, 2, 3, 4, 5, 6, 8, 9):
+        rows[1]["exec"]["exit"] = wrong
+        reject(lambda: validate(registries=registries), "V-13")
+    # A usage error is a result at exit 2 from the command line, and from nothing else.
+    refused, start = rows[1]["exec"], rows[0]
+    refused["exit"] = 7
+    diagnostic = dict(refused, envelope_event="result", exit=2)
+    rows[1].update(exec=diagnostic, refusal=None)
+    reject(validate, "V-13 result envelope")
+    for name in ("fpline", "fplined"):
+        pins, diagnostic["bin"] = {name: pin}, name
+        inputs = {k: v for k, v in start["inputs"].items() if not k.startswith("bin:")}
+        inputs = dict(sorted({**inputs, f"bin:{name}": pin}.items()))
+        rows[0] = dict(start, inputs=inputs, inputs_digest=blake3_bytes(canonical_json(inputs).encode()))
+        for code in range(10):
+            diagnostic["exit"] = code
+            if code == 0 or (name, code) == ("fpline", 2):
+                validate(registries=registries)
+            else:
+                reject(validate, "V-13 result envelope")
+        diagnostic["exit"] = 2
+        rows[1]["refusal"] = {"code": "FPLINE-REF-305", "title": "WorldMismatch"}
+        reject(validate, "V-13")
+        rows[1]["refusal"] = None
+    pins, rows[0] = {"xtask": pin}, start
+    rows[1].update(exec=refused, refusal={"code": "FPLINE-REF-305", "title": "WorldMismatch"})
+    validate(registries=registries)
+    cases += 33
     rows[1]["exec"]["exit"] = 3
     reject(lambda: validate(registries=registries), "V-13 refusal exit")
     rows[1]["exec"]["exit"] = 7

@@ -632,6 +632,8 @@ fn classify_exec_output_inner(
         let refusals = fpline_registry::canonical::CanonicalRefusals::embedded();
         let ev_ok = match (envelope.event(), exit) {
             (Event::Result, Some(0)) => true,
+            // A usage error: no refusal is registered at exit 2, so the command line answers with a diagnostic.
+            (Event::Result, Some(2)) => bin == "fpline" && envelope.verb() == "faceplate.diagnostic",
             (Event::Refusal, Some(c)) if (2..=9).contains(&c) => {
                 envelope.refusal().is_some_and(|rf| {
                     refusals.tombstone(rf.code()).is_none()
@@ -648,7 +650,8 @@ fn classify_exec_output_inner(
                 .refusal()
                 .map(|r| (format!("FPLINE-REF-{:03}", r.code()), r.title().to_owned()));
             let decision = match envelope.event() {
-                Event::Result => "accepted",
+                Event::Result if exit == Some(0) => "accepted",
+                Event::Result => "refused",
                 Event::Refusal => {
                     if exit == Some(9) {
                         "indeterminate"

@@ -638,6 +638,55 @@ fn fault_membership_is_required_for_writing_and_citation_even_without_a_step_pre
     assert_eq!(receipt.restore_verified(&cas, &ctx).unwrap(), bytes);
 }
 
+/// No refusal is registered at exit 2, so the command line reports a usage error as a result, `faceplate.diagnostic`.
+/// No other binary may, no other nonzero exit may carry a result, and none may carry a refusal code.
+#[test]
+fn a_usage_diagnostic_at_exit_2_is_the_only_nonzero_result() {
+    let flib = GoldenFaultLib::new();
+    let mut ctx = make_ctx(&flib);
+    let raw = include_bytes!("../../../data/fixtures/testlog/valid/exec.ndjson");
+    let lines = split_lines(raw);
+    let refusal = parse_source_json(lines[2].as_bytes()).unwrap().get("refusal").unwrap().clone();
+    let mut check = |step: usize, exit: u64, bin: &str, refused: bool| {
+        let mut record = parse_source_json(lines[step].as_bytes()).unwrap();
+        let exec = obj_get_mut(&mut record, "exec").unwrap();
+        replace_obj_key(exec, "exit", Value::unsigned(exit));
+        if bin != "fpline" {
+            replace_obj_key(exec, "bin", Value::string(bin));
+        }
+        if refused {
+            replace_obj_key(&mut record, "refusal", refusal.clone());
+        }
+        let mut all = lines.clone();
+        all[step] = encode_value_line(&record);
+        let report = validate_log_bytes(format!("{}\n", all.join("\n")).as_bytes(), &mut ctx);
+        report.failures.iter().map(|f| f.rule).collect::<Vec<_>>()
+    };
+    // Line 1 is a result, and line 2 a refusal registered at exit 3.
+    for exit in 0..=10 {
+        assert_eq!(check(1, exit, "fpline", false).is_empty(), matches!(exit, 0 | 2), "result at {exit}");
+        assert_eq!(check(2, exit, "fpline", false).is_empty(), exit == 3, "refusal at {exit}");
+    }
+    assert_eq!(check(1, 3, "fpline", false), [RuleId::V13]);
+    assert_eq!(check(2, 2, "fpline", false), [RuleId::V13]);
+    assert!(check(1, 2, "fpline", true).contains(&RuleId::V13), "a result at exit 2 with a refusal code");
+    assert!(check(1, 2, "fplined", false).contains(&RuleId::V13), "a result at exit 2 from the service");
+
+    let classify = |bin: &str, verb: &str, exit: u64| {
+        let line = Envelope::result(verb, None, Mode::Shadow, BTreeMap::new()).unwrap().encode_line().unwrap();
+        let (record, refusal, decision) =
+            classify_exec_output(bin, &b3(b"bin"), vec![], BTreeMap::new(), Some(exit), None, &line, false, None);
+        assert!(refusal.is_none());
+        (record.outcome, decision)
+    };
+    assert_eq!(classify("fpline", "faceplate.diagnostic", 2), (ExecOutcome::Envelope, "refused"));
+    assert_eq!(classify("fplined", "anchor.show", 0), (ExecOutcome::Envelope, "accepted"));
+    assert_ne!(classify("fplined", "faceplate.diagnostic", 2).0, ExecOutcome::Envelope);
+    for (verb, exit) in [("anchor.show", 2), ("faceplate.diagnostic", 1), ("faceplate.diagnostic", 3), ("faceplate.diagnostic", 5)] {
+        assert_ne!(classify("fpline", verb, exit).0, ExecOutcome::Envelope, "{verb} at {exit}");
+    }
+}
+
 #[test]
 fn stand_in_binary_v12_and_fault_missed_v10_and_multistage_gate_v07() {
     let flib = GoldenFaultLib::new();
