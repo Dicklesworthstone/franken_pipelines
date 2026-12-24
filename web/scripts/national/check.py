@@ -16,12 +16,37 @@ import gasnet
 import model
 
 
-def between(q, a_state, b_state, a, b, put, count):
+def inside(q, a_state, b_state, a, b, put, state):
+    """Gas that changes state within a place: [(flow, from, to, place)].
+
+    A place is one or more line ends tied together, and those can lie in different states: Northern Border's drawing breaks
+    off just south of the North Dakota line and goes on just north of it. What comes to a place in one state and leaves it
+    in another has crossed, though no link shows it."""
+    net = defaultdict(Counter)
+    for s, t, m, n, v in zip(a_state, b_state, a, b, q):
+        net[m][str(s)] -= v
+        net[n][str(t)] += v
+    for n in np.flatnonzero(put):
+        net[n][str(state[n])] += put[n]
+    out = []
+    for n, by in net.items():
+        came = {s: v for s, v in by.items() if v > 0}
+        for s, v in came.items():
+            out += [(-w * v / sum(came.values()), s, t, n) for t, w in by.items() if w < 0]
+    return out
+
+
+def between(q, a_state, b_state, a, b, put, state):
     """Net million cubic feet carried between each pair of states: {(s, t): from s to t}, s before t in the alphabet.
+    `state` is the state each place's own gas is put in at.
 
     Gas that leaves a state's outline for water or a neighbour country and comes back ashore elsewhere is credited from
     where it left to where it landed, in proportion where there are several.
     """
+    count, hidden = len(state), inside(q, a_state, b_state, a, b, put, state)
+    if hidden:
+        v, s, t, n = map(np.array, zip(*hidden))
+        q, a_state, b_state, a, b = np.append(q, v), np.append(a_state, s), np.append(b_state, t), np.append(a, n), np.append(b, n)
     out = Counter()
 
     def add(s, t, v):
@@ -35,10 +60,10 @@ def between(q, a_state, b_state, a, b, put, count):
     group = model.merged(count, zip(a[outside], b[outside]))
     came, went = defaultdict(Counter), defaultdict(Counter)
     for i in np.flatnonzero((a_state == "") ^ (b_state == "")):
-        state, g, v = (str(a_state[i]), group[b[i]], q[i]) if b_state[i] == "" else (str(b_state[i]), group[a[i]], -q[i])
-        (came if v > 0 else went)[g][state] += abs(v)
+        shore, g, v = (str(a_state[i]), group[b[i]], q[i]) if b_state[i] == "" else (str(b_state[i]), group[a[i]], -q[i])
+        (came if v > 0 else went)[g][shore] += abs(v)
     own = np.zeros(group.max() + 1)
-    np.add.at(own, group, np.maximum(put, 0))
+    np.add.at(own, group, np.where(np.asarray(state) == "", np.maximum(put, 0), 0))
     for g, to in went.items():
         total = sum(came[g].values()) + own[g]
         for s, v in came[g].items():
@@ -79,22 +104,33 @@ def error(guess, truth):
     return sum(abs(guess.get(k, 0) - truth.get(k, 0)) for k in {*guess, *truth}) / sum(abs(v) for v in truth.values())
 
 
+def least(got, truth):
+    """The smallest error any flow could have that carries as much out of each state as `got` does. Half the sum of what the
+    states are out by, since moving a unit of gas from one state to another mends at most one unit in each."""
+    out = Counter()
+    for flow, way in ((got, 1), (truth, -1)):
+        for (s, t), v in flow.items():
+            out[s] += way * v
+            out[t] -= way * v
+    return sum(map(abs, out.values())) / 2 / sum(abs(v) for v in truth.values())
+
+
 def year(job):
     twin, sources, y = job
     facts.YEAR = y
     n = gasnet.build(twin, sources)
-    got = between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.count)
+    got = between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room = reported(twin, n.states.names)
     balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
     rule = shared(balance, room)
-    return y, error(got, truth), error(rule, truth), got, truth, rule
+    return y, error(got, truth), error(rule, truth), least(got, truth), got, truth, rule
 
 
 if __name__ == "__main__":
     twin, sources, *years = sys.argv[1:]
     with Pool(min(4, len(years))) as pool:
-        for y, mine, simple, got, truth, rule in pool.imap(year, [(twin, sources, int(y)) for y in years]):
-            print(f"{y}: model {mine:.1%}, capacity share {simple:.1%}, over {len(truth)} borders and {sum(map(abs, truth.values())) / 1e6:.1f} trillion cubic feet", flush=True)
+        for y, mine, simple, floor, got, truth, rule in pool.imap(year, [(twin, sources, int(y)) for y in years]):
+            print(f"{y}: model {mine:.1%}, capacity share {simple:.1%}, least possible {floor:.1%}, over {len(truth)} borders and {sum(map(abs, truth.values())) / 1e6:.1f} trillion cubic feet", flush=True)
             if len(years) == 1:
                 for k in sorted(truth, key=lambda k: -abs(truth[k]))[:40]:
                     print("  ", *k, "reported", round(truth[k] / 1e3), "model", round(got.get(k, 0) / 1e3), "share", round(rule.get(k, 0) / 1e3))

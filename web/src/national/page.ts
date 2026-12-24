@@ -75,7 +75,7 @@ export const page = () => `<section class="nat" data-national aria-label="Nation
 ${eyebrow("Held to the record")}
 <h2>${title("The solver never sees these numbers. *It’s scored on them.*")}</h2>
 <p class="kicker">It gets each state’s production and use, every power plant’s burn, and what crosses the border. From those and the pipes it works out how gas moves between the states. EIA reports the same flows, so here they are side by side.</p>
-<div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div></div>
+<div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div><div><b>${pct(facts.checks.least_error)}</b><span>the least any flow could miss by, because EIA’s state accounts and border flows don’t agree with each other</span></div></div>
 <div class="nat-table"><table><caption class="sr">Gas carried between states in ${facts.year}, billion cubic feet</caption><thead><tr><th scope="col">Billion ft³ in ${facts.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${table}</tbody></table></div>
 </section>
 <section class="wrap nat-more" id="how">

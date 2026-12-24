@@ -48,6 +48,23 @@ test("every link names a real company, state and product, and gas comes first", 
   }
 });
 
+test("the scores follow from the flows the page lists", () => {
+  // The list leaves out borders with next to nothing on them, so it comes within half a point.
+  const out = new Map<string, number>(), send = (s: string, v: number) => out.set(s, (out.get(s) ?? 0) + v);
+  let miss = 0, all = 0;
+  for (const b of facts.borders) {
+    miss += Math.abs(b.solved - b.reported);
+    all += Math.abs(b.reported);
+    send(b.from, b.solved - b.reported);
+    send(b.to, b.reported - b.solved);
+  }
+  const { error, least_error, simple_rule_error } = facts.checks;
+  expect(Math.abs(miss / all - error)).toBeLessThan(0.005);
+  expect(Math.abs([...out.values()].reduce((sum, v) => sum + Math.abs(v), 0) / 2 / all - least_error)).toBeLessThan(0.005);
+  expect(least_error).toBeLessThan(error);
+  expect(error).toBeLessThan(simple_rule_error);
+});
+
 test("a size says whether its owner reported it, and the reported miles are the ones the page gives", () => {
   const sized: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) {

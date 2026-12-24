@@ -331,7 +331,7 @@ def main(twin, sources, out):
     xy = np.array(nodes)[[a for a, s in zip(columns["a"], columns["state"]) if codes[s] != "AK"]] * UNIT
     line_bytes = p.write(f"{out}/lines.bin.gz", {"links": len(columns["a"]), "nodes": len(nodes), "gas": gas_links, "unit": UNIT, "layers": LAYERS, "states": codes, "lower48": [int(v) for v in (*xy.min(0), *xy.max(0))]})
 
-    got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.count)
+    got = check.between(n.q, n.a_state, n.b_state, n.a, n.b, n.put, n.group_state)
     truth, room = check.reported(twin, n.states.names)
     balance = {str(s): n.put[n.group_state == s].sum() / model.M3S for s in np.unique(n.group_state) if s}
     totals["year"] = facts.YEAR
@@ -351,6 +351,8 @@ def main(twin, sources, out):
             "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
             "in_one_piece": round(one_piece(n), 4),
             "error": round(check.error(got, truth), 4),
+            # EIA's state accounts and its border flows don't agree with each other, so no flow could score nothing.
+            "least_error": round(check.least(got, truth), 4),
             "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),
             "imbalance": n.solved["imbalance"],
             "joined": n.report["joins"],

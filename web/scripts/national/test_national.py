@@ -14,6 +14,7 @@ import numpy as np
 import abroad
 import build
 import canada
+import check
 import facts
 import model
 import names
@@ -188,6 +189,49 @@ class Flows(unittest.TestCase):
         q, *_ = model.flows(6, a, b, rng.uniform(1, 20, 8), put)
         for n in range(6):
             self.assertAlmostEqual(q[a == n].sum() - q[b == n].sum(), put[n], places=3)
+
+
+class Scoring(unittest.TestCase):
+    def test_gas_that_changes_state_inside_a_tie_is_counted(self):
+        # A line from A to B, drawn with a gap at the state line: its ends either side of the gap are tied as place 1.
+        got = check.between(np.array([10.0, 10.0]), np.array(["AA", "BB"]), np.array(["AA", "BB"]), np.array([0, 1]), np.array([1, 2]), np.array([10.0, 0, -10]), np.array(["AA", "AA", "BB"]))
+        self.assertAlmostEqual(got["AA", "BB"] * model.M3S, 10)
+
+    def test_every_state_sends_out_what_it_is_given(self):
+        # Random places in four states and on the water, joined at random, some tied across a border. A flow made of loops and
+        # paths balances by itself; what is put in at each place is whatever the flow then needs.
+        rng = np.random.default_rng(11)
+        names = np.array(["AA", "BB", "CC", "DD"])
+        for _ in range(20):
+            count, links = 40, 90
+            state = rng.choice(names, count)
+            a, b, q = rng.integers(0, count, links), rng.integers(0, count, links), rng.normal(size=links)
+            # One end in five lies in another state than its place does.
+            ends = [np.where(rng.random(links) < 0.2, rng.choice(names, links), state[e]) for e in (a, b)]
+            put = np.bincount(a, q, count) - np.bincount(b, q, count)
+            out = dict.fromkeys(names, 0.0)
+            for (s, t), v in check.between(q, *ends, a, b, put, state).items():
+                out[s] += v * model.M3S
+                out[t] -= v * model.M3S
+            for s in names:
+                self.assertAlmostEqual(out[s], put[state == s].sum(), places=9)
+
+    def test_gas_crosses_the_water_from_where_it_left_to_where_it_landed(self):
+        # A sends 6 out to sea and a platform adds 2. B takes 5 of the 8 and C takes 3.
+        got = check.between(np.array([6.0, 5.0, 3.0]), np.array(["AA", "", ""]), np.array(["", "BB", "CC"]), np.array([0, 1, 1]), np.array([1, 2, 3]), np.array([6.0, 2, -5, -3]), np.array(["AA", "", "BB", "CC"]))
+        self.assertAlmostEqual(got["AA", "BB"] * model.M3S, 6 * 5 / 8)
+        self.assertAlmostEqual(got["AA", "CC"] * model.M3S, 6 * 3 / 8)
+        self.assertNotIn(("BB", "CC"), got)
+
+    def test_the_least_error_is_what_the_accounts_leave(self):
+        truth = {("AA", "BB"): 10.0, ("BB", "CC"): 4.0}
+        self.assertEqual(check.least(truth, truth), 0)
+        # Round a loop, every state sends out as much as before: it could all be right.
+        self.assertAlmostEqual(check.least({("AA", "BB"): 12.0, ("BB", "CC"): 6.0, ("AA", "CC"): -2.0}, truth), 0)
+        # A sends 3 more to B, and can't be made to send less.
+        more = {("AA", "BB"): 13.0, ("BB", "CC"): 4.0}
+        self.assertAlmostEqual(check.least(more, truth), 3 / 14)
+        self.assertAlmostEqual(check.error(more, truth), 3 / 14)
 
 
 class Packing(unittest.TestCase):

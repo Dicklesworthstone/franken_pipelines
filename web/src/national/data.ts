@@ -156,6 +156,8 @@ export interface Facts {
     without_a_line: number;
     in_one_piece: number;
     error: number;
+    /** The smallest error any flow could have, since EIA's state accounts and border flows don't agree with each other. */
+    least_error: number;
     simple_rule_error: number;
     stations_on_lines: number;
     supposed: Record<string, number>;
