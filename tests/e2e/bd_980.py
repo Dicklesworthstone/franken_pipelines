@@ -68,7 +68,7 @@ SURFACES = [
         batch.apportionment.show batch.position.show batch.qbank.show batch.linefill.show"""),
     ("m3", "OperatorRead", """
         linepack.solve.run linepack.whatif.run linepack.inventory.get linepack.capacity.run
-        linepack.surge.check"""),
+        linepack.surge.check linepack.contract.explain"""),
     ("m1", "OperatorRead and family issuer", "effect.list effect.status effect.withdraw"),
     ("m1", "BillingIssuer", "tariff.bill.prepare tariff.bill.check"),
     ("m1", "TrackerFiler", "tariff.true-up.prepare tariff.true-up.check"),
