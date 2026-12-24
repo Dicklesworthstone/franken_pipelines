@@ -67,6 +67,12 @@ writer = tl.TestlogWriter(
     git_label=git_label,
 )
 
+def bounded(text: str) -> str:
+    """A FAIL reason must be non-empty and at most 512 UTF-8 bytes (FMT-TESTLOG-1)."""
+    text = text.strip() or "no diagnostic output"
+    return text.encode("utf-8")[:512].decode("utf-8", "ignore")
+
+
 def parse_json_out(proc) -> dict:
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
@@ -142,7 +148,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if boot_ok else "FAIL",
     decision="accept" if boot_ok else "reject",
-    reason=None if boot_ok else f"unexpected bootstrap result: {proc.stdout[:400]} {proc.stderr[:200]}",
+    reason=None if boot_ok else bounded(f"unexpected bootstrap result: {proc.stdout[:400]} {proc.stderr[:200]}"),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -173,7 +179,7 @@ writer.emit(
     observed={"t": "bool", "v": live_ok},
     cmp_op="eq", verdict="PASS" if live_ok else "FAIL",
     decision="accept" if live_ok else "reject",
-    reason=None if live_ok else f"unverified profile result: {proc.stdout[:350]} {proc.stderr[:200]}",
+    reason=None if live_ok else bounded(f"unverified profile result: {proc.stdout[:350]} {proc.stderr[:200]}"),
     refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt, **STATIC_GATE,
 )
 
@@ -213,7 +219,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if toml_ok else "FAIL",
     decision="accept" if toml_ok else "reject",
-    reason=None if toml_ok else f"flags.toml parity failed: {proc.stdout[:400]}",
+    reason=None if toml_ok else bounded(f"flags.toml parity failed: {proc.stdout[:400]}"),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -243,7 +249,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if cc_ok else "FAIL",
     decision="accept" if cc_ok else "reject",
-    reason=None if cc_ok else f"check-claims live failed: {proc.stdout[:350]}",
+    reason=None if cc_ok else bounded(f"check-claims live failed: {proc.stdout[:350]}"),
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -276,7 +282,7 @@ try:
             cmp_op="eq",
             verdict="PASS" if ok else "FAIL",
             decision="accept" if ok else "reject",
-            reason=None if ok else f"zero-work scan was not refused: {proc.stdout[:350]}",
+            reason=None if ok else bounded(f"zero-work scan was not refused: {proc.stdout[:350]}"),
             refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt,
         )
 
@@ -334,7 +340,7 @@ try:
         cmp_op="eq",
         verdict="PASS" if pos_ok else "FAIL",
         decision="accept" if pos_ok else "reject",
-        reason=None if pos_ok else f"positive fixtures failed: flags={p_f.stdout[:200]} claims={p_c.stdout[:200]}",
+        reason=None if pos_ok else bounded(f"positive fixtures failed: flags={p_f.stdout[:200]} claims={p_c.stdout[:200]}"),
         refusal=None,
         fault=None,
         exec_rec=ex_c,
@@ -420,7 +426,7 @@ try:
             cmp_op="eq",
             verdict="PASS" if caught else "FAIL",
             decision="caught" if caught else "missed",
-            reason=None if caught else f"mutation {fname} missed or revert failed: {proc_m.stdout[:350]}",
+            reason=None if caught else bounded(f"mutation {fname} missed or revert failed: {proc_m.stdout[:350]}"),
             refusal=None,
             fault={
                 "class": f"{check_cmd}.{want_code}.{want_sym}",
@@ -503,7 +509,7 @@ try:
         cmp_op="eq",
         verdict="PASS" if drift_caught else "FAIL",
         decision="caught" if drift_caught else "missed",
-        reason=None if drift_caught else f"bootstrap drift not withheld: {pd.stdout[:350]}",
+        reason=None if drift_caught else bounded(f"bootstrap drift not withheld: {pd.stdout[:350]}"),
         refusal=None,
         fault={
             "class": "check-flags.bootstrap_drift",
@@ -664,7 +670,7 @@ try:
         cmp_op="eq",
         verdict="PASS" if f73_ok else "FAIL",
         decision="caught" if f73_ok else "missed",
-        reason=None if f73_ok else f"per-profile closure isolation failed: {p73.stdout[:400]}",
+        reason=None if f73_ok else bounded(f"per-profile closure isolation failed: {p73.stdout[:400]}"),
         refusal=None,
         fault={
             "class": "check-flags.per_profile_closure",
@@ -711,7 +717,7 @@ try:
         cmp_op="eq",
         verdict="PASS" if f74_ok else "FAIL",
         decision="caught" if f74_ok else "missed",
-        reason=None if f74_ok else f"F7.4 cfg(test) check failed: {p74.stdout[:400]}",
+        reason=None if f74_ok else bounded(f"F7.4 cfg(test) check failed: {p74.stdout[:400]}"),
         refusal=None,
         fault={
             "class": "check-claims.f7_4_cfg_test",
@@ -829,7 +835,7 @@ try:
         observed=tl.capture_typed_value(observed_fixture),
         cmp_op="eq", verdict="PASS" if fixture_ok else "FAIL",
         decision="accept" if fixture_ok else "reject",
-        reason=None if fixture_ok else f"resolved fixture refused: {proc.stdout[:200]} {proc.stderr[:200]}",
+        reason=None if fixture_ok else bounded(f"resolved fixture refused: {proc.stdout[:200]} {proc.stderr[:200]}"),
         refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
     )
     partial_path, proc, exe, dt = run_fixture_metadata("synthetic-missing-process", packages[:1])
@@ -841,7 +847,7 @@ try:
         expected={"t": "str", "v": missing_root, "src": "spec:BD-007"},
         observed={"t": "str", "v": missing_root if refused else "missing diagnostic"},
         cmp_op="eq", verdict="PASS" if refused else "FAIL",
-        decision="accept" if refused else "reject", reason=None if refused else proc.stderr[:350],
+        decision="accept" if refused else "reject", reason=None if refused else bounded(proc.stderr[:350]),
         refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
     )
     missing_path, proc, exe, dt = run_fixture_metadata("synthetic-missing-profile", packages, "m0")
@@ -859,7 +865,7 @@ try:
         expected={"t": "bool", "v": True, "src": "spec:BD-007"},
         observed={"t": "bool", "v": missing_ok},
         cmp_op="eq", verdict="PASS" if missing_ok else "FAIL", decision="caught" if missing_ok else "missed",
-        reason=None if missing_ok else f"missing profile mishandled: {proc.stdout[:350]}",
+        reason=None if missing_ok else bounded(f"missing profile mishandled: {proc.stdout[:350]}"),
         refusal=None, fault={"class": "stage.missing_profile", "library": manifest_digest,
                             "trial": 8, "control": "xtask.check-flags" if missing_ok else "missed"},
         exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
@@ -912,7 +918,7 @@ try:
                 cmp_op="eq",
                 verdict="PASS" if ok else "FAIL",
                 decision="accept" if ok else "reject",
-                reason=None if ok else f"valid conjunction rejected: {pc.stdout[:350]}",
+                reason=None if ok else bounded(f"valid conjunction rejected: {pc.stdout[:350]}"),
                 refusal=None,
                 fault=None,
                 exec_rec=exc,
@@ -928,7 +934,7 @@ try:
                 cmp_op="eq",
                 verdict="PASS" if caught else "FAIL",
                 decision="caught" if caught else "missed",
-                reason=None if caught else f"stage negative {name} missed: {pc.stdout[:350]}",
+                reason=None if caught else bounded(f"stage negative {name} missed: {pc.stdout[:350]}"),
                 refusal=None,
                 fault={
                     "class": f"stage.{name}",
@@ -1066,7 +1072,7 @@ try:
         step="stage.verified_locked_invocation", inputs=locked_inputs,
         expected={"t": "bool", "v": True, "src": "spec:BD-007"},
         observed={"t": "bool", "v": active_ok}, cmp_op="eq", verdict="PASS" if active_ok else "FAIL",
-        decision="accept" if active_ok else "reject", reason=None if active_ok else f"{proc.stdout[:500]} {proc.stderr[:300]}",
+        decision="accept" if active_ok else "reject", reason=None if active_ok else bounded(f"{proc.stdout[:500]} {proc.stderr[:300]}"),
         refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
     )
     active_cut = witness_cut(active_static)
@@ -1103,13 +1109,13 @@ try:
                 observed={"t": "str", "v": f"manifest {action} error" if caught else "missed"},
                 cmp_op="eq", verdict="PASS" if caught else "FAIL",
                 decision="caught" if caught else "missed",
-                reason=None if caught else f"exit={proc.returncode} {proc.stderr[:350]}",
+                reason=None if caught else bounded(f"exit={proc.returncode} {proc.stderr[:350]}"),
                 refusal=None,
                 fault={
                     "class": f"manifest_{action}_{checker}",
                     "library": manifest_digest,
                     "trial": 1,
-                    "control": f"{checker}.manifest_{action}",
+                    "control": f"{checker}.manifest_{action}" if caught else "missed",
                 },
                 exec_rec=exe, elapsed_ms=dt,
             )
