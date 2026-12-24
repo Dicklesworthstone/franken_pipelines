@@ -449,3 +449,45 @@ fn an_owner_decision_is_admitted_only_when_the_source_terms_reference_it() {
     let without = Fixture::from_text(text, ROBOTS);
     assert_eq!(with(&without, "OWNER-ARCHIVE").unwrap_err(), unreferenced);
 }
+
+#[test]
+fn each_malformed_owner_decision_is_refused_for_its_own_reason() {
+    let fixture = Fixture::many(&["ebb.archive"]);
+    let archive = |source_key: &str, actions: BTreeSet<AcquisitionAction>| OwnerDecisionScope::Archive {
+        source_key: source_key.into(), operator: id("operator"), dataset: id("archive"), endpoint: fixture.endpoint(), actions,
+    };
+    let fetch = || BTreeSet::from([AcquisitionAction::Fetch]);
+    let publication = |artifact_scope: &str, operation: SourceOperation| OwnerDecisionScope::Publication {
+        source_key: "ebb.archive".into(), artifact_scope: artifact_scope.into(), operation, output_licence: None,
+    };
+    let admit = |decisions: Vec<OwnerDecision>| {
+        let mut spec = fixture.spec.clone();
+        spec.owner_decisions = decisions;
+        SourcePolicy::from_admitted(&fixture.catalog, spec)
+    };
+    let refused = |reason| HarvestError::Invalid { field: "owner_decision", reason };
+    // Controls: each well-formed decision on its own is admitted.
+    let good_archive = fixture.decision("OWNER-ARCHIVE", archive("ebb.archive", fetch()));
+    let good_publication = fixture.decision("OWNER-PUBLICATION", publication("fixture/ebb.archive", SourceOperation::Publish));
+    assert!(admit(vec![good_archive.clone()]).is_ok());
+    assert!(admit(vec![good_publication.clone()]).is_ok());
+    assert!(admit(vec![good_archive.clone(), good_publication]).is_ok());
+
+    let mut unrecorded = good_archive.clone();
+    unrecorded.record = fpline_core::Digest::from_bytes([0; 32]);
+    let cases = [
+        (vec![unrecorded], "a decision must name its recorded evidence"),
+        (vec![fixture.decision("OWNER-ARCHIVE", archive("ebb.archive", BTreeSet::new()))], "empty archive action scope"),
+        (vec![fixture.decision("OWNER-PUBLICATION", publication("fixture/ebb.archive", SourceOperation::Acquire))],
+            "publication disposition cannot approve acquisition"),
+        (vec![fixture.decision("OWNER-ARCHIVE", archive("ebb.unregistered", fetch()))], "unregistered source"),
+        (vec![fixture.decision("OWNER-PUBLICATION", publication("fixture", SourceOperation::Publish))],
+            "publication scope exceeds the source artifact"),
+        (vec![fixture.decision("OWNER-PUBLICATION", publication("fixture/ebb.other", SourceOperation::Publish))],
+            "publication scope exceeds the source artifact"),
+        (vec![good_archive.clone(), good_archive], "duplicate decision identity"),
+    ];
+    for (decisions, reason) in cases {
+        assert_eq!(admit(decisions).unwrap_err(), refused(reason), "{reason}");
+    }
+}
