@@ -275,6 +275,10 @@ pub(super) struct Billing<'a> {
 
 impl VerifiedMeterClose {
     fn read(row: &V, qualified: bool) -> Checked<Self> {
+        // A boundary close is transport evidence. A missing field is an
+        // inconsistent transport approval, like a malformed one, and never
+        // the generic month-field error.
+        let text = |key| field(row, key).map_err(|_| TRANSPORT);
         let count = |key| {
             let Some(V::Number(raw)) = row.get(key) else {
                 return Err(TRANSPORT);
@@ -284,19 +288,19 @@ impl VerifiedMeterClose {
                 .filter(|n| n.to_string() == raw.as_str())
                 .ok_or(TRANSPORT)
         };
-        let pin = |key| super::approval_pin(field(row, key)?).map_err(|_| TRANSPORT);
+        let pin = |key| super::approval_pin(text(key)?).map_err(|_| TRANSPORT);
         let Some(V::Bool(ordered)) = row.get("ordered_closes") else {
             return Err(TRANSPORT);
         };
         let closed_tickets = pin("closed_tickets")?;
         let current_tickets = pin("current_tickets")?;
-        let residual_dth = exact(row, "residual_dth")?;
+        let residual_dth = exact(row, "residual_dth").map_err(|_| TRANSPORT)?;
         let balanced =
             qualified && closed_tickets == current_tickets && residual_dth == Rational::ZERO;
         let close_seq = count("close_seq")?;
         if close_seq == 0
             || (qualified && !*ordered)
-            || field(row, "settlement_status")? != "provisional"
+            || text("settlement_status")? != "provisional"
             || row.get("balanced_current_close") != Some(&V::Bool(balanced))
         {
             return Err(TRANSPORT);
@@ -306,8 +310,8 @@ impl VerifiedMeterClose {
             close_root: pin("close_root")?,
             close_seq,
             close_vintage: count("close_vintage")?.try_into().map_err(|_| TRANSPORT)?,
-            close_policy: field(row, "close_policy")?.into(),
-            correction_deadline: crate::parse_civil_date_strict(field(row, "correction_deadline")?)
+            close_policy: text("close_policy")?.into(),
+            correction_deadline: crate::parse_civil_date_strict(text("correction_deadline")?)
                 .map_err(|_| TRANSPORT)?,
             closed_tickets,
             current_tickets,
