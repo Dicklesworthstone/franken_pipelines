@@ -85,5 +85,7 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 - Temperature along the pipe, gas composition and quality tracking.
 - Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series.
 - The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
-- GATE-PHYS-ADEQ's comparison with the acoustic solver (R3), which isn't written yet, and calibration (GATE-HYD-CAL).
+- GATE-PHYS-ADEQ's comparison with the acoustic solver (R3, in `tests/acoustic`). It is written but hasn't completed a
+  run yet.
+- Calibration (GATE-HYD-CAL).
 - Pumps, slack flow and column separation on liquid lines.

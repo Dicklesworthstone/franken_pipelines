@@ -64,12 +64,13 @@ The plan describes a system that keeps the evidence attached, end to end:
   needs the owner-admitted workbook captures (`BD-232`) and reports `known_answer_qualified: false`.
 - **Gas pressure and flow are solved hour by hour.** `crates/fpline-hydro` runs a gas network through a day:
   pressures, flows, linepack, station power and fuel, and what changes when a station trips. The `fpline linepack`
-  commands and the site's station-outage figure both use it. The networks in the repository are made up, no real
-  pipeline's pressures have been matched yet, and the acoustic solver meant to check it isn't written
-  ([its contract](crates/fpline-hydro/CONTRACT.md) lists the gaps).
-- **The national map runs in `web/`.** It draws the gas, crude and fuel lines of the US, Canada and Mexico from public
-  map data. The US gas network is solved in the browser with FrankenSim's sparse solver, and responds over time when a
-  visitor shuts a line or stops a station. US pipe sizes are estimates, and the pressures and gas flows are simulated.
+  commands and the site's station-outage figure both use it. The networks in the repository are made up, and no
+  real pipeline's pressures have been matched yet. A finer acoustic solver to check it is written, in the crate's
+  tests, but that comparison hasn't completed a run yet ([its contract](crates/fpline-hydro/CONTRACT.md) lists the gaps).
+- **[The national map](https://franken-pipelines.com/map/) is live**, from the code in `web/`. It draws the gas, crude
+  and fuel lines of the US, Canada and Mexico from public map data. The US gas network is solved in the browser with
+  FrankenSim's sparse solver, and responds over time when a visitor shuts a line or stops a station. US pipe sizes are
+  estimates, and the pressures and gas flows are simulated.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
