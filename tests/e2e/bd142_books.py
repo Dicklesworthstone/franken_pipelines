@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from fractions import Fraction
@@ -28,6 +29,11 @@ FINANCIAL = {
     "Leverage": ("debt-over-ltm-adjusted", 2, 1, "ratio"),
     "ROIC": ("nopat-over-average-invested", 1, 10, "ratio"),
 }
+
+
+def step_name(metric):
+    """A metric id as FMT-TESTLOG-1 spells steps: lowercase, digits and underscores only."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", metric).lower()
 
 
 def financials(period):
@@ -1380,7 +1386,7 @@ def main():
                     check("trial-balance.show", f"ending.{label}.balance",
                           lambda d: d["accounts"] == oracle_fold(month, sources).accounts, month, gate="KA-FA-08")
                     for metric in METRICS:
-                        result = outcome(f"ending.{label}.{metric}", month, metric)
+                        result = outcome(f"ending.{label}.{step_name(metric)}", month, metric)
                 check("slot.check", "ending.corrections", lambda d:
                       len(d["receipts"]) == 10 and len(d["active_keys"]) == 4
                       and d["capital"]["groups"]["367"]["closing_plant_cents"] == "59962333333"
@@ -1542,7 +1548,7 @@ def main():
                   and [(r["book"], r["part"]) for r in d["books"]] == [("bk_gas", "201"), ("bk_oil", "352")])
             for m in months:
                 period = m["period"]
-                step = "trial." + m["book"] + "." + period
+                step = "trial." + m["book"] + "." + period.replace("-", "_")
                 check("trial-balance.show", step, lambda d: trial_matches(d, m, oracle), m)
 
             def slot(d):
@@ -1596,14 +1602,14 @@ def main():
                   and [(r["task"], r["reason"]) for r in d["tasks"] if r["state"] == "deferred"]
                   == [("aro", "M4"), ("gaap_layer", "M3"), ("stamp", "M2")], feb)
             for metric, definition in METRICS.items():
-                check("metric.run", "metric." + metric, lambda d: d["metric"] == metric
+                check("metric.run", "metric." + step_name(metric), lambda d: d["metric"] == metric
                       and d["definition"] == definition and d["rules_version"] == "metrics@1"
                       and [d["numerator"], d["denominator"]] == list(map(str, oracle[metric])),
                       feb, gate="KA-FA-08", metric=metric, definition=definition)
             check("metric.run", "swap", None, feb, fault="basis", gate="KA-FA-08",
                   metric="EarnedEquityReturn", definition=METRICS["ReturnOnRateBase"])
             for metric, (definition, num, den, unit) in FINANCIAL.items():
-                check("metric.run", "metric." + metric, lambda d: d["metric"] == metric
+                check("metric.run", "metric." + step_name(metric), lambda d: d["metric"] == metric
                       and d["definition"] == definition and d["rules_version"] == "metrics@1"
                       and d["unit"] == unit and d["financials"] == financials("2024-05")
                       and "capital_reconciliation" not in d and calculation_ok(d, metric, financials("2024-05"))
@@ -1612,7 +1618,7 @@ def main():
                       months[8], gate="KA-FA-08", metric=metric, definition=definition)
             for metric in ("DCF", "Coverage"):
                 for issue, idx, code in [("untagged", 10, 521), ("gap", 12, 520)]:
-                    check("metric.run", issue + "." + metric, None, months[idx], fault=issue,
+                    check("metric.run", issue + "." + step_name(metric), None, months[idx], fault=issue,
                           gate="KA-FA-08", expected_error=(8, code), metric=metric, definition=FINANCIAL[metric][0])
             check("metric.run", "missing.financials", None, feb, fault="absent",
                   gate="KA-FA-08", expected_error=(3, 201), metric="DCF", definition=FINANCIAL["DCF"][0])
