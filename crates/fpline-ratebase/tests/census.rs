@@ -143,3 +143,38 @@ fn frozen_targets_catch_compensating_key_and_vintage_changes() {
     replacement.linkbase = replacement.snapshot;
     assert!(!compare_frozen_census(&filings, at(20), replacement, &panel).unwrap().same_inputs);
 }
+
+#[test]
+fn one_key_cannot_switch_between_total_and_named_member_across_vintages() {
+    let named = row("system");
+    let mut total = named.clone();
+    total.filing_id = ScopeId::parse("b").unwrap();
+    total.published = at(30);
+    total.total_or_default_member = true;
+    // Either order, and whichever vintage would win the cut.
+    for filings in [[named.clone(), total.clone()], [total.clone(), named.clone()]] {
+        assert_eq!(run_page520(&filings, at(40), pins()), Err(CensusError::InconsistentMemberRole));
+    }
+    // A vintage published after the cut is not read at all, so it cannot conflict.
+    let result = run_page520(&[named.clone(), total], at(25), pins()).unwrap();
+    assert_eq!(result.rows.keys().collect::<Vec<_>>(), [&named.key]);
+}
+
+#[test]
+fn a_year_outside_one_to_9999_is_refused_and_the_bounds_are_read() {
+    for year in [1, 9999] {
+        let mut filing = row("system");
+        filing.key.year = year;
+        assert!(run_page520(&[filing], at(20), pins()).is_ok(), "{year}");
+    }
+    for year in [0, -1, 10_000] {
+        let mut filing = row("system");
+        filing.key.year = year;
+        assert_eq!(run_page520(&[filing], at(20), pins()), Err(CensusError::InvalidYear), "{year}");
+    }
+    // MAX_CENSUS_FILINGS (census.rs) is 100,000; one more refuses before anything is read.
+    let mut many = vec![row("system"); 100_001];
+    assert_eq!(run_page520(&many, at(20), pins()), Err(CensusError::ResourceLimit));
+    many.pop();
+    assert!(run_page520(&many, at(20), pins()).is_ok());
+}
