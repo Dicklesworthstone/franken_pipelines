@@ -35,6 +35,10 @@ fn credential(node: &mut ServiceNode, principal: &str, operator: bool) -> Sessio
 fn delta(subject: impl Into<String>, kind: impl Into<String>, lane: &str) -> DeltaRecord {
     DeltaRecord { subject: subject.into(), kind: kind.into(), lane: lane.into(), cas_root: None, refs: vec![], payload: b"retained-domain-input".to_vec() }
 }
+/// CELL-EP admits only sealed roots and aborts, so hidden activity there is an abort.
+fn abort(subject: &str, lane: &str) -> DeltaRecord {
+    DeltaRecord { payload: br#"{"aborted_reason":"private-canary","episode_id":"ep_hidden"}"#.to_vec(), ..delta(subject, "ep.abort", lane) }
+}
 fn append(node: &mut ServiceNode, context: ContextId, deltas: Vec<DeltaRecord>) {
     let seq = node.ledger.head(context).seq + 1;
     node.ledger.append_batch(context, format!("batch-{seq}"), format!("fplined-{}", context.as_str()), "diff-test",
@@ -312,7 +316,7 @@ fn mixed_publications_compose_in_exact_order_across_pages_and_restart() {
             subjects.push(earlier);
         }
         subjects.push(name);
-        append(&mut node, ContextId::CellEp, vec![delta("hidden", "episode", "gym")]);
+        append(&mut node, ContextId::CellEp, vec![abort("hidden", "gym")]);
         cuts.push(node.publish_current_anchor().unwrap());
     }
     let before = node.ledger.all_heads();
@@ -501,9 +505,10 @@ fn first_hidden_activity_in_optional_contexts_does_not_change_served_shape() {
         let from = node.latest_anchor_id.clone().unwrap();
         append(&mut node, ContextId::CellSrc, vec![delta("visible", "source", "public")]);
         if hidden {
-            for context in [ContextId::CellAud, ContextId::CellGate, ContextId::CellMeas, ContextId::CellEp] {
+            for context in [ContextId::CellAud, ContextId::CellGate, ContextId::CellMeas] {
                 append(&mut node, context, vec![delta("private-canary", "private-kind", "sealed")]);
             }
+            append(&mut node, ContextId::CellEp, vec![abort("private-canary", "sealed")]);
         }
         let to = node.publish_current_anchor().unwrap();
         let reply = diff(&mut node, &session, args(&from, &to, 1));
