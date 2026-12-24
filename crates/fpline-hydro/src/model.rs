@@ -347,12 +347,16 @@ impl Model {
             Some(num(*joules).and_then(|work_j| Ok(StationDay { name: l.name.clone(), work_j, fuel_dth: burnt? })))
         };
         let customer = |(_, p): &(usize, &Place)| matches!(p.boundary, Boundary::Flow(q) if q > 0.0);
+        let through = |(i, p): (usize, &Place)| -> Result<(String, Vec<CanonicalF64>), Refused> {
+            Ok((p.name.clone(), d.moments.iter().map(|m| num(m.pressure[i])).collect::<Result<_, _>>()?))
+        };
         let words = |m: &[Mode]| m.iter().map(|m| m.word()).collect();
         Ok(DayReport {
             start: self.snapshot(&Solver::new(&self.net), &d.first)?,
             end: self.snapshot(&Solver::new(&d.network), &d.last)?,
             swing_kg: num(d.swing())?,
             linepack_kg: d.moments.iter().map(|m| Ok((num(m.at / HOUR)?, num(m.linepack)?))).collect::<Result<_, Refused>>()?,
+            pressures_pa: d.network.places.iter().enumerate().map(through).collect::<Result<_, _>>()?,
             lows: d.network.places.iter().enumerate().filter(customer).map(low).collect::<Result<_, _>>()?,
             all_met: short.is_empty(),
             stations: d.network.links.iter().zip(&d.energy).filter_map(work).collect::<Result<_, _>>()?,
@@ -506,6 +510,8 @@ pub struct DayReport {
     pub swing_kg: CanonicalF64,
     /// The gas in the pipes at the end of every step, by hour.
     pub linepack_kg: Vec<(CanonicalF64, CanonicalF64)>,
+    /// Every place's pressure at those same hours.
+    pub pressures_pa: Vec<(String, Vec<CanonicalF64>)>,
     /// Every customer's lowest pressure.
     pub lows: Vec<Low>,
     /// Whether every customer kept their floor all day.
