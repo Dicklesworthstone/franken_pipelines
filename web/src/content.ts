@@ -734,7 +734,7 @@ export const chapters: Chapter[] = [filings, rates, liquids, gasday, books, evid
 
 /* ---------- The whole page ---------- */
 
-export const nav = chapters
+export const nav = `<a href="/map/" style="--chapter:#3fd9c7"><i></i>Map</a>` + chapters
   .map((c) => `<a href="/#${c.id}" data-spy="${c.id}" style="--chapter:${c.colour}"><i></i>${escape(c.short)}</a>`)
   .join("");
 
@@ -744,7 +744,7 @@ const hero = `
 <div class="wrap hero-copy"><p class="pill"><i></i>Open source, in Rust, running in this page</p>
 <h1 class="d1" id="hero-title">${title("Pipeline numbers that *show their work*.")}</h1>
 <p class="lede">FrankenPipelines works out oil and gas pipeline rates, volumes, refunds and accounts from the public record. It reran FERC’s review of ${shown.index.eligible} oil pipelines and matched the published answer to all 15 digits. Run it yourself below.</p>
-<div class="cta"><a class="btn go" href="#oil-index">Rerun FERC’s review${icon("down")}</a><a class="btn" href="#page-700">Open a real filing${icon("down")}</a><a class="btn" href="${repo}">Source${icon("out")}</a></div></div>
+<div class="cta"><a class="btn go" href="#oil-index">Rerun FERC’s review${icon("down")}</a><a class="btn" href="/map/">Open the national map${icon("right")}</a><a class="btn" href="#page-700">Open a real filing${icon("down")}</a><a class="btn" href="${repo}">Source${icon("out")}</a></div></div>
 <div class="wrap console-wrap"><div class="console" data-slot="console">
 <div class="console-role"><p class="label">Read the line as</p>${seg("role", "Whose desk to read the line from", [["operator", "Operator"], ["shipper", "Shipper"], ["scheduler", "Scheduler"], ["rates", "Rate analyst"], ["accountant", "Accountant"], ["agent", "AI agent"]], "operator")}</div>
 <div class="console-set">${range("demand", "Gas taken at the far end", 500, 1150, 10, 900, "900 MMcf a day")}<div class="toggles">${toggle("trip", "Shut down station 3")}${toggle("offline", "Lose the delivery meter")}</div></div>
@@ -802,6 +802,7 @@ export const missing = `<section class="missing"><div class="topo" aria-hidden="
 
 /** What the search box looks through: what to show, where it leads, and more words that find it. */
 export const search = (): [kind: string, name: string, detail: string, to: string, also?: string][] => [
+  ["Map", "The country’s pipelines, running", "Oil and gas lines from the federal map, gas flow solved in your browser, and a 3D view beside any of them", "/map/", "national network natural gas crude oil fuels liquids compressor station pressure Canada Mexico"],
   ...chapters.map((c): [string, string, string, string, string] => ["Chapter", c.label, c.title.replaceAll("*", ""), `#${c.id}`, c.thesis]),
   ...indexed.map((s): [string, string, string, string, string] => ["Section", s.text, s.under, `#${s.id}`, s.also]),
   ...asked.map((q): [string, string, string, string] => ["Question", q.says, `${q.id}, for ${q.reader}`, `#terminal=${q.id}`]),

@@ -11,8 +11,9 @@ const load = () =>
     return r.json() as Promise<Entry[]>;
   }));
 
-/** Scrolls to a place on the page. `#refusals=206` also opens that record in the section's figure. */
+/** Scrolls to a place on the page, or opens another page. `#refusals=206` also opens that record in the section's figure. */
 function go(to: string, visited = false) {
+  if (to.startsWith("/")) return location.assign(to);
   const [id, record] = to.slice(1).split("=") as [string, string?];
   const place = document.getElementById(id);
   if (!place) return;

@@ -1,0 +1,203 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { abroad, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
+import { downstream, painted } from "./flow";
+import { mercator, surface, unmercator } from "./ground";
+import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, RAMP, ramp, speed, style, wide } from "./look";
+import { fit, index, ruler, toSegment } from "./map";
+
+const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
+const net = lines(unpack(Bun.gunzipSync(file("lines.bin.gz"))));
+const flow = flowFile(unpack(Bun.gunzipSync(file("flow.bin.gz"))));
+const facts: Facts = JSON.parse(file("facts.json").toString());
+const now = painted(flow, flow.flow);
+
+test("the map holds the miles the federal files give for each product", () => {
+  // Miles from the source database itself, summed there on 23 December 2026.
+  const source: Record<Layer, number> = { gas: 226_442.7, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
+  const got: Record<string, number> = {};
+  for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
+  for (const l of LAYERS) {
+    expect(Math.abs(got[l]! / source[l] - 1)).toBeLessThan(0.0005);
+    expect(Math.abs(facts.totals[l].miles / source[l] - 1)).toBeLessThan(0.0005);
+  }
+});
+
+test("every link names a real company, state and product, and gas comes first", () => {
+  expect(net.gas).toBe(flow.links);
+  for (let i = 0; i < net.links; i++) {
+    if (net.company[i]! >= facts.companies.length || net.state[i]! >= net.states.length || (net.layer[i] === 0) !== i < net.gas) throw Error(`link ${i} is out of range`);
+    if (!net.inches[i] || !net.strands[i]) throw Error(`link ${i} has no size`);
+  }
+});
+
+test("drawn shapes are as long as the links say", () => {
+  let drawn = 0, said = 0;
+  for (let i = 0; i < net.links; i++) {
+    if (net.states[net.state[i]!] === "AK") continue;
+    said += net.miles[i]! / 1000;
+    for (let k = net.starts[i]!; k < net.starts[i + 1]! - 1; k++) drawn += Math.hypot(net.points[k * 2 + 2]! - net.points[k * 2]!, net.points[k * 2 + 3]! - net.points[k * 2 + 1]!) / 1609.344;
+  }
+  // The projection keeps areas true, so lengths are off by up to 1.3% one way or the other. Thinning takes a little more.
+  expect(Math.abs(drawn / said - 1)).toBeLessThan(0.012);
+});
+
+test("the gas that reaches a place leaves it, but for what is put in or taken out there", () => {
+  const left = Float64Array.from(flow.arrays.put!);
+  let moved = 0;
+  for (let r = 0; r < flow.runs; r++) {
+    left[flow.a[r]!]! -= flow.flow[r]!;
+    left[flow.b[r]!]! += flow.flow[r]!;
+    moved = Math.max(moved, Math.abs(flow.flow[r]!));
+  }
+  expect(Math.max(...left.map(Math.abs))).toBeLessThan(moved * 1e-4);
+});
+
+test("every run joins two places and has a size, as the solver demands", () => {
+  const { k, volume, bore, pipes } = flow.arrays;
+  for (let r = 0; r < flow.runs; r++) if (flow.a[r] === flow.b[r] || ![k, volume, bore, pipes].every((v) => v![r]! > 0 && Number.isFinite(v![r]!))) throw Error("run " + r + " is no use");
+});
+
+test("a run's links carry its flow, turned the way each is drawn", () => {
+  for (let i = 0; i < flow.links; i += 97) {
+    const r = flow.run[i]! - 1;
+    if (r >= 0) expect(Math.abs(now.flow[i]!)).toBe(Math.abs(flow.flow[r]!));
+  }
+});
+
+test("moving marks pass from link to link along a run without a jump", () => {
+  const lengths = Float32Array.from(net.miles.subarray(0, net.gas), (m) => m * 1.609344e-3), at = downstream(flow, flow.flow, lengths);
+  // On a run cut in many links, the links' own stretches of the count must fill it once, with no gap and no overlap.
+  const byRun = new Map<number, number[]>();
+  for (let i = 0; i < flow.links; i++) if (flow.run[i]) byRun.set(flow.run[i]!, [...(byRun.get(flow.run[i]!) ?? []), i]);
+  let looked = 0;
+  for (const links of byRun.values()) {
+    if (links.length < 4) continue;
+    looked++;
+    const spans = links.map((i) => (now.flow[i]! >= 0 ? [at[i]!, at[i]! + lengths[i]!] : [at[i]! - lengths[i]!, at[i]!])).sort((p, q) => p[0]! - q[0]!);
+    for (let k = 1; k < spans.length; k++) expect(Math.abs(spans[k]![0]! - spans[k - 1]![1]!)).toBeLessThan(0.02);
+  }
+  expect(looked).toBeGreaterThan(100);
+});
+
+test("the projection agrees with the build's, and comes back", () => {
+  // From scripts/national/network.py, albers(-104.99, 39.74): Denver.
+  const [x, y] = albers(-104.99, 39.74);
+  expect(x).toBeCloseTo(-760_451.623, 2);
+  expect(y).toBeCloseTo(1_899_116.583, 2);
+  const [lon, lat] = lonlat(x, y);
+  expect(lon).toBeCloseTo(-104.99, 8);
+  expect(lat).toBeCloseTo(39.74, 8);
+});
+
+test("web tiles: known corners and a round trip", () => {
+  expect(mercator(-180, 85.0511287798066)).toEqual([0, expect.closeTo(0, 9)]);
+  expect(mercator(0, 0)).toEqual([0.5, expect.closeTo(0.5, 12)]);
+  const [lon, lat] = unmercator(...mercator(-81.5, 41.2));
+  expect(lon).toBeCloseTo(-81.5, 9);
+  expect(lat).toBeCloseTo(41.2, 9);
+});
+
+test("colours: hidden products get no width, and the ramp keeps its ends", () => {
+  const painted = style(net, "product", new Set<Layer>(["crude"]), now, () => undefined);
+  for (let i = 0; i < net.links; i += 53) expect(painted[i * 4 + 3]! > 0).toBe(LAYERS[net.layer[i]!] === "crude");
+  expect(ramp(-1)).toEqual(RAMP[0]!);
+  expect(ramp(2)).toEqual(RAMP[RAMP.length - 1]!);
+});
+
+test("flows read as the industry writes them", () => {
+  expect(gasFlow(1500 * MMCFD)).toBe("1.50 billion ft³ a day");
+  expect(gasFlow(-250 * MMCFD)).toBe("250 million ft³ a day");
+  expect(flowShare(10 * MMCFD)).toBeCloseTo(0, 9);
+  expect(flowShare(3000 * MMCFD)).toBeCloseTo(1, 9);
+  expect(pace(0)).toBe(0);
+  expect(pace(-3000 * MMCFD)).toBeCloseTo(-1, 9);
+});
+
+test("gas speed: 1 billion cubic feet a day at 800 psi in a 36-inch line is about 27 feet a second", () => {
+  // By hand: 327.7 m³/s × 0.72 kg/m³ ÷ (5.516 MPa ÷ 121,399 J/kg) ÷ 0.624 m² = 8.32 m/s.
+  expect(speed(1000 * MMCFD, 800 * 6894.757, 36, 1, flow.gas)).toBeCloseTo(8.32, 1);
+});
+
+test("a mapper's pipe width reads in inches, whatever it was written in", () => {
+  expect(wide("300")).toBe("11.8 inches (300 mm)");
+  expect(wide("508 mm")).toBe("20 inches (508 mm)");
+  expect(wide('30"')).toBe("30 inches");
+  expect(wide("24 in")).toBe("24 inches");
+  expect(wide("two pipes")).toBe("two pipes");
+});
+
+test("the nearest point of a bent line, and the way it runs there", () => {
+  const at = nearestOn([0, 0, 10, 0, 10, 10], 12, 4);
+  expect([at.x, at.y]).toEqual([10, 4]);
+  expect(at.along).toBeCloseTo(Math.PI / 2, 12);
+});
+
+test("the grid finds what a search of every link finds", () => {
+  const grid = index(net);
+  for (const probe of [4000, 20_011, 41_234, 66_000]) {
+    const [x, y] = [net.points[net.starts[probe]! * 2]! + 700, net.points[net.starts[probe]! * 2 + 1]! - 400];
+    const near = (i: number) => {
+      for (let k = net.starts[i]!; k < net.starts[i + 1]! - 1; k++) if (toSegment(x, y, net.points[k * 2]!, net.points[k * 2 + 1]!, net.points[k * 2 + 2]!, net.points[k * 2 + 3]!) < 3000 ** 2) return true;
+      return false;
+    };
+    const found = grid.within(x - 3000, y - 3000, x + 3000, y + 3000);
+    for (let i = 0; i < net.links; i++) if (near(i) && !found.has(i)) throw Error(`the grid misses link ${i} near ${probe}`);
+  }
+});
+
+test("a view fits its box in the clear part of the screen, and the ruler is true", () => {
+  const view = fit([0, 0, 1000, 500], 800, 600, [200, 0, 800, 600]);
+  const sx = (500 - view.x) * view.scale + 400, sy = 300 - (250 - view.y) * view.scale;
+  expect([sx, sy]).toEqual([expect.closeTo(500, 6), expect.closeTo(300, 6)]);
+  const { miles, width } = ruler(0.01, 120);
+  expect(width).toBeLessThanOrEqual(120);
+  expect(width / 0.01 / 1609.344).toBeCloseTo(miles, 9);
+});
+
+test("what stands on the ground meets the surface that is drawn", () => {
+  // Two cells by two. The middle of each triangle lies on the plane through its own three corners.
+  const corners = Float32Array.from([0, 6, 0, 3, 9, 3, 0, 0, 12]), at = (s: number, t: number) => surface(corners, 2, s, t);
+  for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) expect(at(i / 2, j / 2)).toBe(corners[j * 3 + i]!);
+  expect(at(1 / 6, 1 / 6)).toBeCloseTo((0 + 6 + 3) / 3, 5);
+  expect(at(1 / 3, 1 / 3)).toBeCloseTo((6 + 3 + 9) / 3, 5);
+  // On the split between a cell's two triangles, both give the same height.
+  expect(at(0.3, 0.2)).toBeCloseTo(6 + 0.4 * (3 - 6), 5);
+  // Past the edge, the edge's own height holds.
+  expect(at(-1, 5)).toBe(corners[6]!);
+});
+
+test("the lines abroad stay in their own countries and carry their licence", () => {
+  const packed = readFileSync(join(import.meta.dir, "../../data/openstreetmap/canada-mexico.geojson.gz"));
+  const source = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(packed)));
+  const terms = JSON.stringify({ ...source, features: [] });
+  expect(terms).toContain("OpenStreetMap contributors");
+  expect(terms).toContain("Open Database License");
+  const away = abroad(source);
+  expect(away.links).toBeGreaterThan(1000);
+  expect(away.starts[away.links]! * 2).toBe(away.points.length);
+  for (let i = 0; i < away.links; i++) {
+    const first = away.starts[i]! * 2, [lon, lat] = lonlat(away.points[first]!, away.points[first + 1]!), { country, layer, way } = away.about[i]!;
+    expect(LAYERS).toContain(layer);
+    // Canada's southernmost land lies at 41.7 N, and Mexico's northernmost at 32.7 N.
+    if (country === "CA" ? lat < 41.6 || lon > -52 : lat > 32.8 || lon < -118) throw Error("way " + way + " lies outside " + country);
+  }
+});
+
+test("companies carry their whole names, and a trunk line keeps its trunk size", () => {
+  const names = facts.companies.map((c) => c.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(names).not.toContain("Midstream Partners");
+  expect(facts.companies.find((c) => c.name === "Magellan Midstream Partners")!.miles.products).toBeGreaterThan(6800);
+  // ETC Tiger reported 196 of its 198 miles as 42 inches.
+  const tiger = names.indexOf("ETC Tiger Pipeline");
+  let all = 0, wide = 0;
+  for (let i = 0; i < net.gas; i++) {
+    if (net.company[i] !== tiger) continue;
+    all += net.miles[i]!;
+    if (net.inches[i] === 42) wide += net.miles[i]!;
+  }
+  expect(all).toBeGreaterThan(0);
+  expect(wide / all).toBeGreaterThan(0.97);
+});

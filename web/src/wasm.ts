@@ -1,8 +1,9 @@
 /**
- * `bun run wasm [engine|terminal|machines]`: builds web/engine (the bridge to the repository's own Rust kernels) and
- * web/machines (the moving machines, solved with FrankenSim) for wasm32-unknown-unknown, shrinks them with wasm-opt and
- * writes engine/dist/engine.wasm, engine/dist/terminal.wasm and machines/dist/machines.wasm, which are committed so that
- * a site build needs no Rust. machines/dist/frankensim.txt names the FrankenSim commit that machines.wasm was built from.
+ * `bun run wasm [engine|terminal|machines|flow]`: builds web/engine (the bridge to the repository's own Rust kernels),
+ * web/machines (the moving machines, solved with FrankenSim) and web/flow (the national gas network, on FrankenSim's
+ * sparse solver) for wasm32-unknown-unknown, shrinks them with wasm-opt and writes engine/dist/engine.wasm,
+ * engine/dist/terminal.wasm, machines/dist/machines.wasm and flow/dist/flow.wasm, which are committed so that a site
+ * build needs no Rust. The last two folders' frankensim.txt names the FrankenSim commit each was built from.
  *
  * Cargo always goes through rch when it is installed. rch may build on a worker and copy the artefact back, so the
  * script checks that the module it reads is newer than the bridge's sources.
@@ -72,21 +73,21 @@ async function lists(bytes: ArrayBuffer) {
 
 /**
  * engine.wasm holds the figures' operations; terminal.wasm holds the command catalogue and loads with the terminal;
- * machines.wasm holds the machines and loads with the first scene.
+ * machines.wasm holds the machines and loads with the first scene; flow.wasm solves the gas network for the map.
  */
-async function module(name: "engine" | "terminal" | "machines") {
-  const crate = name === "machines" ? "machines" : "engine";
+async function module(name: "engine" | "terminal" | "machines" | "flow") {
+  const crate = name === "terminal" ? "engine" : name;
   const home = join(web, crate);
   const target = join(base, `rch_target_fpline_web_${name}`);
   const built = join(target, `wasm32-unknown-unknown/release/fpline_web_${crate}.wasm`);
   const out = join(web, `${crate}/dist/${name}.wasm`);
-  const source = crate === "machines" ? frankensim() : "";
+  const source = crate === "engine" ? "" : frankensim();
   if (!process.argv.includes("--no-build")) {
     const cargo = ["cargo", "build", "--release", "-j", "1", "--target", "wasm32-unknown-unknown", "--manifest-path", join(home, "Cargo.toml")];
     if (name === "terminal") cargo.push("--features", "terminal");
-    // The machines from their own folder, for its .rch/config.toml. The engine from the repository's: it reads files of
+    // The machines and the network from their own folders, for their .rch/config.toml. The engine from the repository's: it reads files of
     // crates it does not depend on, and rch sends a worker those only when the whole repository is the project.
-    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo], {}, crate === "machines" ? home : repo);
+    if (Bun.which("rch")) await sh(["rch", "exec", "--", "env", `CARGO_TARGET_DIR=${target}`, ...cargo], {}, crate === "engine" ? repo : home);
     else await sh(cargo, { CARGO_TARGET_DIR: target }, home);
   }
   if (!existsSync(built)) throw Error(`${built} is missing: did rch copy it back?`);
@@ -104,6 +105,6 @@ async function module(name: "engine" | "terminal" | "machines") {
   if (source) await Bun.write(join(web, crate, "dist/frankensim.txt"), source + "\n");
   console.log(`${name}.wasm: ${kb(statSync(built).size)} built, ${kb(bytes.length)} after wasm-opt, ${kb(Bun.gzipSync(bytes).length)} gzipped`);
 }
-const all = ["engine", "terminal", "machines"] as const;
+const all = ["engine", "terminal", "machines", "flow"] as const;
 const only = all.filter((name) => process.argv.includes(name));
 for (const name of only.length ? only : all) await module(name);

@@ -36,8 +36,9 @@ export const LEGEND: Record<Exclude<Colour, "product" | "company">, { name: stri
   size: { name: "Pipe size", marks: [[0, "4 in"], [sizeShare(24), "24 in"], [1, "42 in"]] },
 };
 
-/** One texel a link: colour, and width in sixteenths of a pixel. Lines left out get no width. */
-export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted: Painted, barrels: (company: number, layer: Layer) => number | undefined): Uint8Array {
+/** One texel a link: colour, and width in sixteenths of a pixel. Lines left out get no width, and when one company is
+ *  picked out the others step back. */
+export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted: Painted, barrels: (company: number, layer: Layer) => number | undefined, only = -1): Uint8Array {
   const out = new Uint8Array(Math.ceil(net.links / 512) * 512 * 4);
   const plain = LAYERS.map((l) => rgb(PRODUCT[l].colour));
   const hues = new Map<number, RGB>();
@@ -55,6 +56,10 @@ export function style(net: Lines, by: Colour, shown: ReadonlySet<Layer>, painted
       const share = v === undefined || (i < net.gas && !v) ? undefined : i >= net.gas ? barrelShare(v) : by === "flow" ? flowShare(v) : pressureShare(v);
       c = share === undefined ? FAINT : ramp(share);
       width = by === "flow" ? 0.6 + Math.max(0, Math.min(1, share ?? 0)) * 2.2 : width;
+    }
+    if (only >= 0 && net.company[i] !== only) {
+      c = c.map((v, k) => v * 0.3 + FAINT[k]! * 0.35) as RGB;
+      width *= 0.7;
     }
     out.set(c, i * 4);
     out[i * 4 + 3] = Math.min(255, Math.max(1, Math.round((width / 16) * 255)));
@@ -94,6 +99,14 @@ export function albers(lon: number, lat: number): [number, number] {
 export function lonlat(x: number, y: number): [number, number] {
   const rho = Math.hypot(x, RHO0 - y), t = Math.atan2(x, RHO0 - y);
   return [(LON0 + t / N) / rad, Math.asin((C - ((rho * N) / R) ** 2) / (2 * N)) / rad];
+}
+
+/** A pipe's width as a volunteer mapper wrote it. OpenStreetMap takes a bare number as millimetres. */
+export function wide(written: string): string {
+  const m = written.trim().match(/^(\d+(?:\.\d+)?)\s*(mm|in|inch|inches|")?$/i);
+  if (!m) return written;
+  const metric = !m[2] || m[2].toLowerCase() === "mm", inches = Number(m[1]) / (metric ? 25.4 : 1);
+  return `${Number(inches.toFixed(1))} inches${metric ? ` (${m[1]} mm)` : ""}`;
 }
 
 /** The nearest point of a shape to a place, and the way the shape runs there, in radians from east. */

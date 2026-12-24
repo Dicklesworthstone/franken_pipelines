@@ -71,6 +71,18 @@ export class Heights {
   }
 }
 
+/**
+ * The surface as drawn: heights at the corners of n by n cells, each cell two flat triangles split from its top right to its
+ * bottom left. Anything that stands on the ground asks this, because the finer heights can lie metres off it on a slope.
+ */
+export function surface(corners: Float32Array, n: number, s: number, t: number) {
+  const x = Math.max(0, Math.min(n, s * n)), y = Math.max(0, Math.min(n, t * n)), i = Math.min(n - 1, Math.floor(x)), j = Math.min(n - 1, Math.floor(y));
+  const f = x - i, g = y - j, k = j * (n + 1) + i, b = corners[k + 1]!, c = corners[k + n + 1]!;
+  if (f + g <= 1) return corners[k]! + f * (b - corners[k]!) + g * (c - corners[k]!);
+  const d = corners[k + n + 2]!;
+  return d + (1 - f) * (c - d) + (1 - g) * (b - d);
+}
+
 export interface Cut {
   /** Way the cut runs, radians from east towards south, and its half length and half width in metres. */
   turn: number;
@@ -92,11 +104,11 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const n = 2 ** ring.photo, x0 = Math.floor(u * n) - (ring.side >> 1), y0 = Math.floor(v * n) - (ring.side >> 1);
       const box = [x0 / n, y0 / n, (x0 + ring.side) / n, (y0 + ring.side) / n] as const;
       const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side), Heights.over(ring.heights, ...box)]);
-      return { ring, box, photo, heights };
+      return { ring, box, photo, heights, corners: new Float32Array((ring.cells + 1) ** 2) };
     }),
   );
   const near = loaded[0]!, sea = near.heights.at(u, v), group = new THREE.Group();
-  loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights }, k) => {
+  loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights, corners }, k) => {
     const inner = loaded[k - 1]?.box, n = ring.cells;
     const at: number[] = [], uv: number[] = [], index: number[] = [];
     const put = (i: number, j: number, drop = 0) => {
@@ -105,7 +117,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       uv.push(i / n, 1 - j / n);
       return at.length / 3 - 1;
     };
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) put(i, j);
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) corners[j * (n + 1) + i] = at[put(i, j) * 3 + 1]!;
     const inside = (i: number, j: number) => {
       if (!inner) return false;
       const a = u0 + ((u1 - u0) * i) / n, b = v0 + ((v1 - v0) * j) / n, e = (u1 - u0) / n;
@@ -145,7 +157,8 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     sea,
     height(x, z) {
       const [s, t] = share(x, z), ring = loaded.find(({ box }) => s >= box[0] && s <= box[2] && t >= box[1] && t <= box[3]) ?? loaded[2]!;
-      return ring.heights.at(s, t) - sea;
+      const [u0, v0, u1, v1] = ring.box;
+      return surface(ring.corners, ring.ring.cells, (s - u0) / (u1 - u0), (t - v0) / (v1 - v0));
     },
     colour(x, z) {
       const [s, t] = share(x, z), [u0, v0, u1, v1] = near.box;
@@ -181,10 +194,10 @@ if (abs(across_.x) < uCut.z && abs(across_.y) < uCut.w) discard;
 #include <map_fragment>
 float away = length(vViewPosition);
 float fine = 1.0 - smoothstep(25.0, 170.0, away);
-Grain soil = grainOf(uDirt, vAt.xz, ${(1.9).toFixed(1)}, cloud(vAt.xz * 0.12));
+Grain soil = grainOf(uDirt, vAt.xz, 0.8, cloud(vAt.xz * 0.12));
 float mottle = 0.72 + 0.56 * (0.6 * cloud(vAt.xz * 0.45) + 0.4 * cloud(vAt.xz * 1.9));
 diffuseColor.rgb *= mix(1.0, mottle * (0.45 + 0.85 * soil.light), fine);`,
       )
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * 0.5 * fine);");
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * 0.18 * fine);");
   };
 }

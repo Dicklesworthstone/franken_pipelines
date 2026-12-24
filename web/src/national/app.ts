@@ -1,12 +1,12 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
-import { type Facts, fetched, flowFile, type Layer, LAYERS, lines } from "./data";
+import { type Abroad, abroad, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style } from "./look";
+import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style, wide } from "./look";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
-declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, HILLS_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
+declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
@@ -44,12 +44,6 @@ async function start() {
     el.classList.add("nat-flat");
     return say("This browser can’t draw the map: it needs WebGL 2. The flows between states are in the table below.");
   }
-  // The hills are a backdrop. The map is complete without them.
-  fetch(HILLS_URL)
-    .then((r) => r.blob())
-    .then(createImageBitmap)
-    .then((image) => map.land(image))
-    .catch(() => undefined);
 
   /* ---------- What is drawn ---------- */
   const shown = new Set<Layer>(LAYERS);
@@ -61,7 +55,7 @@ async function start() {
   const every = (keep: (link: number) => boolean) => Array.from({ length: net.links }, (_, i) => i).filter(keep);
   const lengths = Float32Array.from(net.miles.subarray(0, net.gas), (m) => m * 1.609344e-3);
   const barrels = (c: number, layer: Layer) => facts.companies[c]!.barrels_a_day?.[layer];
-  const paint = () => map.setStyle(style(net, colour, shown, now, barrels));
+  const paint = () => map.setStyle(style(net, colour, shown, now, barrels, company));
   const move = (flows: ArrayLike<number>) => {
     const at = downstream(flow, flows, lengths), v = new Float32Array(net.links * 2);
     for (let i = 0; i < net.gas; i++) {
@@ -70,6 +64,26 @@ async function start() {
     }
     map.setMotion(v);
   };
+  let away: Abroad | undefined, awayOn = -1;
+  /** The lines of Canada and Mexico, in the colour of their product and a shade quieter. */
+  const beyond = () => {
+    if (!away) return;
+    const out: number[] = [];
+    for (let i = 0; i < away.links; i++) {
+      const { layer } = away.about[i]!;
+      if (!shown.has(layer)) continue;
+      const c = [1, 3, 5].map((k) => (parseInt(PRODUCT[layer].colour.slice(k, k + 2), 16) / 255) * 0.72);
+      for (let k = away.starts[i]!; k < away.starts[i + 1]! - 1; k++) out.push(...away.points.subarray(k * 2, k * 2 + 4), c[0]!, c[1]!, c[2]!, 1.5);
+    }
+    map.setBeneath(new Float32Array(out));
+  };
+  unzipped(ABROAD_URL)
+    .then((r) => r.json())
+    .then((file) => {
+      away = abroad(file);
+      beyond();
+    })
+    .catch((e) => console.error("Canada and Mexico didn’t load.", e));
   const shutRuns = new Set<number>(), stopped = new Set<number>();
   const along = (link: number, c: [number, number, number], width: number, out: number[]) => {
     const p = map.shape(link);
@@ -78,13 +92,13 @@ async function start() {
   const strokes = () => {
     const out: number[] = [], scale = map.view.scale;
     for (const ring of outlines) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
-    if (company >= 0) for (const i of every((i) => net.company[i] === company && visible(i))) along(i, [1, 1, 1], 1.6, out);
     if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
     if (chosen) along(chosen.link, [1, 1, 1], 4.5, out);
+    if (away && awayOn >= 0) for (let k = away.starts[awayOn]!; k < away.starts[awayOn + 1]! - 1; k++) out.push(...away.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
     if (shown.has("gas"))
       for (const s of facts.stations) {
         const big = Math.min(1, (s.hp ?? 3000) / 40000);
-        const w = scale > 1 / 1200 ? 6 + big * 7 : scale > 1 / 4500 ? 2.4 + big * 3 : 0;
+        const w = scale > 1 / 700 ? 6 + big * 7 : scale > 1 / 2200 ? 2.4 + big * 3 : 0;
         // A stroke with no length is drawn as a square dot.
         if (w) out.push(s.x * 10, s.y * 10, s.x * 10, s.y * 10, 0.9, 1, 0.98, w);
       }
@@ -214,10 +228,32 @@ async function start() {
   };
   const choose = (link: number, x: number, y: number) => {
     chosen = link < 0 ? null : { link, x, y };
-    company = -1;
+    awayOn = -1;
+    if (company >= 0) {
+      company = -1;
+      paint();
+    }
     side.hidden = !chosen;
     facing();
     strokes();
+  };
+
+  const chooseAway = (i: number) => {
+    choose(-1, 0, 0);
+    awayOn = i;
+    const { layer, country, operator, name, diameter, way } = away!.about[i]!;
+    const rows = [["Name", name === operator ? undefined : name], ["Pipe", diameter && wide(diameter)]].filter((r) => r[1]).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v!)}</dd></div>`).join("");
+    side.innerHTML = `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+<p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}</p>
+<h2>${esc(operator ?? "Operator not given")}</h2><p>A line in ${country === "CA" ? "Canada" : "Mexico"}, drawn by OpenStreetMap’s volunteers. <a class="txt" href="https://www.openstreetmap.org/way/${way}">See it there</a></p>${rows ? `<dl>${rows}</dl>` : ""}`;
+    side.hidden = false;
+    strokes();
+  };
+  /** Picks whatever is at a point on the screen: the federal map first, then the lines beyond it. */
+  const touch = (sx: number, sy: number, reach: number) => {
+    const link = map.pick(sx, sy, reach, visible), far = link < 0 && away ? map.pick(sx, sy, reach, (i) => shown.has(away!.about[i]!.layer), away) : -1;
+    if (far >= 0) chooseAway(far);
+    else choose(link, ...map.toMap(sx, sy));
   };
 
   /* ---------- Moving about ---------- */
@@ -230,7 +266,7 @@ async function start() {
   let gliding = 0, size = 0, wrote = 0;
   const looked = () => {
     map.redraw();
-    const b = map.view.scale > 1 / 1200 ? 2 : map.view.scale > 1 / 4500 ? 1 : 0;
+    const b = map.view.scale > 1 / 700 ? 2 : map.view.scale > 1 / 2200 ? 1 : 0;
     if (b !== size) {
       size = b;
       strokes();
@@ -292,7 +328,7 @@ async function start() {
   };
   const whole = (id: number) => {
     company = id;
-    strokes();
+    paint();
     show(every((i) => net.company[i] === id && net.states[net.state[i]!] !== "AK"));
   };
 
@@ -339,7 +375,7 @@ async function start() {
     const at = touches.get(e.pointerId);
     touches.delete(e.pointerId);
     if (!at || e.type !== "pointerup" || moved > 6 || touches.size) return;
-    choose(map.pick(at.x, at.y, e.pointerType === "touch" ? 18 : 9, visible), ...map.toMap(at.x, at.y));
+    touch(at.x, at.y, e.pointerType === "touch" ? 18 : 9);
   };
   canvas.addEventListener("pointerup", lift);
   canvas.addEventListener("pointercancel", lift);
@@ -363,7 +399,7 @@ async function start() {
     else if (e.key === "ArrowDown") map.view.y -= far;
     else if (e.key === "+" || e.key === "=") zoom(1.5);
     else if (e.key === "-") zoom(1 / 1.5);
-    else if (e.key === "Enter" || e.key === " ") choose(map.pick(map.width / 2, map.height / 2, 40, visible), map.view.x, map.view.y);
+    else if (e.key === "Enter" || e.key === " ") touch(map.width / 2, map.height / 2, 40);
     else if (e.key === "Escape") choose(-1, 0, 0);
     else return;
     e.preventDefault();
@@ -380,6 +416,7 @@ async function start() {
     if (what === "in") zoom(1.7);
     else if (what === "out") zoom(1 / 1.7);
     else if (what === "all") go(country);
+    else if (what === "continent") go([-2_900_000, -900_000, 2_600_000, 4_900_000]);
     else if (what === "close") {
       choose(-1, 0, 0);
       canvas.focus();
@@ -414,6 +451,7 @@ async function start() {
     }
     legend();
     paint();
+    beyond();
     strokes();
   });
   $<HTMLInputElement>(el, "#nat-need").addEventListener("input", (e) => {

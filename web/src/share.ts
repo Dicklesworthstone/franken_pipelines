@@ -17,6 +17,7 @@ import type { Mark, Shot } from "./client/world";
 import { chapters } from "./content";
 import { crates, refusals, totals } from "./data";
 import { mark } from "./layout";
+import { miles } from "./national/page";
 import { escape, flag, grouped, type Pinned, title } from "./parts";
 import { cli } from "./panels";
 import { PHOTOS, studio } from "./places";
@@ -319,6 +320,48 @@ async function preview(c: Card) {
   await page.close();
 }
 
+/** The national map's card is the map itself, moved over to leave the title room. */
+async function atlas() {
+  const card: Card = {
+    id: "map",
+    colour: "#3fd9c7",
+    eyebrow: "The national map",
+    headline: "The country’s\npipelines,\n*running*.",
+    place: "all",
+    pins: [],
+    tiles: [
+      [`${miles} miles`, "of oil and gas pipeline, from the federal map"],
+      ["Live physics", "gas flow and pressure, solved in your browser"],
+      ["3D anywhere", "stand beside any line, on the real ground"],
+    ],
+  };
+  for (const [name, height] of [["map", 630], ["map-wide", 600]] as const) {
+    const page = await browser.newPage({ viewport: { width: 1200, height }, deviceScaleFactor: 2 });
+    await page.goto(`${base}map/#at=-101.5,37.2,4300`, { waitUntil: "load" });
+    await page.waitForSelector("[data-national][data-solved]", { timeout: 60_000 });
+    const plain = await page.addStyleTag({ content: ".top,.nat>*:not(canvas),.nat-more,.end{display:none!important}.nat{position:fixed!important;inset:0;height:auto!important;margin:0!important}" });
+    // The ground comes in tile by tile.
+    await page.waitForTimeout(7000);
+    const image = `data:image/png;base64,${(await page.screenshot({ type: "png" })).toString("base64")}`;
+    await plain.evaluate((e) => (e as Element).remove());
+    await page.addStyleTag({ content: CSS });
+    await page.evaluate(
+      async ({ html, colour }) => {
+        const el = document.body.appendChild(document.createElement("div"));
+        el.id = "card";
+        el.setAttribute("style", `--chapter:${colour}`);
+        el.innerHTML = html;
+        await el.querySelector("img")!.decode();
+        await document.fonts.ready;
+      },
+      { html: markup(card, image, () => [0, 0]), colour: card.colour },
+    );
+    await fit(page);
+    await shoot(page, name, height);
+    await page.close();
+  }
+}
+
 /* ---------- Posters and the icon ---------- */
 
 async function poster(name: string, width: number, height: number) {
@@ -347,6 +390,7 @@ async function icon() {
 }
 
 const jobs: (() => Promise<unknown>)[] = cards.filter((c) => wanted(c.id)).map((c) => () => preview(c));
+if (wanted("map")) jobs.push(atlas);
 if (wanted("poster")) jobs.push(() => poster("line", 1600, 1000), () => poster("line-phone", 390, 352));
 if (wanted("icon")) jobs.push(icon);
 // A few pages at a time: each one loads the whole site.
