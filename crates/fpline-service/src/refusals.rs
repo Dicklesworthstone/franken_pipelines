@@ -14,7 +14,9 @@ pub(crate) fn registered(code: u16) -> Option<(&'static str, ExitCode)> {
 impl ServiceNode {
     /// Refuses under the code's registered name and exit. The caller gives only its reason.
     pub(crate) fn refuse(&self, verb: &str, code: u16, why: &str) -> ServiceReply {
-        let (name, exit) = registered(code).unwrap_or(("NoClaimInDomain", ExitCode::DomainLaw));
+        debug_assert!(registered(code).is_some(), "{code} isn't in the registry, or has no single exit");
+        // A code nobody registered goes out whole as 201, never as its own number under another code's name.
+        let (code, (name, exit)) = registered(code).map_or((201, ("NoClaimInDomain", ExitCode::DomainLaw)), |row| (code, row));
         self.reply_refusal(verb, code, name, why, exit, vec![])
     }
 }
