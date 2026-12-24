@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use fpline_envelope::{ExitCode, JsonValue};
+use fpline_envelope::JsonValue;
 use fpline_tariff::{
     CosShadowQualification, ExcessReturnInput, HazardModelParams, HazardRunRequest,
     HazardVintagePolicy, HazardWorldBoundary, RateEventCalendar, RefundExposureKind,
@@ -55,15 +55,7 @@ fn parse_civil_date_arg(
 }
 
 fn reply_reghazard_error(node: &ServiceNode, verb: &str, err: RegHazardError) -> ServiceReply {
-    let code = err.refusal_code().unwrap_or(201);
-    let title = err.refusal_title();
-    let exit = match err.exit_code() {
-        2 => ExitCode::Usage,
-        3 => ExitCode::DomainLaw,
-        7 => ExitCode::Authorization,
-        _ => ExitCode::DomainLaw,
-    };
-    node.reply_refusal(verb, code, title, &err.to_string(), exit, vec![])
+    node.refuse(verb, err.refusal_code().unwrap_or(201), &err.to_string())
 }
 
 impl ServiceNode {
@@ -80,18 +72,11 @@ impl ServiceNode {
 
         let as_of = match optional_opt_str_arg(args, "as_of") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--as-of: {m}")),
         };
         let anchor_id = if let Some(ref req_aid) = as_of {
             if self.anchor_at(req_aid).is_none() {
-                return self.reply_refusal(
-                    VERB,
-                    561,
-                    "StaleAnchor",
-                    &format!("Requested anchor '{req_aid}' is unknown or retired."),
-                    ExitCode::Conflict,
-                    vec![],
-                );
+                return self.refuse(VERB, 561, &format!("Requested anchor '{req_aid}' is unknown or retired."));
             }
             req_aid.clone()
         } else {
@@ -112,30 +97,23 @@ impl ServiceNode {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return self.reply_refusal(
-                VERB,
-                201,
-                "MissingCompanyId",
-                "tariff hazard run requires --cid <cid>.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.refuse(VERB, 201, "tariff hazard run requires --cid <cid>.");
         };
         let horizon = match optional_str_arg(args, "horizon", "5y") {
             Ok(h) => h.to_owned(),
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidHorizon", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--horizon: {m}")),
         };
         let gym_mode = match optional_bool_arg(args, "gym", false) {
             Ok(b) => b,
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--gym: {m}")),
         };
         let sealed_law_read = match optional_bool_arg(args, "sealed_law", false) {
             Ok(b) => b,
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--sealed-law: {m}")),
         };
         let party = match optional_opt_str_arg(args, "party") {
             Ok(p) => p,
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidParty", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--party: {m}")),
         };
 
         let default_date = if cid == "C900001" || gym_mode {
@@ -160,7 +138,7 @@ impl ServiceNode {
                 .map(ToOwned::to_owned)
                 .collect(),
             Ok(None) => vec!["FY2025-v1".into()],
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidVintages", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--vintages: {m}")),
         };
 
         let vintage_policy = match optional_opt_str_arg(args, "vintage_policy") {
@@ -169,7 +147,7 @@ impl ServiceNode {
                 Some(JsonValue::String(s)) if s == "latest-at-cut" => HazardVintagePolicy::LatestAtCut,
                 Some(JsonValue::String(s)) => HazardVintagePolicy::ExplicitVintage(s.clone()),
                 Some(JsonValue::Number(n)) => HazardVintagePolicy::ExplicitVintage(n.clone()),
-                _ => return self.reply_refusal(VERB, 201, "InvalidVintage", "invalid --vintage value", ExitCode::Usage, vec![]),
+                _ => return self.refuse(VERB, 201, "invalid --vintage value"),
             },
             Ok(Some(p)) => match p.trim() {
                 "unspecified" => HazardVintagePolicy::Unspecified,
@@ -178,7 +156,7 @@ impl ServiceNode {
                     other.strip_prefix("explicit:").unwrap_or(other).to_owned(),
                 ),
             },
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidVintagePolicy", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--vintage-policy: {m}")),
         };
 
         let system_key = calendar
@@ -368,31 +346,22 @@ impl ServiceNode {
         if (args.contains_key("id") && args.contains_key("legal_fact_id")) || args.keys().any(|k|
             !matches!(k.as_str(), "id" | "legal_fact_id" | "calendar_json" | "as_of" | "reserve_usd" | "company_id" | "accrual"))
         {
-            return self.reply_refusal(VERB, 201, "InvalidSelector",
-                "Supply one case identifier or portfolio, with supported exposure options only.", ExitCode::Usage, vec![]);
+            return self.refuse(VERB, 201, "Supply one case identifier or portfolio, with supported exposure options only.");
         }
         let selector = args.get("legal_fact_id").or_else(|| args.get("id")).and_then(JsonValue::as_str);
         if selector == Some("portfolio") {
             return self.refund_portfolio(args);
         }
         if args.contains_key("reserve_usd") || args.contains_key("company_id") || args.contains_key("accrual") {
-            return self.reply_refusal(VERB, 201, "InvalidSelector",
-                "Use legal exposure show portfolio for reserve, accrual or carrier comparisons.", ExitCode::Usage, vec![]);
+            return self.refuse(VERB, 201, "Use legal exposure show portfolio for reserve, accrual or carrier comparisons.");
         }
         let as_of = match optional_opt_str_arg(args, "as_of") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal(VERB, 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.refuse(VERB, 201, &format!("--as-of: {m}")),
         };
         let anchor_id = if let Some(ref req_aid) = as_of {
             if self.anchor_at(req_aid).is_none() {
-                return self.reply_refusal(
-                    VERB,
-                    561,
-                    "StaleAnchor",
-                    &format!("Requested anchor '{req_aid}' is unknown or retired."),
-                    ExitCode::Conflict,
-                    vec![],
-                );
+                return self.refuse(VERB, 561, &format!("Requested anchor '{req_aid}' is unknown or retired."));
             }
             req_aid.clone()
         } else {
@@ -408,14 +377,7 @@ impl ServiceNode {
 
         let Some(id) = selector.map(str::trim).filter(|s| !s.is_empty())
         else {
-            return self.reply_refusal(
-                VERB,
-                201,
-                "MissingLegalFactId",
-                "legal exposure show requires <lf_> or RC- rate case identifier.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.refuse(VERB, 201, "legal exposure show requires <lf_> or RC- rate case identifier.");
         };
 
         // A content-addressed admitted rate is never resolved by guessing a
@@ -430,20 +392,12 @@ impl ServiceNode {
         }
 
         let Some(exp) = calendar.exposure_for(id) else {
-            return self.reply_refusal(
-                VERB,
-                201,
-                "UnknownLegalFact",
-                &format!("No refund-exposure Claim found for `{id}`."),
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.refuse(VERB, 201, &format!("No refund-exposure Claim found for `{id}`."));
         };
 
         let supplied = args.get("calendar_json").and_then(JsonValue::as_str);
         if supplied.is_some() && as_of.as_ref().is_some_and(|a| *a != exp.anchor_id) {
-            return self.reply_refusal(VERB, 561, "StaleAnchor",
-                "The claim's snapshot differs from the requested anchor.", ExitCode::Conflict, vec![]);
+            return self.refuse(VERB, 561, "The claim's snapshot differs from the requested anchor.");
         }
         let source = if supplied.is_some() { "caller_scenario" } else { "bundled_example" };
         let bytes = supplied.map_or(PINNED_BD127_CALENDAR_JSON, str::as_bytes);

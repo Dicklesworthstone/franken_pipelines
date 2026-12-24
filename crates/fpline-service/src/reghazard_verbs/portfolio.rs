@@ -1,5 +1,5 @@
 //! Read-only treasury scenario over a caller-provided calendar.
-use super::{BTreeMap, ExitCode, JsonValue as J, ServiceNode, ServiceReply, reply_reghazard_error};
+use super::{BTreeMap, JsonValue as J, ServiceNode, ServiceReply, reply_reghazard_error};
 use fpline_money::Money;
 use fpline_tariff::{
     RefundExposureKind,
@@ -75,8 +75,7 @@ fn accrual_fields(a: &PortfolioAccrual) -> J {
 impl ServiceNode {
     pub(super) fn refund_portfolio(&self, args: &BTreeMap<String, J>) -> ServiceReply {
         const VERB: &str = "legal.exposure.show";
-        let bad =
-            |why: &str| self.reply_refusal(VERB, 201, "InvalidInput", why, ExitCode::Usage, vec![]);
+        let bad = |why: &str| self.refuse(VERB, 201, why);
         let Some(raw) = args
             .get("calendar_json")
             .and_then(J::as_str)
@@ -100,14 +99,7 @@ impl ServiceNode {
             Err(e) => return reply_reghazard_error(self, VERB, e),
         };
         if pin.is_some_and(|id| id != portfolio.snapshot || self.anchor_at(id).is_none()) {
-            return self.reply_refusal(
-                VERB,
-                561,
-                "StaleAnchor",
-                "Select a retained anchor matching every selected exposure.",
-                ExitCode::Conflict,
-                vec![],
-            );
+            return self.refuse(VERB, 561, "Select a retained anchor matching every selected exposure.");
         }
 
         let accrual = if let Some(schedule) = args.get("accrual") {

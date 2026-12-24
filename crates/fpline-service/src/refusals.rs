@@ -1,0 +1,55 @@
+//! The registered refusals (§7.6): each code has one name and one exit, and `registries/refusals.toml` is where they live.
+use crate::daemon::{ServiceNode, ServiceReply};
+use fpline_envelope::ExitCode;
+use std::{collections::BTreeMap, sync::OnceLock};
+
+const REGISTRY: &str = include_str!("../../../registries/refusals.toml");
+
+/// The registered name and exit of a refusal code.
+pub(crate) fn registered(code: u16) -> Option<(&'static str, ExitCode)> {
+    static ROWS: OnceLock<BTreeMap<u16, (&'static str, ExitCode)>> = OnceLock::new();
+    ROWS.get_or_init(rows).get(&code).copied()
+}
+
+impl ServiceNode {
+    /// Refuses under the code's registered name and exit. The caller gives only its reason.
+    pub(crate) fn refuse(&self, verb: &str, code: u16, why: &str) -> ServiceReply {
+        let (name, exit) = registered(code).unwrap_or(("NoClaimInDomain", ExitCode::DomainLaw));
+        self.reply_refusal(verb, code, name, why, exit, vec![])
+    }
+}
+
+fn rows() -> BTreeMap<u16, (&'static str, ExitCode)> {
+    let value = |row: &'static str, key: &str| {
+        row.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')).map(|v| v.trim().trim_matches('"'))
+    };
+    REGISTRY
+        .split("[[refusal]]")
+        .skip(1)
+        .filter_map(|row| {
+            // Code 507 exits 0 or 8 with the freshness policy, so it has no single exit and its callers choose.
+            let exit = value(row, "exit")?.parse::<u8>().ok().and_then(|e| ExitCode::try_from(e).ok())?;
+            Some((value(row, "code")?.parse().ok()?, (value(row, "name")?, exit)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_envelope::FreshnessPolicy;
+
+    #[test]
+    fn every_registered_code_is_read_and_exits_as_its_family_does() {
+        let all = rows();
+        assert_eq!(all.len() + 1, REGISTRY.matches("[[refusal]]").count(), "all but 507");
+        assert_eq!(all[&131], ("InfeasibleBoundary", ExitCode::DomainLaw));
+        assert!(!all.contains_key(&507) && registered(999).is_none());
+        for (code, (name, exit)) in all {
+            assert!(!name.is_empty());
+            if let Ok(family) = ExitCode::for_refusal(code, FreshnessPolicy::Warning) {
+                assert_eq!(exit, family, "{code}");
+            }
+        }
+    }
+}

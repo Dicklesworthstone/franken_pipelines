@@ -146,6 +146,9 @@ fn main() -> process::ExitCode {
     #[cfg(feature = "m1")]
     let mut liquids_plan = None;
     #[cfg(feature = "m1")]
+    #[cfg_attr(not(feature = "m3"), allow(unused_mut))]
+    let mut linepack_network: Option<(PathBuf, Digest)> = None;
+    #[cfg(feature = "m1")]
     let mut simulation_world = None;
     #[cfg(feature = "m1")]
     let mut receipt_world = None;
@@ -258,6 +261,15 @@ fn main() -> process::ExitCode {
                     eprintln!("--meter-plan takes one pinned synthetic boundary plan");
                     return process::ExitCode::from(2);
                 }
+                i += 3;
+            }
+            #[cfg(feature = "m3")]
+            "--linepack-network" if i + 2 < args.len() && linepack_network.is_none() => {
+                let Ok(pin) = Digest::parse_hex(&args[i + 2]) else {
+                    eprintln!("--linepack-network expects a file and its BLAKE3 digest");
+                    return process::ExitCode::from(2);
+                };
+                linepack_network = Some((PathBuf::from(&args[i + 1]), pin));
                 i += 3;
             }
             #[cfg(feature = "m1")]
@@ -381,6 +393,8 @@ fn main() -> process::ExitCode {
                 eprintln!("M1 daemon: [--meter-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for CELL-MEAS reads and simulated corrections");
                 #[cfg(feature = "m1")]
                 eprintln!("M1 daemon: [--liquids-plan <synthetic.json> <blake3> [--simulation-world sim.…]] for oil apportionment, batch, quality-bank and linefill reads. A simulation can also prepare apportionments and pumping cycles");
+                #[cfg(feature = "m3")]
+                eprintln!("M3 daemon: [--linepack-network <network.net> <blake3> [--simulation-world sim.…]] for gas pressures, flows, capacity and what-if days");
                 eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!("M0 daemon: [--archive-monitor <offline.json> <blake3>] for GATE-DATA-04");
                 #[cfg(feature = "m1")]
@@ -409,7 +423,7 @@ fn main() -> process::ExitCode {
             || max_bytes.is_some() || curl_bin.is_some() || now_unix.is_some()
             || receipt_trust_anchors.is_some() || filing_config_path.is_some()
             || !ratebase_issues.is_empty() || archive_monitor.is_some() || archive_history.is_some()
-            || books_replay.is_some() || meter_plan.is_some() || liquids_plan.is_some() || log_config_path.is_some()
+            || books_replay.is_some() || meter_plan.is_some() || liquids_plan.is_some() || linepack_network.is_some() || log_config_path.is_some()
             || print_log_policies || print_filing_forecast_policies)
     {
         eprintln!("gateway requires exactly one simulation or receipt world, a custody socket, a scorer UID and local transport options");
@@ -536,8 +550,8 @@ fn main() -> process::ExitCode {
             eprintln!("cannot mix simulated meters and a filing deployment");
             return process::ExitCode::from(2);
         }
-        if (!gateway && meter_plan.is_none() && liquids_plan.is_none()) || role != ProcessRole::Daemon {
-            eprintln!("--simulation-world requires a gateway or a daemon with --meter-plan or --liquids-plan");
+        if (!gateway && meter_plan.is_none() && liquids_plan.is_none() && linepack_network.is_none()) || role != ProcessRole::Daemon {
+            eprintln!("--simulation-world requires a gateway or a daemon with --meter-plan, --liquids-plan or --linepack-network");
             return process::ExitCode::from(2);
         }
         id
@@ -614,6 +628,19 @@ fn main() -> process::ExitCode {
         }
         if let Err(reason) = node.install_meter_plan(&raw, pin) {
             eprintln!("invalid synthetic meter plan: {reason}");
+            return process::ExitCode::from(2);
+        }
+    }
+    #[cfg(feature = "m3")]
+    if let Some((path, pin)) = linepack_network {
+        let mut raw = Vec::new();
+        if role != ProcessRole::Daemon || File::open(path)
+            .and_then(|f| f.take(json::MAX_BYTES as u64 + 1).read_to_end(&mut raw)).is_err() {
+            eprintln!("--linepack-network requires a readable network document and daemon role");
+            return process::ExitCode::from(2);
+        }
+        if let Err(reason) = node.install_linepack(&raw, pin) {
+            eprintln!("invalid network document: {reason}");
             return process::ExitCode::from(2);
         }
     }

@@ -309,6 +309,8 @@ pub struct ServiceNode {
     pub(crate) meter_plan: Option<crate::meters::Plan>,
     #[cfg(feature = "m1")]
     pub(crate) liquids_plan: Option<crate::liquids::Plan>,
+    #[cfg(feature = "m3")]
+    pub(crate) linepack: Option<crate::linepack::Linepack>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     log_pages: Continuations<LogPosition>,
@@ -535,6 +537,8 @@ impl ServiceNode {
             meter_plan: None,
             #[cfg(feature = "m1")]
             liquids_plan: None,
+            #[cfg(feature = "m3")]
+            linepack: None,
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             log_pages: Continuations::new(),
@@ -1211,6 +1215,9 @@ impl ServiceNode {
             #[cfg(feature = "m1")]
             "batch.apportionment.show" | "batch.position.show" | "batch.qbank.show" | "batch.linefill.show" =>
                 self.show_liquids(&session, &req.verb, &req.args),
+            #[cfg(feature = "m3")]
+            "linepack.solve.run" | "linepack.whatif.run" | "linepack.inventory.get" | "linepack.capacity.run" | "linepack.surge.check" =>
+                self.run_linepack(&session, &req.verb, &req.args),
             #[cfg(feature = "m1")]
             "prover.fuel.show" if req.args.get("system").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("sys_")) =>
                 self.run_meters(&session, &req.verb, &req.args),
