@@ -62,11 +62,19 @@ The plan describes a system that keeps the evidence attached, end to end:
   All three passed in the verifier's central run at 14fbf1c5 on 2026-12-24: 6 tests, 0 failed. That is evidence
   for BD-076, BD-083 and BD-089, not a close. The product's own `ratebase known-answer run KA-RB-01` still
   needs the owner-admitted workbook captures (`BD-232`) and reports `known_answer_qualified: false`.
+- **Gas pressure and flow are solved hour by hour.** `crates/fpline-hydro` runs a gas network through a day:
+  pressures, flows, linepack, station power and fuel, and what changes when a station trips. The `fpline linepack`
+  commands and the site's station-outage figure both use it. The networks in the repository are made up, no real
+  pipeline's pressures have been matched yet, and the acoustic solver meant to check it isn't written
+  ([its contract](crates/fpline-hydro/CONTRACT.md) lists the gaps).
+- **The national map runs in `web/`.** It draws the gas, crude and fuel lines of the US, Canada and Mexico from public
+  map data. The US gas network is solved in the browser with FrankenSim's sparse solver, and responds over time when a
+  visitor shuts a line or stops a station. US pipe sizes are estimates, and the pressures and gas flows are simulated.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
   license-file packaging vs `L-4`; external-host harvest runs beyond loopback fixtures and `BD-232` manual terms readings
-  remain pending; `BD-008` requires native macOS `mmini` lanes `L3`/`L4`; and the M1–M6 hydraulic simulator, agent gym,
+  remain pending; `BD-008` requires native macOS `mmini` lanes `L3`/`L4`; and the calibrated hydraulic simulator, agent gym,
   and production posting to `franken_accounting` remain open. The [FA satellite](#reconcile-a-synthetic-pipeline-month)
   can post synthetic money movements to isolated FA books. Ratebase has no dependency on it.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
@@ -1332,11 +1340,11 @@ python3 planning/tools/beads_diff.py diff <a> <b>                # change betwee
 - **[asupersync](https://github.com/Dicklesworthstone/asupersync)**: the structured-concurrency runtime;
 - **fsqlite ([frankensqlite](https://github.com/Dicklesworthstone/frankensqlite))**: storage;
 - [franken_accounting](https://github.com/Dicklesworthstone/franken_accounting) runs in a separate process
-  for accounting experiments. The isolated workspace keeps its runtime pins outside the main build (§25).
+  for accounting experiments. The isolated workspace keeps its runtime pins outside the main build (§25);
 - **[franken_mining](https://github.com/Dicklesworthstone/franken_mining)**: the worked example the plan borrows
-  patterns from.
-
-frankensim stays out of milestones M0 to M2.
+  patterns from;
+- **[frankensim](https://github.com/Dicklesworthstone/frankensim)**: the site's moving machines (`web/machines`) and
+  national gas network (`web/flow`). No crate in `crates/` depends on it yet.
 
 ## Repository layout
 
