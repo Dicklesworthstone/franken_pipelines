@@ -23,6 +23,8 @@ from collections import Counter, defaultdict
 from datetime import date
 
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 import check
@@ -138,30 +140,47 @@ def liquid(twin, layer, lines, states, sizes, barrels):
 
 def reduced(n, stations):
     """The gas network with every plain joint taken out: a run of links with nothing entering, leaving or pumping between
-    them carries one flow. Returns the short network and where each link lies in it."""
+    them carries one flow. Returns the short network and where each link lies in it.
+
+    A run that comes back to the place it left is cut in two halfway round, because a run has to join two places."""
     moving = np.flatnonzero(n.a != n.b)
     beside = defaultdict(list)
     for i in moving:
         beside[n.a[i]].append(i)
         beside[n.b[i]].append(i)
     fixed = {g for g, mine in beside.items() if len(mine) != 2 or n.put[g] != 0 or g in stations or mine[0] == mine[1]}
+    while True:
+        runs, run, sign, before, halfway = walked(n, moving, beside, fixed)
+        if not halfway:
+            break
+        fixed |= halfway
+    places = sorted(fixed)
+    number = {g: k for k, g in enumerate(places)}
+    return places, [(number[s], number[t], *rest) for s, t, *rest in runs], run, sign, before
+
+
+def walked(n, moving, beside, fixed):
+    """The runs between fixed places, where each link lies in them, and the place halfway round any run that is a circle."""
     run, sign, before = np.full(len(n.links), -1), np.zeros(len(n.links), int), np.zeros(len(n.links))
-    runs = []
+    runs, halfway = [], set()
 
     def walk(start, i):
-        at, total, volume, bore, pipes, mine = start, 0.0, 0.0, 0.0, 0.0, []
+        at, total, volume, bore, pipes, mine, passed = start, 0.0, 0.0, 0.0, 0.0, [], []
         while True:
             s = 1 if n.a[i] == at else -1
             run[i], sign[i], before[i] = len(runs), s, total
             total += n.k[i]
-            volume += model.bore(n.inches[i]) ** 2 * math.pi / 4 * n.miles[i] * MILE * n.strands[i]
+            volume += model.bore(n.inches[i]) ** 2 * math.pi / 4 * max(n.miles[i], model.SHORTEST) * MILE * n.strands[i]
             bore += n.k[i] * model.bore(n.inches[i])
             pipes += n.k[i] * n.strands[i]
             mine.append(i)
             at = n.b[i] if s == 1 else n.a[i]
             if at in fixed or at == start:
                 break
+            passed.append(at)
             i = next(j for j in beside[at] if run[j] < 0)
+        if at == start:
+            halfway.add(passed[len(passed) // 2])
         runs.append((start, at, total, volume, n.q[mine[0]] * sign[mine[0]], bore / total, pipes / total))
 
     for g in sorted(fixed):
@@ -172,9 +191,13 @@ def reduced(n, stations):
         if run[i] < 0:
             fixed.add(n.a[i])
             walk(n.a[i], i)
-    places = sorted(fixed)
-    number = {g: k for k, g in enumerate(places)}
-    return places, [(number[s], number[t], *rest) for s, t, *rest in runs], run, sign, before
+    return runs, run, sign, before, halfway
+
+
+def one_piece(n):
+    """The share of gas mileage that hangs together in the largest piece of the network."""
+    piece = connected_components(coo_matrix((np.ones(len(n.a)), (n.a, n.b)), shape=(n.count, n.count)), directed=False)[1][n.a]
+    return float(np.bincount(piece, weights=n.miles).max() / n.miles.sum())
 
 
 def outlines(states, out):
@@ -321,7 +344,10 @@ def main(twin, sources, out):
         # From the first state to the second, in billion cubic feet over the year.
         "borders": [{"from": s, "to": t, "reported": round(truth.get((s, t), 0) / 1000, 1), "solved": round(got.get((s, t), 0) / 1000, 1), "capacity": round(room.get((s, t), 0))} for s, t in sorted({*truth, *got}) if abs(truth.get((s, t), 0)) + abs(got.get((s, t), 0)) > 500],
         "accounts": {s: {k: round(v / 1000, 1) for k, v in a.items()} for s, a in n.account.items()},
+        # Billion cubic feet burned to move the gas. Never given to the solver.
+        "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
         "checks": {
+            "in_one_piece": round(one_piece(n), 4),
             "error": round(check.error(got, truth), 4),
             "simple_rule_error": round(check.error(check.shared(balance, room), truth), 4),
             "imbalance": n.solved["imbalance"],

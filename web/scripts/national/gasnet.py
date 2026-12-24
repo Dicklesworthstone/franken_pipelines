@@ -65,4 +65,5 @@ def build(twin, sources):
         if r < ROUNDS - 1:
             inches, strands = model.diameters(np.abs(q), miles, operator, reported, everyone)
             factor = model.border_factors(a_state, b_state, operator, inches, strands, room)
-    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, reported=reported, inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree)
+            inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, operator, reported, everyone)
+    return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, reported=reported, inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

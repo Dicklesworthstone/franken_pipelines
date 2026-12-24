@@ -230,6 +230,10 @@ class GasYear:
             "from_abroad": self.value(f"NG.NA1290_S{state}_2.A"),
         }
 
+    def pipeline_fuel(self):
+        """Gas burned to move gas through pipelines and local mains, for the whole country."""
+        return self.value("NG.N9170US2.A")
+
     def offshore(self):
         """Gas brought ashore from federal waters of the Gulf."""
         return self.value("NG.N9050FX2.A")

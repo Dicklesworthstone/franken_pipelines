@@ -156,6 +156,20 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60):
     return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale)}
 
 
+TRUNK = 0.8
+
+
+def trunks(busy):
+    """Numbers links, given busiest first, so that those carrying nearly as much as each other share a number: a trunk line
+    keeps its size past a small delivery."""
+    out, top, n = np.zeros(len(busy), int), None, -1
+    for i, q in enumerate(busy):
+        if top is None or q < TRUNK * top:
+            top, n = q, n + 1
+        out[i] = n
+    return out
+
+
 def diameters(busy, miles_long, operator, reported, everyone):
     """Nominal size and number of parallel pipes for each link, from its operator's reported miles by size.
 
@@ -176,8 +190,10 @@ def diameters(busy, miles_long, operator, reported, everyone):
         order = sorted(stock.items(), reverse=True)
         edge = np.cumsum([m for _, m in order]) / total
         pipe = miles_long[mine] * strands[mine]
-        # Each link takes the size found at its own middle, along all of the operator's pipe laid end to end.
-        middle = (np.cumsum(pipe) - pipe / 2) / max(pipe.sum(), 1e-9)
+        # Each trunk takes the size found at its own middle, along all of the operator's pipe laid end to end.
+        trunk = trunks(busy[mine])
+        length = np.bincount(trunk, pipe)
+        middle = ((np.cumsum(length) - length / 2) / max(pipe.sum(), 1e-9))[trunk]
         inches[mine] = np.array([s for s, _ in order])[np.minimum(np.searchsorted(edge, middle), len(order) - 1)]
     return inches, strands
 
@@ -191,6 +207,33 @@ DAY = 28316.846592 / 86400  # a million cubic feet a day, in standard cubic metr
 def capacity(inches, strands):
     """What a link can carry at the rated drop in pressure, in million cubic feet a day."""
     return np.sqrt(RATED / resistance(np.ones(len(inches)), inches, strands)) / DAY
+
+
+# Stations usually stand 40 to 100 miles apart. A line that would need them closer than this, each taking gas from 500 back
+# to 1,000 lb/in², is bigger than its estimate.
+CLOSEST = ((1000 * PSI) ** 2 - (500 * PSI) ** 2) / 40
+
+
+def fitted(q, inches, strands, factor, operator, reported, everyone):
+    """Real sizes for the capacity each link should have: its estimate times `factor` (see `border_factors`), or more where
+    its flow `q` needs more. Sizes come from what the operator reports owning, side by side where one isn't enough. They only
+    ever grow: a pipe can be held under what it could carry, never over it. Returns sizes, pipes side by side, and what is
+    left for `factor` to make up."""
+    short = np.sqrt(resistance(np.ones(len(q)), inches, strands) / factor**2 * q**2 / CLOSEST)
+    want = capacity(inches, strands) * factor * np.maximum(1, short)
+    small = want > capacity(inches, strands) * (1 + 1e-9)
+    inches, strands = inches.copy(), strands.copy()
+    for name in np.unique(operator):
+        mine = np.flatnonzero((operator == name) & small)
+        if not len(mine):
+            continue
+        stock = np.array(sorted(reported.get(name) or everyone), float)
+        each = capacity(stock, np.ones(len(stock)))
+        pick = np.abs(np.log(want[mine, None] / (each * strands[mine, None]))).argmin(1)
+        pick = np.maximum(pick, np.minimum(np.searchsorted(stock, inches[mine]), len(stock) - 1))
+        inches[mine] = stock[pick]
+        strands[mine] = np.maximum(strands[mine], np.rint(want[mine] / each[pick]))
+    return inches, strands, want / capacity(inches, strands)
 
 
 def border_factors(a_state, b_state, operator, inches, strands, reported):

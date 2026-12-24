@@ -6,6 +6,7 @@ import os
 import random
 import struct
 import tempfile
+import types
 import unittest
 
 import numpy as np
@@ -161,11 +162,60 @@ class Sizes(unittest.TestCase):
         self.assertEqual(list(inches), [24])
 
     def test_the_busiest_lines_get_the_widest_pipe_and_the_miles_add_up(self):
-        miles, busy = np.full(100, 1.0), np.arange(100.0)
+        miles, busy = np.full(100, 1.0), 1.3 ** np.arange(100.0)  # each a line of its own, not one trunk
         inches, strands = model.diameters(busy, miles, np.array(["T"] * 100), {"T": {8: 25, 16: 25, 36: 50}}, {})
         self.assertTrue((np.diff(inches) >= 0).all())
         self.assertEqual([int((inches == s).sum()) for s in (8, 16, 36)], [25, 25, 50])
         self.assertTrue((strands == 1).all())
+
+
+class Reducing(unittest.TestCase):
+    @staticmethod
+    def cut(ends, put, miles=None):
+        a, b = np.array(ends).T
+        size = len(ends)
+        n = types.SimpleNamespace(links=ends, a=a, b=b, put=np.array(put, float), k=np.full(size, 2.0), q=np.zeros(size), inches=np.full(size, 24), strands=np.ones(size, int), miles=np.array(miles or [1.0] * size))
+        return build.reduced(n, {})
+
+    def test_a_plain_line_becomes_one_run_with_all_its_resistance(self):
+        places, runs, run, sign, before = self.cut([(0, 1), (2, 1), (2, 3)], [5, 0, 0, -5])
+        self.assertEqual((places, len(runs), runs[0][:3]), ([0, 3], 1, (0, 1, 6.0)))
+        self.assertEqual((list(run), list(sign), list(before)), ([0, 0, 0], [1, -1, 1], [0, 2, 4]))
+
+    def test_a_line_that_comes_back_to_its_start_is_cut_in_two(self):
+        # Gas goes from 0 to 1. A loop leaves 1 by way of 2, 3 and 4 and comes back to it.
+        places, runs, run, _, _ = self.cut([(0, 1), (1, 2), (2, 3), (3, 4), (4, 1)], [5, -5, 0, 0, 0])
+        self.assertTrue(all(r[0] != r[1] for r in runs), runs)
+        self.assertEqual((places, len(runs)), ([0, 1, 3], 3))
+        self.assertTrue((run >= 0).all())
+        self.assertAlmostEqual(sum(r[2] for r in runs), 10)
+
+    def test_a_circle_on_its_own_and_a_link_of_no_length_are_usable(self):
+        _, runs, _, _, _ = self.cut([(0, 1), (1, 2), (2, 0)], [0, 0, 0], [1.0, 0.0, 1.0])
+        self.assertTrue(all(r[0] != r[1] and r[3] > 0 for r in runs), runs)
+
+    def test_the_largest_piece_is_measured_in_miles_not_links(self):
+        n = types.SimpleNamespace(a=np.array([0, 2, 3]), b=np.array([1, 3, 4]), count=5, miles=np.array([90.0, 5.0, 5.0]))
+        self.assertAlmostEqual(build.one_piece(n), 0.9)
+
+    def test_a_trunk_keeps_its_size_past_small_deliveries(self):
+        self.assertEqual(model.trunks(np.array([100.0, 95.0, 81.0, 79.0, 70.0, 10.0, 0.0, 0.0])).tolist(), [0, 0, 0, 1, 1, 2, 3, 3])
+        # Four links of one trunk and a lateral, from a company with a little small pipe.
+        busy, long = np.array([98.0, 100.0, 97.0, 96.0, 5.0]), np.array([20.0, 30.0, 25.0, 25.0, 10.0])
+        inches, strands = model.diameters(busy, long, np.array(["x"] * 5), {"x": {36: 88.0, 16: 12.0, 8: 10.0}}, {})
+        self.assertEqual((inches.tolist(), strands.tolist()), ([36, 36, 36, 36, 8], [1] * 5))
+
+    def test_sizes_carry_the_reported_capacity_and_the_flow(self):
+        q = np.array([1.0, 1.0, 100.0, 1.0, 1.0])  # standard cubic metres a second
+        inches, strands, factor = np.array([16.0, 36.0, 10.0, 36.0, 36.0]), np.array([1, 2, 1, 1, 1]), np.array([8.2, 1.0, 1.0, 3.0, 0.25])
+        operator, stock = np.array(["x"] * 5), {"x": {10: 5.0, 16: 5.0, 24: 5.0, 36: 50.0}}
+        big, many, left = model.fitted(q, inches, strands, factor, operator, stock, {})
+        self.assertEqual((big[0], many[0]), (36, 1), "a 16-inch line that must carry eight times as much is a 36-inch line")
+        self.assertEqual((big[1], many[1], round(left[1], 9)), (36, 2, 1), "a line that already fits is left alone")
+        self.assertEqual((big[3], many[3]), (36, 3), "beyond the largest size owned, pipes lie side by side")
+        self.assertEqual((big[4], many[4], left[4]), (36, 1, 0.25), "a pipe held under what it could carry is still that pipe")
+        np.testing.assert_allclose(model.capacity(big, many) * left, model.capacity(inches, strands) * factor * np.array([1, 1, (model.resistance(np.ones(1), [10.0], 1)[0] * 1e4 / model.CLOSEST) ** 0.5, 1, 1]))
+        self.assertTrue((model.resistance(np.ones(5), big, many) / left**2 * q**2 <= model.CLOSEST * (1 + 1e-9)).all())
 
 
 class Volumes(unittest.TestCase):
