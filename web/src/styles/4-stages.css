@@ -771,6 +771,18 @@
   .screen {
     height: 26rem;
   }
+  .printed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .printed table {
+    font-size: 0.8rem;
+  }
+  .printed :is(th, td) {
+    padding-right: 0.6rem;
+  }
+  .printed :is(th, td):last-child {
+    padding-right: 0;
+  }
   .tries {
     flex-wrap: nowrap;
     margin-inline: calc(-1 * var(--pad));

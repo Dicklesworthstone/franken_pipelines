@@ -193,4 +193,22 @@ test("command line: the CLI's own parser, with what it accepts and what it won't
   expect(run("fpline ratebase screen run --recipe pct_discovery --yaer 2026")).toMatchObject({ kind: "rejected", exit: 2 });
   expect(run("fpline time gasday show --date 2027-03-13")).toMatchObject({ kind: "gasday", body: { hours: 23 } });
   expect(run("fpline tariff ceiling fly")).toMatchObject({ kind: "rejected", exit: 2 });
+
+  // Every example the catalog prints works when it is typed here, and a flag it doesn't have is refused.
+  const { verbs } = run("fpline robot-docs").body as { verbs: { examples: { argv: string[] }[] }[] };
+  const quoted = (word: string) => (/[\s;"'{]/.test(word) ? JSON.stringify(word) : word);
+  const typed = (argv: string[]) => run(argv.map(quoted).join(" ")).exit;
+  const examples = verbs.flatMap((v) => v.examples.map((x) => x.argv));
+  expect(examples.length).toBeGreaterThan(200);
+  expect(examples.filter((argv) => typed(argv) !== 0)).toEqual([]);
+  expect(examples.filter((argv) => typed([...argv, "--no-such-flag", "1"]) !== 2)).toEqual([]);
+
+  // A value typed without its flag is read as the option it stands for, and the line is checked as usual.
+  expect(run("fpline gate show GATE-CORE-02")).toMatchObject({ kind: "accepted", exit: 0, body: { verb: "gate.show", arguments: { gate_id: "GATE-CORE-02" } } });
+  expect(run('fpline reg show "18 CFR 342.3" --as-of 2025-07-01')).toMatchObject({ kind: "accepted", body: { arguments: { cite: "18 CFR 342.3", as_of: "2025-07-01" } } });
+  expect(run('fpline reg show "18 CFR 342.3"')).toMatchObject({ kind: "rejected", exit: 2, body: "required argument is missing" });
+  expect(run("fpline gate show GATE-CORE-02 GATE-RB-01")).toMatchObject({ kind: "rejected", exit: 2 });
+  expect(run("fpline world show --json --human")).toMatchObject({ kind: "rejected", exit: 2 });
+  expect(run("fpline time gasday show 2027-03-13 --zone America/Chicago")).toMatchObject({ kind: "gasday", body: { hours: 23 } });
+  expect(run("fpline world explain FPLINE-REF-182")).toMatchObject({ kind: "refusal", body: { code: 182 } });
 });

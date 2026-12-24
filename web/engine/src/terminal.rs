@@ -2,8 +2,9 @@
 //! `fpline` is built from), its parser, its help, and the registries it carries.
 //!
 //! Commands the binary answers without a server are answered here from the same embedded data. The rest
-//! are parsed and checked by the real catalogue and reported as accepted, never as run. Either way the
-//! real parser reads the line first, so a flag it would refuse is refused here.
+//! are parsed and checked by the real catalogue and reported as accepted, never as run. The real parser
+//! reads the line first, so a flag it would refuse is refused here, except in a form the catalogue
+//! documents (see [`second_reading`]).
 use crate::{Answer, Args, Stop, gas, json};
 use catalog::Handler;
 use fpline_verbs::wire::{JsonValue, json as wire};
@@ -30,12 +31,15 @@ fn cli() -> Result<&'static Cli, Stop> {
     .map_err(|why| Stop::bad(format!("the command catalogue did not build: {why}")))
 }
 
-/// Shell words: spaces separate, single or double quotes group. Nothing, if a quote is left open.
+/// Shell words: spaces separate, single or double quotes group, and in double quotes a backslash keeps the quote or
+/// backslash after it. Nothing, if a quote is left open.
 fn words(line: &str) -> Option<Vec<String>> {
     let (mut out, mut word, mut quote, mut open) = (Vec::new(), String::new(), None, false);
-    for c in line.chars() {
+    let mut line = line.chars().peekable();
+    while let Some(c) = line.next() {
         match (quote, c) {
             (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') if matches!(line.peek(), Some('"' | '\\')) => word.extend(line.next()),
             (Some(_), _) => word.push(c),
             (None, '\'' | '"') => (quote, open) = (Some(c), true),
             (None, _) if c.is_whitespace() => {
@@ -51,6 +55,79 @@ fn words(line: &str) -> Option<Vec<String>> {
         out.push(word);
     }
     quote.is_none().then_some(out)
+}
+
+/// Takes out `--json` and `--human`, which `fpline` reads before anything else (`output_options` in
+/// crates/fpline-cli/src/main.rs). Nothing, if the line has more than one.
+fn without_output_options(argv: Vec<String>) -> Option<Vec<String>> {
+    let (mut out, mut given, mut options) = (Vec::new(), false, true);
+    for word in argv {
+        if options && matches!(word.as_str(), "--human" | "--json") {
+            if given {
+                return None;
+            }
+            given = true;
+        } else {
+            options &= word != "--";
+            out.push(word);
+        }
+    }
+    Some(out)
+}
+
+/// The form of what follows a command's name: its flags, and a blank for every other word, in any order.
+fn form<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for word in rest.iter().copied().filter(|w| !matches!(*w, "--json" | "--human")) {
+        match (word.starts_with("--"), word.split_once('=')) {
+            (true, Some((flag, _))) => out.extend([flag, "_"]),
+            (true, None) => out.push(word),
+            (false, _) => out.push("_"),
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The documentation of the command a line names.
+struct Page<'a> {
+    verb: &'a str,
+    /// How many words the command's name takes.
+    name: usize,
+    body: String,
+    row: JsonValue,
+}
+
+impl<'a> Page<'a> {
+    fn of(cli: &'a Cli, rest: &[&str]) -> Option<Self> {
+        let (name, verb) = (1..=rest.len()).rev().find_map(|n| Some((n, cli.catalog.verb_for_path(&rest[..n])?)))?;
+        let body = docs(cli, DocsFilter::Verb(verb)).ok()?;
+        let JsonValue::Object(mut page) = wire::parse(body.as_bytes()).ok()? else { return None };
+        let JsonValue::Array(rows) = page.remove("verbs")? else { return None };
+        Some(Page { verb, name, body, row: rows.into_iter().next()? })
+    }
+
+    /// What follows the name in each documented example.
+    fn examples(&self) -> Vec<Vec<&str>> {
+        let Some(JsonValue::Array(examples)) = self.row.get("examples") else { return Vec::new() };
+        let after = |example| match JsonValue::get(example, "argv")? {
+            JsonValue::Array(argv) => Some(argv.iter().skip(1 + self.name).filter_map(JsonValue::as_str).collect()),
+            _ => None,
+        };
+        examples.iter().filter_map(after).collect()
+    }
+
+    /// The option whose value may be typed bare, straight after the name: the only required one missing from an example that
+    /// starts with a bare word.
+    fn bare_option(&self) -> Option<&str> {
+        let schema = self.row.get("input_schema")?;
+        let JsonValue::Array(required) = schema.get("required")? else { return None };
+        let option = |id: &JsonValue| schema.get("properties")?.get(id.as_str()?)?.get("x-fpline-cli")?.get("option")?.as_str();
+        self.examples().iter().filter(|e| e.first().is_some_and(|w| !w.starts_with("--"))).find_map(|example| {
+            let mut left = required.iter().filter_map(option).filter(|o| !example.contains(o));
+            left.next().filter(|_| left.next().is_none())
+        })
+    }
 }
 
 fn reply(kind: &str, exit: u8, body: String) -> Answer {
@@ -139,11 +216,52 @@ fn answer(cli: &Cli, parsed: &ParsedCommand) -> Option<Answer> {
     }
 }
 
+/// A line the parser took: its answer where the built-in data has one, or else what was read.
+fn taken(cli: &Cli, parsed: &ParsedCommand) -> Answer {
+    match answer(cli, parsed) {
+        Some(done) => done,
+        None => reply("accepted", 0, json::object([
+            ("verb", json::text(parsed.verb_id())),
+            ("arguments", encoded(&JsonValue::Object(parsed.arguments().clone()))?),
+            ("docs", docs(cli, DocsFilter::Verb(parsed.verb_id()))?),
+        ])),
+    }
+}
+
+/// A line the catalogue's parser refused. `fpline` has a second parser (`parse_daemon_command` in
+/// crates/fpline-cli/src/client.rs), built around a socket, that also takes one value without its flag and some flags only
+/// the service knows. Here, a bare value is given its flag and goes back to the catalogue's parser. A line with other flags
+/// is reported as documented, and never as checked, if it has the form of one of the command's examples.
+fn second_reading(cli: &Cli, argv: &[String], first: SurfaceError) -> Answer {
+    let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    let Some(page) = Page::of(cli, &rest) else {
+        return reply("rejected", 2, json::text(&first.to_string()));
+    };
+    let mut why = first;
+    let bare = rest.get(page.name).is_some_and(|w| !w.starts_with("--"));
+    if let Some(option) = page.bare_option().filter(|_| bare) {
+        let mut argv = argv.to_vec();
+        argv.insert(1 + page.name, option.into());
+        match cli.catalog.parse_cli(&argv) {
+            Ok(parsed) => return taken(cli, &parsed),
+            Err(e) => why = e,
+        }
+    }
+    if page.examples().iter().any(|example| form(example) == form(&rest[page.name..])) {
+        return reply("documented", 0, json::object([("verb", json::text(page.verb)), ("docs", page.body)]));
+    }
+    reply("rejected", 2, json::text(&why.to_string()))
+}
+
 /// Argument: one command line, with or without the leading `fpline`.
 pub fn run(mut args: Args<'_>) -> Answer {
     let cli = cli()?;
     let Some(mut argv) = words(args.text()?) else {
         return reply("rejected", 2, json::text("a quotation mark is still open"));
+    };
+    argv = match without_output_options(argv) {
+        Some(argv) => argv,
+        None => return reply("rejected", 2, json::text(&SurfaceError::DuplicateArgument.to_string())),
     };
     if argv.first().map(String::as_str) != Some("fpline") {
         argv.insert(0, "fpline".into());
@@ -156,6 +274,10 @@ pub fn run(mut args: Args<'_>) -> Answer {
         if argv.len() == 4 && argv[2] == "--id" {
             argv.remove(2);
         }
+    }
+    // A gas day runs on Central time wherever the pipe is, so naming that zone changes nothing.
+    if argv.len() > 6 && argv[1..4] == ["time", "gasday", "show"] && argv[argv.len() - 2..] == ["--zone", "America/Chicago"] {
+        argv.truncate(argv.len() - 2);
     }
     let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     match rest.as_slice() {
@@ -183,15 +305,8 @@ pub fn run(mut args: Args<'_>) -> Answer {
             }
         }
         _ => match cli.catalog.parse_cli(&argv) {
-            Ok(parsed) => match answer(cli, &parsed) {
-                Some(done) => done,
-                None => reply("accepted", 0, json::object([
-                    ("verb", json::text(parsed.verb_id())),
-                    ("arguments", encoded(&JsonValue::Object(parsed.arguments().clone()))?),
-                    ("docs", docs(cli, DocsFilter::Verb(parsed.verb_id()))?),
-                ])),
-            },
-            Err(e) => reply("rejected", 2, json::text(&e.to_string())),
+            Ok(parsed) => taken(cli, &parsed),
+            Err(e) => second_reading(cli, &argv, e),
         },
     }
 }

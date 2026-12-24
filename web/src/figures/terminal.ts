@@ -58,6 +58,8 @@ const PRINT: Record<string, (body: any) => string> = {
       ["kind of command", esc(body.docs.verbs[0]?.class ?? "")],
     ])}<p>Parsed, typed and checked. Installed, it goes to your local fpline service.</p>`;
   },
+  documented: (body: { verb: string; docs: { verbs: Verb[] } }) =>
+    `<strong class="ok">${words(body.verb)}</strong><p>${words(body.docs.verbs[0]?.description ?? "")}</p>${pairs([["kind of command", esc(body.docs.verbs[0]?.class ?? "")]])}<p>This is one of its documented forms. Installed, it goes to your local fpline service.</p>`,
 };
 
 const SAYS: Record<string, string> = {
@@ -70,6 +72,7 @@ const SAYS: Record<string, string> = {
   unknown: "Every refusal has *a number and a meaning*",
   stack: "Every outside dependency is *pinned to one version*",
   accepted: "Typed, checked and *accepted* by the real parser",
+  documented: "Every command *comes with working examples*",
 };
 
 export async function terminal(fig: HTMLElement) {
@@ -90,7 +93,7 @@ export async function terminal(fig: HTMLElement) {
     const show = PRINT[answer.kind];
     const entry = document.createElement("div");
     entry.className = `entry${answer.exit ? " no" : ""}`;
-    entry.innerHTML = `${thinks ? `<p class="thinks"># ${esc(thinks)}</p>` : ""}<p class="typed"><i>$</i>${esc(full)}</p><div class="printed">${show ? show(answer.body) : `<strong class="bad">${words(String(answer.body))}</strong>`}</div><p class="exit">exit ${answer.exit}, ${fmt(ms, 1)} ms</p>`;
+    entry.innerHTML = `${thinks ? `<p class="thinks"># ${esc(thinks)}</p>` : ""}<p class="typed"><i>$</i>${esc(full)}</p><div class="printed">${show ? show(answer.body) : `<strong class="bad">${words(String(answer.body))}</strong>`}</div><p class="exit">${answer.kind === "documented" ? "" : `exit ${answer.exit}, `}${fmt(ms, 1)} ms</p>`;
     screen.append(entry);
     while (screen.children.length > 24) screen.firstElementChild!.remove();
     const printed = $(entry, ".printed");
