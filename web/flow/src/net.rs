@@ -34,8 +34,8 @@ const ROUNDS: usize = 200;
 /// [`TOP`]. Every round balances each place on its own, so gas is accounted for far more closely than this.
 const SETTLED: f64 = 1e-7;
 /// How far a station's suction may fall under what its ratio gives before it is put right within the step and not at the
-/// start of the next. Under 1, so suction never reaches nothing.
-const BAND: f64 = 0.25;
+/// start of the next. At 1% halving a step halves its error; at 25% the lag of the stations swamps it.
+const BAND: f64 = 0.01;
 
 pub type Refused = String;
 
@@ -188,10 +188,11 @@ impl Net {
         })
     }
 
-    /// All the gas entering the network, standard m³/s.
+    /// All the gas entering the network, or leaving it if that is more, standard m³/s.
     #[must_use]
     pub fn throughput(&self) -> f64 {
-        self.put.iter().map(|v| v.max(0.0)).sum::<f64>().max(1e-9)
+        let (come, go) = self.put.iter().fold((0.0, 0.0), |(come, go), v| (come + v.max(0.0), go - v.min(0.0)));
+        f64::max(come, go).max(1e-9) // the larger, so that a network cut off from its supply still has a measure
     }
 
     /// Solves for one number a place, given each run's conductance and an extra term on the diagonal.
