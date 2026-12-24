@@ -79,6 +79,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         | ["linepack", "solve" | "whatif" | "capacity", "run", ..]
         | ["linepack", "inventory", "get", ..]
         | ["linepack", "surge", "check", ..]
+        | ["linepack", "contract", "explain", ..]
         | ["tariff", "capture", "show", ..]
         | ["survey", "coverage", "show", ..]
         | ["oracle", "verify", ..]
@@ -210,6 +211,7 @@ fn parse_daemon_command_opt(
         ["linepack", "inventory", "get", rest @ ..] => ("linepack.inventory.get", rest),
         ["linepack", "capacity", "run", rest @ ..] => ("linepack.capacity.run", rest),
         ["linepack", "surge", "check", rest @ ..] => ("linepack.surge.check", rest),
+        ["linepack", "contract", "explain", rest @ ..] => ("linepack.contract.explain", rest),
         ["books", "book", "list", rest @ ..] => ("books.book.list", rest),
         ["books", "slot", "show", rest @ ..] => ("books.slot.show", rest),
         ["books", "slot", "check", rest @ ..] => ("books.slot.check", rest),
@@ -2328,6 +2330,7 @@ fn catalog_read_arguments(
         "linepack.inventory.get" => &["fpline", "linepack", "inventory", "get"],
         "linepack.capacity.run" => &["fpline", "linepack", "capacity", "run"],
         "linepack.surge.check" => &["fpline", "linepack", "surge", "check"],
+        "linepack.contract.explain" => &["fpline", "linepack", "contract", "explain"],
         "books.book.list" => &["fpline", "books", "book", "list"],
         "books.slot.show" => &["fpline", "books", "slot", "show"],
         "books.slot.check" => &["fpline", "books", "slot", "check"],

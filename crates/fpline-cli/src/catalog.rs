@@ -1085,6 +1085,13 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "linepack.contract.explain",
+        "linepack_contract_explain",
+        "Measure which steps are the cheapest that work the installed run out accurately enough, and why every other was passed over.",
+        vec![str_arg("within", "How far off an answer may be: swing_percent, pressure_pa and work_percent, each as name=value. Left out, they are 1, 50000 and 1.", false)],
+        None,
+    );
+    add_daemon(
         "linepack.surge.check",
         "linepack_surge_check",
         "Follow the pressure wave of a valve closing on a level liquid line and check its peak against the limit.",
@@ -2083,7 +2090,8 @@ mod tests {
                    "books.trial-balance.explain", "books.metric-bridge.run", "survey.coverage.show",
                    "batch.apportionment.prepare", "batch.apportionment.check", "batch.cycle.prepare", "batch.cycle.check",
                    "batch.apportionment.show", "batch.position.show", "batch.qbank.show", "batch.linefill.show",
-                   "linepack.solve.run", "linepack.whatif.run", "linepack.inventory.get", "linepack.capacity.run", "linepack.surge.check"] {
+                   "linepack.solve.run", "linepack.whatif.run", "linepack.inventory.get", "linepack.capacity.run", "linepack.surge.check",
+                   "linepack.contract.explain"] {
             assert!(seen.contains(id), "missing {id}");
         }
     }

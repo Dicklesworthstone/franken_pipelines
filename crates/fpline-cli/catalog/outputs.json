@@ -190,7 +190,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","prepared","effect_id","shippers","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","prepared","effect_id","shippers","result_digest","world","plan_digest","evidence_class","knowledge_state","binding","untrusted"],
     "properties": {
       "apportionment": {"type":"string","pattern":"^apr_[0-9a-f]{16}$"},
       "segment": {"type":"string","minLength":1},
@@ -229,7 +229,8 @@
       "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "evidence_class": {"const":"synthetic"},
       "knowledge_state": {"const":"derived"},
-      "binding": {"const":false}
+      "binding": {"const":false},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "batch.apportionment.prepare": {
@@ -239,7 +240,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","shippers","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root"],
+    "required": ["apportionment","segment","system","month","rule","tariff","clause","jurisdiction","capacity_bbl","tendered_bbl","awarded_bbl","new_shipper_pool_bbl","regular_pool_bbl","cut_fraction","identity_swap_passed","shippers","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root","untrusted"],
     "properties": {
       "apportionment": {"type":"string","pattern":"^apr_[0-9a-f]{16}$"},
       "segment": {"type":"string","minLength":1},
@@ -285,7 +286,8 @@
       "status": {"enum":["prepared","already_prepared"]},
       "seq": {"type":"integer","minimum":0},
       "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"}
+      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "batch.cycle.prepare": {
@@ -295,7 +297,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["cycle","segment","system","period","tariff","clause","tenders_open_unix_secs","tenders_close_unix_secs","grades","batches","total_bbl","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root"],
+    "required": ["cycle","segment","system","period","tariff","clause","tenders_open_unix_secs","tenders_close_unix_secs","grades","batches","total_bbl","result_digest","slot","world","reference","effect_id","effect_digest","plan_digest","request_digest","evidence_class","issued","posted","status","seq","cas_root","untrusted"],
     "properties": {
       "cycle": {"type":"string","pattern":"^cyc_"},
       "segment": {"type":"string","minLength":1},
@@ -340,7 +342,8 @@
       "status": {"enum":["prepared","already_prepared"]},
       "seq": {"type":"integer","minimum":0},
       "cas_root": {"type":"string","pattern":"^[0-9a-f]{64}$"},
-      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"}
+      "supersedes_effect": {"type":"string","pattern":"^eff_[0-9a-f]{64}$"},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "linepack.solve.run": {
@@ -381,7 +384,7 @@
         }
       }
     },
-    "required": ["start", "end", "swing_kg", "all_floors_met", "customers", "stations", "excursions", "receipt", "system", "world", "document_digest", "evidence_class", "binding"],
+    "required": ["start", "end", "swing_kg", "all_floors_met", "customers", "stations", "excursions", "receipt", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
     "properties": {
       "start": {"$ref": "#/$defs/snapshot"},
       "end": {"$ref": "#/$defs/snapshot"},
@@ -461,7 +464,8 @@
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "evidence_class": {"const": "ModelledUncalibrated"},
-      "binding": {"const": false}
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
     }
   },
   "linepack.whatif.run": {
@@ -502,7 +506,7 @@
         }
       }
     },
-    "required": ["start", "end", "swing_kg", "all_floors_met", "customers", "stations", "excursions", "receipt", "events", "against_plan", "system", "world", "document_digest", "evidence_class", "binding"],
+    "required": ["start", "end", "swing_kg", "all_floors_met", "customers", "stations", "excursions", "receipt", "events", "against_plan", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
     "properties": {
       "start": {"$ref": "#/$defs/snapshot"},
       "end": {"$ref": "#/$defs/snapshot"},
@@ -604,14 +608,15 @@
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "evidence_class": {"const": "ModelledUncalibrated"},
-      "binding": {"const": false}
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
     }
   },
   "linepack.inventory.get": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:linepack.inventory.get:output:1",
     "type": "object",
-    "required": ["linepack_kg", "pipes", "system", "world", "document_digest", "evidence_class", "binding"],
+    "required": ["linepack_kg", "pipes", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
     "properties": {
       "linepack_kg": {"type": "number"},
       "pipes": {
@@ -626,7 +631,8 @@
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "evidence_class": {"const": "ModelledUncalibrated"},
-      "binding": {"const": false}
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
     }
   },
   "linepack.capacity.run": {
@@ -677,7 +683,7 @@
         }
       }
     },
-    "required": ["place", "now_kg_s", "most_kg_s", "binding_limits", "state", "system", "world", "document_digest", "evidence_class", "binding"],
+    "required": ["place", "now_kg_s", "most_kg_s", "binding_limits", "state", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
     "properties": {
       "place": {"type": "string", "minLength": 1},
       "now_kg_s": {"type": "number"},
@@ -688,14 +694,15 @@
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "evidence_class": {"const": "ModelledUncalibrated"},
-      "binding": {"const": false}
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
     }
   },
   "linepack.surge.check": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:fpline:linepack.surge.check:output:1",
     "type": "object",
-    "required": ["before_pa", "peak_pa", "limit_pa", "sudden_rise_pa", "echo_s", "shut_s", "steps", "system", "world", "document_digest", "evidence_class", "binding"],
+    "required": ["before_pa", "peak_pa", "limit_pa", "sudden_rise_pa", "echo_s", "shut_s", "steps", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
     "properties": {
       "before_pa": {"type": "number"},
       "peak_pa": {"type": "number"},
@@ -708,7 +715,83 @@
       "world": {"type": "string", "minLength": 1},
       "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "evidence_class": {"const": "ModelledUncalibrated"},
-      "binding": {"const": false}
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
+    }
+  },
+  "linepack.contract.explain": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:fpline:linepack.contract.explain:output:1",
+    "type": "object",
+    "$defs": {
+      "accuracy": {
+        "type": "object",
+        "required": ["swing_percent", "lowest_pressure_pa", "work_percent"],
+        "properties": {
+          "swing_percent": {"type": ["number", "null"]},
+          "lowest_pressure_pa": {"type": "number"},
+          "work_percent": {"type": ["number", "null"]}
+        }
+      },
+      "chosen": {
+        "type": "object",
+        "required": ["rung", "step_s", "event_step_s", "asked_for_by_document", "steps", "newton_iterations", "error", "passed_over_because"],
+        "properties": {
+          "rung": {"type": "string", "minLength": 1},
+          "step_s": {"type": ["number", "null"]},
+          "event_step_s": {"type": ["number", "null"]},
+          "asked_for_by_document": {"type": "boolean"},
+          "steps": {"type": "integer", "minimum": 0},
+          "newton_iterations": {"type": "integer", "minimum": 0},
+          "error": {"$ref": "#/$defs/accuracy"},
+          "passed_over_because": {"type": "null"}
+        }
+      },
+      "passed_over": {
+        "type": "object",
+        "required": ["rung", "step_s", "event_step_s", "asked_for_by_document", "steps", "newton_iterations", "error", "passed_over_because"],
+        "properties": {
+          "rung": {"type": "string", "minLength": 1},
+          "step_s": {"type": ["number", "null"]},
+          "event_step_s": {"type": ["number", "null"]},
+          "asked_for_by_document": {"type": "boolean"},
+          "steps": {"type": "integer", "minimum": 0},
+          "newton_iterations": {"type": "integer", "minimum": 0},
+          "error": {
+            "type": ["object", "null"],
+            "required": ["swing_percent", "lowest_pressure_pa", "work_percent"],
+            "properties": {
+              "swing_percent": {"type": ["number", "null"]},
+              "lowest_pressure_pa": {"type": "number"},
+              "work_percent": {"type": ["number", "null"]}
+            }
+          },
+          "passed_over_because": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "required": ["allowed", "chosen", "passed_over", "judged_against", "system", "world", "document_digest", "evidence_class", "binding", "untrusted"],
+    "properties": {
+      "allowed": {"$ref": "#/$defs/accuracy"},
+      "chosen": {"$ref": "#/$defs/chosen"},
+      "passed_over": {"type": "array", "items": {"$ref": "#/$defs/passed_over"}},
+      "judged_against": {
+        "type": "object",
+        "required": ["step_s", "event_step_s", "cells_to_one", "newton_iterations", "settled_to"],
+        "properties": {
+          "step_s": {"type": "number"},
+          "event_step_s": {"type": "number"},
+          "cells_to_one": {"type": "integer", "minimum": 1},
+          "newton_iterations": {"type": "integer", "minimum": 0},
+          "settled_to": {"$ref": "#/$defs/accuracy"}
+        }
+      },
+      "system": {"type": "string", "minLength": 1},
+      "world": {"type": "string", "minLength": 1},
+      "document_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "evidence_class": {"const": "ModelledUncalibrated"},
+      "binding": {"const": false},
+      "untrusted": {"type": "array", "maxItems": 0}
     }
   },
   "batch.position.show": {
@@ -718,7 +801,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["batch","segment","system","shipper","grade","volume_bbl","segment_miles","flow_bbl_per_hour","tendered_unix_secs","at_unix_secs","state","head_mile","tail_mile","transit_hours","eta_unix_secs","eta_utc","model","delivery_ticket","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "required": ["batch","segment","system","shipper","grade","volume_bbl","segment_miles","flow_bbl_per_hour","tendered_unix_secs","at_unix_secs","state","head_mile","tail_mile","transit_hours","eta_unix_secs","eta_utc","model","delivery_ticket","result_digest","world","plan_digest","evidence_class","knowledge_state","binding","untrusted"],
     "properties": {
       "batch": {"type":"string","minLength":1},
       "segment": {"type":"string","minLength":1},
@@ -743,7 +826,8 @@
       "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "evidence_class": {"const":"synthetic"},
       "knowledge_state": {"const":"derived"},
-      "binding": {"const":false}
+      "binding": {"const":false},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "batch.qbank.show": {
@@ -753,7 +837,7 @@
     "$defs": {
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}}
     },
-    "required": ["system","month","clause","blend","entries","currency","net","net_minor","entries_net_minor","residual","result_digest","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "required": ["system","month","clause","blend","entries","currency","net","net_minor","entries_net_minor","residual","result_digest","world","plan_digest","evidence_class","knowledge_state","binding","untrusted"],
     "properties": {
       "system": {"type":"string","minLength":1},
       "month": {"type":"string","minLength":1},
@@ -805,7 +889,8 @@
       "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "evidence_class": {"const":"synthetic"},
       "knowledge_state": {"const":"derived"},
-      "binding": {"const":false}
+      "binding": {"const":false},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "batch.linefill.show": {
@@ -816,7 +901,7 @@
       "number": {"type":"object","required":["exact","decimal"],"properties":{"exact":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(/[1-9][0-9]*)?$"},"decimal":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"}}},
       "return": {"type":"object","required":["obligation","exit_date","return_bbl","replacement_bbl","clause"],"properties":{"obligation":{"type":"string","pattern":"^rtob_[0-9a-f]{16}$"},"exit_date":{"type":"string"},"return_bbl":{"$ref":"#/$defs/number"},"replacement_bbl":{"$ref":"#/$defs/number"},"clause":{"type":"string"}}}
     },
-    "required": ["shipper","matching_bbl","segments","world","plan_digest","evidence_class","knowledge_state","binding"],
+    "required": ["shipper","matching_bbl","segments","world","plan_digest","evidence_class","knowledge_state","binding","untrusted"],
     "properties": {
       "shipper": {"type":["string","null"]},
       "matching_bbl": {"$ref":"#/$defs/number"},
@@ -855,7 +940,8 @@
       "plan_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"},
       "evidence_class": {"const":"synthetic"},
       "knowledge_state": {"const":"derived"},
-      "binding": {"const":false}
+      "binding": {"const":false},
+      "untrusted": {"type":"array","maxItems":0}
     }
   },
   "books.book.list": {

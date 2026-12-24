@@ -967,6 +967,23 @@ tui_view = "linepack"
 
 
 [[verbs]]
+id = "linepack.contract.explain"
+class = "read"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:linepack.contract.explain:input:1"
+output_schema = "urn:fpline:linepack.contract.explain:output:1"
+refusals = [130, 131, 132, 133, 134, 201, 230, 305, 306, 490]
+idempotency = "none"
+examples = [
+  { description = "Find the cheapest steps that work this run out accurately enough.", argv = ["fpline", "linepack", "contract", "explain"] },
+  { description = "Allow only 0.3% on the swing in stored gas.", argv = ["fpline", "linepack", "contract", "explain", "--within", "swing_percent=0.3"] },
+]
+mcp_cluster = "linepack"
+tui_view = "linepack"
+
+
+[[verbs]]
 id = "linepack.surge.check"
 class = "compute"
 effect = "none"
