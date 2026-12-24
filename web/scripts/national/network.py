@@ -23,12 +23,14 @@ import json
 import math
 import random
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 LAYERS = ("gas", "crude", "products", "hgl")
 TOUCH = 1.0
 REACH = 60.0
 EXCHANGE = 1.0
+# The bands of distance the operator's own joins are held to chance in, each reaching to the figure given.
+BANDS = (TOUCH, 3.0, 10.0, 20.0, 40.0, REACH)
 CELL = 1000.0
 MILE = 1609.344
 
@@ -160,16 +162,25 @@ def meet(lines, grid, i, p):
 
 
 def control(lines, grid, loose, seed=20261223, low=3000.0, high=8000.0):
-    """How many loose ends still find a line after each is moved 3 to 8 km in a random direction."""
+    """What the loose ends still find after each is moved 3 to 8 km in a random direction."""
     rng = random.Random(seed)
-    found = defaultdict(int)
+    found = []
     for i, e in loose:
         x, y = lines[i].xy[-e]
         angle, far = rng.uniform(0, 2 * math.pi), rng.uniform(low, high)
         hit = meet(lines, grid, i, (x + far * math.cos(angle), y + far * math.sin(angle)))
         if hit:
-            found[hit[0]] += 1
-    return dict(found)
+            found.append(hit)
+    return found
+
+
+def by_band(found, chance):
+    """[metres, joins found, joins found by chance] for each band of BANDS, over the operator's own lines."""
+    def tally(hits):
+        return Counter(next(b for b in BANDS if h[1] <= b) for h in hits if h[0] != "exchange")
+
+    real, false = tally(found), tally(chance)
+    return [[b, real[b], false[b]] for b in BANDS]
 
 
 class Union:
@@ -201,12 +212,12 @@ def join(lines):
     grid = segments(lines)
     loose = loose_ends(lines)
     cuts = defaultdict(dict)  # line → {(segment, share): [the ends that meet it there]}
-    tally = defaultdict(int)
+    found = []
     for i, e in loose:
         hit = meet(lines, grid, i, lines[i].xy[-e])
         if hit:
             kind, _, j, k, t = hit
-            tally[kind] += 1
+            found.append(hit)
             cuts[j].setdefault((k, t), []).append((i, e, kind))
 
     union, place, kinds = Union(), [], defaultdict(set)
@@ -271,7 +282,8 @@ def join(lines):
         return number[root]
 
     links = [(i, final(a), final(b), points) for i, a, b, points in links]
-    return nodes, links, {"loose": len(loose), "joins": dict(tally), "by_chance": control(lines, grid, loose)}
+    chance = control(lines, grid, loose)
+    return nodes, links, {"loose": len(loose), "joins": dict(Counter(h[0] for h in found)), "by_chance": dict(Counter(h[0] for h in chance)), "bands": by_band(found, chance)}
 
 
 def length(points):

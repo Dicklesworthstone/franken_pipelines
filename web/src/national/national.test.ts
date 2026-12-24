@@ -19,9 +19,25 @@ test("the map holds the miles the federal files give for each product", () => {
   const got: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
   for (const l of LAYERS) {
-    expect(Math.abs(got[l]! / source[l] - 1)).toBeLessThan(0.0005);
-    expect(Math.abs(facts.totals[l].miles / source[l] - 1)).toBeLessThan(0.0005);
+    // To a tenth of a mile, so joining can't lose or add a line unseen.
+    expect(Math.abs(got[l]! - source[l])).toBeLessThan(0.1);
+    expect(Math.abs(facts.totals[l].miles - source[l])).toBeLessThan(0.1);
   }
+});
+
+test("no join is made at a distance where over a third would be chance", () => {
+  const { joined, joined_by_chance, bands } = facts.checks;
+  for (const kind of ["touching", "near", "exchange"] as const) {
+    expect(joined[kind]).toBeGreaterThan(0);
+    expect(joined_by_chance[kind]! * 3).toBeLessThanOrEqual(joined[kind]!);
+  }
+  for (const l of LAYERS) {
+    // The bands run without a gap from touching to 60 m, the furthest an end is ever joined.
+    expect(bands[l].map(([metres]) => metres)).toEqual([1, 3, 10, 20, 40, 60]);
+    for (const [metres, found, chance] of bands[l]) if (chance * 3 > found) throw Error(`${l}: ${chance} of ${found} joins out to ${metres} m would be chance`);
+  }
+  expect(bands.gas[0]![1]).toBe(joined.touching!);
+  expect(bands.gas.slice(1).reduce((sum, [, found]) => sum + found, 0)).toBe(joined.near!);
 });
 
 test("every link names a real company, state and product, and gas comes first", () => {
@@ -29,6 +45,35 @@ test("every link names a real company, state and product, and gas comes first", 
   for (let i = 0; i < net.links; i++) {
     if (net.company[i]! >= facts.companies.length || net.state[i]! >= net.states.length || (net.layer[i] === 0) !== i < net.gas) throw Error(`link ${i} is out of range`);
     if (!net.inches[i] || !net.strands[i]) throw Error(`link ${i} has no size`);
+  }
+});
+
+test("a size says whether its owner reported it, and the reported miles are the ones the page gives", () => {
+  const sized: Record<string, number> = {};
+  for (let i = 0; i < net.links; i++) {
+    if (net.known[i] !== 0 && net.known[i] !== 1) throw Error(`link ${i} doesn't say where its size is from`);
+    const l = LAYERS[net.layer[i]!]!;
+    sized[l] = (sized[l] ?? 0) + (net.known[i]! * net.miles[i]!) / 1000;
+  }
+  for (const l of LAYERS) {
+    expect(Math.abs(sized[l]! - facts.totals[l].sized)).toBeLessThan(0.1);
+    expect(facts.totals[l].sized).toBeLessThan(facts.totals[l].miles);
+  }
+});
+
+test("every station on a line says how far from it the station stands", () => {
+  const placed = facts.stations.filter((s) => s.link !== undefined);
+  expect(placed.length).toBe(facts.checks.stations_on_lines);
+  expect(placed.length).toBeGreaterThan(700);
+  for (const s of facts.stations) {
+    if (s.link === undefined) {
+      expect(s.metres).toBeUndefined();
+      continue;
+    }
+    if (s.link >= net.gas || !(s.metres! >= 0 && s.metres! <= 3000)) throw Error(`${s.name}: link ${s.link} at ${s.metres} m`);
+    // The build measures to the line's own points. The drawn line leaves some of those out, by up to 60 m, and rounds to 10.
+    const [x, y] = [s.x * net.unit, s.y * net.unit], n = nearestOn(net.points.subarray(net.starts[s.link]! * 2, net.starts[s.link + 1]! * 2), x, y);
+    if (Math.hypot(n.x - x, n.y - y) > s.metres! + 80) throw Error(`${s.name} stands ${Math.round(Math.hypot(n.x - x, n.y - y))} m from its line, not ${s.metres}`);
   }
 });
 

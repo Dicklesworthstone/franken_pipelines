@@ -109,6 +109,28 @@ class Joining(unittest.TestCase):
                 branch = line("OTHER", lonlat(foot[0], foot[1] + gap), lonlat(foot[0], foot[1] + 9000))
                 self.assertEqual(self.pieces(self.main, branch)[0], pieces)
 
+    def test_joins_are_counted_in_the_band_they_were_found_in(self):
+        x, y = albers(-90.0, 40.0)
+        u, v = albers(-89.0, 40.0)
+        gaps = (0.4, 2, 8, 15, 35, 55, 58, 61)
+        branches = []
+        for n, gap in enumerate(gaps):
+            foot = (x + (u - x) * (n + 1) / 10, y + (v - y) * (n + 1) / 10)
+            branches.append(line("TRUNK", lonlat(foot[0], foot[1] + gap), lonlat(foot[0], foot[1] + 9000)))
+        *_, report = self.pieces(self.main, *branches)
+        self.assertEqual([(b, found) for b, found, _ in report["bands"]], [(1, 1), (3, 1), (10, 1), (20, 1), (40, 1), (60, 2)])
+        self.assertEqual(report["joins"], {"touching": 1, "near": 6})
+        self.assertEqual(sum(chance for *_, chance in report["bands"]), sum(report["by_chance"].values()))
+
+    def test_ends_that_meet_only_by_chance_are_counted_as_chance(self):
+        # Rungs 100 m apart: an end moved at random lands within 60 m of one wherever it falls among them.
+        rungs = [line("GRID", lonlat(0, 1e6 + 100 * n), lonlat(40_000, 1e6 + 100 * n)) for n in range(400)]
+        *_, report = self.pieces(*rungs)
+        self.assertEqual(report["joins"], {})
+        chance = sum(n for *_, n in report["bands"])
+        self.assertGreater(chance, 250)
+        self.assertEqual(chance, sum(report["by_chance"].values()))
+
     def test_lines_that_only_cross_stay_apart(self):
         for operator in ("TRUNK", "OTHER"):
             with self.subTest(operator=operator):

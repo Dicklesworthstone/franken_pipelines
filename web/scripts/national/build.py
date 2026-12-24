@@ -102,7 +102,7 @@ def thin(points, tol):
 def liquid(twin, layer, lines, states, sizes, barrels):
     """One liquids product: its links, with a size for each. No one reports how these lines divide their flow, so a line is
     taken to be busy if it lies between many of its product's line ends."""
-    nodes, links, _ = network.join(lines)
+    nodes, links, joins = network.join(lines)
     miles = np.array([network.length(p) for *_, p in links])
     operator = np.array([key(lines[l[0]].operator) for l in links])
     a, b = np.array([l[1] for l in links]), np.array([l[2] for l in links])
@@ -135,7 +135,7 @@ def liquid(twin, layer, lines, states, sizes, barrels):
                 moved[name] = sum(barrels[layer, k] for k in told) / sum(sum(sizes[layer, k].values()) for k in told) / 365
     inches, strands = model.diameters(busy, miles, operator, reported, everyone)
     state = states.of([n[:2] for n in nodes])
-    return nodes, links, miles, operator, inches, strands, reported, moved, state
+    return nodes, links, joins, miles, operator, inches, strands, reported, moved, state
 
 
 def reduced(n, stations):
@@ -236,7 +236,7 @@ def main(twin, sources, out):
     nodes, starts, inner = [], [0], []
     kinds = {"Interstate": 1, "Intrastate": 2, "Gathering": 3}
     codes = [""] + sorted(n.states.codes)
-    totals, liquids = {}, {}
+    totals, liquids, bands = {}, {}, {"gas": n.report["bands"]}
 
     def lay(layer, lines, layer_nodes, links, miles, inches, strands, known, state):
         base = len(nodes)
@@ -256,11 +256,12 @@ def main(twin, sources, out):
     gas_links = len(n.links)
     totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[known].sum())}
     for layer in LAYERS[1:]:
-        layer_nodes, links, miles, operator, inches, strands, reported, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
+        layer_nodes, links, joins, miles, operator, inches, strands, reported, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         known = np.array([o in reported for o in operator])
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
         totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known].sum())}
         liquids[layer] = moved
+        bands[layer] = joins["bands"]
     for c in company:
         k = c.pop("key")
         c["miles"] = {l: round(m, 1) for l, m in c["miles"].items()}
@@ -354,6 +355,8 @@ def main(twin, sources, out):
             "imbalance": n.solved["imbalance"],
             "joined": n.report["joins"],
             "joined_by_chance": n.report["by_chance"],
+            # For each product: [metres, joins found out to there past the last band, the same by chance].
+            "bands": bands,
             "supposed": {"crossings": len(n.crossed), "gaps": len(n.gaps), "reaches": len(n.far)},
             "stations_on_lines": sum(1 for s in listed if "link" in s),
             "places_without_height": sum(low),

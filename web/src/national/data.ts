@@ -152,7 +152,18 @@ export interface Facts {
   borders: Border[];
   /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
   pipeline_fuel: number;
-  checks: { without_a_line: number; in_one_piece: number; error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
+  checks: {
+    without_a_line: number;
+    in_one_piece: number;
+    error: number;
+    simple_rule_error: number;
+    stations_on_lines: number;
+    supposed: Record<string, number>;
+    joined: Record<string, number>;
+    joined_by_chance: Record<string, number>;
+    /** For each distance in metres an end may be joined at: joins found from the last one out to it, and how many by chance. */
+    bands: Record<Layer, [number, number, number][]>;
+  };
 }
 
 /** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */
