@@ -121,7 +121,7 @@ def main():
         code = FAILURES.get(step)
         expected = dict(exit=(3 if code < 300 else 7) if code else 0,
                         event="refusal" if code else "result", code=f"FPLINE-REF-{code}" if code else "none", valid=True)
-        is_score = step == "arm.build.N-CLIM"
+        is_score = step == "arm.build.n_clim"
         score = None
         try:
             valid = reply.get("verb") == verb and (not body if code else bool(reply.get("anchor")))
@@ -206,7 +206,7 @@ def main():
                      fact_digest=tl.blake3_hex(s.encode())) for s, v in [("annual", "1100"), ("jan_sep", "820")]]
         conditioned = dict(baseline, history=fuel, persistence_rule="q4", index_ref="identity:physical_quantity",
                            index_multiplier_millionths=1000000, minor_scale=1, ytd_available_at=BASE + 14)
-        invoke("arm.build.N-PERSIST", preview + options(gas, conditioned), EVALUATE, lambda b:
+        invoke("arm.build.n_persist", preview + options(gas, conditioned), EVALUATE, lambda b:
                all(exact(b["baseline_bundle"]["arms"][k], 1180, [1180], [2025]) for k in ["N-PERSIST", INDEX])
                and b["baseline_bundle"]["arms"]["N-CLIM"].items() >=
                dict(status="insufficient_history", observed_periods=1, required_periods=3).items())
@@ -220,7 +220,7 @@ def main():
                exact(b["baseline_bundle"]["arms"][INDEX], 101429000, [101429000], [2025]))
         sample = [dict(r, value_minor=str(i), fact_id=f"ff_empirical_{i}",
                        fact_digest=tl.blake3_hex(f"empirical-{i}".encode())) for i, r in enumerate(rows[-3:], 1)]
-        invoke("arm.build.N-CLIM", preview + options(card, dict(baseline, history=sample, minor_scale=0)), EVALUATE)
+        invoke("arm.build.n_clim", preview + options(card, dict(baseline, history=sample, minor_scale=0)), EVALUATE)
         invoke("bundle.digest", preview + options(card, dict(baseline, history=rows[::-1])), EVALUATE, lambda b:
                b["baseline_bundle"] == result["baseline_bundle"] and len(b["baseline_bundle"]["preview_digest"]) == 64)
         prefix = ["forecast", "register", "--question-id", card["card_key"], "--respondent-id", card["internal_cid"],

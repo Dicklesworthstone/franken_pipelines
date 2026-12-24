@@ -146,8 +146,8 @@ fn signed_t1_receipt_audit_through_reopened_socket() -> std::io::Result<()> {
 fn real_binaries_register_compare_and_replay() -> std::io::Result<()> {
     let records = socket::run(94, std::path::Path::new(env!("CARGO_BIN_EXE_fplined")), Some(50), fixture())?;
     let steps = [
-        "run.start", "orient", "receipt.fixture", "recipe.freeze.synthetic", "arm.build.N-PERSIST",
-        "arm.build.persistence_x_index", "arm.build.N-CLIM", "bundle.digest", "post_cutoff_vintage",
+        "run.start", "orient", "receipt.fixture", "recipe.freeze.synthetic", "arm.build.n_persist",
+        "arm.build.persistence_x_index", "arm.build.n_clim", "bundle.digest", "post_cutoff_vintage",
         "wrong_scope_quarter", "missing_index", "missing_vintage", "counted", "wrong_score", "register.fixture", "retry",
         "replay.compare", "population", "run.end",
     ];
