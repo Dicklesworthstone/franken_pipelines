@@ -356,8 +356,8 @@ export function hero(root: HTMLElement) {
       shortfall > 5 ? "bad" : p < 500 ? "warn" : "",
     );
     pack(`${fmt(line.pack)} <small>MMcf</small>`, `About ${fmt((line.pack / Math.max(1, line.delivered)) * 24)} hours of deliveries`);
-    if (offline.on) known('<span class="flag modelled">Modeled, unchecked</span>', `Worked out from station 4. Could be off by ${fmt(off)} psi${off < 60 ? ", and growing" : ""}`);
-    else known('<span class="flag measured">Measured</span>', "Read from the delivery meter");
+    if (offline.on) known('<span class="flag assumed">Estimated, unchecked</span>', `Worked out from station 4. Could be off by ${fmt(off)} psi${off < 60 ? ", and growing" : ""}`);
+    else known('<span class="flag modelled">Simulated</span>', "Read at the simulated line’s delivery meter");
     time.textContent = hours < 0 ? "Steady" : reduced ? "After it settles" : settled && hours > 2 ? `Steady again after ${fmt(hours)} hours` : `${fmt(hours)} ${Math.round(hours) === 1 ? "hour" : "hours"} after the change`;
     for (const pin of pins) {
       const [value, kind, tag] = pin.read({ line, trip: trip.on, offline: offline.on });
