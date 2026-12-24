@@ -1,0 +1,107 @@
+/** The solver as the page runs it: the shipped wasm on the shipped network. Its physics has its own tests in web/flow. */
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Facts, flowFile, unpack } from "./data";
+import { FlowNet } from "./flow";
+import { PSI } from "./look";
+
+const read = (path: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../..", path)));
+const file = flowFile(unpack(Bun.gunzipSync(read("data/national/flow.bin.gz"))));
+const facts: Facts = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/facts.json"), "utf8"));
+const net = await FlowNet.open(read("flow/dist/flow.wasm"), file);
+const start = { flows: net.flows(), pressures: net.pressures(), ...net.totals() };
+const HOUR = 3600;
+
+test("it finds the flows that the data build's own solver found", () => {
+  // Two programs, in Rust and in Python. They share the pipes and the loads, but the Rust one lets friction ease with speed.
+  let apart = 0, all = 0;
+  for (let r = 0; r < file.runs; r++) {
+    apart += Math.abs(start.flows[r]! - file.flow[r]!);
+    all += Math.abs(file.flow[r]!);
+  }
+  expect(apart / all).toBeLessThan(0.02);
+});
+
+test("what comes into each place goes out of it", () => {
+  const left = Float64Array.from(file.arrays.put!);
+  let most = 0;
+  for (let r = 0; r < file.runs; r++) {
+    left[file.a[r]!]! -= start.flows[r]!;
+    left[file.b[r]!]! += start.flows[r]!;
+    most = Math.max(most, Math.abs(start.flows[r]!));
+  }
+  expect(Math.max(...left.map(Math.abs))).toBeLessThan(most * 1e-4);
+});
+
+test("pressures stay between the lowest and highest it is told to hold", () => {
+  for (const p of start.pressures) if (!(p >= 499.9 * PSI && p <= 1000.1 * PSI)) throw Error(`${p / PSI} psi`);
+  expect(start.delivered).toBeCloseTo(1, 9);
+  expect(start.power).toBeGreaterThan(0);
+});
+
+test("compressors burn less than the country's pipelines report burning, and no station most of it", () => {
+  // At a third of the fuel's heat turned into work and 1,036 Btu in a cubic foot. The model moves gas for the least work
+  // there is, and EIA's figure takes in local mains too, so the model must come out under it, but not at next to nothing.
+  const fuel = (start.power * 365 * 86400 * 3) / (1036 * 1055.056) / 1e9;
+  expect(fuel).toBeGreaterThan(facts.pipeline_fuel / 10);
+  expect(fuel).toBeLessThan(facts.pipeline_fuel);
+  const powers = net.powers();
+  const most = Math.max(...powers);
+  expect(most / start.power).toBeLessThan(0.05);
+});
+
+/** Steps the network on and gives the gas that came from nowhere, over the most that moves in a step. */
+function made(hours: number, need = 1) {
+  const put = Array.from(file.arrays.put!);
+  const through = put.reduce((s, v) => s + Math.max(0, v), 0) * HOUR;
+  let worst = 0;
+  for (let h = 0; h < hours; h++) {
+    const was = net.totals().pack;
+    net.step(HOUR);
+    const got = net.served();
+    let moved = 0;
+    for (let i = 0; i < file.places; i++) moved += put[i]! * got[i]! * (put[i]! < 0 ? need : 1);
+    worst = Math.max(worst, Math.abs(net.totals().pack - was - moved * HOUR) / through);
+  }
+  return worst;
+}
+
+test("whatever is shut, every cubic foot is accounted for", () => {
+  const busy = [...start.flows.keys()].sort((a, b) => Math.abs(start.flows[b]!) - Math.abs(start.flows[a]!));
+  for (const r of busy.slice(0, 20)) net.shut(r, true);
+  expect(made(12)).toBeLessThan(1e-4);
+  for (const p of net.pressures()) if (!(p > 0 && p < 1130 * PSI)) throw Error(`${p / PSI} psi`);
+  net.reset();
+  net.need(1.5);
+  expect(made(6, 1.5)).toBeLessThan(1e-4);
+  net.reset();
+}, 900_000); // some 15 seconds of work, and far longer on a busy machine
+
+test("left alone it doesn't drift, and a shut trunk line empties what lies beyond it", () => {
+  net.step(HOUR);
+  expect(Math.abs(net.totals().pack / start.pack - 1)).toBeLessThan(1e-7);
+  net.reset();
+
+  // The run with the most flow in the country.
+  let run = 0;
+  for (let r = 0; r < file.runs; r++) if (Math.abs(start.flows[r]!) > Math.abs(start.flows[run]!)) run = r;
+  const [up, down] = start.flows[run]! > 0 ? [file.a[run]!, file.b[run]!] : [file.b[run]!, file.a[run]!];
+  net.shut(run, true);
+  net.step(HOUR);
+  const now = net.pressures();
+  expect(net.flows()[run]).toBe(0);
+  expect(now[up]!).toBeGreaterThan(start.pressures[up]!);
+  expect(now[down]!).toBeLessThan(start.pressures[down]!);
+
+  net.reset();
+  expect(net.totals().pack).toBeCloseTo(start.pack, -2);
+  expect(net.flows()[run]).toBeCloseTo(start.flows[run]!, 6);
+}, 60_000);
+
+test("a cold day draws the pipes down", () => {
+  net.need(1.25);
+  net.step(HOUR);
+  expect(net.totals().pack).toBeLessThan(start.pack);
+  net.reset();
+}, 60_000);
