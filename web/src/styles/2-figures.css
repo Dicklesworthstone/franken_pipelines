@@ -1058,7 +1058,20 @@ svg.share .who tspan {
 .legend .k-run { --c: var(--reported); }
 .legend .k-flow { --c: var(--gas); }
 
-/* ---------- 05 Allocation ---------- */
+/* ---------- 05 Station outage ---------- */
+[data-fig="outage"] .btn {
+  justify-self: start;
+}
+@media (min-width: 620px) {
+  [data-fig="outage"] .controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 960px) {
+  [data-fig="outage"] .controls {
+    grid-template-columns: repeat(2, minmax(0, 6fr)) auto minmax(0, 5fr);
+  }
+}
 .outage .time {
   font-size: 20px;
   font-weight: 760;
@@ -1146,6 +1159,8 @@ svg.share .who tspan {
   cursor: ew-resize;
   touch-action: pan-y;
 }
+
+/* ---------- 05 Allocation ---------- */
 .alloc .in {
   fill: rgb(0 0 0 / 0.82);
   font-weight: 700;

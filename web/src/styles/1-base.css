@@ -730,7 +730,7 @@ input[type="range"]::-moz-range-thumb {
   align-items: center;
   gap: 0.42rem;
   min-height: 2.3rem;
-  padding: 0 0.62rem;
+  padding: 0 0.42rem;
   border: 1px solid transparent;
   border-radius: 10px;
   text-decoration: none;
@@ -865,7 +865,12 @@ kbd {
     display: none;
   }
 }
-@media (min-width: 1280px) {
+@media (min-width: 1240px) {
+  .chapters a {
+    padding-inline: 0.62rem;
+  }
+}
+@media (min-width: 1330px) {
   .find span, .find kbd {
     display: inline;
   }

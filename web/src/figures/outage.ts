@@ -79,6 +79,7 @@ export async function outage(fig: HTMLElement) {
   let width = 0;
   let paint = () => {};
   let rest = 0; // seconds to hold at the end of the day before it plays again
+  let shown = 0; // hours into the day; the slider only shows it, rounded to its own steps
 
   /** Pressures along the line at the time shown. */
   const now = (d: Day, t: number) => {
@@ -113,9 +114,10 @@ export async function outage(fig: HTMLElement) {
 <linearGradient id="outage-pipe" gradientUnits="userSpaceOnUse" x1="${x(0)}" x2="${x(MILES)}" y1="0" y2="0">${d.miles.map((m) => `<stop offset="${m / MILES}"/>`).join("")}</linearGradient>
 <clipPath id="outage-short"><rect x="0" y="${v(CONTRACT)}" width="${width}" height="${foot - v(CONTRACT)}"/></clipPath></defs>
 <text class="label" x="${l}" y="16">Pressure along the line</text><text class="time" x="${width - r}" y="18" text-anchor="end" data-part="time"></text>
-<path class="usual" d="${path(profile(d.places.map((all) => all[0]!)))}"/>
-<path class="under-line" data-part="fill" fill="url(#outage-fill)"/><path class="press" data-part="line"/>
-<path class="contract" d="M${x(MILES) - (narrow ? 96 : 150)} ${y(CONTRACT)}H${x(MILES)}"/><text class="contract-text" x="${x(MILES)}" y="${y(CONTRACT) - 8}" text-anchor="end">Contract, ${CONTRACT} psi</text>
+<path class="under-line" data-part="fill" fill="url(#outage-fill)"/>
+${stopped ? `<path class="usual" d="${path(profile(d.places.map((all) => all[0]!)))}"/><text class="hint" x="${x(MILES / 2) + 8}" y="${y(SUPPLY) - 7}">Before the stop</text>` : ""}
+<path class="contract" d="M${x(0)} ${y(CONTRACT)}H${x(MILES)}"/><text class="contract-text" x="${x(0) + 10}" y="${y(CONTRACT) - 8}">City’s contract, ${CONTRACT} psi</text>
+<path class="press" data-part="line"/>
 <rect class="pipe" x="${x(0)}" y="${base + 8}" width="${x(MILES) - x(0)}" height="${pipe}" rx="${pipe / 2}" fill="url(#outage-pipe)"/>
 <g class="unit" data-part="unit"><circle cx="${x(MILES / 2)}" cy="${base + 8 + pipe / 2}" r="${pipe * 0.86}"/><path d="M${x(MILES / 2) - pipe * 0.3} ${base + 8 + pipe * 0.1}L${x(MILES / 2) + pipe * 0.42} ${base + 8 + pipe / 2}L${x(MILES / 2) - pipe * 0.3} ${base + 8 + pipe * 0.9}Z"/></g>
 <text class="hint" x="${x(0)}" y="${base + pipe + 34}">Supply, ${fmt(SUPPLY)} psi</text><text class="state" x="${x(MILES / 2)}" y="${base + pipe + 40}" text-anchor="middle" data-part="state"></text><text class="hint" x="${x(MILES)}" y="${base + pipe + 34}" text-anchor="end">City, mile ${fmt(MILES)}</text>
@@ -130,7 +132,7 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
     const [time, fill, press, unit, state, cursor, dot, says] = ["time", "fill", "line", "unit", "state", "cursor", "dot", "dot-text"].map(part) as SVGElement[];
     const stops = [...plot.querySelectorAll<SVGStopElement>("#outage-pipe stop")];
     paint = () => {
-      const t = at.value;
+      const t = shown;
       const all = now(d, t);
       const drawn = path(profile(all));
       press!.setAttribute("d", drawn);
@@ -158,7 +160,7 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
     const scrub = (e: PointerEvent) => {
       const box = touch.getBoundingClientRect();
       stop();
-      at.set(clamp(((e.clientX - box.left) / box.width) * 24, 0, 24));
+      show(clamp(((e.clientX - box.left) / box.width) * 24, 0, 24));
       paint();
     };
     touch.addEventListener("pointerdown", (e) => {
@@ -166,7 +168,7 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
       scrub(e);
     });
     touch.addEventListener("pointermove", (e) => {
-      if (e.pointerType === "mouse" || touch.hasPointerCapture(e.pointerId)) scrub(e);
+      if (touch.hasPointerCapture(e.pointerId)) scrub(e);
     });
     paint();
   };
@@ -186,11 +188,12 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
     else if (wait === null) finding(fig, `Stop the station for ${spell(hours.value)} and *the city never notices*: the pipe holds enough gas`);
     else if (d.below === 0) finding(fig, `The city is below its contract pressure *before the station stops*`);
     else finding(fig, `Stop the station and the city drops below its contract pressure *${spell(wait)}* later`);
-    reads.below(d.below === null ? "Never" : clock(d.below), wait === null ? "all day" : d.below === 0 ? "from the start" : `${spell(wait)} after the stop`, d.below === null ? "ok" : "bad");
-    reads.low(`${fmt(d.low.psi)} psi`, d.low.at ? `at ${clock(d.low.at)}` : "all day");
-    reads.drawn(`${fmt(d.drawn)} million ft³`, "that was already in the line");
+    reads.below(d.below === null ? "Never" : clock(d.below), wait === null ? "It gets what it was promised" : d.below === 0 ? "from the start" : `${spell(wait)} after the stop`, d.below === null ? "ok" : "bad");
+    reads.low(`${fmt(d.low.psi)} psi`, hours.value ? `at ${clock(d.low.at)}` : "all day");
+    if (hours.value) reads.drawn(`${fmt(d.drawn)} million ft³`, "that was already in the line");
+    else reads.drawn("None", "Supply keeps up with the city");
     // A still picture shows the moment that matters most.
-    if (!film.running) at.set(d.low.at);
+    if (!film.running) show(d.low.at);
     draw();
   });
 
@@ -198,16 +201,21 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
   const take = range(fig, "take", (v) => `${fmt(v)} million ft³ a day`, solve);
   const at = range(fig, "at", (v) => clock(v), () => {
     stop();
+    shown = at.value;
     paint();
   });
+  const show = (hour: number) => {
+    shown = hour;
+    at.set(hour);
+  };
   const film = loop(plot, (dt) => {
     if (!day) return;
     if (rest > 0) {
       rest -= dt;
-      if (rest <= 0) at.set(0);
+      if (rest <= 0) show(0);
     } else {
-      at.set(Math.min(24, at.value + dt * 1.8));
-      if (at.value >= 24) rest = 1.6;
+      show(Math.min(24, shown + dt * 1.8));
+      if (shown >= 24) rest = 1.6;
     }
     paint();
   });
@@ -222,7 +230,7 @@ ${[0, 6, 12, 18, 24].map((h) => `<text class="hint" x="${u(h)}" y="${foot + 20}"
   };
   button.addEventListener("click", () => {
     film.running = !film.running;
-    if (film.running && at.value >= 24) at.set(0);
+    if (film.running && shown >= 24) show(0);
     label();
   });
   if (reduced) film.running = false;

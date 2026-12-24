@@ -305,10 +305,10 @@ const gasday: Chapter = {
         hint: "Change how long the station is down, or drag along the city’s day",
         source: ["hydro"],
         room: [900, 760],
-        body: `<div class="controls three">${range("hours", "The station stops at 11 a.m. for", 0, 12, 0.5, 2, "2 hours")}${range("take", "The city takes", 700, 1000, 10, 910, "910 million ft³ a day")}${range("at", "Time shown", 0, 24, 0.05, 0, "9 a.m.")}</div><div class="row between"><button type="button" class="btn sm" data-do="play" aria-pressed="false">${icon("play")}<span data-slot="word">Play the day</span></button></div><div class="plot" data-slot="plot"></div><div class="reads three">${read("below", "City falls below 700 psi")}${read("low", "Lowest pressure at the city")}${read("drawn", "Gas the pipe gave up")}</div>`,
+        body: `<div class="controls four">${range("hours", "The station stops at 11 a.m. for", 0, 12, 0.5, 2, "2 hours")}${range("take", "The city takes", 700, 1000, 10, 910, "910 million ft³ a day")}<button type="button" class="btn sm" data-do="play" aria-pressed="false">${icon("play")}<span data-slot="word">Play the day</span></button>${range("at", "Time shown", 0, 24, 0.05, 0, "9 a.m.")}</div><div class="plot" data-slot="plot"></div><div class="reads three">${read("below", "City falls below 700 psi")}${read("low", "Lowest pressure at the city")}${read("drawn", "Gas the pipe gave up")}</div>`,
         foot: "A sample line: 124 miles of 36-inch pipe with one 10,700-horsepower station halfway.",
         chips: ["sample line", "a day in milliseconds"],
-        how: "The crate cuts the line into six-mile cells and solves the pressure and flow in all of them together. It moves in steps of 15 minutes, and of 30 seconds right after the station changes. In every step, the gas that came in, went out and stayed balances to one part in a trillion. On the repository’s station-trip case its lowest pressure is within 1 psi of a separate solver written in Python. The city keeps taking its full amount below 700 psi.",
+        how: "The crate cuts the line into six-mile cells and solves the pressure and flow in all of them together. It moves in steps of 5 minutes, and of 30 seconds right after the station changes. That step was chosen by running 240 made-up days against a finer grid with one-minute steps. In every step, the gas that came in, went out and stayed balances to one part in a trillion. On the repository’s station-trip case its lowest pressure is within 1 psi of a separate solver written in Python. The city keeps taking its full amount below 700 psi.",
       }),
     }),
   ],
@@ -669,6 +669,7 @@ const DOES: Record<string, string> = {
   cos: "Cost of service from Page 700",
   tariff: "Index ceilings, freight checks, refund exposure and interest",
   batch: "Apportionment, quality banks, batch positions and linefill",
+  hydro: "Pressure and flow through a gas network, hour by hour",
   firm: "Who holds capacity rights, as filed on each date",
   books: "Regulatory, tax and GAAP entries for a synthetic pipeline",
   prover: "Point allocation, fuel retention and lost gas",
@@ -683,7 +684,7 @@ const DOES: Record<string, string> = {
   "gym-world": "Runs a gym episode on its own clock, and replays it exactly",
   "gym-scored": "Keeps the gym’s sealed decisions and values them",
 };
-const IN_PAGE = new Set(["tariff", "batch", "time", "prover", "claim", "core", "ratebase", "xbrl", "forecast", "verbs", "units", "money", "formats"]);
+const IN_PAGE = new Set(["tariff", "batch", "time", "prover", "claim", "core", "ratebase", "xbrl", "forecast", "verbs", "units", "money", "formats", "hydro"]);
 const drawn = crates.map((c) => {
   const name = c.name.replace("fpline-", "");
   if (!DOES[name]) throw Error(`The workspace has a crate this page does not describe: ${c.name}`);
@@ -703,7 +704,7 @@ const engine: Chapter = {
   place: {
     name: "spread",
     alt: "A pipeline under construction: a row of sidebooms lowering welded pipe into its trench, with the rest of the string waiting on timber skids ahead.",
-    pins: [{ mark: "strung", label: "Coming next", value: "flow physics", known: "unseen", tag: "On the route" }, { mark: "laid", label: "In the ground", value: `${crates.length} crates`, known: "measured", tag: "Running" }],
+    pins: [{ mark: "strung", label: "Coming next", value: "a first company", known: "unseen", tag: "On the route" }, { mark: "laid", label: "In the ground", value: `${crates.length} crates`, known: "measured", tag: "Running" }],
   },
   tiles: [
     { label: "Written so far", value: `${grouped(Math.round(totals.lines / 1000))}k lines`, says: "of Rust, with no unsafe code", to: "crates" },
