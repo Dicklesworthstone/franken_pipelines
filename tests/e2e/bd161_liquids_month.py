@@ -279,7 +279,7 @@ writer.emit(
     verdict="PASS" if ref182_ok else "FAIL",
     decision="caught" if ref182_ok else "missed",
     reason=None if ref182_ok else truncate_reason("expected REF-182"),
-    refusal={"code": 182, "title": "CurrencyMismatch"} if ref182_ok else None,
+    refusal={"code": "FPLINE-REF-182", "title": "CurrencyMismatch"} if ref182_ok else None,
     fault={
         "class": "bd161.prices_law_182",
         "library": fault_library_digest,
@@ -350,7 +350,7 @@ writer.emit(
     verdict="PASS" if ref154_ok else "FAIL",
     decision="caught" if ref154_ok else "missed",
     reason=None if ref154_ok else truncate_reason("expected REF-154"),
-    refusal={"code": 154, "title": "SegmentMonthUnbalanced"} if ref154_ok else None,
+    refusal={"code": "FPLINE-REF-154", "title": "SegmentMonthUnbalanced"} if ref154_ok else None,
     fault={
         "class": "bd161.segment_month_unbalanced_154",
         "library": fault_library_digest,
