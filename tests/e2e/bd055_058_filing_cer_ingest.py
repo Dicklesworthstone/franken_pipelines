@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,13 @@ CER_HEADER = (
     "Date,Day,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,"
     "Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Throughput (GJ/d)\r\n"
 )
+
+
+def _registered_refusal(repo_root: Path, code: int) -> dict[str, str]:
+    """The refusal as registries/refusals.toml names it. V-09 checks a logged title against that row."""
+    rid = f"FPLINE-REF-{code}"
+    rows = tomllib.loads((repo_root / "registries" / "refusals.toml").read_text())["refusal"]
+    return {"code": rid, "title": next(row["name"] for row in rows if row["id"] == rid)}
 
 
 def _short_tmp_parent() -> str | None:
@@ -293,7 +301,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "dbf.fault_sha256_247", ms,
                 rc == 3 and (dbf_247.get("refusal") or {}).get("code") == "FPLINE-REF-247",
                 "caught", f"expected 247 on DBF sha mismatch: rc={rc} env={dbf_247}", ex_247,
-                refusal={"code": "FPLINE-REF-247", "title": "DbfExtractionRefused"},
+                refusal=_registered_refusal(repo_root, 247),
                 fault={"class": "dbf_source_sha256_mismatch", "library": FAULT_LIB_DIGEST, "trial": 0, "control": "dbf.source_sha256_pin"},
             )
 
@@ -311,7 +319,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "dbf.fault_mapping_pin_242", ms,
                 rc == 3 and (dbf_242.get("refusal") or {}).get("code") == "FPLINE-REF-242",
                 "caught", f"expected 242 on DBF mapping pin mismatch: rc={rc} env={dbf_242}", ex_242,
-                refusal={"code": "FPLINE-REF-242", "title": "DbfMappingRefused"},
+                refusal=_registered_refusal(repo_root, 242),
                 fault={"class": "dbf_mapping_sha256_mismatch", "library": FAULT_LIB_DIGEST, "trial": 1, "control": "dbf.mapping_pin"},
             )
 
@@ -329,7 +337,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "dbf.fault_scale7_refused_101", ms,
                 rc == 3 and (dbf_101.get("refusal") or {}).get("code") == "FPLINE-REF-101",
                 "caught", f"expected 101 on scale-7 DBF cell: rc={rc} env={dbf_101}", ex_101,
-                refusal={"code": "FPLINE-REF-101", "title": "ProjectionAdmissionRefused"},
+                refusal=_registered_refusal(repo_root, 101),
                 fault={"class": "dbf_scale7_projection_guard", "library": FAULT_LIB_DIGEST, "trial": 2, "control": "projection.pre_validate_scale"},
             )
 
@@ -478,7 +486,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "cer.fault_sha256_247", ms,
                 rc == 3 and (c_247.get("refusal") or {}).get("code") == "FPLINE-REF-247",
                 "caught", f"expected 247 on CER sha mismatch: rc={rc} env={c_247}", ex_c247,
-                refusal={"code": "FPLINE-REF-247", "title": "CerCsvRefused"},
+                refusal=_registered_refusal(repo_root, 247),
                 fault={"class": "cer_source_sha256_mismatch", "library": FAULT_LIB_DIGEST, "trial": 3, "control": "cer.sha256_pin"},
             )
 
@@ -497,7 +505,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "cer.fault_schema_drift_242", ms,
                 rc == 3 and (c_242.get("refusal") or {}).get("code") == "FPLINE-REF-242",
                 "caught", f"expected 242 on CER schema drift: rc={rc} env={c_242}", ex_c242,
-                refusal={"code": "FPLINE-REF-242", "title": "CerCsvRefused"},
+                refusal=_registered_refusal(repo_root, 242),
                 fault={"class": "cer_schema_header_drift", "library": FAULT_LIB_DIGEST, "trial": 4, "control": "cer.published_gas_v1_header"},
             )
         finally:
