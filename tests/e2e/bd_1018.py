@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import bd_1017 as station
+import cargo_parent
 from bd142_books import ROOT, encode
 import testlog_v1 as tl
 
@@ -361,8 +362,13 @@ def main():
     daemon = os.environ.get("FPLINED_BIN")
     if probe == "/usr/bin/false":
         daemon = probe
-    elif not daemon or Path(daemon).resolve() != Path(probe).parent.parent / "fplined":
-        raise ValueError("missing matching Cargo daemon")
+    else:
+        # Cargo puts a test in <profile>/deps or, with a build folder per unit, under <profile>/build;
+        # either way the daemon it built for the same run is <profile>/fplined.
+        profile = cargo_parent.profile_dir(probe)
+        wanted = profile / "fplined" if profile else None
+        if not daemon or wanted is None or Path(daemon).resolve() != wanted:
+            raise ValueError(f"missing matching Cargo daemon: {daemon!r} is not {str(wanted)!r} beside {probe!r}")
     for path, pin in [(FIXTURE, PIN), (station.GAS, station.GAS_PIN), (station.FIXTURE, station.PIN)]:
         if tl.blake3_file(str(path)) != pin:
             raise ValueError("changed synthetic inputs")
