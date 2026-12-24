@@ -365,9 +365,21 @@ float cloud(vec2 p) {
         "#include <map_fragment>",
         `vec2 across_ = vec2(dot(vAt.xz, uCut.xy), dot(vAt.xz, vec2(-uCut.y, uCut.x)));
 if (abs(across_.x) < uCut.z && abs(across_.y) < uCut.w) discard;
-#include <map_fragment>
-float away = length(vViewPosition);
-float fine = 1.0 - smoothstep(25.0, 170.0, away);
+float away = length(vViewPosition), mid = 1.0 - smoothstep(400.0, 1100.0, away), fine = 1.0 - smoothstep(25.0, 170.0, away);
+// The photograph has a pixel to two metres. Read a little to one side and the other it loses its squares and keeps its lines.
+vec2 at_ = vAt.xz;
+vec2 wander = vec2(cloud(at_ * 0.55) + 0.5 * cloud(at_ * 1.7), cloud(at_.yx * 0.55 + 37.0) + 0.5 * cloud(at_.yx * 1.7 + 11.0)) - 0.75;
+vec4 shot = textureGrad(map, vMapUv + wander * mid * ${(0.9 / (RINGS[0].side * 256)).toFixed(7)}, dFdx(vMapUv), dFdy(vMapUv));
+diffuseColor *= shot;
+// Tufts and clods from there down to what the screen can show; hardly any on what is grey, as roads and roofs are.
+float dot_ = max(length(dFdx(at_)), length(dFdy(at_))), tuft = 0.0;
+tuft += (cloud(at_ * 0.33 + 5.0) - 0.5) * 0.7 * (1.0 - smoothstep(0.2, 0.6, 0.33 * dot_));
+tuft += (cloud(at_ * 0.9 + 9.0) - 0.5) * 0.9 * (1.0 - smoothstep(0.2, 0.6, 0.9 * dot_));
+tuft += (cloud(at_ * 2.3 + 3.0) - 0.5) * 0.9 * (1.0 - smoothstep(0.2, 0.6, 2.3 * dot_));
+tuft += (cloud(at_ * 5.9 + 1.0) - 0.5) * 0.9 * (1.0 - smoothstep(0.2, 0.6, 5.9 * dot_));
+float most_ = max(shot.r, max(shot.g, shot.b)), least_ = min(shot.r, min(shot.g, shot.b));
+float earthy = smoothstep(0.05, 0.22, (most_ - least_) / max(most_, 0.001));
+diffuseColor.rgb *= 1.0 + tuft * mix(0.1, 0.6, earthy) * mid * (1.0 - 0.6 * fine);
 Grain soil = grainOf(uDirt, vAt.xz, 0.8, cloud(vAt.xz * 0.12));
 float mottle = 0.72 + 0.56 * (0.6 * cloud(vAt.xz * 0.45) + 0.4 * cloud(vAt.xz * 1.9));
 diffuseColor.rgb *= mix(1.0, mottle * (0.45 + 0.85 * soil.light), fine);`,

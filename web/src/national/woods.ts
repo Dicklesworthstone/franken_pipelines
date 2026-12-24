@@ -16,6 +16,8 @@ const APART = 6.7;
 const WHOLE = 330;
 /** Thinned beyond this, where one picture hides the next. */
 const THICK = 800;
+/** Metres to the top of the tallest tree, and from its trunk to the ends of its limbs. */
+const [TALLEST, LIMB] = [36, 6];
 /** Metres back from which the trees begin to give way to the photograph, which shows them better, and have gone. */
 const [FADE, GONE] = [700, 1500];
 
@@ -37,6 +39,8 @@ export function mixOf(lon: number, lat: number): Mix {
   return [["redOak", 0.29], ["redMaple", 0.22], ["sugarMaple", 0.14], ["blackCherry", 0.1], ["sweetBirch", 0.08], ["tulipTree", 0.06], ["hemlock", 0.06], ["whitePine", 0.05]];
 }
 
+/** Trees by themselves and in hedgerows are lower than those that grow up among others. */
+const grown = (thick: number) => 0.4 + 0.55 * Math.min(1, thick * 1.25);
 /**
  * One tree to each cell of a jittered grid wherever `land.woods` finds a crown, at most `most` of them, evenly thinned. They
  * come in the order of their own numbers, so that any first part of the list is an even thinning of the whole.
@@ -49,14 +53,41 @@ export function stand(land: Pick<Ground, "woods" | "height" | "reach">, mix: Mix
       if (Math.hypot(x, z) > THICK && chance(i, j, 3) < 0.4) continue;
       const thick = land.woods(x, z);
       if (!thick || keep(x, z)) continue;
-      // Trees by themselves and in hedgerows are lower than those that grow up among others.
-      const size = (0.4 + 0.55 * Math.min(1, thick * 1.25)) * (0.84 + 0.32 * chance(i, j, 4));
+      const size = grown(thick) * (0.84 + 0.32 * chance(i, j, 4));
       out.push({ name: pick(mix, chance(i, j, 5)), at: [x, land.height(x, z) - 0.2 * size, z], size, turn: chance(i, j, 6) * 6.283, chance: chance(i, j, 7), open: thick < 0.55 });
     }
   return out.sort((a, b) => a.chance - b.chance).slice(0, most);
 }
 
 /** The wind solver's numbers as they last came from its own thread. Still air until the first come. */
+/**
+ * Which way to stand from the pipe, `back` metres off, to see it from a hill: the usual place where nothing is in the way, or
+ * else along the line, which is kept clear, or higher, to look over the trees. `turn` is the way the line runs, radians from
+ * east towards south, and so is `yaw`.
+ */
+export function outlook(land: Pick<Ground, "woods" | "height">, turn: number, back: number): { yaw: number; pitch: number } {
+  const top = (x: number, z: number) => {
+    let thick = 0;
+    for (const [a, b] of [[0, 0], [LIMB, 0], [-LIMB, 0], [0, LIMB], [0, -LIMB]] as const) thick = Math.max(thick, land.woods(x + a, z + b));
+    return land.height(x, z) + (thick && TALLEST * grown(thick));
+  };
+  const open = (yaw: number, pitch: number, places: readonly number[]) => {
+    const flat = Math.cos(pitch) * back, x = Math.cos(yaw) * flat, z = Math.sin(yaw) * flat, y = 2 + Math.sin(pitch) * back;
+    return places.every((along) => {
+      const [a, b] = [Math.cos(turn) * along, Math.sin(turn) * along], from = land.height(a, b) + 2;
+      for (let s = 1; s > 0.03; s -= 0.02) if (from + (y - from) * s < top(a + (x - a) * s, b + (z - b) * s)) return false;
+      return true;
+    });
+  };
+  const usual = { yaw: turn + Math.PI - 0.82, pitch: 0.2 };
+  // The pipe here and where it runs a little way off on each side, or if woods or a bend hide those, the pipe here.
+  for (const places of [[-30, 0, 30], [0]])
+    for (const pitch of [0.2, 0.3, 0.42, 0.56, 0.72, 0.9])
+      for (const off of [-0.82, 0.82, -0.4, 0.4, -0.15, 0.15, 0])
+        for (const way of [Math.PI, 0]) if (open(turn + way + off, pitch, places)) return { yaw: turn + way + off, pitch };
+  return { ...usual, pitch: 1.1 };
+}
+
 class Wind {
   private readonly worker = new Worker(WIND_WORKER_URL, { type: "module" });
   private readonly names: string[] = [];

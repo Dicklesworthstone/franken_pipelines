@@ -17,7 +17,7 @@ import { clouds, Stage } from "../scene/stage";
 import type { Layer, Station } from "./data";
 import { flat, type Ground, ground } from "./ground";
 import { gasFlow, lonlat, PRODUCT, PSI, speed } from "./look";
-import { Woods } from "./woods";
+import { outlook, Woods } from "./woods";
 
 declare const SOLVER_URL: string;
 
@@ -382,7 +382,7 @@ export async function open(spot: Spot): Promise<void> {
   const views: Record<string, () => void> = {
     // The visitor stands on the open side of the cut, which is across +z in its own frame.
     pipe: () => Object.assign(see, { target: new THREE.Vector3(-0.4, dug.y + 0.75, 0), yaw: Math.PI / 2 + turn - 0.5, pitch: 0.56, far: 6.6 + half[1] * 1.3 }),
-    hill: () => Object.assign(see, { target: new THREE.Vector3(0, 2, 0), yaw: Math.PI / 2 + turn + 0.75, pitch: 0.2, far: 210 }),
+    hill: () => Object.assign(see, { target: new THREE.Vector3(0, 2, 0), ...outlook(land, turn, 210), far: 210 }),
     air: () => Object.assign(see, { target: new THREE.Vector3(0, 0, 0), yaw: Math.PI / 2, pitch: 0.82, far: 3400 }),
     station: () => Object.assign(see, { target: stand.clone().add(new THREE.Vector3(0, 3, 0)), yaw: Math.PI / 2 + turn + 0.6, pitch: 0.3, far: 62 }),
   };

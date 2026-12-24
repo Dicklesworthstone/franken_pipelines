@@ -6,7 +6,7 @@ import { downstream, painted } from "./flow";
 import { clear, crowns, mercator, surface, unmercator } from "./ground";
 import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
-import { mixOf, stand } from "./woods";
+import { mixOf, outlook, stand } from "./woods";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
 const net = lines(unpack(Bun.gunzipSync(file("lines.bin.gz"))));
@@ -290,6 +290,28 @@ test("trees are planted where the crowns are, as thickly as woods grow, and kept
   expect(stand({ ...land, woods: () => 0 }, mixOf(-106.9, 48.6), keep, 1e6)).toEqual([]);
 });
 
+test("the hill view stands where the pipe can be seen, through woods, beside them and over a rise", () => {
+  const turn = 0.6, across = (x: number, z: number) => z * Math.cos(turn) - x * Math.sin(turn);
+  /** Whether a line from the eye to the pipe misses the ground and every crown, 36 m to the top and 5 m about the trunk. */
+  const seen = (land: { woods(x: number, z: number): number; height(x: number, z: number): number }) => {
+    const { yaw, pitch } = outlook(land, turn, 210), eye = [Math.cos(yaw) * Math.cos(pitch) * 210, 2 + Math.sin(pitch) * 210, Math.sin(yaw) * Math.cos(pitch) * 210] as const;
+    for (let s = 0.05; s <= 1; s += 0.005) {
+      const x = eye[0] * s, y = 2 + (eye[1] - 2) * s, z = eye[2] * s;
+      if (y < land.height(x, z)) return false;
+      for (let a = 0; a < 6.28; a += 0.4) if (land.woods(x + 5 * Math.cos(a), z + 5 * Math.sin(a)) && y < land.height(x, z) + 32) return false;
+    }
+    return true;
+  };
+  const level = () => 0, none = () => 0, usual = { yaw: turn + Math.PI - 0.82, pitch: 0.2 };
+  expect(outlook({ woods: none, height: level }, turn, 210)).toEqual(usual);
+  // Deep woods but for the strip over the pipe, straight and then bent forty metres off.
+  const strip = (x: number, z: number) => (Math.abs(across(x, z)) < 8 ? 0 : 1);
+  const bent = (x: number, z: number) => (Math.hypot(x, z) < 40 ? strip(x, z) : Math.abs(z - Math.sign(z) * 40 * Math.sin(turn)) < 8 ? 0 : 1);
+  for (const woods of [strip, bent, (x: number, z: number) => (across(x, z) > 8 ? 1 : 0), (x: number, z: number) => (across(x, z) < -8 ? 1 : 0)]) expect(seen({ woods, height: level })).toBe(true);
+  // A ridge 25 m high where the usual place would look through it.
+  const ridge = (x: number, z: number) => 25 * Math.exp(-(((x - 90 * Math.cos(usual.yaw)) ** 2 + (z - 90 * Math.sin(usual.yaw)) ** 2) / 900));
+  expect(seen({ woods: none, height: ridge })).toBe(true);
+});
 test("the lines abroad stay in their own countries and carry their licence", () => {
   const packed = readFileSync(join(import.meta.dir, "../../data/openstreetmap/canada-mexico.geojson.gz"));
   const source = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(packed)));
