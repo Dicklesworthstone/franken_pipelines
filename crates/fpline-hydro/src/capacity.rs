@@ -37,13 +37,14 @@ pub(crate) fn most(net: &Network, place: usize) -> Result<Capacity, Refused> {
         trial.places[place].boundary = Boundary::Flow(flow);
         solves += 1;
         let solver = Solver::new(&trial);
-        match solver.steady(near) {
-            Ok((state, _)) => {
+        match solver.balanced(near) {
+            Ok((state, _, None)) => {
                 let short = solver.short(&state);
                 Ok(if short.is_empty() { Ok(state) } else { Err(short) })
             }
+            // Too fast or too rough: the binding names the pipe and the value the trial reached.
+            Ok((_, _, Some(excess))) => Ok(Err(vec![excess.binding()])),
             Err(Refused::Infeasible(why)) => Ok(Err(why)),
-            Err(Refused::OutsideValidity(why)) => Ok(Err(vec![Binding { at: why, limit: "gas speed".into(), wants: crate::solve::FASTEST, gets: 1.0 }])),
             Err(why) => Err(why),
         }
     };

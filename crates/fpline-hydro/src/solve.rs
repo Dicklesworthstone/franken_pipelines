@@ -57,6 +57,34 @@ pub(crate) struct Work {
     pub(crate) gap: f64,
 }
 
+/// Where an answer leaves the range of the equations, and by how much.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Excess {
+    /// The gas moves faster than [`FASTEST`] of the isothermal speed of sound; `mach` is the share it reaches.
+    Fast { pipe: String, mach: f64 },
+    /// The flow passes the Reynolds number where the friction law ends.
+    Rough { pipe: String, flow: f64, reynolds: f64 },
+}
+
+impl Excess {
+    pub(crate) fn refusal(&self) -> Refused {
+        Refused::OutsideValidity(match self {
+            Excess::Fast { pipe, mach } => format!("gas in {pipe} would move at {mach:.2} of the speed of sound"),
+            Excess::Rough { pipe, flow, .. } => format!(
+                "{pipe} would carry {flow:.0} kg/s, past a Reynolds number of 1e8 where the friction law ends. A station that starts with no power_w can ask for this"
+            ),
+        })
+    }
+
+    /// The limit it passes and the value the answer reaches, both pure numbers.
+    pub(crate) fn binding(&self) -> Binding {
+        match self {
+            Excess::Fast { pipe, mach } => Binding { at: pipe.clone(), limit: "gas speed".into(), wants: FASTEST, gets: *mach },
+            Excess::Rough { pipe, reynolds, .. } => Binding { at: pipe.clone(), limit: "Reynolds number".into(), wants: HIGHEST, gets: *reynolds },
+        }
+    }
+}
+
 /// The time part of a step: the state it starts from, its length in seconds, and θ.
 #[derive(Clone, Copy)]
 pub(crate) struct Step<'a> {
@@ -511,6 +539,11 @@ impl<'a> Solver<'a> {
 
     /// Refuses an answer outside the range of the equations: too fast, or beyond the friction law.
     fn valid(&self, now: &State) -> Result<(), Refused> {
+        self.excess(now).map_or(Ok(()), |e| Err(e.refusal()))
+    }
+
+    /// The first place, pipe by pipe and end by end, where an answer leaves the range of the equations.
+    fn excess(&self, now: &State) -> Option<Excess> {
         let gas = &self.net.gas;
         for (i, pipe) in self.net.pipes.iter().enumerate() {
             for (p, m) in now.inside[i].iter().zip(&now.flow[i]) {
@@ -518,25 +551,31 @@ impl<'a> Solver<'a> {
                 // The isothermal speed of sound is √(∂p/∂ρ).
                 let mach = m.abs() / (rho * area(pipe)) * slope.sqrt();
                 if !(mach <= FASTEST) {
-                    return Err(Refused::OutsideValidity(format!("gas in {} would move at {mach:.2} of the speed of sound", pipe.name)));
+                    return Some(Excess::Fast { pipe: pipe.name.clone(), mach });
                 }
-                if reynolds(*m, pipe.bore, gas.viscosity) > HIGHEST {
-                    return Err(Refused::OutsideValidity(format!(
-                        "{} would carry {:.0} kg/s, past a Reynolds number of 1e8 where the friction law ends. A station that starts with no power_w can ask for this",
-                        pipe.name,
-                        m.abs()
-                    )));
+                let reynolds = reynolds(*m, pipe.bore, gas.viscosity);
+                if reynolds > HIGHEST {
+                    return Some(Excess::Rough { pipe: pipe.name.clone(), flow: m.abs(), reynolds });
                 }
             }
         }
-        Ok(())
+        None
     }
 
     /// The steady state, found by letting the network run from full to rest in ever longer steps, then dropping time.
     /// `near`, when given, is a state to try first.
     pub(crate) fn steady(&self, near: Option<&State>) -> Result<(State, Work), Refused> {
-        if let Some(found) = near.and_then(|s| self.settle(None, s).ok()) {
-            return Ok(found);
+        match self.balanced(near)? {
+            (_, _, Some(excess)) => Err(excess.refusal()),
+            (state, work, None) => Ok((state, work)),
+        }
+    }
+
+    /// [`Solver::steady`], with where its answer leaves the range of the equations instead of a refusal for it, so that a
+    /// search for the most a network carries can say how far past the limit its last trial went.
+    pub(crate) fn balanced(&self, near: Option<&State>) -> Result<(State, Work, Option<Excess>), Refused> {
+        if let Some((state, work)) = near.and_then(|s| self.settle(None, s).ok()) {
+            return Ok((state, work, None));
         }
         let mut now = self.full();
         let (mut seconds, mut iterations, mut elapsed) = (600.0, 0, 0.0);
@@ -557,8 +596,9 @@ impl<'a> Solver<'a> {
                 return Err(self.drained(&now));
             }
         }
-        let (state, work) = self.settle(None, &now)?;
-        Ok((state, Work { iterations: iterations + work.iterations, gap: work.gap }))
+        let (state, work) = self.newton(None, &now)?;
+        let excess = self.excess(&state);
+        Ok((state, Work { iterations: iterations + work.iterations, gap: work.gap }, excess))
     }
 
     fn lowest(&self, now: &State) -> (usize, f64) {

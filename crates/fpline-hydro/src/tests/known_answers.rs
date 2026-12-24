@@ -6,7 +6,8 @@ use super::fixtures::{GAS, MACHINE, METHANE, one_pipe, scale_case, trip_line, y_
 use crate::moc::{Handoff, Line, Window, joukowsky};
 use crate::network::{Boundary, Network};
 use crate::run::{Change, Event, Plan, day};
-use crate::solve::{Mode, Solver, State};
+use crate::friction::HIGHEST;
+use crate::solve::{FASTEST, Mode, Solver, State};
 use crate::{GRAVITY, Refused, capacity};
 
 #[track_caller]
@@ -152,6 +153,41 @@ fn capacity_is_the_flow_that_brings_the_customer_to_their_floor() {
     let c = capacity::most(&net, 1).unwrap();
     near(c.most, 234.103_644_871_342_2, 2.0 * capacity::CLOSE);
     assert!(c.most <= 234.103_644_871_342_2 && c.binding.iter().any(|b| b.at == "P001"), "{:?}", c.binding);
+}
+
+/// With no floor, the pipe of §13.9 stops where its outlet gas reaches 0.3 of the isothermal speed of sound c. Its closed
+/// form p₁² − p₂² = K·ṁ², K = λLc²/(DA²), and ṁc/(A·p₂) = 0.3 give ṁ = p₁/√(K + c²/(0.3·A)²): 376.4 kg/s, while it could
+/// still carry 378.4. The binding names the pipe and the speed the search's last refused trial reached.
+#[test]
+fn capacity_without_a_floor_stops_at_the_speed_the_equations_allow() {
+    let m = 376.416_788_085_877_84;
+    let c = capacity::most(&one_pipe(100.0, 8), 1).unwrap();
+    near(c.most, m, 2.0 * capacity::CLOSE);
+    assert!(c.most <= m, "{}", c.most);
+    let [speed] = c.binding.as_slice() else { panic!("one binding: {:?}", c.binding) };
+    assert_eq!((speed.at.as_str(), speed.limit.as_str(), speed.wants), ("line", "gas speed", FASTEST));
+    // That trial lies within CLOSE of ṁ, where the speed grows 93 times as fast as the flow.
+    assert!(speed.gets > FASTEST && speed.gets < FASTEST * (1.0 + 100.0 * 2.0 * capacity::CLOSE), "{speed:?}");
+}
+
+/// On 10 km of the same pipe the friction law's end comes first: Reynolds number 1e8 at ṁ = 10⁸·πDμ/4 = 757.1 kg/s, where
+/// the gas moves at 0.08 of the speed of sound.
+#[test]
+fn capacity_stops_where_the_friction_law_ends_and_says_so() {
+    let m = 757.068_851_643_702_1;
+    let mut net = one_pipe(100.0, 8);
+    net.pipes[0].length = 10e3;
+    let c = capacity::most(&net, 1).unwrap();
+    near(c.most, m, 2.0 * capacity::CLOSE);
+    assert!(c.most <= m, "{}", c.most);
+    let [rough] = c.binding.as_slice() else { panic!("one binding: {:?}", c.binding) };
+    assert_eq!((rough.at.as_str(), rough.limit.as_str(), rough.wants), ("line", "Reynolds number", HIGHEST));
+    assert!(rough.gets > HIGHEST && rough.gets <= HIGHEST * (1.0 + 2.0 * capacity::CLOSE), "{rough:?}");
+    // The refusal the solver gives at that flow is unchanged: it names the flow, not the Reynolds number.
+    net.places[1].boundary = Boundary::Flow(760.0);
+    let why = Solver::new(&net).steady(None).unwrap_err();
+    let said = "line would carry 760 kg/s, past a Reynolds number of 1e8 where the friction law ends. A station that starts with no power_w can ask for this";
+    assert_eq!(why.to_string(), said);
 }
 
 fn hammer(line: &Line, cells: u32, length: f64) -> Handoff {
