@@ -33,12 +33,13 @@ const HELD = 12.7e6, TOP = 1000 * 6894.757, SCALE = (TOP / HELD) ** 2;
 
 /* ---------- The line: the border, its seven stations in order, and the far end ---------- */
 const company = facts.companies.findIndex((c) => c.name.startsWith("Alliance Pipeline"));
-let border = [Infinity, 0], end = [-Infinity, 0];
+// The border is its northernmost point. Its westernmost is the end of a branch, at Tioga.
+let border = [0, -Infinity], end = [-Infinity, 0];
 for (let i = 0; i < net.gas; i++) {
   if (net.company[i] !== company) continue;
   for (let k = net.starts[i]!; k < net.starts[i + 1]!; k++) {
     const p = [net.points[k * 2]!, net.points[k * 2 + 1]!];
-    if (p[0]! < border[0]!) border = p;
+    if (p[1]! > border[1]!) border = p;
     if (p[0]! > end[0]!) end = p;
   }
 }
@@ -48,6 +49,7 @@ const stops = [border, ...stations.map((s) => [s.x * 10, s.y * 10]), end];
 const far = (a: number[], b: number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
 // The route wanders a little more than straight hops between its stops. Pembina gives its US part as 887 miles.
 const straight = stops.slice(1).reduce((sum, p, i) => sum + far(stops[i]!, p), 0), wander = (887 * 1609.344) / straight;
+if (wander < 1 || wander > 1.1) throw Error(`the route is ${wander.toFixed(3)} times its straight hops, so a stop is in the wrong place`);
 const height = (p: number[]) => {
   let best = 0, near = Infinity;
   for (let i = 0; i < flow.places; i++) {
