@@ -108,7 +108,8 @@ fn limited(before: f64, after: f64) -> f64 {
 
 impl Line {
     fn factor(&self, flow: f64) -> f64 {
-        let at = (flow.abs() / RUNG).clamp(1.0, f64::from(RUNGS - 1));
+        let at = (flow.abs() / RUNG).max(1.0);
+        assert!(at < f64::from(RUNGS), "{flow} kg/s is past the end of the friction table");
         let low = at as usize;
         let share = at - at.floor();
         self.factors[low] * (1.0 - share) + self.factors[low + 1] * share
