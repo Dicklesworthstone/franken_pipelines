@@ -1,0 +1,272 @@
+"""Joins the federal pipeline map's separate lines into networks, one for each product.
+
+The map (EIA's natural gas, crude oil, petroleum product and gas-liquids layers) is drawn as 33,659 separate features.
+Many lines meet without sharing an endpoint: a branch stops a metre short of the main line it leaves, or on a stretch of
+it that has no vertex there. This module finds those meetings, splits the main line at them, and says how each was found:
+
+  shared     the two ends have the same coordinates in the file
+  touching   an end lies within 1 m of the other line
+  near       an end lies within REACH metres of the other line, and both have the same operator
+  exchange   an end lies within EXCHANGE metres of another operator's line: a likely interconnection
+
+The two distances come from `control` below, run on the gas map on 23 December 2026. Out to 60 m, 7,071 loose ends find a line
+of their own operator and about 276 would by chance; past that, a third to a half of each further band is chance. For another
+operator's line, 87 are found within 1 m against about 9 by chance, and beyond 3 m most are chance.
+
+A crossing is never a join. Two lines that cross on the map with no end there are left apart, because one usually
+passes under the other. Nothing is added to a line's length: a join closes a gap in the drawing, not a gap in the pipe.
+
+`control` repeats the search with every loose end moved a few kilometres in a random direction. What it still finds is
+found by chance, so it measures how many of the real joins are likely to be false.
+"""
+import json
+import math
+import random
+import sqlite3
+from collections import defaultdict
+
+LAYERS = ("gas", "crude", "products", "hgl")
+TOUCH = 1.0
+REACH = 60.0
+EXCHANGE = 1.0
+CELL = 1000.0
+MILE = 1609.344
+
+# Albers equal-area conic for the lower 48 (NAD83 parameters), on a sphere of the GRS80 authalic radius. Metres.
+# The same projection as the franken_railroads national map (web/scripts/national_data.py there).
+R = 6371007.2
+P1, P2, LAT0, LON0 = map(math.radians, (29.5, 45.5, 23.0, -96.0))
+N = (math.sin(P1) + math.sin(P2)) / 2
+C = math.cos(P1) ** 2 + 2 * N * math.sin(P1)
+RHO0 = R * math.sqrt(C - 2 * N * math.sin(LAT0)) / N
+
+
+def albers(lon, lat):
+    t = N * (math.radians(lon) - LON0)
+    rho = R * math.sqrt(max(0.0, C - 2 * N * math.sin(math.radians(lat)))) / N
+    return rho * math.sin(t), RHO0 - rho * math.cos(t)
+
+
+def lonlat(x, y):
+    """The inverse of `albers`."""
+    rho = math.hypot(x, RHO0 - y)
+    t = math.atan2(x, RHO0 - y)
+    return math.degrees(LON0 + t / N), math.degrees(math.asin(max(-1.0, min(1.0, (C - (rho * N / R) ** 2) / (2 * N)))))
+
+
+def miles(a, b):
+    """Great-circle miles between two (lon, lat) points."""
+    la, lb = math.radians(a[1]), math.radians(b[1])
+    h = math.sin((lb - la) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin(math.radians(b[0] - a[0]) / 2) ** 2
+    return 2 * R * math.asin(min(1.0, math.sqrt(h))) / MILE
+
+
+class Line:
+    """One drawn part of one feature: its operator, its lon/lat points and the same points on the map."""
+
+    __slots__ = ("layer", "feature", "part", "operator", "label", "geo", "xy")
+
+    def __init__(self, layer, feature, part, operator, label, geo):
+        self.layer, self.feature, self.part, self.operator, self.label = layer, feature, part, operator, label
+        self.geo = [tuple(p) for p in geo]
+        self.xy = [albers(*p) for p in self.geo]
+
+
+def load(path):
+    """Every usable line of the four layers, read without writing to the database."""
+    db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    about = {(l, f): (o or "", n or "") for l, f, o, n in db.execute("SELECT layer, feature, operator, label FROM features")}
+    lines = {layer: [] for layer in LAYERS}
+    for layer, feature, part, coordinates in db.execute("SELECT layer, feature, part, coordinates FROM line_parts ORDER BY layer, feature, part"):
+        points = json.loads(coordinates) if coordinates else []
+        if len(points) > 1:
+            lines[layer].append(Line(layer, feature, part, *about[layer, feature], points))
+    db.close()
+    return lines
+
+
+def nearest(p, a, b):
+    """Distance from p to the segment a-b, and how far along it (0 to 1) the nearest point lies."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    l2 = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) if l2 else 0.0
+    return math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]), t
+
+
+def segments(lines):
+    """Every segment, listed under each CELL-sized square it passes through."""
+    grid = defaultdict(list)
+    for i, line in enumerate(lines):
+        for k, (a, b) in enumerate(zip(line.xy, line.xy[1:])):
+            steps = int(math.hypot(b[0] - a[0], b[1] - a[1]) / (CELL / 2)) + 1
+            seen = set()
+            for s in range(steps + 1):
+                g = (math.floor((a[0] + (b[0] - a[0]) * s / steps) / CELL), math.floor((a[1] + (b[1] - a[1]) * s / steps) / CELL))
+                if g not in seen:
+                    seen.add(g)
+                    grid[g].append((i, k))
+    return grid
+
+
+def loose_ends(lines):
+    """The ends that share their exact coordinates with no other line's end: (line, 0 for its first point or 1)."""
+    at = defaultdict(set)
+    for i, line in enumerate(lines):
+        at[line.geo[0]].add(i)
+        at[line.geo[-1]].add(i)
+    return [(i, e) for i, line in enumerate(lines) for e in (0, 1) if len(at[line.geo[-e]]) == 1]
+
+
+def meet(lines, grid, i, p):
+    """Where a line end at p meets another line: (kind, distance, line, segment, share along it), or None.
+    The operator's own lines come first; another operator's line is taken only when none of those is in reach."""
+    gx, gy = math.floor(p[0] / CELL), math.floor(p[1] / CELL)
+    own = other = None
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for j, k in grid.get((gx + dx, gy + dy), ()):
+                if j == i:
+                    continue
+                d, t = nearest(p, lines[j].xy[k], lines[j].xy[k + 1])
+                if lines[j].operator == lines[i].operator:
+                    if d <= REACH and (own is None or d < own[0]):
+                        own = (d, j, k, t)
+                elif d <= EXCHANGE and (other is None or d < other[0]):
+                    other = (d, j, k, t)
+    if own:
+        return ("touching" if own[0] <= TOUCH else "near", *own)
+    if other:
+        return ("exchange", *other)
+    return None
+
+
+def control(lines, grid, loose, seed=20261223, low=3000.0, high=8000.0):
+    """How many loose ends still find a line after each is moved 3 to 8 km in a random direction."""
+    rng = random.Random(seed)
+    found = defaultdict(int)
+    for i, e in loose:
+        x, y = lines[i].xy[-e]
+        angle, far = rng.uniform(0, 2 * math.pi), rng.uniform(low, high)
+        hit = meet(lines, grid, i, (x + far * math.cos(angle), y + far * math.sin(angle)))
+        if hit:
+            found[hit[0]] += 1
+    return dict(found)
+
+
+class Union:
+    def __init__(self):
+        self.parent = []
+
+    def add(self):
+        self.parent.append(len(self.parent))
+        return len(self.parent) - 1
+
+    def find(self, a):
+        while self.parent[a] != a:
+            self.parent[a] = self.parent[self.parent[a]]
+            a = self.parent[a]
+        return a
+
+    def join(self, a, b):
+        a, b = self.find(a), self.find(b)
+        if a != b:
+            self.parent[max(a, b)] = min(a, b)
+
+
+def join(lines):
+    """Joins one product's lines. Returns nodes, links and a report.
+
+    nodes   [(lon, lat, kind)], kind being the least certain join made there ("end" where a line simply stops)
+    links   [(line index, a, b, [lon/lat points])]: the lines, cut where another line meets them
+    """
+    grid = segments(lines)
+    loose = loose_ends(lines)
+    cuts = defaultdict(dict)  # line → {(segment, share): [the ends that meet it there]}
+    tally = defaultdict(int)
+    for i, e in loose:
+        hit = meet(lines, grid, i, lines[i].xy[-e])
+        if hit:
+            kind, _, j, k, t = hit
+            tally[kind] += 1
+            cuts[j].setdefault((k, t), []).append((i, e, kind))
+
+    union, place, kinds = Union(), [], defaultdict(set)
+
+    def node(p):
+        place.append(p)
+        return union.add()
+
+    shared = {}
+    ends = {}
+    for i, line in enumerate(lines):
+        for e in (0, 1):
+            p = line.geo[-e]
+            if p not in shared:
+                shared[p] = node(p)
+            else:
+                kinds[shared[p]].add("shared")
+            ends[i, e] = shared[p]
+    links = []
+    for i, line in enumerate(lines):
+        previous, points = ends[i, 0], [line.geo[0]]
+        marks = sorted(cuts.get(i, {}).items())
+        at = 0
+        for k in range(len(line.geo) - 1):
+            a, b = line.geo[k], line.geo[k + 1]
+            while at < len(marks) and marks[at][0][0] == k:
+                (_, t), met = marks[at]
+                at += 1
+                first, last = k == 0 and t == 0.0, k == len(line.geo) - 2 and t == 1.0
+                if first or last:
+                    here = ends[i, 1 if last else 0]
+                else:
+                    p = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                    here = node(p)
+                    if points[-1] != p:
+                        points.append(p)
+                    if len(points) > 1:
+                        links.append((i, previous, here, points))
+                        previous, points = here, [p]
+                    else:
+                        union.join(previous, here)
+                for m, e, kind in met:
+                    union.join(here, ends[m, e])
+                    kinds[here].add(kind)
+            if points[-1] != b:
+                points.append(b)
+        if len(points) > 1:
+            links.append((i, previous, ends[i, 1], points))
+        else:
+            union.join(previous, ends[i, 1])
+
+    number, nodes, merged = {}, [], defaultdict(set)
+    for n in range(len(place)):
+        merged[union.find(n)] |= kinds[n]
+    order = ("exchange", "near", "touching", "shared")
+
+    def final(n):
+        root = union.find(n)
+        if root not in number:
+            number[root] = len(nodes)
+            nodes.append((*place[root], next((k for k in order if k in merged[root]), "end")))
+        return number[root]
+
+    links = [(i, final(a), final(b), points) for i, a, b, points in links]
+    return nodes, links, {"loose": len(loose), "joins": dict(tally), "by_chance": control(lines, grid, loose)}
+
+
+def length(points):
+    return sum(miles(a, b) for a, b in zip(points, points[1:]))
+
+
+def components(count, links):
+    """Miles in each connected piece, largest first, and each node's piece."""
+    union = Union()
+    for _ in range(count):
+        union.add()
+    for _, a, b, _ in links:
+        union.join(a, b)
+    total = defaultdict(float)
+    for _, a, _, points in links:
+        total[union.find(a)] += length(points)
+    return sorted(total.items(), key=lambda kv: -kv[1]), [union.find(n) for n in range(count)]
