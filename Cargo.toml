@@ -55,6 +55,10 @@ publish = false
 license-file = "LICENSE"
 repository = "https://github.com/Dicklesworthstone/franken_pipelines"
 
+# The solver runs hundreds of days in its own tests, which takes many minutes unoptimized.
+[profile.dev.package.fpline-hydro]
+opt-level = 2
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

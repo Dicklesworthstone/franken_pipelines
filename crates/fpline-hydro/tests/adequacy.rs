@@ -1,0 +1,182 @@
+//! GATE-PHYS-ADEQ, the part one solver can answer: whether the step a run takes when it isn't told otherwise is short
+//! enough (D-15). A hundred made-up days on each of two networks are run twice, as they come and against a reference with
+//! steps of a minute at most, 4 s after an event, on a mesh four times as fine. The contract is on the 95th percentile of
+//! each network's days: 1% of the day's swing in linepack, 0.05 MPa on any customer's lowest pressure and 1% of any
+//! station's work.
+//!
+//! The comparison with the acoustic solver (R3) isn't here: that solver doesn't exist yet.
+
+use fpline_hydro::{DayReport, Model};
+use std::fmt::Write as _;
+
+const TRIP: &str = include_str!("../../../fixtures/linepack/trip-line.net");
+const Y: &str = include_str!("../../../fixtures/linepack/y-network.net");
+const DAYS: u32 = 100;
+/// Each network's name, and what makes its days.
+const NETWORKS: [(&str, fn(u32) -> String); 2] = [("line", line_day), ("Y", y_day)];
+const REFERENCE: &str = "run hours=24 step_s=60 event_step_s=4";
+const CONTRACT: [(&str, f64); 3] = [("swing", 0.01), ("lowest pressure, MPa", 0.05), ("work", 0.01)];
+
+/// SplitMix64, so that a day is the same day everywhere.
+struct Dice(u64);
+
+impl Dice {
+    /// From 0 up to 1.
+    fn roll(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        f64::from(u32::try_from((z ^ (z >> 31)) >> 32).unwrap()) / 4_294_967_296.0
+    }
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + self.roll() * (high - low)
+    }
+    /// A whole minute between two hours.
+    fn hour(&mut self, low: f64, high: f64) -> f64 {
+        (self.between(low, high) * 60.0).round() / 60.0
+    }
+    fn pick<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+        let at = self.roll();
+        let n = u32::try_from(all.len()).unwrap();
+        all.iter().zip(1..=n).find(|(_, i)| at < f64::from(*i) / f64::from(n)).unwrap().0
+    }
+}
+
+/// A network's own lines, with neither its run nor its events.
+fn bare(document: &str) -> String {
+    document.lines().filter(|l| !l.starts_with("at ") && !l.starts_with("run ")).fold(String::new(), |all, l| all + l + "\n")
+}
+
+/// Trips `station`, and starts it again between a quarter of an hour and `longest` hours later.
+fn outage(day: &mut String, dice: &mut Dice, station: &str, longest: f64) {
+    let stop = dice.hour(0.5, 12.0);
+    let start = stop + dice.hour(0.25, longest);
+    writeln!(day, "at {stop} stop {station}\nat {start} start {station}").unwrap();
+}
+
+/// The line with its load anywhere from 170 to 225 kg/s, usually a trip, up to three new loads and sometimes a new setpoint.
+fn line_day(seed: u32) -> String {
+    let mut dice = Dice(u64::from(seed));
+    let mut day = bare(TRIP).replace("take_kg_s=220", &format!("take_kg_s={}", dice.between(170.0, 225.0)));
+    if dice.roll() < 0.7 {
+        outage(&mut day, &mut dice, "midway", 5.0);
+    }
+    for _ in 0..*dice.pick(&[1, 2, 3]) {
+        let (at, load) = (dice.hour(0.5, 23.0), dice.between(150.0, 235.0));
+        writeln!(day, "at {at} take city {load}").unwrap();
+    }
+    if dice.roll() < 0.4 {
+        let (at, aim) = (dice.hour(0.5, 23.0), dice.between(6.4e6, 7.15e6));
+        writeln!(day, "at {at} outlet midway {aim}").unwrap();
+    }
+    day
+}
+
+/// The Y with every load scaled alike, a station of the three out for a while, up to three new loads and a new setpoint.
+///
+/// Its two stations with a target and no power limit are given one: without it, a restart asks for any flow at all.
+fn y_day(seed: u32) -> String {
+    let mut dice = Dice(u64::from(seed) + (1 << 32));
+    let share = dice.between(0.8, 1.02);
+    let mut loads: Vec<(String, f64)> = Vec::new();
+    let mut day = String::new();
+    for line in bare(Y).replace("outlet_pa=6.9e6", "outlet_pa=6.9e6 power_w=9.0e6").replace("ratio=1.25", "ratio=1.25 power_w=9.0e6").lines() {
+        if let Some((head, rest)) = line.split_once(" take_kg_s=") {
+            let (load, rest) = rest.split_once(' ').unwrap();
+            let load = load.parse::<f64>().unwrap() * share;
+            writeln!(day, "{head} take_kg_s={load} {rest}").unwrap();
+            loads.push((head.trim_start_matches("place ").to_owned(), load));
+        } else {
+            writeln!(day, "{line}").unwrap();
+        }
+    }
+    assert_eq!(loads.len(), 9);
+    if dice.roll() < 0.6 {
+        let station = *dice.pick(&["west", "east", "trunk"]);
+        outage(&mut day, &mut dice, station, 4.0);
+    }
+    for _ in 0..*dice.pick(&[1, 2, 3]) {
+        let (place, load) = dice.pick(&loads);
+        let (at, load) = (dice.hour(0.5, 23.0), load * dice.between(0.6, 1.2));
+        writeln!(day, "at {at} take {place} {load}").unwrap();
+    }
+    if dice.roll() < 0.4 {
+        let (at, aim) = (dice.hour(0.5, 23.0), dice.between(6.5e6, 7.0e6));
+        writeln!(day, "at {at} outlet west {aim}").unwrap();
+    }
+    day
+}
+
+fn run(day: &str, plan: &str) -> DayReport {
+    let whole = format!("{day}{plan}\n");
+    Model::read(&whole).and_then(|m| m.day()).unwrap_or_else(|why| panic!("{why}\n{whole}"))
+}
+
+fn finer(day: &str) -> String {
+    day.replace("cells=20", "cells=80").replace("cells=4", "cells=16")
+}
+
+/// How far `got` is from `want` in each of the contract's three.
+fn apart(got: &DayReport, want: &DayReport) -> [f64; 3] {
+    let share = |got: f64, want: f64| if want == 0.0 { if got == 0.0 { 0.0 } else { f64::INFINITY } } else { (got / want - 1.0).abs() };
+    let lows = got.lows.iter().zip(&want.lows).map(|(g, w)| (g.pressure_pa.get() - w.pressure_pa.get()).abs() / 1e6);
+    let work = got.stations.iter().zip(&want.stations).map(|(g, w)| share(g.work_j.get(), w.work_j.get()));
+    [share(got.swing_kg.get(), want.swing_kg.get()), lows.fold(0.0, f64::max), work.fold(0.0, f64::max)]
+}
+
+/// Runs `check` on every seed, on up to eight threads.
+fn each(seeds: u32, check: impl Fn(u32) -> [f64; 3] + Sync) -> Vec<[f64; 3]> {
+    let threads = u32::try_from(std::thread::available_parallelism().map_or(1, |n| n.get().min(8))).unwrap();
+    let check = &check;
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..threads).map(|t| s.spawn(move || (t..seeds).step_by(threads as usize).map(check).collect::<Vec<_>>())).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    })
+}
+
+fn holds(name: &str, days: &[[f64; 3]], share_of_contract: f64) {
+    for (i, (what, limit)) in CONTRACT.iter().enumerate() {
+        let mut all: Vec<f64> = days.iter().map(|d| d[i]).collect();
+        all.sort_by(f64::total_cmp);
+        let p95 = all[(all.len() * 95).div_ceil(100) - 1];
+        println!("{name}, {what}: 95th percentile {p95:.5}, worst {:.5}, limit {limit}", all[all.len() - 1]);
+        assert!(p95 <= limit * share_of_contract, "{name}, {what}: 95th percentile {p95} against {limit} × {share_of_contract}");
+    }
+}
+
+#[test]
+fn the_usual_step_keeps_its_contract_on_a_hundred_days_of_each_network() {
+    for (name, day) in NETWORKS {
+        let days = each(DAYS, |seed| {
+            let text = day(seed);
+            apart(&run(&text, "run hours=24"), &run(&finer(&text), REFERENCE))
+        });
+        assert_eq!(days.len(), 100);
+        holds(name, &days, 1.0);
+    }
+}
+
+/// The reference against one with half its steps and half its cells' length: it must have settled to a fifth of the contract.
+#[test]
+fn the_reference_has_settled() {
+    for (name, day) in NETWORKS {
+        let days = each(4, |seed| {
+            let text = finer(&day(seed));
+            let finest = text.replace("cells=80", "cells=160").replace("cells=16 ", "cells=32 ").replace("cells=16\n", "cells=32\n");
+            assert_ne!(finest, text);
+            apart(&run(&text, REFERENCE), &run(&finest, "run hours=24 step_s=30 event_step_s=2"))
+        });
+        holds(name, &days, 0.2);
+    }
+}
+
+/// The gate can fail: taken at half an hour from the event on, the same days break it.
+#[test]
+fn a_step_that_ignores_events_breaks_the_contract() {
+    let days = each(24, |seed| {
+        let text = y_day(seed);
+        apart(&run(&text, "run hours=24 step_s=1800 event_step_s=1800"), &run(&finer(&text), REFERENCE))
+    });
+    assert!(days.iter().filter(|d| d.iter().zip(CONTRACT).any(|(off, (_, limit))| *off > limit)).count() > 2, "{days:?}");
+}

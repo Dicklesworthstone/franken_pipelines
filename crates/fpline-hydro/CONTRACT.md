@@ -69,7 +69,10 @@ a statement about a real system's pressures (INV-HYD-05).
 ## Validity domain
 
 Single-phase gas at one temperature. Steps of up to 30 minutes with θ from 0.50 to 0.55. At θ = 0.50 the scheme rings after
-a sudden trip; the default is 0.55. Up to 1,500 places. The surge check covers one level line with a tank at its start.
+a sudden trip; the default is 0.55, with steps of 5 minutes that start at 30 seconds after an event. `tests/adequacy.rs`
+holds that default to D-15's contract on 100 made-up days of each fixture network, against steps of a minute at most on a
+mesh four times as fine: 1% of the day's swing in linepack, 0.05 MPa on the lowest delivery and 1% of shaft work at the
+95th percentile. Up to 1,500 places. The surge check covers one level line with a tank at its start.
 
 ## Oracles
 
@@ -82,5 +85,5 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 - Temperature along the pipe, gas composition and quality tracking.
 - Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series.
 - The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
-- The 200-scenario comparison of coarse and fine steps (GATE-PHYS-ADEQ) and calibration (GATE-HYD-CAL).
+- GATE-PHYS-ADEQ's comparison with the acoustic solver (R3), which isn't written yet, and calibration (GATE-HYD-CAL).
 - Pumps, slack flow and column separation on liquid lines.

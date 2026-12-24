@@ -46,9 +46,11 @@ pub(crate) struct Plan {
     pub(crate) theta: f64,
 }
 
+/// With steps of 5 minutes, all of 240 made-up days like those in `tests/adequacy.rs` kept D-15's contract. With 15, one in
+/// fifteen of the days on the Y missed its 1% of the day's swing.
 impl Default for Plan {
     fn default() -> Plan {
-        Plan { length: 86_400.0, step: 900.0, event_step: 30.0, theta: 0.55 }
+        Plan { length: 86_400.0, step: 300.0, event_step: 30.0, theta: 0.55 }
     }
 }
 

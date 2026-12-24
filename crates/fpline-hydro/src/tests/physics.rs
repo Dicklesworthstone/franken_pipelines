@@ -88,11 +88,16 @@ fn no_step_makes_or_loses_gas_and_every_event_is_landed_on() {
     }
     let switches: Vec<_> = d.receipt.switches.iter().map(|s| (s.at, s.before[0], s.after[0])).collect();
     assert_eq!(switches, [(7_200.0, Mode::Outlet, Mode::Shut), (14_400.0, Mode::Open, Mode::Power)]);
-    // 30 s, doubling to 900 s, is five short steps after each event.
-    assert_eq!((d.receipt.refined, d.receipt.halved), (10, 0));
+    // 30 s, doubling to 300 s, is four short steps after each event.
+    assert_eq!((d.receipt.refined, d.receipt.halved), (8, 0));
 }
 
-/// The scheme's order in time, away from events: two at θ = 0.5 and one above it.
+/// The scheme's order in time, away from events: two at θ = 0.5 and one above it. Four halvings are measured, not one.
+///
+/// At θ = 0.55 the error is aΔt + bΔt² with a small and b of the opposite sign, so long steps show an order below one. An
+/// independent solution of this pipe gives, from 16 steps against 32 up to 512 against 1,024: 0.739, 0.885, 0.946, 0.974,
+/// 0.987, 0.993. With b/a fitted to the first of those, that formula gives the other five to 2e-4. A fault in the scheme
+/// would level off below one, so the order has to climb at every halving, and to pass 0.95 from 128 steps on.
 #[test]
 fn halving_the_step_gains_the_order_the_scheme_promises() {
     let mut net = one_pipe(200.0, 10);
@@ -105,11 +110,16 @@ fn halving_the_step_gains_the_order_the_scheme_promises() {
     // Past the jump itself the pressure falls smoothly, and that stretch is what the order is measured on.
     let smooth = walk(&begin, 7_200.0, 720, 0.55);
     let exact = walk(&smooth, 7_200.0, 4_096, 0.5).pressure[1];
-    for (theta, order) in [(0.5, 2.0), (0.55, 1.0)] {
-        let gap = |steps| (walk(&smooth, 7_200.0, steps, theta).pressure[1] - exact).abs();
-        let seen = (gap(32) / gap(64)).log2();
-        assert!(seen >= 0.95 * order, "θ = {theta}: order {seen}");
+    let orders = |theta: f64| -> Vec<f64> {
+        let gaps: Vec<f64> = [32, 64, 128, 256, 512].iter().map(|n| (walk(&smooth, 7_200.0, *n, theta).pressure[1] - exact).abs()).collect();
+        gaps.windows(2).map(|g| (g[0] / g[1]).log2()).collect()
+    };
+    for (theta, order) in [(0.5, 2.0), (1.0, 1.0)] {
+        let seen = orders(theta);
+        assert!(seen.iter().all(|o| *o >= 0.95 * order), "θ = {theta}: orders {seen:?}");
     }
+    let seen = orders(0.55);
+    assert!(seen.windows(2).all(|o| o[0] < o[1]) && seen[2..].iter().all(|o| *o >= 0.95), "θ = 0.55: orders {seen:?}");
 }
 
 /// A-03 and KA-SUB-17: the solver decides on pure numbers. Doubling every pressure and flow is the same problem in other

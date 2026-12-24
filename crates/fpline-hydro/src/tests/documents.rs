@@ -34,6 +34,10 @@ fn the_trip_line_document_runs_its_day() {
     assert!(d.receipt.worst_mass_error.get() <= 1e-12 && d.receipt.network_digest.len() == 64);
     // What came in less what went out over the day is what the line gained, and it ends where it began.
     assert!((d.end.linepack_kg.get() - d.start.linepack_kg.get()).abs() < 1.0);
+    // Every place has a pressure for every hour reported, and the lowest of the city's is the one named.
+    assert!(d.pressures_pa.len() == 4 && d.pressures_pa.iter().all(|(_, all)| all.len() == d.linepack_kg.len()));
+    let (place, all) = &d.pressures_pa[3];
+    assert_eq!((place.as_str(), all.iter().map(|p| p.get()).fold(f64::MAX, f64::min)), ("city", low.pressure_pa.get()));
     let pipes: f64 = d.start.pipes_kg.iter().map(|(_, m)| m.get()).sum();
     assert!((pipes - d.start.linepack_kg.get()).abs() < 1e-3);
 }
@@ -82,7 +86,9 @@ fn a_steady_state_below_a_customers_floor_names_the_customer() {
 #[test]
 fn a_document_with_a_mistake_is_refused_with_the_line() {
     for (from, to, says) in [
-        ("bore_m=0.8763", "bore=0.8763", "bore isn't something"),
+        // A misspelt name is refused either way: as missing where the line needs it, as unknown where it doesn't.
+        ("bore_m=0.8763", "bore=0.8763", "bore_m is missing in: pipe upstream"),
+        ("power_w=8.0e6", "power=8.0e6", "power isn't something"),
         ("take_kg_s=220", "take_kg_s=lots", "`lots` should be a number"),
         ("outlet_pa=7.0e6 power_w=8.0e6 ", "", "midway has a setting that isn't usable"),
         ("pipe upstream inlet", "pipe upstream intake", "no place is called intake"),
