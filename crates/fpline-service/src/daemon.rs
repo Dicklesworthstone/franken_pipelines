@@ -470,7 +470,6 @@ impl ServiceNode {
         #[cfg(not(feature = "projection-fsqlite"))]
         let projection = ProjectionStore::open_profile_default(scale, 1)
             .map_err(|e| format!("open projection: {e}"))?;
-        let sessions = SessionAuthority::new(world, session_secret, 1);
         let idempotency = IdempotencyTable::open(&data_dir.join("idempotency"))?;
         let wording = match wording_toml {
             Some(src) => Some(WordingLint::load(src).map_err(|e| format!("wording lint: {e}"))?),
@@ -497,7 +496,11 @@ impl ServiceNode {
         let flush_mode = fpline_runtime::storage::DurableFs::flush_mode(&osfs_init);
         fpline_runtime::storage::DurableFs::flush_dir(&mut osfs_init, data_dir, flush_mode)
             .map_err(|e| format!("sync service data dir: {e}"))?;
-        let anchors = load_anchors(data_dir, sessions.active_world(), &ledger)?;
+        let anchors = load_anchors(data_dir, &world, &ledger)?;
+        // Opening publishes an anchor before any deployment is installed. Under
+        // a lower policy epoch than the retained cuts it could never be diffed.
+        let policy_epoch = anchors.values().map(|stored| stored.anchor.policy_epoch).max().unwrap_or(1);
+        let sessions = SessionAuthority::new(world, session_secret, policy_epoch);
         let mut persisted_anchor_counter = load_anchor_counter(&ops_dir);
         if let Some((counter, latest)) = anchors.iter()
             .filter_map(|(id, stored)| anchor_number(id).map(|number| (number, stored)))

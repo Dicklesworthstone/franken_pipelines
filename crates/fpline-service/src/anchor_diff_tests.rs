@@ -274,6 +274,26 @@ fn recorded_epoch_deltas_are_filterable_and_compose_across_intermediate_cuts() {
 }
 
 #[test]
+fn a_restart_keeps_the_policy_epoch_so_a_diff_can_cross_it() {
+    let path = scratch("policy-restart");
+    let mut node = open(&path);
+    let from = node.latest_anchor_id.clone().unwrap();
+    append(&mut node, ContextId::CellSrc, vec![delta("before", "source", "public")]);
+    let epoch = node.sessions.bump_policy_epoch();
+    node.publish_current_anchor().unwrap();
+    drop(node);
+    let mut node = open(&path);
+    assert_eq!(node.sessions.policy_epoch(), epoch);
+    append(&mut node, ContextId::CellSrc, vec![delta("after", "source", "public")]);
+    let to = node.publish_current_anchor().unwrap();
+    let session = credential(&mut node, "reader", true);
+    let all = all_rows(&mut node, &session, &from, &to, 1);
+    let named = |subject: &str| all.iter()
+        .filter(|row| row.get("subject").and_then(JsonValue::as_str) == Some(subject)).count();
+    assert_eq!((named("before"), named("after"), named("policy_epoch")), (1, 1, 1));
+}
+
+#[test]
 fn mixed_publications_compose_in_exact_order_across_pages_and_restart() {
     let path = scratch("ordered-suffix");
     let mut node = open(&path);
