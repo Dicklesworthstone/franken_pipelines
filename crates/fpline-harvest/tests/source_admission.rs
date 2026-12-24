@@ -419,3 +419,33 @@ fn request_and_policy_resource_bounds_refuse_without_truncation() {
     fixture.spec.states.push(fixture.spec.states[0].clone());
     assert!(SourcePolicy::from_admitted(&fixture.catalog, fixture.spec).is_err());
 }
+
+#[test]
+fn an_owner_decision_is_admitted_only_when_the_source_terms_reference_it() {
+    let unreferenced = HarvestError::Invalid {
+        field: "owner_decision",
+        reason: "decision is not referenced by these source terms",
+    };
+    let archive = |fixture: &Fixture| OwnerDecisionScope::Archive {
+        source_key: "ebb.archive".into(), operator: id("operator"), dataset: id("archive"),
+        endpoint: fixture.endpoint(), actions: BTreeSet::from([AcquisitionAction::Fetch]),
+    };
+    let with = |fixture: &Fixture, name: &str| {
+        let mut spec = fixture.spec.clone();
+        spec.owner_decisions.push(fixture.decision(name, archive(fixture)));
+        SourcePolicy::from_admitted(&fixture.catalog, spec)
+    };
+    let fixture = Fixture::many(&["ebb.archive"]);
+    assert!(with(&fixture, "OWNER-ARCHIVE").is_ok());
+    // The id the archive tests filed until bf473502, and a near miss: neither is a ruling these terms name.
+    for name in ["odr_archive_test", "OWNER-ARCHIVES"] {
+        assert_eq!(with(&fixture, name).unwrap_err(), unreferenced, "{name}");
+    }
+    // The same decision, once the terms stop naming that ruling.
+    let full = registry(&["ebb.archive"], ROBOTS);
+    let text = full.replacen("\"OWNER-ARCHIVE\", ", "", 1);
+    assert_ne!(text, full);
+    assert!(!text.contains("OWNER-ARCHIVE"));
+    let without = Fixture::from_text(text, ROBOTS);
+    assert_eq!(with(&without, "OWNER-ARCHIVE").unwrap_err(), unreferenced);
+}
