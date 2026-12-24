@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 import testlog_v1 as tl
@@ -140,6 +141,11 @@ def main():
         record("replay.invalid", False, 0)
     report = log.finish_and_write(os.environ["FPLINE_TESTLOG_OUT"])
     print(json.dumps(report, sort_keys=True))
+    if report["verdict"] != "PASS":
+        # The Rust caller (filing_fuel/page520/retention.rs) shows only stderr when this exits nonzero.
+        failed = [rec["step"] for rec in log.records
+                  if rec.get("step") not in (None, "run.start", "run.end") and rec.get("verdict") != "PASS"]
+        print("failed steps: " + (", ".join(failed) or "none recorded"), file=sys.stderr)
     return 0 if report["verdict"] == "PASS" else 8
 
 
