@@ -491,3 +491,50 @@ fn each_malformed_owner_decision_is_refused_for_its_own_reason() {
         assert_eq!(admit(decisions).unwrap_err(), refused(reason), "{reason}");
     }
 }
+
+#[test]
+fn a_reading_must_match_each_recorded_digest_its_time_and_its_declared_origin() {
+    let fixture = Fixture::one();
+    let capture = fixture.spec.states[0].reading.as_ref().unwrap().documents.capture().clone();
+    let documents = |capture: PolicyCapture, licence: &[u8], terms: &[u8], robots: &[u8]| {
+        PolicyDocuments::from_received_bytes(capture, licence, terms, robots).unwrap()
+    };
+    let moved = |edit: fn(&mut PolicyCapture)| {
+        let mut changed = capture.clone();
+        edit(&mut changed);
+        changed
+    };
+    let admit = |reading: Option<PolicyDocuments>, current: Option<PolicyDocuments>| {
+        let mut spec = fixture.spec.clone();
+        if let Some(documents) = reading { spec.states[0].reading.as_mut().unwrap().documents = documents; }
+        if let Some(documents) = current { spec.states[0].current = Some(documents); }
+        SourcePolicy::from_admitted(&fixture.catalog, spec)
+    };
+    let refused = |reason| HarvestError::Invalid { field: "capture", reason };
+    // Control: the same bytes, capture and origin, received again, are admitted.
+    assert!(admit(Some(documents(capture.clone(), LICENCE, TERMS, ROBOTS)), None).is_ok());
+
+    // Each of the four recorded values on its own.
+    let mismatch = "received bytes or capture time do not match the recorded reading";
+    for (what, reading) in [
+        ("licence", documents(capture.clone(), b"changed licence", TERMS, ROBOTS)),
+        ("terms", documents(capture.clone(), LICENCE, b"changed terms", ROBOTS)),
+        ("robots", documents(capture.clone(), LICENCE, TERMS, b"User-agent: *\nDisallow: /other\n")),
+        ("fetched_at", documents(moved(|c| c.fetched_at = at(1)), LICENCE, TERMS, ROBOTS)),
+    ] {
+        assert_eq!(admit(Some(reading), None).unwrap_err(), refused(mismatch), "{what}");
+    }
+
+    // Each part of the declared origin, on the reading and on the current observation.
+    let origin = "policy bytes have a different declared endpoint or fixed client";
+    let edits: [(&str, fn(&mut PolicyCapture)); 3] = [
+        ("client", |c| c.client = "other-agent".into()),
+        ("terms_url", |c| c.terms_url = "https://example.invalid/other-terms".into()),
+        ("robots_url", |c| c.robots_url = "https://example.invalid/other/robots.txt".into()),
+    ];
+    for (what, edit) in edits {
+        let changed = documents(moved(edit), LICENCE, TERMS, ROBOTS);
+        assert_eq!(admit(Some(changed.clone()), None).unwrap_err(), refused(origin), "reading {what}");
+        assert_eq!(admit(None, Some(changed)).unwrap_err(), refused(origin), "current {what}");
+    }
+}
