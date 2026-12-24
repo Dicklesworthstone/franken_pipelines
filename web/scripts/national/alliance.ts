@@ -85,11 +85,13 @@ interface Month {
 }
 const db = new Database(process.argv[2] ?? "", { readonly: true });
 const months = db.query("select period, phase, days, border_dth, reported_fuel_dth from months where phase in ('train', 'test') order by period").all() as Month[];
-const work: number[] = [];
+const work: number[] = [], hard: string[] = [];
 let least = Infinity;
 for (const m of months) {
   const q = (m.border_dth * DTH) / HEAT / (m.days * 86400), one = await FlowNet.open(wasm, line(q)), t = one.totals();
-  if (t.supposed) throw Error(`${m.period}: the model needed ${t.supposed} stations Alliance doesn't have`);
+  // More gas than the seven stations can take at twice their suction pressure: the model splits the work of the hardest.
+  if (t.supposed > 1) throw Error(`${m.period}: the model needed ${t.supposed} stations Alliance doesn't have`);
+  if (t.supposed) hard.push(m.period);
   least = Math.min(least, ...one.pressures().map((p) => (p * HELD) / TOP));
   work.push((t.power * m.days * 86400) / DRIVE / DTH);
 }
@@ -110,6 +112,7 @@ const rows: [string, (i: number) => number][] = [
   ["share of the gas moved", (i) => months[i]!.border_dth * byShare],
 ];
 console.log(`${train.length} training months to ${months[train.at(-1)!]!.period}, ${test.length} test months to ${months[test.at(-1)!]!.period}; lowest pressure ${(least / 6894.757).toFixed(0)} psi`);
+if (hard.length) console.log(`One station more than Alliance has, in ${hard.length} of ${months.length} months: ${hard.join(", ")}`);
 for (const [name, guess] of rows) console.log(`${name.padEnd(26)} training ${(wape(guess, train) * 100).toFixed(2)}%   test ${(wape(guess, test) * 100).toFixed(2)}%`);
 // The study scores the last rule at 3.99% on the test months. Anything else means this script reads the data differently.
 if (Math.abs(wape(rows[3]![1], test) - 0.0399) > 0.0001) throw Error("the simple rule doesn't score what the study found");

@@ -3,7 +3,7 @@ import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Abroad, abroad, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style, wide } from "./look";
+import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style, wide, within } from "./look";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
 declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
@@ -36,7 +36,7 @@ async function got<T>(url: string): Promise<T> {
 }
 
 async function start() {
-  const [net, flow, facts, outlines] = await Promise.all([fetched(LINES_URL).then(lines), fetched(FLOW_URL).then(flowFile), got<Facts>(FACTS_URL), got<number[][]>(STATES_URL)]);
+  const [net, flow, facts, outlines] = await Promise.all([fetched(LINES_URL).then(lines), fetched(FLOW_URL).then(flowFile), got<Facts>(FACTS_URL), got<Record<string, number[][]>>(STATES_URL)]);
   let map: NationalMap;
   try {
     map = new NationalMap(canvas, net);
@@ -91,7 +91,7 @@ async function start() {
   };
   const strokes = () => {
     const out: number[] = [], scale = map.view.scale;
-    for (const ring of outlines) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
+    for (const ring of Object.values(outlines).flat()) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
     if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
     if (chosen) along(chosen.link, [1, 1, 1], 4.5, out);
     if (away && awayOn >= 0) for (let k = away.starts[awayOn]!; k < away.starts[awayOn + 1]! - 1; k++) out.push(...away.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
@@ -120,6 +120,8 @@ async function start() {
   const ask = (a: Asked) => worker.postMessage(a);
   const clock = slot("clock"), play = $<HTMLButtonElement>(clock, '[data-do="play"]');
   let ready = false, playing = false, busy = false, hours = 0, need = 100, totals: Totals | undefined, base: Totals | undefined;
+  // The state the solver opened with, and how many calls to put it back it has yet to answer.
+  let opening: (Told & { said: "state" }) | undefined, returning = 0;
   const changed = () => shutRuns.size + stopped.size > 0 || need !== 100;
   const next = () => {
     if (!playing || busy || !ready || document.hidden) return;
@@ -146,10 +148,18 @@ async function start() {
     say("The live solver didn’t start, so the map shows the flows it was built with.");
   };
   worker.onerror = unsolved;
+  const adopt = (state: Told & { said: "state" }) => {
+    now = { flow: state.flow, pressure: state.pressure };
+    totals = state.totals;
+    move(state.flows);
+    paint();
+  };
   worker.onmessage = ({ data }: MessageEvent<Told>) => {
     if (data.said === "refused") {
-      busy = false;
       if (data.asked === "open") return unsolved();
+      if (data.asked === "reset") returning--;
+      busy = false;
+      if (data.asked === "step" && returning) return next();
       run(false);
       return say(`The solver stopped here: ${data.why}`);
     }
@@ -157,11 +167,17 @@ async function start() {
       if (!data.count) stopped.delete(data.place);
       return;
     }
-    now = { flow: data.flow, pressure: data.pressure };
-    totals = data.totals;
+    if (data.because === "step" && returning) {
+      // This step was asked for before the network was put back.
+      busy = false;
+      return next();
+    }
+    if (data.because === "reset" && --returning) return;
+    adopt(data);
     if (data.because === "open") {
       ready = true;
-      base = totals;
+      opening = data;
+      base = data.totals;
       el.dataset.solved = data.ms.toFixed(0);
       say("");
     } else if (data.because === "step") {
@@ -169,8 +185,6 @@ async function start() {
       if (changed() || hours) hours += STEP / 3600;
       setTimeout(next, reduced ? 700 : 120);
     }
-    move(data.flows);
-    paint();
     tell();
     if (chosen) facing();
   };
@@ -183,9 +197,12 @@ async function start() {
     slot("need").textContent = "average";
     run(false);
     ask({ do: "reset" });
+    returning++;
+    if (opening) adopt(opening);
     say("");
     strokes();
     clock.hidden = true;
+    if (chosen) facing();
   };
 
   /* ---------- The picked line ---------- */
@@ -215,12 +232,15 @@ async function start() {
     rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
     const st = station(i);
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
-    const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], state = facts.states[net.states[net.state[i]!]!];
+    const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], home = net.states[net.state[i]!]!;
+    // A long line crosses many states, and Canada, so the place named is where the reader picked it.
+    const here = Object.keys(outlines).find((c) => outlines[c]!.some((ring) => within(ring, chosen!.x / 100, chosen!.y / 100))) ?? (home === "AK" ? home : undefined);
+    const where = here ? ` in ${esc(facts.states[here]!)}` : home ? "" : " offshore";
     const [lon, lat] = lonlat(chosen.x, chosen.y);
     const act = (name: string, text: string, on?: boolean) => `<button type="button" class="btn sm" data-do="${name}"${on === undefined ? "" : ` aria-pressed="${on}"`}>${text}</button>`;
     side.innerHTML = `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
-<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${state ? ` in ${esc(state)}` : " offshore"}, of ${long(owner.miles[layer] ?? 0)} on the map</p>
+<h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
 <div class="nat-acts"><button type="button" class="btn go sm" data-do="stand">Stand here in 3D</button>${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`;

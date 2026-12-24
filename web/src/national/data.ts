@@ -1,4 +1,5 @@
 /** Reads the national map's files, built by scripts/national/build.py. The format is the franken_railroads national map's. */
+import { albers } from "./look";
 
 type Numbers = Int32Array | Uint32Array | Uint16Array | Int16Array | Uint8Array | Float32Array;
 export interface Packed {
@@ -25,11 +26,13 @@ export function unpack(raw: Uint8Array): Packed {
   }
   return { head, arrays };
 }
-export async function fetched(url: string): Promise<Packed> {
+/** A gzipped file, unzipped here: the files are served as they are, whatever the server makes of their names. */
+export async function unzipped(url: string): Promise<Response> {
   const r = await fetch(url);
   if (!r.ok || !r.body) throw Error(`${url.split("?")[0]} didn't download (${r.status}).`);
-  return unpack(new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()));
+  return new Response(r.body.pipeThrough(new DecompressionStream("gzip")));
 }
+export const fetched = async (url: string): Promise<Packed> => unpack(new Uint8Array(await (await unzipped(url)).arrayBuffer()));
 
 export type Layer = "gas" | "crude" | "products" | "hgl";
 export const LAYERS: Layer[] = ["gas", "crude", "products", "hgl"];
@@ -81,6 +84,23 @@ export function lines({ head, arrays }: Packed): Lines {
   return { links, gas: head.gas, unit, states: head.states, lower48: head.lower48, a, b, company, layer, kind, state, miles, inches, strands, known, starts, points } as Lines;
 }
 
+/** Lines in Canada and Mexico, from OpenStreetMap: kept as the open GeoJSON file they are published in. */
+export interface Abroad {
+  links: number;
+  starts: Uint32Array;
+  points: Float32Array;
+  about: { way: number; country: "CA" | "MX"; layer: Layer; operator?: string; name?: string; diameter?: string }[];
+}
+export function abroad(file: { features: { properties: Abroad["about"][number]; geometry: { coordinates: [number, number][] } }[] }): Abroad {
+  const starts = new Uint32Array(file.features.length + 1);
+  file.features.forEach((f, i) => {
+    starts[i + 1] = starts[i]! + f.geometry.coordinates.length;
+  });
+  const points = new Float32Array(starts[file.features.length]! * 2);
+  file.features.forEach((f, i) => f.geometry.coordinates.forEach((c, k) => points.set(albers(...c), (starts[i]! + k) * 2)));
+  return { links: file.features.length, starts, points, about: file.features.map((f) => f.properties) };
+}
+
 export interface Station {
   name: string;
   company: string;
@@ -114,7 +134,9 @@ export interface Facts {
   stations: Station[];
   states: Record<string, string>;
   borders: Border[];
-  checks: { error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
+  /** Gas burned to run the country's gas pipelines, billion cubic feet over the year, as EIA reports it. */
+  pipeline_fuel: number;
+  checks: { in_one_piece: number; error: number; simple_rule_error: number; stations_on_lines: number; supposed: Record<string, number> };
 }
 
 /** The gas network as the solver takes it. Places are where gas enters, leaves, branches or is compressed; runs join them. */

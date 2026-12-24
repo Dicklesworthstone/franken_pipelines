@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { chapters, missing, nav, page, search } from "./content";
 import { revision } from "./data";
 import { origin, shell, tagline, type Shell } from "./layout";
+import { about, page as national } from "./national/page";
 import { topo } from "./topo";
 
 const root = resolve(import.meta.dir, "..");
@@ -32,7 +33,7 @@ const walk = (dir: string, under = ""): string[] =>
   existsSync(dir) ? readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? walk(join(dir, name), `${under}${name}/`) : [under + name])) : [];
 
 /* ---------- Files ---------- */
-for (const [name, crate] of [["engine", "engine"], ["terminal", "engine"], ["machines", "machines"]]) {
+for (const [name, crate] of [["engine", "engine"], ["terminal", "engine"], ["machines", "machines"], ["flow", "flow"]]) {
   const module = join(root, `${crate}/dist/${name}.wasm`);
   if (!existsSync(module)) throw Error(`${module} is missing: run \`bun run wasm\` first.`);
   emit(`wasm/${name}.wasm`, readFileSync(module));
@@ -50,6 +51,9 @@ for (const [font, pkg, file] of [
   emit(`fonts/${pkg}-license.txt`, readFileSync(join(dir, "LICENSE")));
 }
 
+for (const file of ["lines.bin.gz", "flow.bin.gz", "facts.json", "states.json"]) emit(`data/national/${file}`, readFileSync(join(root, "data/national", file)));
+emit("data/openstreetmap/canada-mexico.geojson.gz", readFileSync(join(root, "data/openstreetmap/canada-mexico.geojson.gz")));
+
 const styles = join(root, "src/styles");
 emit("site.css", walk(styles).sort().map((f) => readFileSync(join(styles, f), "utf8")).join("\n"));
 emit("topo.svg", topo());
@@ -64,9 +68,10 @@ const script = async (entry: string) => {
 };
 emit("assets/world.js", await script("src/client/world-worker.ts"));
 emit("assets/refund.js", await script("src/client/engine-worker.ts"));
+emit("assets/flow.js", await script("src/national/flow-worker.ts"));
 // Chunks import each other by name, so their names carry the hash and the entry point's version covers them.
 const bundle = await Bun.build({
-  entrypoints: [join(root, "src/client/home.ts")],
+  entrypoints: [join(root, "src/client/home.ts"), join(root, "src/national/app.ts")],
   target: "browser",
   format: "esm",
   splitting: true,
@@ -79,6 +84,13 @@ const bundle = await Bun.build({
     WORLD_URL: JSON.stringify(version("/assets/world.js")),
     REFUND_URL: JSON.stringify(version("/assets/refund.js")),
     SOLVER_URL: JSON.stringify(version("/wasm/machines.wasm")),
+    FLOW_WASM_URL: JSON.stringify(version("/wasm/flow.wasm")),
+    FLOW_WORKER_URL: JSON.stringify(version("/assets/flow.js")),
+    LINES_URL: JSON.stringify(version("/data/national/lines.bin.gz")),
+    FLOW_URL: JSON.stringify(version("/data/national/flow.bin.gz")),
+    FACTS_URL: JSON.stringify(version("/data/national/facts.json")),
+    STATES_URL: JSON.stringify(version("/data/national/states.json")),
+    ABROAD_URL: JSON.stringify(version("/data/openstreetmap/canada-mexico.geojson.gz")),
     FILINGS: JSON.stringify(Object.fromEntries(filings.map((f) => [f.replace(/\.\w+$/, ""), version(`/filings/${f}`)]))),
   },
 });
@@ -107,11 +119,26 @@ for (const c of chapters)
     `${c.id}/index.html`,
     shell({ path: `/${c.id}/`, title: c.label, description: c.blurb, body, nav, scripts, version, stamp, start: c.id, share: share(c.id, `${plain(c.title)} ${c.place.alt}`) }),
   );
+emit(
+  "map/index.html",
+  shell({
+    path: "/map/",
+    title: "The national pipeline map",
+    description: about,
+    body: national(),
+    nav,
+    version,
+    stamp,
+    find: false,
+    share: share("map", "The country’s oil and gas pipelines on one map, coloured by what they carry."),
+    scripts: `<link rel="modulepreload" href="${version("/assets/app.js")}"><script type="module" src="${version("/assets/app.js")}"></script><script defer src="${version("/site.js")}"></script>`,
+  }),
+);
 emit("404.html", shell({ path: "/404/", title: "Page not found", body: missing, nav, version, stamp, share: share("home", tagline), scripts: `<script defer src="${version("/site.js")}"></script>` }));
 
 emit(
   "sitemap.xml",
-  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", ...chapters.map((c) => `/${c.id}/`)]
+  `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${["/", "/map/", ...chapters.map((c) => `/${c.id}/`)]
     .map((p) => `<url><loc>${origin}${p}</loc></url>`)
     .join("")}</urlset>`,
 );

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { abroad, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
 import { mercator, surface, unmercator } from "./ground";
-import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, RAMP, ramp, speed, style, wide } from "./look";
+import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, RAMP, ramp, speed, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
@@ -200,4 +200,17 @@ test("companies carry their whole names, and a trunk line keeps its trunk size",
   }
   expect(all).toBeGreaterThan(0);
   expect(wide / all).toBeGreaterThan(0.97);
+});
+
+test("a spot is named by the state it is in, whatever line runs through it", () => {
+  const states: Record<string, number[][]> = JSON.parse(readFileSync(join(import.meta.dir, "../../data/national/states.json"), "utf8"));
+  const at = (lon: number, lat: number) => {
+    const [x, y] = albers(lon, lat);
+    return Object.keys(states).filter((c) => states[c]!.some((ring) => within(ring, x / 100, y / 100)));
+  };
+  expect(at(-106.878, 48.632)).toEqual(["MT"]);
+  expect(at(-93.6, 41.6)).toEqual(["IA"]);
+  expect(at(-87.6, 46.3)).toEqual(["MI"]); // the Upper Peninsula, a ring of its own
+  expect(at(-105.5, 51)).toEqual([]); // Saskatchewan
+  expect(at(-90, 27.5)).toEqual([]); // the Gulf
 });

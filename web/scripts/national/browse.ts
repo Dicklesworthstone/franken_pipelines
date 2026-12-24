@@ -49,6 +49,8 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.waitForTimeout(1800);
     await shot("2-company");
 
+    // Safari reports a download cut off by leaving the page as an error of the page's.
+    await page.waitForLoadState("networkidle");
     // Northern Border in Montana, a trunk line from Canada with no other line within 12 km.
     await page.goto(`${server.url.href}map/#at=-106.878,48.632,300`);
     await page.reload();
@@ -93,7 +95,11 @@ let bad = 0;
 await Promise.all(
   KINDS.filter(([kind]) => !only || only.includes(kind)).map(async ([kind, type, launch]) => {
     const browser = await type.launch(launch);
-    for (const [size, width, height] of SIZES) bad += await pass(browser, `${kind}-${size}`, width, height);
+    for (const [size, width, height] of SIZES) {
+      // Counted after the wait. Adding straight onto an awaited call drops what the other browsers added meanwhile.
+      const failed = await pass(browser, `${kind}-${size}`, width, height);
+      bad += failed;
+    }
     await browser.close();
   }),
 );

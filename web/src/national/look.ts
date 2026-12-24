@@ -101,6 +101,16 @@ export function lonlat(x: number, y: number): [number, number] {
   return [(LON0 + t / N) / rad, Math.asin((C - ((rho * N) / R) ** 2) / (2 * N)) / rad];
 }
 
+/** Whether a point lies in a closed ring given as x, y, x, y… Counts the sides a line drawn from the point crosses. */
+export function within(ring: ArrayLike<number>, x: number, y: number) {
+  let odd = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const yi = ring[i + 1]!, yj = ring[j + 1]!;
+    if (yi > y !== yj > y && x < ((ring[j]! - ring[i]!) * (y - yi)) / (yj - yi) + ring[i]!) odd = !odd;
+  }
+  return odd;
+}
+
 /** A pipe's width as a volunteer mapper wrote it. OpenStreetMap takes a bare number as millimetres. */
 export function wide(written: string): string {
   const m = written.trim().match(/^(\d+(?:\.\d+)?)\s*(mm|in|inch|inches|")?$/i);

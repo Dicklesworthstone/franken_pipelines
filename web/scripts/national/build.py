@@ -201,15 +201,15 @@ def one_piece(n):
 
 
 def outlines(states, out):
-    """The lower 48's outlines, thinned to a mile, in units of 100 m: one flat list of x, y for each ring."""
-    rings = []
+    """The lower 48's outlines, thinned to a mile, in units of 100 m: for each state its rings, each a flat list of x, y."""
+    rings = {}
     for code in states.codes:
         if code in ("AK", "HI", "PR"):
             continue
         for ring in states.outline(code):
             shape = thin([albers(*p) for p in ring], MILE)
             if len(shape) > 3:
-                rings.append([round(v / 100) for p in shape for v in p])
+                rings.setdefault(code, []).append([round(v / 100) for p in shape for v in p])
     with open(f"{out}/states.json", "w") as f:
         json.dump(rings, f, separators=(",", ":"))
 

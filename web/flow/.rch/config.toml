@@ -1,0 +1,4 @@
+# This crate builds against the FrankenSim checkout, which brings some 20 source trees with it. On a busy fleet a tree can
+# take longer to reach a worker than the default 30 seconds plus a second for each MiB.
+[transfer]
+sync_timeout_ms = 900000

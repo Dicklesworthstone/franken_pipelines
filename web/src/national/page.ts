@@ -39,6 +39,8 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["PHMSA annual reports", `Each operator’s miles of pipe by size and its barrel-miles, ${facts.year}`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
   ["HIFLD compressor stations", "Where stations stand, with units and horsepower", "https://catalog-old.data.gov/dataset/natural-gas-compressor-stations"],
   ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
+  ["USGS National Map", "The aerial photographs", "https://basemap.nationalmap.gov/"],
+  ["OpenStreetMap", "Lines in Canada and Mexico, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
   ["US Census Bureau", "State outlines", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
 ];
 
@@ -62,7 +64,8 @@ export const page = () => `<section class="nat" data-national aria-label="Nation
   <dl><div><dt>Since it began</dt><dd data-slot="hours"></dd></div><div><dt>Gas delivered</dt><dd data-slot="served"></dd></div><div><dt>Gas in the pipes</dt><dd data-slot="pack"></dd></div></dl>
   <button type="button" class="btn sm" data-do="reset">Put it back</button>
 </div>
-<div class="nat-foot"><div class="nat-card nat-legend" data-slot="legend"></div><div class="nat-card nat-need"><label for="nat-need">Demand <output data-slot="need">average</output></label><input id="nat-need" type="range" min="60" max="160" step="5" value="100"></div><div class="nat-zoom"><button type="button" data-do="in" aria-label="Zoom in">+</button><button type="button" data-do="out" aria-label="Zoom out">−</button><button type="button" data-do="all">US</button></div><div class="nat-scale" data-slot="scale" aria-hidden="true"></div></div>
+<div class="nat-foot"><div class="nat-card nat-legend" data-slot="legend"></div><div class="nat-card nat-need"><label for="nat-need">Demand <output data-slot="need">average</output></label><input id="nat-need" type="range" min="60" max="160" step="5" value="100"></div><div class="nat-zoom"><button type="button" data-do="in" aria-label="Zoom in">+</button><button type="button" data-do="out" aria-label="Zoom out">−</button><button type="button" data-do="all">US</button><button type="button" data-do="continent" aria-label="Show North America">All</button></div><div class="nat-scale" data-slot="scale" aria-hidden="true"></div></div>
+<p class="nat-credit">Canada and Mexico © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>
 <p class="nat-word" data-slot="word" role="status">Loading ${miles} miles of pipeline…</p>
 <noscript><p class="nat-word">The map needs JavaScript. The state-to-state flows are below.</p></noscript>
 </section>
@@ -77,11 +80,12 @@ ${eyebrow("Held to the record")}
 ${eyebrow("How it works")}
 <h2>${title("Real routes, real accounts, *real physics*.")}</h2>
 <div class="nat-how">
-<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features"))} separate lines. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${pct(0.999)} of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
-<div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down, then scales each system to the capacity EIA reports at state borders. Sizes on the map are marked **Estimated**.")}</p></div>
+<div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features"))} separate lines. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
+<div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down, then fits each system, from the sizes its owner has, to the capacity EIA reports at state borders. Sizes on the map are marked **Estimated**.")}</p></div>
 <div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines.")}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
 </div>
 <h3>Sources</h3>
 <ul class="nat-sources">${SOURCES.map(([name, what, url]) => `<li><a class="txt" href="${url}">${name}</a><span>${what}</span></li>`).join("")}</ul>
+<p class="nat-open">The Canada and Mexico layer is free to download and reuse under the same license: <a class="txt" href="/data/openstreetmap/canada-mexico.geojson.gz" download>GeoJSON, gzipped</a>.</p>
 </section>`;
