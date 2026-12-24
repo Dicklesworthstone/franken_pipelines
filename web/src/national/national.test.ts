@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { abroad, type Canada, type Facts, flowFile, type Layer, LAYERS, lines, unpack } from "./data";
 import { downstream, painted } from "./flow";
-import { clear, crowns, mercator, surface, unmercator } from "./ground";
+import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./ground";
 import { albers, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 import { mixOf, outlook, stand } from "./woods";
@@ -290,6 +290,19 @@ test("trees are planted where the crowns are, as thickly as woods grow, and kept
   expect(stand({ ...land, woods: () => 0 }, mixOf(-106.9, 48.6), keep, 1e6)).toEqual([]);
 });
 
+test("a long straight run on the map passes through the place chosen on it, on the ground too", () => {
+  for (const [lon, lat] of [[-95.2, 30.1], [-81.9, 40.4], [-121, 44]] as const)
+    for (const way of [0, 0.8, 1.6, 2.4]) {
+      const [x, y] = albers(lon, lat), half = 40_000, run = [x - half * Math.cos(way), y - half * Math.sin(way), x + 1.3 * half * Math.cos(way), y + 1.3 * half * Math.sin(way)];
+      const at = nearestOn(run, x, y), plane = flat(...lonlat(at.x, at.y)), path = laid(run, (a, b) => plane.to(...lonlat(a, b)));
+      const near = nearestOn(path.flat(), 0, 0);
+      expect(Math.hypot(near.x, near.y)).toBeLessThan(0.1);
+      expect(path[0]).toEqual(plane.to(...lonlat(run[0]!, run[1]!)));
+      expect(path.at(-1)).toEqual(plane.to(...lonlat(run[2]!, run[3]!)));
+      // Wide steps far off, so that a line hundreds of miles long stays cheap.
+      expect(path.length).toBeLessThan(900);
+    }
+});
 test("the hill view stands where the pipe can be seen, through woods, beside them and over a rise", () => {
   const turn = 0.6, across = (x: number, z: number) => z * Math.cos(turn) - x * Math.sin(turn);
   /** Whether a line from the eye to the pipe misses the ground and every crown, 36 m to the top and 5 m about the trunk. */

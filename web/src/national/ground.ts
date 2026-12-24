@@ -24,6 +24,21 @@ export const flat = (lon0: number, lat0: number) => ({
   to: (lon: number, lat: number): [x: number, z: number] => [(lon - lon0) * rad * R * Math.cos(lat0 * rad), -(lat - lat0) * rad * R],
   from: (x: number, z: number): [lon: number, lat: number] => [lon0 + x / (rad * R * Math.cos(lat0 * rad)), lat0 - z / (rad * R)],
 });
+/**
+ * A line of the map as it lies on the ground, in metres from the middle of `local`. What is straight on the map's projection
+ * bows on the ground, by 40 m over 50 km, so a run is followed step by step: 25 m near the middle and wider far away.
+ */
+export function laid(points: ArrayLike<number>, local: (x: number, y: number) => [number, number]): [number, number][] {
+  const out = [local(points[0]!, points[1]!)];
+  for (let i = 2; i + 1 < points.length; i += 2) {
+    const ax = points[i - 2]!, ay = points[i - 1]!, dx = points[i]! - ax, dy = points[i + 1]! - ay, long = Math.hypot(dx, dy);
+    for (let gone = 0; gone < long; ) {
+      gone = Math.min(long, gone + Math.max(25, Math.min(2000, Math.hypot(...out[out.length - 1]!) / 80)));
+      out.push(local(ax + (dx * gone) / long, ay + (dy * gone) / long));
+    }
+  }
+  return out;
+}
 
 /** The publisher has no picture of this place, as over open sea. */
 class Nothing extends Error {}

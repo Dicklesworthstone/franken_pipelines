@@ -15,7 +15,7 @@ import { grains } from "../scene/soil";
 import { crewOf } from "../scene/set";
 import { clouds, Stage } from "../scene/stage";
 import type { Layer, Station } from "./data";
-import { flat, type Ground, ground } from "./ground";
+import { flat, type Ground, ground, laid } from "./ground";
 import { gasFlow, lonlat, PRODUCT, PSI, speed } from "./look";
 import { outlook, Woods } from "./woods";
 
@@ -234,16 +234,7 @@ function routes(spot: Spot, land: Ground, local: (x: number, y: number) => [numb
   const group = new THREE.Group(), materials: LineMaterial[] = [];
   let run: LineMaterial | undefined;
   for (const line of spot.lines) {
-    const at: number[] = [], p = line.points, last: [number, number] = local(p[0]!, p[1]!);
-    for (let i = 2; i < p.length; i += 2) {
-      const [x, z] = local(p[i]!, p[i + 1]!), steps = Math.max(1, Math.min(400, Math.ceil(Math.hypot(x - last[0], z - last[1]) / 25)));
-      for (let s = i === 2 ? 0 : 1; s <= steps; s++) {
-        const px = last[0] + ((x - last[0]) * s) / steps, pz = last[1] + ((z - last[1]) * s) / steps;
-        if (Math.hypot(px, pz) < 30_000) at.push(px, land.height(px, pz) + 1.2, pz);
-      }
-      last[0] = x;
-      last[1] = z;
-    }
+    const at = laid(line.points, local).flatMap(([x, z]) => (Math.hypot(x, z) < 30_000 ? [x, land.height(x, z) + 1.2, z] : []));
     if (at.length < 6) continue;
     const chosen = line.link === spot.link, moving = chosen && spot.flow;
     // The dashes of the chosen line run from its first point to its last, so gas going the other way needs it reversed.
@@ -263,7 +254,7 @@ function posts(spot: Spot, land: Ground, local: (x: number, y: number) => [numbe
   const own = spot.lines.find((l) => l.link === spot.link), group = new THREE.Group();
   if (!own) return group;
   const spots: [number, number, number][] = [];
-  const path = Array.from({ length: own.points.length / 2 }, (_, i) => local(own.points[i * 2]!, own.points[i * 2 + 1]!));
+  const path = laid(own.points, local);
   for (let i = 1, gone = 0; i < path.length; i++) {
     const [ax, az] = path[i - 1]!, [bx, bz] = path[i]!, long = Math.hypot(bx - ax, bz - az);
     for (; gone < long; gone += 120) {
@@ -293,10 +284,10 @@ export async function open(spot: Spot): Promise<void> {
   box.setAttribute("aria-label", `${spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
-  const { half } = dig(spot.inches, spot.strands), own = spot.lines.find((l) => l.link === spot.link)?.points ?? [];
+  const { half } = dig(spot.inches, spot.strands), own = spot.lines.find((l) => l.link === spot.link);
   let land: Ground;
   try {
-    land = await ground(renderer, lon, lat, { turn, half }, Array.from({ length: own.length / 2 }, (_, i) => local(own[i * 2]!, own[i * 2 + 1]!)));
+    land = await ground(renderer, lon, lat, { turn, half }, own && laid(own.points, local));
   } catch (e) {
     renderer.dispose();
     throw e;
