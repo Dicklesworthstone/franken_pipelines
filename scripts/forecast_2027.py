@@ -395,12 +395,14 @@ def receipt_bounds(token_text):
     form = "%b %d %H:%M:%S.%f %Y" if "." in stamp[1] else "%b %d %H:%M:%S %Y"
     when = datetime.datetime.strptime(re.sub(r"\s+", " ", stamp[1]), form).replace(tzinfo=datetime.timezone.utc)
     accuracy = re.search(r"^Accuracy: (.+)$", token_text, re.M)
-    if not accuracy or accuracy[1].strip() == "unspecified":
-        margin = 1.0
-    else:
+    stated = re.findall(r"(0x[0-9A-Fa-f]+|\d+) (seconds|millis|micros)", accuracy[1]) if accuracy else []
+    if stated:
         units = {"seconds": 1.0, "millis": 1e-3, "micros": 1e-6}
-        margin = sum(int(n, 0) * units[u] for n, u in
-                     re.findall(r"(0x[0-9A-Fa-f]+|\d+) (seconds|millis|micros)", accuracy[1]))
+        margin = sum(int(n, 0) * units[u] for n, u in stated)
+    else:
+        # No Accuracy line, "Accuracy: unspecified", or an Accuracy whose every component openssl prints as
+        # "unspecified": none is stated, so the time policy's one second applies.
+        margin = 1.0
     return math.floor(when.timestamp() - margin), math.ceil(when.timestamp() + margin)
 
 
