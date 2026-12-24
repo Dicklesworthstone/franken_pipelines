@@ -1219,7 +1219,8 @@ impl ServiceNode {
             "batch.apportionment.show" | "batch.position.show" | "batch.qbank.show" | "batch.linefill.show" =>
                 self.show_liquids(&session, &req.verb, &req.args),
             #[cfg(feature = "m3")]
-            "linepack.solve.run" | "linepack.whatif.run" | "linepack.inventory.get" | "linepack.capacity.run" | "linepack.surge.check" =>
+            "linepack.solve.run" | "linepack.whatif.run" | "linepack.inventory.get" | "linepack.capacity.run" | "linepack.surge.check"
+            | "linepack.contract.explain" =>
                 self.run_linepack(&session, &req.verb, &req.args),
             #[cfg(feature = "m1")]
             "prover.fuel.show" if req.args.get("system").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("sys_")) =>

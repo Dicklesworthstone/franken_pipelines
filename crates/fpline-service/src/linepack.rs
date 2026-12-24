@@ -4,7 +4,7 @@ use crate::daemon::{ServiceNode, ServiceReply};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 use fpline_core::{Digest, WorldId, hash::hash, numeric::CanonicalF64};
 use fpline_envelope::{JsonValue as J, json};
-use fpline_hydro::{Binding, DayReport, EVIDENCE, Model, Refused, Snapshot, Surge};
+use fpline_hydro::{Accuracy, Binding, Choice, DayReport, EVIDENCE, Model, Refused, Snapshot, Surge, Way};
 use std::collections::BTreeMap;
 
 type Map = BTreeMap<String, J>;
@@ -125,6 +125,47 @@ fn day(d: &DayReport) -> Map {
     ])
 }
 
+fn accuracy(a: &Accuracy) -> J {
+    object([
+        ("swing_percent", maybe(a.swing_percent)),
+        ("lowest_pressure_pa", n(a.lowest_pressure_pa)),
+        ("work_percent", maybe(a.work_percent)),
+    ])
+}
+
+fn way(w: &Way) -> J {
+    object([
+        ("rung", J::string(w.rung)),
+        ("step_s", maybe(w.step_s)),
+        ("event_step_s", maybe(w.event_step_s)),
+        ("asked_for_by_document", J::Bool(w.own)),
+        ("steps", count(w.steps)),
+        ("newton_iterations", count(w.iterations)),
+        ("error", w.error.as_ref().map_or(J::Null, accuracy)),
+        ("passed_over_because", w.why_not.as_ref().map_or(J::Null, J::string)),
+    ])
+}
+
+/// What to do about a choice, in a sentence or two.
+fn advice(c: &Choice) -> String {
+    let best = &c.ways[c.chosen];
+    let Some((step, event_step)) = best.step_s.zip(best.event_step_s) else {
+        return "nothing in this run moves the gas enough to matter, so its settled state is accurate enough.".into();
+    };
+    let own = c.ways.iter().find(|w| w.own).filter(|w| w.error.is_some()).map(|w| w.iterations);
+    let steps = format!("steps of {} s, cut to {} s after an event,", step.get(), event_step.get());
+    if best.own {
+        return format!("the document's own {steps} are the cheapest that are accurate enough.");
+    }
+    let saved = own.map_or(String::new(), |own| format!(" against {own} for the document's own"));
+    format!(
+        "{steps} are the cheapest that are accurate enough: {} iterations{saved}. Its run line takes `step_s={} event_step_s={}`.",
+        best.iterations,
+        step.get(),
+        event_step.get()
+    )
+}
+
 /// What a day meant for the customers, in a sentence.
 fn customers(d: &DayReport) -> String {
     let short: Vec<String> = d
@@ -186,6 +227,26 @@ impl Linepack {
                 let human = format!("{system} holds {:.0} t of gas when settled.", s.linepack_kg.get() / 1e3);
                 let pipes = list(&s.pipes_kg, |(name, kg)| object([("pipe", J::string(name)), ("mass_kg", n(*kg))]));
                 (Map::from([("linepack_kg".into(), n(s.linepack_kg)), ("pipes".into(), pipes)]), human)
+            }
+            "linepack.contract.explain" => {
+                let within = if args.contains_key("within") { Self::text(args, "within")? } else { "" };
+                let c = self.model.choose(within)?;
+                let data = Map::from([
+                    ("allowed".into(), accuracy(&c.allowed)),
+                    ("chosen".into(), way(&c.ways[c.chosen])),
+                    ("passed_over".into(), J::Array(c.ways.iter().enumerate().filter(|(i, _)| *i != c.chosen).map(|(_, w)| way(w)).collect())),
+                    (
+                        "judged_against".into(),
+                        object([
+                            ("step_s", n(c.finer_step_s)),
+                            ("event_step_s", n(c.finer_event_step_s)),
+                            ("cells_to_one", J::unsigned(c.finer_cells.into())),
+                            ("newton_iterations", count(c.finer_iterations)),
+                            ("settled_to", accuracy(&c.finer_settled_to)),
+                        ]),
+                    ),
+                ]);
+                (data, format!("{system}: {}", advice(&c)))
             }
             "linepack.capacity.run" => {
                 let place = Self::text(args, "place")?;
@@ -252,6 +313,7 @@ impl ServiceNode {
             "linepack.whatif.run" => &["events"],
             "linepack.capacity.run" => &["place"],
             "linepack.surge.check" => &["line"],
+            "linepack.contract.explain" => &["within"],
             _ => &[],
         };
         if let Some(k) = args.keys().find(|k| !takes.contains(&k.as_str())) {

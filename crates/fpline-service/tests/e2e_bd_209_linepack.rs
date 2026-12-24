@@ -114,7 +114,22 @@ fn a_day_a_what_if_an_inventory_and_a_capacity_match_the_reference() {
     near(&surge, "sudden_rise_pa", 1_785_000.0, 0.0);
     near(&surge, "peak_pa", 850.0 * 9.806_65 * 400.0 + 1_785_000.0, 2.0);
 
-    for reply in [&day, &eased, &held, &most, &surge] {
+    // Half-hour steps cut short after the trip do, on under half the work of the document's own. Its errors are measured
+    // against a finer run, and the day above is one of the ways it passed over.
+    let steps = answer(&mut n, "linepack.contract.explain", &[]);
+    assert_eq!((number(&steps, "chosen/step_s"), number(&steps, "chosen/event_step_s")), (1_800.0, 30.0));
+    near(&steps, "chosen/error/swing_percent", 0.38, 0.05);
+    near(&steps, "allowed/lowest_pressure_pa", 5e4, 0.0);
+    let J::Array(others) = at(&steps, "passed_over") else { panic!("the others are a list") };
+    let own = others.iter().find(|w| at(w, "asked_for_by_document") == &J::Bool(true)).unwrap();
+    assert_eq!(at(own, "newton_iterations"), at(&day, "receipt/newton_iterations"));
+    assert!(number(&steps, "chosen/newton_iterations") < 0.5 * number(own, "newton_iterations"));
+    assert!(others.iter().all(|w| at(w, "passed_over_because").as_str().is_some_and(|why| !why.is_empty())));
+    // Allowing less error costs more steps.
+    let strict = answer(&mut n, "linepack.contract.explain", &[("within", "swing_percent=0.3")]);
+    assert!(number(&strict, "chosen/newton_iterations") > number(&steps, "chosen/newton_iterations"));
+
+    for reply in [&day, &eased, &held, &most, &surge, &steps] {
         assert_eq!(at(reply, "evidence_class").as_str(), Some("ModelledUncalibrated"));
         assert_eq!((at(reply, "binding"), at(reply, "world").as_str()), (&J::Bool(false), Some(WORLD)));
     }
@@ -142,9 +157,15 @@ fn every_refusal_has_its_registered_name_and_exit() {
         ("linepack.capacity.run", vec![("place", "nowhere")]),
         ("linepack.solve.run", vec![("swing_kg", "0")]),
         ("linepack.surge.check", vec![("line", "length_m=1")]),
+        ("linepack.contract.explain", vec![("within", "speed=1")]),
+        ("linepack.contract.explain", vec![("within", "")]),
+        ("linepack.contract.explain", vec![("place", "city")]),
     ] {
         assert_eq!(refused(&mut n, verb, &args), unanswered(), "{verb} {args:?}");
     }
+    // Nothing here is fine enough to judge a hundredth of a percent by.
+    let unproven = law(230, "EvidenceCeilingExceeded");
+    assert_eq!(refused(&mut n, "linepack.contract.explain", &[("within", "swing_percent=0.01")]), unproven);
     let mut strict = installed(&TRIP.replace("floor_pa=5.0e6", "floor_pa=6.0e6"));
     assert_eq!(refused(&mut strict, "linepack.inventory.get", &[]), law(131, "InfeasibleBoundary"));
     let mut coarse = installed(&TRIP.replace("run hours=24", "run hours=24 step_s=3600"));
@@ -196,7 +217,12 @@ fn conforms(root: &J, schema: &J, v: &J, path: &str) {
     };
     assert!(typed, "{path} is {v:?}");
     match v {
-        J::Array(rows) => rows.iter().enumerate().for_each(|(i, row)| conforms(root, schema.get("items").unwrap(), row, &format!("{path}/{i}"))),
+        J::Array(rows) => {
+            if let Some(J::Number(most)) = schema.get("maxItems") {
+                assert!(rows.len() <= most.parse().unwrap(), "{path} has {} items", rows.len());
+            }
+            rows.iter().enumerate().for_each(|(i, row)| conforms(root, schema.get("items").unwrap(), row, &format!("{path}/{i}")));
+        }
         J::Object(map) => {
             let Some(J::Array(keys)) = schema.get("required") else { panic!("{path} requires nothing") };
             for k in keys {
@@ -271,7 +297,8 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
         seen.push(row.id.as_str());
     }
     seen.sort_unstable();
-    assert_eq!(seen, ["linepack.capacity.run", "linepack.inventory.get", "linepack.solve.run", "linepack.surge.check", "linepack.whatif.run"]);
+    let all = ["capacity.run", "contract.explain", "inventory.get", "solve.run", "surge.check", "whatif.run"].map(|v| format!("linepack.{v}"));
+    assert_eq!(seen, all);
 
     let words = ["linepack", "capacity", "run", "--place", "nowhere"].map(str::to_owned);
     let (code, envelope) = run(&cli, &dir, &words);
