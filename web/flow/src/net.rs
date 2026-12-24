@@ -5,7 +5,7 @@
 //! 1. [`Net::balance`] finds the flow in every run that balances every place and spends the least against friction.
 //! 2. [`Net::pressurise`] walks that flow downstream and sets pressures: friction and height lower or raise them, listed
 //!    compressor stations bring them back to [`TOP`], and where one would fall below [`BOTTOM`] with no station listed,
-//!    the model supposes one and counts it.
+//!    the model supposes one, or as many in a row as a long run needs, and counts them.
 //! 3. [`Net::step`] moves the network through time. Gas in a pipe is stored as pressure, so shutting a line shows first as
 //!    pressure falling downstream, hours before anyone goes short.
 //!
@@ -28,6 +28,14 @@ const FREE: f64 = 1.02 * TOP;
 const HELD: f64 = 1.12 * TOP;
 /// How much harder gas finds it to pass a station backwards: the station's check valve.
 const CHECK: f64 = 1e6;
+/// Rounds a step may take to settle. An ordinary one takes three or four.
+const ROUNDS: usize = 200;
+/// A step has settled when no flow changes by more than this share of all the gas moving, and no pressure by this share of
+/// [`TOP`]. Every round balances each place on its own, so gas is accounted for far more closely than this.
+const SETTLED: f64 = 1e-7;
+/// How far a station's suction may fall under what its ratio gives before it is put right within the step and not at the
+/// start of the next. Under 1, so suction never reaches nothing.
+const BAND: f64 = 0.25;
 
 pub type Refused = String;
 
@@ -37,12 +45,48 @@ struct Fit {
     lift: f64,
     /// Squared pressure a station adds, signed toward b.
     boost: f64,
-    /// Extra resistance of a part-shut valve, as a multiple of the pipe's own.
+    /// Extra resistance of a part-shut valve, as a multiple of the pipe's own. Below nothing where stations along the run
+    /// keep its gas dense, so that it loses less.
     valve: f64,
+    /// What the stations add now: `boost`, or less where they have too little to draw on or nowhere to put it.
+    now: f64,
+    /// The share of the squared delivery pressure that is the stations' own work.
+    keep: f64,
+    /// Stations along the run, alike and evenly spaced.
+    count: f64,
+    /// Slope of the run as gas feels it: `lift` is this times the sum of the squared pressures at its ends.
+    tilt: f64,
     /// The one way a station lets gas pass: 1 toward b, −1 toward a, 0 for a plain pipe.
     way: f64,
     shut: bool,
     off: bool,
+}
+
+/// Stations in a row along one run: how many, the ratio of squared pressures across each, and the share of the run's fall
+/// that its start still sees.
+struct Spans {
+    count: u32,
+    ratio: f64,
+    left: f64,
+}
+
+/// The fewest stations, alike and evenly spaced, that take gas from squared pressure `start` to `end` against `fall`, none
+/// of them working across more than [`BOTTOM`] to [`TOP`].
+fn spans(start: f64, end: f64, fall: f64) -> Option<Spans> {
+    (1..=400).find_map(|count: u32| {
+        let part = fall / f64::from(count);
+        let ends = |ratio: f64| (0..count).fold(start, |y, _| ratio * (y - part));
+        let (mut low, mut high) = (1.0, (TOP / BOTTOM).powi(2));
+        if start <= part || ends(high) < end {
+            return None;
+        }
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            if ends(mid) >= end { high = mid } else { low = mid }
+        }
+        let left = (0..count).fold((0.0, 1.0), |(sum, each), _| (sum + each, each / high)).0 / f64::from(count);
+        Some(Spans { count, ratio: high, left })
+    })
 }
 
 pub struct Net {
@@ -54,6 +98,8 @@ pub struct Net {
     fit: Vec<Fit>,
     /// Flow in each run, standard m³/s from a to b.
     pub flow: Vec<f64>,
+    /// The flows it was opened with. [`Net::reset`] solves from these again, so that it ends exactly where it began.
+    pub began: Vec<f64>,
     /// Pressure at each place, Pa.
     pub pressure: Vec<f64>,
     /// How much of what each place wants to put in or take out it gets, 0 to 1.
@@ -122,6 +168,7 @@ impl Net {
         Ok(Net {
             fit: vec![Fit::default(); runs.len()],
             flow: vec![0.0; runs.len()],
+            began: vec![0.0; runs.len()],
             pressure: vec![TOP; n],
             served: vec![1.0; n],
             potential: vec![0.0; n],
@@ -283,7 +330,7 @@ impl Net {
     }
 
     /// Sets the pressures that go with the balanced flow, and the stations and valves that make them.
-    pub fn pressurise(&mut self) {
+    pub fn pressurise(&mut self) -> Result<(), Refused> {
         let n = self.height.len();
         let tiny = 1e-9 * self.throughput();
         let mut into: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -299,7 +346,8 @@ impl Net {
         let arrives = |net: &Net, square: &[f64], i: usize| {
             let r = &net.runs[i];
             let (up, down) = if net.flow[i] > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
-            let half = GRAVITY * (net.height[down] - net.height[up]) / net.gas.zrt;
+            // Exact for gas at rest: (1 − tanh x) / (1 + tanh x) is e^−2x, the barometric law in squared pressure.
+            let half = (GRAVITY * (net.height[down] - net.height[up]) / net.gas.zrt).tanh();
             (square[up] * (1.0 - half) - r.head(&net.gas, net.flow[i]).0.abs()) / (1.0 + half)
         };
         for &i in &order {
@@ -318,37 +366,91 @@ impl Net {
         for i in 0..self.runs.len() {
             let r = self.runs[i];
             let shut = self.fit[i].shut;
-            let lift = -2.0 * GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt * (square[r.a] + square[r.b]) / 2.0;
+            let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
+            let both = square[r.a] + square[r.b];
             let (h, _) = r.head(&self.gas, self.flow[i]);
-            // What must be added toward b, beyond friction and height, for the two pressures and the flow to agree.
-            let rest = square[r.b] - square[r.a] + h - lift;
-            let mut fit = Fit { lift, shut, ..Fit::default() };
             let along = if self.flow[i] < 0.0 { -1.0 } else { 1.0 };
+            let (up, down) = if along > 0.0 { (square[r.a], square[r.b]) } else { (square[r.b], square[r.a]) };
+            // Friction and climb on the way down, and what must be added for the two pressures and the flow to agree.
+            let fall = (h + tilt * both) * along;
+            let rest = down - up + fall;
+            let mut fit = Fit { tilt, shut, ..Fit::default() };
             if self.flow[i].abs() <= tiny {
                 fit.valve = 1e15; // nothing moves here: a closed valve between two pressures
-            } else if rest * along > 1e-9 * TOP * TOP {
-                fit.boost = rest;
+            } else if rest > 1e-9 * TOP * TOP {
+                let s = spans(up, down, fall).ok_or_else(|| format!("no number of stations takes run {i}'s gas along it"))?;
                 fit.way = along;
+                fit.count = f64::from(s.count);
+                if s.count == 1 {
+                    fit.boost = rest * along;
+                    fit.keep = rest / down;
+                } else {
+                    fit.boost = (down - up + s.left * fall) * along;
+                    fit.keep = 1.0 - s.ratio.powf(-fit.count);
+                    fit.valve = s.left - 1.0;
+                    fit.tilt *= s.left;
+                    self.supposed += s.count as usize - 1;
+                }
+                fit.now = fit.boost;
             } else {
-                fit.valve = -rest * along / h.abs();
+                fit.valve = (-rest / h.abs()).max(0.0);
             }
+            fit.lift = -fit.tilt * both;
             self.fit[i] = fit;
         }
         self.pressure = square.iter().map(|v| v.sqrt()).collect();
         self.served = vec![1.0; n];
+        Ok(())
     }
 
     /// The driving fall a run needs for flow `q`, with its valve and check valve, and the slope.
     fn law(&self, i: usize, q: f64) -> (f64, f64) {
         let f = &self.fit[i];
         let (h, s) = self.runs[i].head(&self.gas, q);
-        let m = (1.0 + f.valve.max(0.0)) * if f.way * q < 0.0 { CHECK } else { 1.0 };
+        let m = (1.0 + f.valve) * if f.way * q < 0.0 { CHECK } else { 1.0 };
         (h * m, s * m)
     }
 
     fn push(&self, i: usize) -> f64 {
         let f = &self.fit[i];
-        f.lift + if f.off { 0.0 } else { f.boost }
+        f.lift + f.now
+    }
+
+    /// What stations and slopes add over the coming step, from the pressures it starts at. A station holds its delivery
+    /// pressure: it backs off as its suction rises. As its suction falls it keeps its ratio, so it can't draw on nothing.
+    fn arrange(&mut self) {
+        for (r, f) in self.runs.iter().zip(&mut self.fit) {
+            let (a, b) = (self.pressure[r.a].powi(2), self.pressure[r.b].powi(2));
+            f.lift = -f.tilt * (a + b);
+            let (down, most) = (if f.way > 0.0 { b } else { a }, f.boost.abs());
+            let now = if f.off { 0.0 } else { (f.keep * down).min(TOP * TOP - (down - f.now.abs())).clamp(0.0, most) };
+            // Squaring a root loses the last digit, and a base state should stay exactly where it is.
+            f.now = f.way * if now > most * (1.0 - 1e-12) { most } else { now };
+        }
+    }
+
+    /// Cuts back whatever adds more than the pressures of this round allow, and says whether anything did. Cuts only ever
+    /// go one way within a step, so they come to an end. `ease` also backs off stations that push past [`TOP`]; that is
+    /// closed in on over a few steps, and need not be exact in each.
+    fn trim(&mut self, square: &[f64], ease: bool) -> bool {
+        let slack = 1e-9 * TOP * TOP;
+        let mut cut = false;
+        for (r, f) in self.runs.iter().zip(&mut self.fit) {
+            if f.shut {
+                continue;
+            }
+            let (a, b) = (square[r.a].max(0.0), square[r.b].max(0.0));
+            let (down, now) = (if f.way > 0.0 { b } else { a }, f.now.abs());
+            if now > 0.0 && (now > (f.keep + BAND * (1.0 - f.keep)) * down + slack || ease && down > 1.02 * TOP * TOP) {
+                f.now = f.way * (f.keep * down).min((now - (down - TOP * TOP)).max(0.0));
+                cut = true;
+            }
+            if f.lift.abs() > (1.0 + BAND) * f.tilt.abs() * (a + b) + slack {
+                f.lift = -f.tilt * (a + b);
+                cut = true;
+            }
+        }
+        cut
     }
 
     /// How much of its amount a place gets at pressure `p`, and the slope with pressure.
@@ -373,13 +475,15 @@ impl Net {
             return Err("a step needs a positive length of time".into());
         }
         let n = self.height.len();
-        let floor = 14.7 * PSI;
+        let floor = 0.01 * PSI; // only so that no root or division meets a zero
+        self.arrange();
         let old = self.pressure.clone();
         let mut p = old.clone();
         let mut q = self.flow.clone();
         let scale = self.throughput();
         let mut report = Report::default();
-        for round in 1..=60 {
+        let (mut since, mut cuts) = (0, 0);
+        for round in 1..=ROUNDS {
             let mut w = vec![0.0; q.len()];
             let mut still = vec![0.0; q.len()];
             let mut right = vec![0.0; n];
@@ -403,7 +507,8 @@ impl Net {
             }
             let square = self.solve(&w, &extra, &right)?;
             // Late rounds take shorter strides, for a delivery that flickers at the edge of its pressure.
-            let stride = if round > 20 { 0.5 } else { 1.0 };
+            since += 1;
+            let stride = if since > 20 { 0.5 } else { 1.0 };
             let mut change: f64 = 0.0;
             for (i, r) in self.runs.iter().enumerate() {
                 let new = if self.fit[i].shut { 0.0 } else { still[i] + w[i] * (square[r.a] - square[r.b]) };
@@ -418,10 +523,15 @@ impl Net {
                 p[i] = new;
             }
             report.rounds = round;
-            if change < 1e-9 {
+            if change < 1e-3 && self.trim(&square, cuts < 2) {
+                since = 0;
+                cuts += 1;
+                continue;
+            }
+            if change < SETTLED {
                 break;
             }
-            if round == 60 && change > 1e-5 {
+            if round == ROUNDS && change > 1e-5 {
                 return Err(format!("a step of {dt} s hadn't settled after {round} rounds"));
             }
         }
@@ -431,9 +541,23 @@ impl Net {
         let put: Vec<f64> = (0..n).map(|i| self.wants(i) * self.served[i]).collect();
         let stored: Vec<f64> = (0..n).map(|i| self.hold[i] * (p[i] - old[i]) / dt).collect();
         report.imbalance = self.gap(&q, &put, Some(&stored)) / scale;
+        if report.imbalance > 1e-4 {
+            return Err(format!("a step of {dt} s lost track of {:.2}% of the gas", report.imbalance * 100.0));
+        }
         self.pressure = p;
         self.flow = q;
         Ok(report)
+    }
+
+    /// Back to the base state, with everything open and running and every delivery at its average.
+    pub fn reset(&mut self) -> Result<Report, Refused> {
+        self.fit.fill(Fit::default());
+        self.served.fill(1.0);
+        self.need = 1.0;
+        self.flow.copy_from_slice(&self.began);
+        let r = self.balance()?;
+        self.pressurise()?;
+        Ok(r)
     }
 
     /// Shuts or opens a run.
@@ -475,14 +599,15 @@ impl Net {
         if want > 0.0 { got / want } else { 1.0 }
     }
 
-    /// Shaft power of a run's compressor now, W.
+    /// Shaft power of a run's compressors now, W.
     #[must_use]
     pub fn power(&self, i: usize) -> f64 {
         let f = &self.fit[i];
-        if f.boost == 0.0 || f.off || self.flow[i] * f.way <= 0.0 {
+        if self.flow[i] * f.now <= 0.0 {
             return 0.0;
         }
-        let high = self.pressure[if f.boost > 0.0 { self.runs[i].b } else { self.runs[i].a }];
-        compression(&self.gas, self.flow[i], (high * high - f.boost.abs()).max(PSI * PSI).sqrt(), high)
+        let high = self.pressure[if f.way > 0.0 { self.runs[i].b } else { self.runs[i].a }];
+        let ratio = (1.0 - f.now.abs() / (high * high)).max(1e-6).powf(-0.5 / f.count);
+        f.count * compression(&self.gas, self.flow[i], high / ratio, high)
     }
 }

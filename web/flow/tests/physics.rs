@@ -51,7 +51,7 @@ fn one_pipe_falls_by_the_general_flow_equation() {
     let r = n.balance().unwrap();
     close(n.flow[0], q, 1e-9);
     assert!(r.imbalance < 1e-10);
-    n.pressurise();
+    n.pressurise().unwrap();
     close(n.pressure[1], (TOP * TOP - fall).sqrt(), 1e-9);
     // Speed from mass: what passes a section each second is density times area times speed.
     let p = n.pressure[1];
@@ -98,27 +98,28 @@ fn the_balance_spends_the_least_work_of_any_that_delivers() {
 fn gas_at_rest_follows_the_barometric_law() {
     let climb = 600.0;
     let run = Run::pipe(&GAS, 0, 1, 5e4, 0.6, 1.0);
-    let mut n = Net::new(GAS, vec![run], vec![0.0, climb], vec![1.0, -1.0], vec![false; 2]).unwrap();
+    let mut n = Net::new(GAS, vec![run], vec![0.0, climb], vec![0.01, -0.01], vec![false; 2]).unwrap();
     n.balance().unwrap();
-    n.pressurise();
-    // One cubic metre a second is next to rest: friction takes under a millionth.
-    close(n.pressure[1], TOP * (-GRAVITY * climb / GAS.zrt).exp(), 2e-5);
+    n.pressurise().unwrap();
+    // Ten litres a second is next to rest: friction takes a few parts in a billion.
+    close(n.pressure[1], TOP * (-GRAVITY * climb / GAS.zrt).exp(), 1e-8);
     // Downhill the pressure would pass the stations' own, and a regulator holds it there.
     let mut n = Net::new(GAS, vec![run], vec![climb, 0.0], vec![1.0, -1.0], vec![false; 2]).unwrap();
     n.balance().unwrap();
-    n.pressurise();
+    n.pressurise().unwrap();
     close(n.pressure[1], TOP, 1e-12);
 }
 
+/// 350 miles of 34-inch pipe. At this flow gas falls from 1,000 to 517 psi in 70 miles, so a station every 70 is enough.
 fn trunk(stations: &[usize]) -> Net {
     let count = 11;
     let runs = (0..count - 1).map(|i| Run::pipe(&GAS, i, i + 1, 35.0 * MILE, 0.85, 1.0)).collect();
     let mut put = vec![0.0; count];
-    put[0] = 420.0;
-    put[count - 1] = -420.0;
+    put[0] = 380.0;
+    put[count - 1] = -380.0;
     let mut n = Net::new(GAS, runs, vec![0.0; count], put, (0..count).map(|i| stations.contains(&i)).collect()).unwrap();
     n.balance().unwrap();
-    n.pressurise();
+    n.pressurise().unwrap();
     n
 }
 
@@ -176,6 +177,59 @@ fn a_shut_line_starves_downstream_after_hours_and_fills_upstream() {
     close(n.delivered(), 1.0, 1e-3);
 }
 
+/// Steps the network on and holds it to account: whatever is in the pipes came in and hasn't gone out.
+fn hours_of(n: &mut Net, hours: usize) {
+    let through: f64 = n.put.iter().map(|v| v.max(0.0)).sum::<f64>().max(1.0);
+    for hour in 0..hours {
+        let was = n.pack();
+        n.step(3_600.0).unwrap();
+        let moved: f64 = (0..n.put.len()).map(|i| n.put[i] * n.served[i]).sum::<f64>() * 3_600.0;
+        let extra = (n.pack() - was - moved) / (through * 3_600.0);
+        assert!(extra.abs() < 1e-6, "hour {hour}: {extra:e} of the flow came from nowhere");
+        assert!(n.pressure.iter().all(|p| *p > 0.0 && *p < 1.13 * TOP), "hour {hour}: {:?}", n.pressure);
+    }
+}
+
+#[test]
+fn stations_with_nothing_to_draw_on_make_no_gas_and_none_is_pushed_past_its_pressure() {
+    // Heights that rise and fall, more gas than one station every 70 miles can carry, and three ways to starve it.
+    let heights = [0.0, 200.0, 900.0, 1_500.0, 700.0, 300.0, 100.0, 900.0, 1_200.0, 300.0, 0.0];
+    for (flow, hills) in [(380.0, false), (420.0, false), (380.0, true), (420.0, true)] {
+        for shut in [0, 2, 5, 9] {
+            let runs = (0..10).map(|i| Run::pipe(&GAS, i, i + 1, 35.0 * MILE, 0.85, 1.0)).collect();
+            let mut put = vec![0.0; 11];
+            (put[0], put[10]) = (flow, -flow);
+            let height = if hills { heights.to_vec() } else { vec![0.0; 11] };
+            let mut n = Net::new(GAS, runs, height, put, (0..11).map(|i| [2, 4, 6, 8].contains(&i)).collect()).unwrap();
+            n.balance().unwrap();
+            n.pressurise().unwrap();
+            hours_of(&mut n, 3);
+            close(n.delivered(), 1.0, 1e-9);
+            n.shut(shut, true);
+            hours_of(&mut n, 150);
+            assert!(n.delivered() < 0.05, "cut at {shut}, still delivering {}", n.delivered());
+        }
+    }
+}
+
+#[test]
+fn a_run_too_long_for_one_station_is_given_several_and_pays_for_each() {
+    // Five stretches with a listed station after each, against the same pipe as a single run with one at its end.
+    let line = |count: usize| {
+        let runs = (0..count).map(|i| Run::pipe(&GAS, i, i + 1, 350.0 * MILE / count as f64, 0.85, 1.0)).collect();
+        let mut put = vec![0.0; count + 1];
+        (put[0], put[count]) = (380.0, -380.0);
+        let mut n = Net::new(GAS, runs, vec![0.0; count + 1], put, vec![true; count + 1]).unwrap();
+        n.balance().unwrap();
+        n.pressurise().unwrap();
+        n
+    };
+    let (apart, whole) = (line(5), line(1));
+    let power = |n: &Net| (0..n.runs.len()).map(|i| n.power(i)).sum::<f64>();
+    assert_eq!((apart.supposed, whole.supposed), (0, 4));
+    close(power(&whole), power(&apart), 1e-9);
+}
+
 #[test]
 fn a_smaller_step_changes_the_answer_less_and_less() {
     let run = |steps: u32| {
@@ -205,6 +259,26 @@ fn stopping_a_station_lowers_what_lies_beyond_it_and_saves_its_power() {
     }
     assert!(n.pressure[7] < before - 5.0 * PSI);
     assert_eq!(n.power(5), 0.0);
+}
+
+#[test]
+fn putting_it_back_ends_exactly_where_it_began() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    let (flow, pressure, power) = (n.flow.clone(), n.pressure.clone(), n.power(5));
+    n.shut(3, true);
+    n.need = 1.3;
+    n.stop(6, true);
+    for _ in 0..12 {
+        n.step(3_600.0).unwrap();
+    }
+    assert!(n.pressure != pressure && n.flow != flow);
+    n.reset().unwrap();
+    assert_eq!(n.flow, flow);
+    assert_eq!(n.pressure, pressure);
+    assert_eq!(n.power(5), power);
+    assert!(power > 0.0);
+    assert_eq!(n.need, 1.0);
+    assert_eq!(n.delivered(), 1.0);
 }
 
 #[test]

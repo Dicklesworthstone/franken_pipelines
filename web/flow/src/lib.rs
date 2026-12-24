@@ -39,6 +39,7 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     let at = 4 + runs * RUN;
     let place = |k: usize| v[at + k * places..at + (k + 1) * places].to_vec();
     let mut net = Net::new(gas, list, place(0), place(1), place(2).iter().map(|s| *s > 0.0).collect())?;
+    net.began.copy_from_slice(&flow);
     net.flow = flow;
     Ok(net)
 }
@@ -104,7 +105,7 @@ pub mod exports {
         }
         with(|n| {
             let r = n.balance()?;
-            n.pressurise();
+            n.pressurise()?;
             Ok(r.rounds as f64)
         })
     }
@@ -112,15 +113,7 @@ pub mod exports {
     /// Back to the year's own flows, with everything open and running.
     #[unsafe(no_mangle)]
     pub extern "C" fn fl_reset() -> f64 {
-        with(|n| {
-            for i in 0..n.runs.len() {
-                n.shut(i, false);
-            }
-            n.need = 1.0;
-            let r = n.balance()?;
-            n.pressurise();
-            Ok(r.rounds as f64)
-        })
+        with(|n| n.reset().map(|r| r.rounds as f64))
     }
 
     #[unsafe(no_mangle)]
