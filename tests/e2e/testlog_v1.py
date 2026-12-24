@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -332,6 +333,10 @@ def f64_spelling(number: float) -> str:
     `format!("{number:e}")`, the plain one on a tie: "-14236", "0.1", "1e16", "1.23e-4". Both use the
     shortest digits that read back to the same bits, as Python's repr does, but repr lays them out
     differently ("-14236.0", "1e-07"), and the Rust validator fails a record spelled that way under V-20.
+
+    When the value lies exactly halfway between two shortest spellings, repr takes the one ending in an even
+    digit and Rust takes the upper one: 3835952787705.78125 is "3835952787705.7812" in Python and
+    "3835952787705.7813" in Rust. This function follows Rust.
     """
     number = float(number)
     if not math.isfinite(number) or (number == 0.0 and math.copysign(1.0, number) < 0.0):
@@ -343,6 +348,14 @@ def f64_spelling(number: float) -> str:
         return "0"
     exponent = int(power or 0) - len(fraction) + len(digits) - len(digits.rstrip("0"))
     digits = digits.rstrip("0")
+    # repr's digits are the shortest that read back. If the next spelling up at the same length is exactly as close
+    # and also reads back, the value is a tie, and Rust's shortest formatting (core::fmt) takes that upper spelling.
+    scale, exact = Fraction(10) ** exponent, Fraction(abs(number))
+    upper = (int(digits) + 1) * scale
+    if upper - exact == exact - int(digits) * scale and float(upper) == abs(number):
+        raised = str(int(digits) + 1)
+        exponent += len(raised) - len(raised.rstrip("0"))
+        digits = raised.rstrip("0")
     point = len(digits) + exponent
     if exponent >= 0:
         plain = digits + "0" * exponent
@@ -1776,6 +1789,11 @@ def f64_spelling_self_test() -> int:
         (-14236.0, "-14236"), (123456.0, "123456"), (1e16, "1e16"), (1e21, "1e21"), (1.5e300, "1.5e300"),
         (1e-7, "1e-7"), (0.00123, "0.00123"), (0.000123, "1.23e-4"), (5e-324, "5e-324"),
         (1.7976931348623157e308, "1.7976931348623157e308"), (12345678901234567890.0, "12345678901234567000"),
+        # Exact ties between two shortest spellings, as Rust's `to_string` spelled them in a scratch program on an rch
+        # worker: Rust takes the upper one whichever digit is even (repr gives ...7812, ...5.62 and ...5.9062 here).
+        (3835952787705.78125, "3835952787705.7813"), (84142281553725.625, "84142281553725.63"),
+        (-563625272105.90625, "-563625272105.9063"), (831753562761085.75, "831753562761085.8"),
+        (-985317303123520.75, "-985317303123520.8"),
     )
     for number, spelling in vectors:
         assert f64_spelling(number) == spelling, (number, f64_spelling(number), spelling)
