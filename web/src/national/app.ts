@@ -4,6 +4,7 @@ import { type Abroad, abroad, type Facts, fetched, flowFile, type Layer, LAYERS,
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
 import { albers, bore, type Colour, gasFlow, LEGEND, lonlat, long, nearestOn, pace, PRODUCT, PSI, RAMP, speed, style, wide, within } from "./look";
+import { patch } from "./patch";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
 declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
@@ -133,6 +134,8 @@ async function start() {
     playing = on;
     play.innerHTML = mark(on ? PAUSE : PLAY);
     play.setAttribute("aria-label", on ? "Pause" : "Carry on");
+    // Read out when a line is picked, and not again with every step.
+    side.setAttribute("aria-live", on ? "off" : "polite");
     next();
   };
   const tell = () => {
@@ -216,6 +219,7 @@ async function start() {
     const r = runOf(link);
     return r < 0 ? -1 : ([flow.a[r]!, flow.b[r]!].find((p) => flow.pumping[p]) ?? -1);
   };
+  let standing = false;
   const facing = () => {
     if (!chosen) return;
     const i = chosen.link, layer = layerOf(i), owner = ownerOf(i), r = runOf(i), shut = shutRuns.has(r), place = pumped(i);
@@ -238,12 +242,12 @@ async function start() {
     const where = here ? ` in ${esc(facts.states[here]!)}` : home ? "" : " offshore";
     const [lon, lat] = lonlat(chosen.x, chosen.y);
     const act = (name: string, text: string, on?: boolean) => `<button type="button" class="btn sm" data-do="${name}"${on === undefined ? "" : ` aria-pressed="${on}"`}>${text}</button>`;
-    side.innerHTML = `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+    patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
 <h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
-<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand">Stand here in 3D</button>${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
-<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`;
+<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
+<p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
   };
   const choose = (link: number, x: number, y: number) => {
@@ -263,9 +267,9 @@ async function start() {
     awayOn = i;
     const { layer, country, operator, name, diameter, way } = away!.about[i]!;
     const rows = [["Name", name === operator ? undefined : name], ["Pipe", diameter && wide(diameter)]].filter((r) => r[1]).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v!)}</dd></div>`).join("");
-    side.innerHTML = `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
+    patch(side, `<button type="button" class="nat-x" data-do="close" aria-label="Close">×</button>
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}</p>
-<h2>${esc(operator ?? "Operator not given")}</h2><p>A line in ${country === "CA" ? "Canada" : "Mexico"}, drawn by OpenStreetMap’s volunteers. <a class="txt" href="https://www.openstreetmap.org/way/${way}">See it there</a></p>${rows ? `<dl>${rows}</dl>` : ""}`;
+<h2>${esc(operator ?? "Operator not given")}</h2><p>A line in ${country === "CA" ? "Canada" : "Mexico"}, drawn by OpenStreetMap’s volunteers. <a class="txt" href="https://www.openstreetmap.org/way/${way}">See it there</a></p>${rows ? `<dl>${rows}</dl>` : ""}`);
     side.hidden = false;
     strokes();
   };
@@ -558,9 +562,9 @@ async function start() {
 
   /* ---------- Standing beside it ---------- */
   async function stand({ link, x, y }: Chosen) {
-    const b = $<HTMLButtonElement>(side, '[data-do="stand"]');
-    b.disabled = true;
-    b.textContent = "Loading the ground…";
+    if (standing) return;
+    standing = true;
+    facing();
     try {
       const { open } = await import("./stand");
       const at = nearestOn(map.shape(link), x, y), st = station(link), reach = 6000;
@@ -588,6 +592,7 @@ async function start() {
     } catch (e) {
       say(`The 3D view didn’t open: ${e instanceof Error ? e.message : e}`);
     }
+    standing = false;
     map.moving = !reduced;
     map.redraw();
     facing();

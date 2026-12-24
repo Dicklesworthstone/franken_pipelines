@@ -61,8 +61,12 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the picked line shows a pressure", /psi/.test(await text("side")));
     await shot("3-picked");
     await page.click('[data-do="shut"]');
+    await page.locator('[data-do="shut"]').evaluate((b) => (b as HTMLElement).focus());
+    const button = await page.locator('[data-do="shut"]').elementHandle();
     await page.waitForFunction(() => /(\d+ d )?[\d.]+ h/.test(document.querySelector('[data-slot="hours"]')?.textContent ?? "") && parseFloat(document.querySelector('[data-slot="hours"]')!.textContent!) >= 2, undefined, { timeout: 90_000 });
     need("the shut line says so", /None: shut/.test(await text("side")));
+    // A panel rebuilt with every step loses clicks and the keyboard's place.
+    need("the buttons stay put while the network runs", await button!.evaluate((b) => b.isConnected && document.activeElement === b));
     const held = await share();
     need(`deliveries read ${held}%`, held > 50 && held <= 100);
     await shot("4-shut");
