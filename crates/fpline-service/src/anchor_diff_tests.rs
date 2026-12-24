@@ -346,7 +346,8 @@ fn encoded_rows_and_cumulative_counts_are_bounded_with_no_truncation() {
     query.insert("cursor".into(), JsonValue::string(cursor(&first)));
     let refusal = diff(&mut node, &session, query);
     assert_eq!(refusal.exit, ExitCode::DomainLaw);
-    assert_eq!(refusal.envelope.refusal().unwrap().title(), "DiffSummaryTooLarge");
+    assert_eq!(refusal.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(refusal.envelope.refusal().unwrap().why().starts_with("DiffSummaryTooLarge: "), "{}", refusal.human);
     assert!(refusal.envelope.encode_line().unwrap().len() < 16 * 1024);
 }
 

@@ -335,7 +335,8 @@ fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_gran
     rig.fixture.refresh_disclosure(2);
     configure(&mut rig);
     let revoked = lookup(&mut rig.node, id, &admitted.anchor);
-    assert_eq!(revoked.envelope.refusal().unwrap().title(), "RecordNotFound");
+    assert_eq!(revoked.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(revoked.envelope.refusal().unwrap().why().starts_with("RecordNotFound: "), "{}", revoked.human);
     assert_eq!(revoked.envelope, lookup(&mut rig.node, &absent, &admitted.anchor).envelope);
 }
 

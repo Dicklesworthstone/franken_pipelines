@@ -576,13 +576,13 @@ impl ServiceNode {
             return self.reply_refusal("obligation.register", 201, "InvalidQuantityClass", "require_measured requires explicit quantity_class (capacity|scheduled|nonotice|measured).", ExitCode::Usage, vec![]);
         }
 
-        let bundle = match verify_embedded_automata() { Ok(v) => v, Err(e) => return self.reply_refusal("obligation.register", 500, "AutomataLoadFailed", &e, ExitCode::FoundationIo, vec![]) };
+        let bundle = match verify_embedded_automata() { Ok(v) => v, Err(e) => return self.reply_refusal("obligation.register", 542, "AutomataLoadFailed", &e, ExitCode::Degraded, vec![]) };
         let auto_name = bundle
             .catalog
             .get(kind)
             .map(|r| r.automaton.as_str())
             .unwrap_or("posting");
-        let Some(table) = bundle.tables.get(auto_name) else { return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]); };
+        let Some(table) = bundle.tables.get(auto_name) else { return self.reply_refusal("obligation.register", 542, "AutomatonMissing", "Automaton table missing.", ExitCode::Degraded, vec![]); };
         let tx = ObligationTransition {
             transition_id: canonical_key.clone(),
             batch_id: self.ledger.head(ContextId::CellPost).seq + 1,
@@ -618,7 +618,7 @@ impl ServiceNode {
             let exit = if code == 560 { ExitCode::Conflict } else { ExitCode::DomainLaw };
             return self.reply_refusal("obligation.register", code, "IllegalObligationTransition", &e.to_string(), exit, vec![]);
         }
-        if let Err(e) = ob_ledger.verify_conservation() { return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]); }
+        if let Err(e) = ob_ledger.verify_conservation() { return self.reply_refusal("obligation.register", 542, "ConservationViolation", &e.to_string(), ExitCode::Degraded, vec![]); }
         let Some(rec) = ob_ledger.get(ob_id) else {
             return self.reply_refusal("obligation.register", 542, "LedgerCorrupt", "Applied obligation is absent.", ExitCode::Degraded, vec![]);
         };
@@ -965,7 +965,7 @@ impl ServiceNode {
                     step_args.insert(k.clone(), key.clone());
                     continue;
                 }
-                let expanded = match expand_slot_template(template, &slot_values) { Ok(v) => v, Err(e) => return self.reply_refusal("question.run", 500, "MalformedQuestionTemplate", e, ExitCode::FoundationIo, vec![]) };
+                let expanded = match expand_slot_template(template, &slot_values) { Ok(v) => v, Err(e) => return self.reply_refusal("question.run", 542, "MalformedQuestionTemplate", e, ExitCode::Degraded, vec![]) };
                 let Some(val) = expanded.filter(|s| !s.is_empty()) else { continue };
                 if template == "true" {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
@@ -1710,7 +1710,7 @@ impl ServiceNode {
             let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidTermsFlag", m, ExitCode::Usage, vec![]) };
             let now_unix = match wall_clock_seconds() {
                 Ok(now) => now,
-                Err(e) => return self.reply_refusal("survey.source.harvest", 500, "ClockUnavailable", &e, ExitCode::FoundationIo, vec![]),
+                Err(e) => return self.reply_refusal("survey.source.harvest", 542, "ClockUnavailable", &e, ExitCode::Degraded, vec![]),
             };
             let req_id = match args.get("request_id") {
                 None | Some(JsonValue::Null) => {
@@ -1727,7 +1727,7 @@ impl ServiceNode {
             };
             let caller_robots = match optional_bool_arg(args, "robots_disallowed", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidRobotsFlag", m, ExitCode::Usage, vec![]) };
             if let Err(e) = crate::daemon::ensure_harvester_dir(&self.data_dir, None, false) {
-                return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]);
+                return self.reply_refusal("survey.source.harvest", 542, "StageWriteFailed", &e, ExitCode::Degraded, vec![]);
             }
             #[cfg(feature = "m0")]
             let review = {
@@ -1761,11 +1761,11 @@ impl ServiceNode {
                 ("terms_resolved".into(), JsonValue::Bool(terms_resolved)), ("terms_reviewed_at_unix".into(), JsonValue::Number(reviewed.to_string())),
                 ("robots_disallowed".into(), JsonValue::Bool(caller_robots)),
             ]))]))]));
-            let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]) };
+            let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
             let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {
                 Ok(Some(d)) => d,
-                Ok(None) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", "missing harvester pending_plans directory.", ExitCode::FoundationIo, vec![]),
-                Err(e) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
+                Ok(None) => return self.reply_refusal("survey.source.harvest", 542, "StageWriteFailed", "missing harvester pending_plans directory.", ExitCode::Degraded, vec![]),
+                Err(e) => return self.reply_refusal("survey.source.harvest", 542, "StageWriteFailed", &e, ExitCode::Degraded, vec![]),
             };
             let filename = format!("{req_id}.json");
             let data = BTreeMap::from([
@@ -1778,11 +1778,11 @@ impl ServiceNode {
             let record = if let Some((key, request_digest)) = keyed {
                 let outcome_json = match json::encode_object(prepared.envelope.data()).ok().and_then(|v| String::from_utf8(v).ok()) {
                     Some(s) => s,
-                    None => return self.reply_refusal(verb, 500, "EncodeFailed", "Cannot encode the staging outcome.", ExitCode::FoundationIo, vec![]),
+                    None => return self.reply_refusal(verb, 542, "EncodeFailed", "Cannot encode the staging outcome.", ExitCode::Degraded, vec![]),
                 };
                 let record = StoredIdempotencyRecord { key, request_digest, origin_principal: session.principal_id.clone(), status_ref: req_id.clone(), outcome_json };
                 if let Err(e) = self.idempotency.check_capacity(record.clone()) {
-                    return self.reply_refusal(verb, 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]);
+                    return self.reply_refusal(verb, 542, "StageWriteFailed", &e, ExitCode::Degraded, vec![]);
                 }
                 Some(record)
             } else { None };
@@ -1790,7 +1790,7 @@ impl ServiceNode {
                 Ok(PlanStage::Replay) => true,
                 Ok(PlanStage::Published) => false,
                 Ok(PlanStage::Conflict) => return self.reply_refusal(verb, 560, "KeyConflict", "Harvest request_id is bound to another plan.", ExitCode::Conflict, vec![]),
-                Err(e) => return self.reply_refusal(verb, 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
+                Err(e) => return self.reply_refusal(verb, 542, "StageWriteFailed", &e, ExitCode::Degraded, vec![]),
             };
             if let Some(record) = record && let Err(e) = self.idempotency.commit(record) {
                 return self.reply_refusal(verb, 505, "Indeterminate", &format!("Plan published but staging outcome persistence failed: {e}"), ExitCode::Indeterminate, vec![]);

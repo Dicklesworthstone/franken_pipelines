@@ -585,7 +585,7 @@ impl ServiceNode {
         };
 
         let gates = CanonicalGates::embedded();
-        let catalogue = match gates.build_stage_catalogue(Some(milestone)) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.check", 500, "CatalogueError", &e.to_string(), ExitCode::FoundationIo, vec![]) };
+        let catalogue = match gates.build_stage_catalogue(Some(milestone)) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.check", 542, "CatalogueError", &e.to_string(), ExitCode::Degraded, vec![]) };
         let required_stages: BTreeSet<StageKey> = catalogue
             .list_stages(None)
             .into_iter()
@@ -756,7 +756,7 @@ impl ServiceNode {
             })
             .collect();
 
-        let report = match evaluate_gates(&catalogue, &cut, &candidates, &[], &owner_decisions) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.check", 500, "GateEvaluationError", &e.to_string(), ExitCode::FoundationIo, vec![]) };
+        let report = match evaluate_gates(&catalogue, &cut, &candidates, &[], &owner_decisions) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.check", 542, "GateEvaluationError", &e.to_string(), ExitCode::Degraded, vec![]) };
 
         let stage_rows: Vec<JsonValue> = report
             .stages
@@ -1431,8 +1431,8 @@ impl ServiceNode {
         // Resolve it using the same registry the milestone evaluator reads.
         let admission = if canon_gate == "INT-AS-001" {
             let Ok(catalogue) = gates.build_stage_catalogue(None) else {
-                return self.reply_refusal("gate.register", 500, "CatalogueError",
-                    "Cannot resolve the profile admission catalogue.", ExitCode::FoundationIo, vec![]);
+                return self.reply_refusal("gate.register", 542, "CatalogueError",
+                    "Cannot resolve the profile admission catalogue.", ExitCode::Degraded, vec![]);
             };
             let Some(spec) = catalogue.show_stage(canon_gate, stage).filter(|s| s.admission_profile().is_some()) else {
                 return self.reply_refusal("gate.register", 201, "InvalidStage",
@@ -1671,8 +1671,8 @@ impl ServiceNode {
                 format!("Lead stop required for {record_id}. Inspect stop_request and cite this record in gate decision register."),
             );
             let Ok(action) = action else {
-                return self.reply_refusal("gate.register", 500, "InvalidAction",
-                    "Cannot encode a stop request.", ExitCode::FoundationIo, vec![]);
+                return self.reply_refusal("gate.register", 542, "InvalidAction",
+                    "Cannot encode a stop request.", ExitCode::Degraded, vec![]);
             };
             stop_action = Some(action);
         }

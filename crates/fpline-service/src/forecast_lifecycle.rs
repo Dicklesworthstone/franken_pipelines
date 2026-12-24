@@ -299,7 +299,7 @@ impl ServiceNode {
             session, &args, &stored.registration.respondent_id, verb,
         ).map_err(|reply| {
             if reply.envelope.refusal().is_some_and(|refusal| {
-                refusal.code() == 201 && refusal.title() == "FactNotFound"
+                refusal.code() == 201 && refusal.why().starts_with("FactNotFound: ")
             }) {
                 Box::new(self.forecast_not_found(verb))
             } else {

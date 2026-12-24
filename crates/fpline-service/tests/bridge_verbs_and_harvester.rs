@@ -678,8 +678,10 @@ fn automata_obligation_register_conserves_tokens_and_rejects_oac_d_plus_3_and_fo
     assert_eq!(ex_d3, ExitCode::DomainLaw);
     assert_eq!(
         env_d3.get("refusal").and_then(|e| e.get("title")).and_then(JsonValue::as_str),
-        Some("DPlus3ForbiddenForOac")
+        Some("NoClaimInDomain")
     );
+    let why_d3 = env_d3.get("refusal").and_then(|e| e.get("why")).and_then(JsonValue::as_str);
+    assert!(why_d3.is_some_and(|w| w.starts_with("DPlus3ForbiddenForOac: ")), "{env_d3:?}");
 
     // 2. Forging OB-M0-STOP via obligation.register is refused (306 RoleNotHeld).
     let (ex_stop_forge, _) = call(

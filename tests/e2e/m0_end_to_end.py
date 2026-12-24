@@ -492,9 +492,10 @@ def _run_suite(
                 "hard_stop.premature_lift_refused_206", ms,
                 rc == 3
                 and (pr_env.get("refusal") or {}).get("code") == "FPLINE-REF-206"
-                and (pr_env.get("refusal") or {}).get("title") == "StopCannotLiftWithoutNewerPass",
+                and (pr_env.get("refusal") or {}).get("title") == "Stale"
+                and (pr_env.get("refusal") or {}).get("why", "").startswith("StopCannotLiftWithoutNewerPass: "),
                 "caught", f"expected 206 on premature lift: rc={rc} env={pr_env}", ex_pr,
-                refusal={"code": "FPLINE-REF-206", "title": "StopCannotLiftWithoutNewerPass"},
+                refusal={"code": "FPLINE-REF-206", "title": "Stale"},
                 fault={"class": "premature_delivery_stop_lift", "library": FAULT_LIB_DIGEST, "trial": 0, "control": "gate.decision.stop_lift_guard"},
             )
 

@@ -263,8 +263,8 @@ file for both options. Omit both when the comparison is unavailable.
 ## Read the result
 
 `conforms` requires both the independent structural/numeric comparison and the
-captured-output replay to agree. A mismatch returns `WorkpaperComparisonMismatch`
-(270) while preserving the authorized diagnostics. Matching rounded displays
+captured-output replay to agree. A mismatch returns 270 `FilingIncomplete`, with
+`WorkpaperComparisonMismatch` first in its reason, while preserving the authorized diagnostics. Matching rounded displays
 alone cannot pass. Unavailable or withheld sources return a generic refusal
 without source-specific diagnostics.
 

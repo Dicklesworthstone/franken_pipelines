@@ -457,13 +457,14 @@ fn prepare_checks_the_saved_manifest_and_backup_report_without_poisoning_retries
     let before = fs::read(&table).unwrap();
     assert!((64..72).contains(&(json::MAX_BYTES - before.len() - fixed - 4 * boundary.len())));
     let next = key(5);
-    for (domain, title) in [
+    for (domain, case) in [
         (format!("{boundary}{}", "x".repeat(80)), "ErbPrepareFailed"),
         (boundary.clone(), "BackupVerificationFailed"),
     ] {
         let rejected = call(verb, args(&domain, true), Some(&next));
         assert_eq!(rejected.exit, ExitCode::DomainLaw, "{}", rejected.human);
-        assert_eq!(rejected.envelope.refusal().unwrap().title(), title);
+        assert_eq!(rejected.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+        assert!(rejected.envelope.refusal().unwrap().why().starts_with(&format!("{case}: ")), "{}", rejected.human);
         assert!(rejected.human.contains("encode idempotency table"), "{}", rejected.human);
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(fs::read(&table).unwrap(), before);
@@ -555,7 +556,7 @@ fn restore_rejects_unreportable_outcomes_before_consuming_the_target_or_key() {
     assert!(before.len() > json::MAX_BYTES - 2 * 9 * 58_000);
     // Measure a real result, then grow only its ASCII reasons. Keep the
     // envelope within its limit and cross the boundary in the socket wrapper.
-    for (verb, copies, title) in [
+    for (verb, copies, case) in [
         ("replay.bundle.show", 1, "ErbManifestEncodingFailed"),
         ("replay.bundle.verify", 2, "ErbReportEncodingFailed"),
     ] {
@@ -581,7 +582,8 @@ fn restore_rejects_unreportable_outcomes_before_consuming_the_target_or_key() {
         let remaining = json::MAX_BYTES - small.envelope.encode_line().unwrap().len();
         let refused = read(57_000 + remaining / 18);
         assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
-        assert_eq!(refused.envelope.refusal().unwrap().title(), title);
+        assert_eq!(refused.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+        assert!(refused.envelope.refusal().unwrap().why().starts_with(&format!("{case}: ")), "{}", refused.human);
         assert!(refused.human.contains("encode wire reply"), "{}", refused.human);
         assert!(refused.envelope.encode_line().unwrap().len() < 4096);
     }
@@ -1027,12 +1029,14 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let shown = call("replay.bundle.show",
         BTreeMap::from([("erb_id".into(), JsonValue::string(&large_id))]), None);
     assert_eq!(shown.exit, ExitCode::DomainLaw, "{}", shown.human);
-    assert_eq!(shown.envelope.refusal().unwrap().title(), "ErbManifestEncodingFailed");
+    assert_eq!(shown.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(shown.envelope.refusal().unwrap().why().starts_with("ErbManifestEncodingFailed: "), "{}", shown.human);
     let mut large_verify = verify.clone();
     large_verify.insert("erb_id".into(), JsonValue::string(&large_id));
     let refused = call("replay.bundle.verify", large_verify, None);
     assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
-    assert_eq!(refused.envelope.refusal().unwrap().title(), "ErbReportEncodingFailed");
+    assert_eq!(refused.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(refused.envelope.refusal().unwrap().why().starts_with("ErbReportEncodingFailed: "), "{}", refused.human);
     assert_eq!(fs::read(primary.join(&relative)).unwrap(), frame);
     assert_eq!(fs::read(backup.join(&relative)).unwrap(), frame);
     fs::rename(backup.join(&relative), root.join("large.erb")).unwrap();
@@ -1049,7 +1053,8 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let shown = call("replay.bundle.show",
         BTreeMap::from([("erb_id".into(), JsonValue::string(&oversized_id))]), None);
     assert_eq!(shown.exit, ExitCode::DomainLaw, "{}", shown.human);
-    assert_eq!(shown.envelope.refusal().unwrap().title(), "ErbManifestEncodingFailed");
+    assert_eq!(shown.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(shown.envelope.refusal().unwrap().why().starts_with("ErbManifestEncodingFailed: "), "{}", shown.human);
 
     // Keep valid framing, a matching ID and every file intact. Only the
     // expected result of projecting the authority log is different.
@@ -1095,7 +1100,8 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
             forged.insert(name.into(), JsonValue::string(&wrong_tail));
             let reply = call(verb, forged, key);
             assert_eq!(reply.exit, ExitCode::DomainLaw, "{verb} {name}: {}", reply.human);
-            assert_eq!(reply.envelope.refusal().unwrap().title(), "BundleNotFound");
+            assert_eq!(reply.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+            assert!(reply.envelope.refusal().unwrap().why().starts_with("BundleNotFound: "), "{}", reply.human);
         }
         let mut pinned = selected.clone();
         pinned.insert("digest".into(), data["bundle_digest"].clone());
@@ -1207,7 +1213,8 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let live = control.join("ledger/CELL-FIL/gen-999999.seg");
     let refused = recover_to(&live);
     assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
-    assert_eq!(refused.envelope.refusal().unwrap().title(), "RestoreFailed");
+    assert_eq!(refused.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(refused.envelope.refusal().unwrap().why().starts_with("RestoreFailed: "), "{}", refused.human);
     assert!(!live.exists());
     #[cfg(unix)]
     {

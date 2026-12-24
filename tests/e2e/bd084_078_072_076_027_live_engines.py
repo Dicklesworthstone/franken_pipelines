@@ -1054,7 +1054,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 ("88", False, None, "FPLINE-REF-210", "CrosswalkBelowFloor"),
                 ("89", False, "0", "FPLINE-REF-210", "CrosswalkBelowFloor"),
                 ("88", True, None, "FPLINE-REF-344", "GrantConditionsExceeded"),
-                ("99", False, None, "FPLINE-REF-201", "CrosswalkUnavailable"),
+                ("99", False, None, "FPLINE-REF-201", "NoClaimInDomain"),
             ]:
                 rc, refused, _, execution, ms = compare_dbf(second, partial=partial, floor=floor)
                 refusal_ok = (rc != 0 and (refused.get("refusal") or {}).get("code") == code

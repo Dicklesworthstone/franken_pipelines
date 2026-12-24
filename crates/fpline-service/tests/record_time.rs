@@ -136,7 +136,8 @@ fn assert_clock_refusal(reply: &ServiceReply) {
     assert_eq!(reply.exit, ExitCode::Degraded, "{}", reply.human);
     let refusal = reply.envelope.refusal().expect("clock refusal");
     assert_eq!(refusal.code(), 542);
-    assert_eq!(refusal.title(), "ClockUnavailable");
+    assert_eq!(refusal.title(), "WriterDegraded");
+    assert!(refusal.why().starts_with("ClockUnavailable: "), "{}", refusal.why());
 }
 
 /// Capture bytes and directory names, including staged files and OB-SEAL records.

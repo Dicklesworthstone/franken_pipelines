@@ -93,7 +93,7 @@ fn sample_receipts(
                 shipped: false,
                 exit_code: 4,
                 refusal_code: Some(270),
-                refusal_title: Some("IndependentReceiptRequired".into()),
+                refusal_title: Some("FilingIncomplete".into()),
                 raw_envelope: env_obj,
                 receipt_digest: blake3_prefixed(format!("cli-receipt:{}", spec.case_id).as_bytes()),
             });

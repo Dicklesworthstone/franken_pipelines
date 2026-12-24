@@ -11,6 +11,16 @@ pub(crate) fn registered(code: u16) -> Option<(&'static str, ExitCode)> {
     ROWS.get_or_init(rows).get(&code).copied()
 }
 
+/// The name and reason a refusal goes out with. The name is the registry's; a caller's own name for the case goes in front
+/// of its reason, so the reply still says which case it was. If the caller's exit isn't the registered one, the pair is
+/// already wrong and the registry's name would hide that, so the caller's name stays.
+pub(crate) fn worded(code: u16, name: &str, why: &str, exit: ExitCode) -> (String, String) {
+    match registered(code) {
+        Some((own, at)) if at == exit && own != name => (own.to_owned(), format!("{name}: {why}")),
+        _ => (name.to_owned(), why.to_owned()),
+    }
+}
+
 impl ServiceNode {
     /// Refuses under the code's registered name and exit. The caller gives only its reason.
     pub(crate) fn refuse(&self, verb: &str, code: u16, why: &str) -> ServiceReply {
@@ -40,6 +50,18 @@ fn rows() -> BTreeMap<u16, (&'static str, ExitCode)> {
 mod tests {
     use super::*;
     use fpline_envelope::FreshnessPolicy;
+
+    #[test]
+    fn a_callers_own_name_moves_in_front_of_its_reason() {
+        let said = |code, name, exit| worded(code, name, "Not at this cut.", exit);
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(said(201, "RecordNotFound", ExitCode::DomainLaw), pair("NoClaimInDomain", "RecordNotFound: Not at this cut."));
+        assert_eq!(said(561, "StaleWitness", ExitCode::Conflict), pair("StaleAnchor", "StaleWitness: Not at this cut."));
+        // A registered name is left alone, and so is any code sent with an exit that isn't its own.
+        assert_eq!(said(201, "NoClaimInDomain", ExitCode::DomainLaw), pair("NoClaimInDomain", "Not at this cut."));
+        assert_eq!(said(201, "InvalidArg", ExitCode::Usage), pair("InvalidArg", "Not at this cut."));
+        assert_eq!(said(507, "FoundationStale", ExitCode::Verification), pair("FoundationStale", "Not at this cut."));
+    }
 
     #[test]
     fn every_registered_code_is_read_and_exits_as_its_family_does() {

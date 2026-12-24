@@ -646,7 +646,8 @@ impl ServiceNode {
             ).expect("static diff fallback action")
         });
         let actions = vec![action];
-        let refusal = Refusal::new(code, title, why, vec![], actions.clone())
+        let (title, why) = crate::refusals::worded(code, title, why, exit);
+        let refusal = Refusal::new(code, &title, &why, vec![], actions.clone())
             .expect("static diff refusal");
         let envelope = Envelope::from_outcome(
             "anchor.diff", self.latest_anchor_id.clone(), self.mode, Err(refusal),

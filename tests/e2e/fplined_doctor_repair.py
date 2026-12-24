@@ -34,6 +34,7 @@ REPAIR_FAULTS = {
     "fault.corrupt_committed": ("corrupt_range_b", "publication_stop"),
 }
 SPEC_TITLES = {
+    "FPLINE-REF-201": "NoClaimInDomain",
     "FPLINE-REF-221": "VintageUnspecified",
     "FPLINE-REF-305": "WorldMismatch",
     "FPLINE-REF-306": "RoleNotHeld",
@@ -289,13 +290,15 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         elapsed_ms: float,
         exp_exit: int,
         exp_codes: set[str],
-        exp_title_override: str | None = None,
+        exp_case: str = "",
     ) -> None:
         code, title = km._refusal_pair(env_obj)
         ref = {"code": code, "title": title} if tl.REFUSAL_CODE_RE.fullmatch(code) and title else None
         primary_code = code if code in exp_codes else sorted(exp_codes)[0]
-        primary_title = exp_title_override or SPEC_TITLES[primary_code]
-        ok = rc == exp_exit and code in exp_codes and title == primary_title
+        primary_title = SPEC_TITLES[primary_code]
+        why = str((env_obj.get("refusal") or {}).get("why", ""))
+        ok = (rc == exp_exit and code in exp_codes and title == primary_title
+              and why.startswith(exp_case + ": " if exp_case else ""))
         observed = {"t": "refusal", **ref} if ref else {"t": "str", "v": f"exit={rc}"}
         writer.emit(
             step=step,
@@ -305,7 +308,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             cmp_op="eq",
             verdict="PASS" if ok else "FAIL",
             decision="refused",
-            reason=None if ok else f"rc={rc} (want {exp_exit}), code={code!r} (want {sorted(exp_codes)}), title={title!r} (want {primary_title!r})",
+            reason=None if ok else f"rc={rc} (want {exp_exit}), code={code!r} (want {sorted(exp_codes)}), title={title!r} (want {primary_title!r}), why={why!r} (want {exp_case!r} first)",
             refusal=ref,
             fault=None,
             exec_rec=_public_exec(exec_rec),
@@ -693,7 +696,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 ms_b,
                 exp_exit=3,
                 exp_codes={"FPLINE-REF-201"},
-                exp_title_override="UnpreparedRepairDigest",
+                exp_case="UnpreparedRepairDigest",
             )
 
             run_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046run1:NT:g0"

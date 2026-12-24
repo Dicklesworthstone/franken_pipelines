@@ -8,8 +8,8 @@ type Archive = (ContextRef, Digest, Fields);
 impl ServiceNode {
     fn evidence_missing(&self, anchor: Option<&str>) -> ServiceReply {
         let refusal = Refusal::new(
-            201, "RecordNotFound",
-            "Requested record was not found or is not visible at the served cut.",
+            201, "NoClaimInDomain",
+            "RecordNotFound: Requested record was not found or is not visible at the served cut.",
             vec![], vec![],
         ).expect("registered missing-record refusal");
         ServiceReply {

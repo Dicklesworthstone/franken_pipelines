@@ -368,14 +368,16 @@ def main() -> int:
                 None,
             )
             g_code, g_title = km._refusal_pair(env_g)
-            g_ok = rc_g != 0 and g_code == "FPLINE-REF-270" and g_title == "IndependentReceiptRequired"
+            g_why = (env_g.get("refusal") or {}).get("why", "")
+            g_ok = (rc_g != 0 and g_code == "FPLINE-REF-270" and g_title == "FilingIncomplete"
+                    and g_why.startswith("IndependentReceiptRequired: "))
             g_dig = tl.blake3_bytes(tl.canonical_json(_strip_volatile(env_g, volatile)).encode("utf-8"))
             cli_results["fix_ka_rb_gas_cards"] = {
                 "ok": g_ok,
                 "decision": "non_shipped" if g_ok else "refused",
                 "receipt_digest": g_dig,
                 "rc": rc_g,
-                "detail": None if g_ok else f"ka-rb-gas rc={rc_g} refusal=({g_code}, {g_title})",
+                "detail": None if g_ok else f"ka-rb-gas rc={rc_g} refusal=({g_code}, {g_title}, {g_why[:80]})",
                 "refusal": env_g.get("refusal"),
                 "exec_rec": ex_g,
                 "ms": ms_g,

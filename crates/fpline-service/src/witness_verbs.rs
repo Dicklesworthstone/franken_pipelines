@@ -211,7 +211,7 @@ impl ServiceNode {
         let outcome = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let mut meta = BTreeMap::from([("record_kind".into(), JsonValue::string(rk)), ("subject".into(), JsonValue::string(&subject)), ("canonical_id".into(), JsonValue::string(&applied.canonical_id))]);
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut meta, key, &req_digest, &s.principal_id, &applied.canonical_id, Some(&outcome)); }
-        let delta_bytes = json::encode(&JsonValue::Object(meta)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode witness delta", ExitCode::FoundationIo, vec![]))?;
+        let delta_bytes = json::encode(&JsonValue::Object(meta)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode witness delta", ExitCode::Degraded, vec![]))?;
         let delta = DeltaRecord { kind: format!("witness.{rk}"), lane: "operator".into(), subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload: delta_bytes };
         let hum = format!("admitted {rk} {}", applied.canonical_id);
         Ok(self.commit_decoded_cell_fil(s, vec![delta], Vec::new(), scoped_key, req_digest, applied.canonical_id, data, hum))
@@ -880,7 +880,7 @@ impl ServiceNode {
         let eid = dec.entity_identifier.as_str();
         // Pre-validate every projected decimal against ProjectionStore's registered amount scale BEFORE CAS/ledger writes.
         let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
-            .map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
+            .map_err(|_| self.reply_refusal(v, 542, "ScaleError", "registered projection scale unavailable.", ExitCode::Degraded, vec![]))?;
         // An amount finer than that is stored at that scale when its filer claims no finer accuracy, with the filed text beside it.
         let mut rounded = BTreeMap::new();
         for cell in batch.cells() {
@@ -953,7 +953,7 @@ impl ServiceNode {
                             let mut fm = crate::stored_filings::fact_record(&frow);
                             if let Some(members) = &members { fm.insert("members".into(), members.clone()); }
                             if let Some(filed) = rounded_from { fm.insert("rounded_from".into(), JsonValue::string(filed)); }
-                            let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
+                            let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::Degraded, vec![]))?;
                             deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
                             events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
                             fact_ids.push(fid.clone());
@@ -976,13 +976,13 @@ impl ServiceNode {
         let mut year_before_j = None;
         if let Some(batch) = &year_before {
             let found = crate::page700_restated::year_before(batch, eid, ryear, next_seq, cas_m.root)
-                .map_err(|why| self.reply_refusal(v, 500, "ScaleError", &why, ExitCode::FoundationIo, vec![]))?;
+                .map_err(|why| self.reply_refusal(v, 542, "ScaleError", &why, ExitCode::Degraded, vec![]))?;
             let mut amounts = Vec::with_capacity(found.amounts.len());
             for (row, rounded_from) in found.amounts {
                 let mut record = crate::stored_filings::fact_record(&row);
                 if let Some(filed) = rounded_from { record.insert("rounded_from".into(), JsonValue::string(filed)); }
                 let record = JsonValue::Object(record);
-                let payload = json::encode(&record).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
+                let payload = json::encode(&record).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::Degraded, vec![]))?;
                 deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: row.fact_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload });
                 fact_ids.push(row.fact_id.clone());
                 events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(row));
@@ -1005,7 +1005,7 @@ impl ServiceNode {
         if let Some(before) = year_before_j { data.insert("year_before".into(), before); }
         if let Some((ref asubj, aroot, ref afid)) = adm_committed {
             let wm = BTreeMap::from([("record_kind".into(), JsonValue::string("admitted_xbrl_extraction")), ("subject".into(), JsonValue::string(asubj)), ("canonical_id".into(), JsonValue::string(afid))]);
-            let wb = json::encode(&JsonValue::Object(wm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode admitted_xbrl_extraction delta.", ExitCode::FoundationIo, vec![]))?;
+            let wb = json::encode(&JsonValue::Object(wm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode admitted_xbrl_extraction delta.", ExitCode::Degraded, vec![]))?;
             deltas.push(DeltaRecord { kind: "witness.admitted_xbrl_extraction".into(), lane: "operator".into(), subject: asubj.clone(), cas_root: Some(aroot), refs: Vec::new(), payload: wb });
             data.insert("admitted_witness_subject".into(), JsonValue::string(asubj));
             data.insert("admitted_witness_first_fact_id".into(), JsonValue::string(afid));
@@ -1014,7 +1014,7 @@ impl ServiceNode {
         let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("concept_map_id".into(), JsonValue::string(cmap.id())), ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64))]);
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
-        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode xbrl_instance metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode xbrl_instance metadata delta.", ExitCode::Degraded, vec![]))?;
         deltas.insert(0, DeltaRecord { kind: "filing.xbrl".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: mpb });
         let hum = format!("ingested xbrl_instance ({} cells, {} projected facts, {} unmapped)", batch.cells().len(), fact_ids.len(), batch.unmapped().len());
         Ok(self.commit_decoded_cell_fil(s, deltas, events, scoped_key, req_digest, sref, data, hum))
@@ -1056,7 +1056,7 @@ impl ServiceNode {
         let batch = extract_dbf(&dbf_bytes, fpt_bytes.as_deref(), &parsed.map, &req, DbfExtractionLimits::default()).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "DbfExtractionRefused", e))?;
         if (parsed.require_complete || optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?)
             && let Err(e) = batch.require_complete() { return Err(self.w_code(s, "CELL-FIL", v, e.refusal_code(), "DbfIncomplete", e)); }
-        let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
+        let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).map_err(|_| self.reply_refusal(v, 542, "ScaleError", "registered projection scale unavailable.", ExitCode::Degraded, vec![]))?;
         for cell in batch.cells() {
             if let Ok(obs) = cell.require_usable() && let Some(dec) = obs.value() {
                 if let Err(e) = check_scale.encode_exact(dec.mantissa, dec.scale) {
@@ -1089,7 +1089,7 @@ impl ServiceNode {
                 let fid = format!("ff_{}", &hash(format!("dbf:{}:{}:{}:{}:{}", cas_m.root.to_hex(), parsed.respondent, cid_s, cell.rule_id(), ryear).as_bytes()).to_hex()[..16]);
                 let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: cid_s.clone(), form_kind: fk.to_owned(), report_year: ryear, schedule: pg.to_owned(), line_code: lc.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: un.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
                 let fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(&cid_s)), ("form_kind".into(), JsonValue::string(fk)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(pg)), ("line_code".into(), JsonValue::string(lc)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(un))]);
-                let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected DBF fact delta.", ExitCode::FoundationIo, vec![]))?;
+                let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode projected DBF fact delta.", ExitCode::Degraded, vec![]))?;
                 deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
                 events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
                 fact_ids.push(fid.clone());
@@ -1121,7 +1121,7 @@ impl ServiceNode {
         }
         let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
-        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode DBF metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode DBF metadata delta.", ExitCode::Degraded, vec![]))?;
         deltas.insert(0, DeltaRecord { kind: "filing.dbf".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: mpb });
         let hum = format!("ingested mapped dbf ({} cells, {} projected facts, {} unmatched)", batch.cells().len(), fact_ids.len(), batch.unmatched_records().len());
         Ok(self.commit_decoded_cell_fil(s, deltas, events, scoped_key, req_digest, sref, data, hum))
@@ -1187,7 +1187,7 @@ impl ServiceNode {
         if let Some(hdrs) = schema_headers { dm.insert("schema_headers".into(), JsonValue::Array(hdrs.into_iter().map(JsonValue::string).collect())); }
         if let Some(td) = terms_digest { dm.insert("terms_digest".into(), JsonValue::string(td.to_hex())); }
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
-        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode CER metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode CER metadata delta.", ExitCode::Degraded, vec![]))?;
         let hum = format!("ingested cer_csv {source_key} rev={revision} ({} rows, {} series)", snap.rows().len(), keys_set.len());
         Ok(self.commit_decoded_cell_fil(s, vec![DeltaRecord { kind: "filing.cer".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum))
     }
@@ -1374,10 +1374,10 @@ impl ServiceNode {
         data.extend(dm.clone());
         let out_s = json::encode(&JsonValue::Object(data.clone()))
             .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "Cannot encode RSS receipt.", ExitCode::FoundationIo, vec![]))?;
+            .map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "Cannot encode RSS receipt.", ExitCode::Degraded, vec![]))?;
         if let Some(td) = terms_digest { dm.insert("terms_digest".into(), JsonValue::string(td.to_hex())); }
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
-        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode ecollection delta.", ExitCode::FoundationIo, vec![]))?;
+        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 542, "EncodeFailed", "cannot encode ecollection delta.", ExitCode::Degraded, vec![]))?;
         let hum = format!("ingested ecollection_rss ({} items, {} gaps, {} eligible files)", snap.items().len(), snap.gaps().len(), elig_dl);
         Ok(self.commit_decoded_cell_fil(s, vec![DeltaRecord { kind: "filing.ecollection".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum))
     }

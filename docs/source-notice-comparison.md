@@ -152,11 +152,13 @@ Raw monthly means remain diagnostics when the notice's published figures govern.
 B5's `1.014222` is shown as the failed historical comparator, 68 millionths below
 the required published value; it never replaces an input or comparator.
 
-Invalid selectors return 201. Missing or denied evidence returns 270
-`IndependentReceiptRequired`. After successful batch preflight, an authorized
-numeric mismatch or incomplete reconstruction returns 270
-`NoticeComparisonMismatch` with bounded case diagnostics. A mismatched factor
-never becomes an admitted ceiling factor. `NoticeViewTooLarge` means the bounded
+Invalid selectors return 201. Every other refusal here carries its code's
+registered name, and its reason starts with the case. Missing or denied evidence
+returns 270 `FilingIncomplete`, case `IndependentReceiptRequired`. After
+successful batch preflight, an authorized numeric mismatch or incomplete
+reconstruction returns 270, case `NoticeComparisonMismatch`, with bounded case
+diagnostics. A mismatched factor never becomes an admitted ceiling factor. The
+case `NoticeViewTooLarge` means the bounded
 response exceeds 768 KiB; select one installed notice ID with `--oracle`.
 
 `known_answer_qualified`, `multiplier_stage_qualified`,

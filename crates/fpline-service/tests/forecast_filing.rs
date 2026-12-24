@@ -272,7 +272,8 @@ fn witnessed_proof_cannot_move_between_forecasts_or_straddle_the_information_cut
     ] {
         let refused = attach_receipt(&mut rig, &registration, &proof);
         assert_eq!(refused.envelope.refusal().unwrap().code(), 608);
-        assert_eq!(refused.envelope.refusal().unwrap().title(), "ForecastVerificationFailed");
+        assert_eq!(refused.envelope.refusal().unwrap().title(), "ForecastAfterResolution");
+        assert!(refused.envelope.refusal().unwrap().why().starts_with("ForecastVerificationFailed: "), "{}", refused.human);
         assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
     }
     let recorded = attach_receipt(&mut rig, &registration, &registration.receipt);
@@ -424,7 +425,8 @@ fn source_resolution_requires_retained_receipt_and_rejects_caller_truth_and_stal
     let cut = rig.commit.anchor.clone();
     let head = rig.node.ledger().head(ContextId::CellFcst);
     let missing = resolve_source(&mut rig, &registration, source_request(&registration, &cut));
-    assert_eq!(missing.envelope.refusal().unwrap().title(), "ForecastReceiptRequired");
+    assert_eq!(missing.envelope.refusal().unwrap().title(), "ForecastAfterResolution");
+    assert!(missing.envelope.refusal().unwrap().why().starts_with("ForecastReceiptRequired: "), "{}", missing.human);
     assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
     let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
     assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);

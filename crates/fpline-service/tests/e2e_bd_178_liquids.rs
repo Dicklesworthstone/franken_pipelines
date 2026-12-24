@@ -370,8 +370,9 @@ fn a_plan_is_pinned_to_its_world_and_hidden_from_public_readers() {
     );
     assert_eq!(
         missing.envelope.refusal().unwrap().title(),
-        "MissingLiquidsPlan"
+        "NoClaimInDomain"
     );
+    assert!(missing.envelope.refusal().unwrap().why().starts_with("MissingLiquidsPlan: "));
     assert!(
         n.install_liquids_plan(PLAN.as_bytes(), hash(b"another file"))
             .is_err()
@@ -760,7 +761,8 @@ fn a_prepared_cycle_holds_every_tender_in_the_filed_grade_order() {
     // SEG-2's only batch now arrives as its cycle closes, which leaves nothing to pump.
     let late = PLAN.replacen("1803945600", "1806537600", 1);
     let r = prepare(&late, &march("SEG-2", "period"), &key("cyc", "SEG-2", 0));
-    assert_eq!(r.envelope.refusal().unwrap().title(), "EmptyCycle");
+    assert_eq!(r.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(r.envelope.refusal().unwrap().why().starts_with("EmptyCycle: "), "{}", r.human);
     // A plan written before cycles were served still installs, and has none to prepare.
     let J::Object(mut older) = json::parse(PLAN.as_bytes()).unwrap() else {
         panic!("the plan is an object")
@@ -768,7 +770,8 @@ fn a_prepared_cycle_holds_every_tender_in_the_filed_grade_order() {
     assert!(older.remove("cycles").is_some());
     let older = String::from_utf8(json::encode(&J::Object(older)).unwrap()).unwrap();
     let r = prepare(&older, &march("SEG-1", "period"), &g0);
-    assert_eq!(r.envelope.refusal().unwrap().title(), "MissingCycle");
+    assert_eq!(r.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(r.envelope.refusal().unwrap().why().starts_with("MissingCycle: "), "{}", r.human);
 
     // Outside a simulation there is no release path, so nothing is prepared.
     let world = "sho.deplocal.1";
@@ -996,5 +999,6 @@ fn every_installed_example_runs_through_the_cli_and_matches_its_schema() {
     let words = ["batch", "position", "show", "btch_unknown"].map(str::to_owned);
     let (code, envelope) = run(&cli, &dir, &words);
     assert_eq!(code, Some(3));
-    assert_eq!(envelope.refusal().unwrap().title(), "MissingBatch");
+    assert_eq!(envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(envelope.refusal().unwrap().why().starts_with("MissingBatch: "));
 }

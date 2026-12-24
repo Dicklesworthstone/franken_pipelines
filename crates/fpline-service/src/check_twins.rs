@@ -392,10 +392,11 @@ impl ServiceNode {
     fn multi_fail_reply(&self, verb: &str, failed: &[DaemonPrecond]) -> Option<ServiceReply> {
         let first = failed.first()?;
         let primary_code = first.code?;
+        let (title, why) = crate::refusals::worded(primary_code, first.title, &first.reason, first.exit);
         let mut primary = Refusal::new(
             primary_code,
-            sanitize_envelope_token(first.title, "PreconditionFailed"),
-            sanitize_envelope_token(&first.reason, "Precondition not satisfied."),
+            sanitize_envelope_token(&title, "PreconditionFailed"),
+            sanitize_envelope_token(&why, "Precondition not satisfied."),
             vec![format!("guard:{}", first.guard)],
             first.fix.clone(),
         )
@@ -403,10 +404,11 @@ impl ServiceNode {
         let mut others = Vec::new();
         for f in failed.iter().skip(1) {
             if let Some(c) = f.code
+                && let (title, why) = crate::refusals::worded(c, f.title, &f.reason, f.exit)
                 && let Ok(r) = Refusal::new(
                     c,
-                    sanitize_envelope_token(f.title, "PreconditionFailed"),
-                    sanitize_envelope_token(&f.reason, "Precondition not satisfied."),
+                    sanitize_envelope_token(&title, "PreconditionFailed"),
+                    sanitize_envelope_token(&why, "Precondition not satisfied."),
                     vec![format!("guard:{}", f.guard)],
                     f.fix.clone(),
                 )

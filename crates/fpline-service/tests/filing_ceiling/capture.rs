@@ -103,6 +103,7 @@ fn denied(reply: ServiceReply, code: u16) -> JsonValue {
     object([
         ("code", text(format!("FPLINE-REF-{:03}", refusal.code()))),
         ("title", text(refusal.title())),
+        ("why", text(refusal.why())),
     ])
 }
 

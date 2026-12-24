@@ -3020,8 +3020,8 @@ fn review_recovery_keeps_only_the_committed_request_across_write_failures_and_lo
             let journal = node.cas().root_dir().join("journal").join(format!("obseal_{next:08}.obseal"));
             fs::create_dir(&journal).unwrap();
             let (exit, rejected) = call(&mut node, &ci, "gate.register", request(second), Some(key));
-            assert_eq!(exit, ExitCode::FoundationIo, "{rejected:?}");
-            assert_eq!(rejected.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-500"));
+            assert_eq!(exit, ExitCode::Degraded, "{rejected:?}");
+            assert_eq!(rejected.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-542"));
             assert_eq!(node.cas().published_roots(), &roots);
             assert_eq!(node.ledger().head(ContextId::CellGate), before);
             drop(node);
@@ -3126,7 +3126,7 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
             ("source_key".into(), JsonValue::string("src.1")),
             ("endpoint".into(), JsonValue::string("https://example.gov/data.csv")),
         ]), None);
-        assert_eq!(se, ExitCode::FoundationIo, "symlinked parent harvester dir must block staging: {senv:?}");
+        assert_eq!(se, ExitCode::Degraded, "symlinked parent harvester dir must block staging: {senv:?}");
         // Gap #3: PinnedCurlTransport fails closed on non-zero exit even when stdout has HTTP 200 headers (no Content-Length).
         use std::os::unix::fs::PermissionsExt;
         let fake_curl = ext.join("fake_curl.sh");

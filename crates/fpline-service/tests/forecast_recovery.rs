@@ -416,7 +416,8 @@ fn registration_freezes_verified_respondent_facts_at_the_requested_cut() {
     other.remove("as_of");
     other.insert("filing_facts".into(), inputs(&["ff_foreign"]));
     let foreign = send(&mut node, &who, other, None);
-    assert_eq!(foreign.envelope.refusal().unwrap().title(), "FactNotFound");
+    assert_eq!(foreign.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+    assert!(foreign.envelope.refusal().unwrap().why().starts_with("FactNotFound: "), "{}", foreign.human);
     assert_eq!(node.ledger().head(ContextId::CellFcst), head);
     assert_eq!(fs::read(&vault).unwrap(), original);
 

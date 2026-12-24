@@ -2186,14 +2186,7 @@ impl ServiceNode {
             Some(evidence),
         ) {
             Ok(r) => r,
-            Err(e) => {
-                let (code, title, exit) = match e.exit_code() {
-                    4 => (542, "WriterDegraded", ExitCode::Degraded), 6 => (561, "StaleWitness", ExitCode::Conflict),
-                    3 => (101, "CommitLawRefused", ExitCode::DomainLaw), 7 => (306, "DuplicateWriter", ExitCode::Authorization),
-                    9 => (505, "Indeterminate", ExitCode::Indeterminate), _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
-                };
-                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", code, title, &e.to_string(), exit, vec![]);
-            }
+            Err(e) => return self.reply_ledger_error(session, ContextId::CellFil, "filing.ingest", e),
         };
 
         // Record in-memory idempotency IMMEDIATELY after authoritative ledger commit
@@ -3742,8 +3735,9 @@ impl ServiceNode {
         evidence: Vec<String>,
         next_actions: Vec<Action>,
     ) -> ServiceReply {
-        let safe_title = sanitize_envelope_token(title, "ServiceRefusal");
-        let safe_why = sanitize_envelope_token(why, "Operation refused.");
+        let (title, why) = crate::refusals::worded(code, title, why, exit);
+        let safe_title = sanitize_envelope_token(&title, "ServiceRefusal");
+        let safe_why = sanitize_envelope_token(&why, "Operation refused.");
         let safe_evidence: Vec<String> = evidence
             .iter()
             .map(|e| sanitize_envelope_token(e, "evidence"))
@@ -4213,15 +4207,15 @@ impl ServiceNode {
     ) -> Result<(Digest, u64, String), ServiceReply> {
         let ctx_s = context.as_str();
         let cas_bytes = json::encode(&JsonValue::Object(pure_map.clone()))
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
         let (cas_m, _) = self.cas.put_bytes(&cas_bytes)
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
         let head = self.ledger.head(context);
         let outcome_json = build_outcome(cas_m.root, head.seq + 1);
         let mut dmap = pure_map;
         insert_idem_fields(&mut dmap, &scoped_key, &req_digest, &session.principal_id, &status_ref, Some(&outcome_json));
         let payload = json::encode(&JsonValue::Object(dmap))
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
         let delta = DeltaRecord { kind: delta_kind.into(), lane: delta_lane.into(), subject: delta_subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload };
         let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let receipt = self.append_durable_delta(context, batch_prefix, delta, witness, ev)

@@ -60,7 +60,7 @@ def amended_checks(frame):
         and row["retained"] is row["rate_ref"] is row["determinant"] is row["true_up_posted"] is None
         and row["annual"]["filed_difference"] == {"numerator": "2", "denominator": "1"})
     yield "amendment.restart", frame["replay"] == data
-    yield "amendment.revoked", frame["revoked"] == "IndependentReceiptRequired"
+    yield "amendment.revoked", frame["revoked"].startswith("FilingIncomplete: IndependentReceiptRequired: ")
     left, right = (p["capture"] for p in parts)
     yield "amendment.cut", (
         left["legal_fact"] != right["legal_fact"]
@@ -90,6 +90,12 @@ def amended_checks(frame):
             and hard_false(body) and clause not in json.dumps(frame))
 
 
+def refused(frame, code, title, case=""):
+    """The code and its registered title, with the service's own name for the case in front of the reason."""
+    return ({k: frame[k] for k in frame if k != "why"} == {"code": "FPLINE-REF-" + code, "title": title}
+            and frame["why"].startswith(case + ": " if case else ""))
+
+
 def checks(frames):
     if frames.get("fuel_refusals") is True:
         for name in ("filed", "wrong_review", "wrong_basis", "boundary", "stale_version",
@@ -97,9 +103,9 @@ def checks(frames):
             for verb in ("capture", "ledger"):
                 key = name + "_" + verb
                 insufficient = verb == "capture" and name in {"filed", "stale_version", "filed_amendment", "gap"}
-                expected = ({"code": "FPLINE-REF-222", "title": "LegalStatusInsufficient"} if insufficient else
-                            {"code": "FPLINE-REF-270", "title": "IndependentReceiptRequired"})
-                yield "refusal." + key, frames[key] == expected
+                expected = (("222", "LegalStatusInsufficient") if insufficient else
+                            ("270", "FilingIncomplete", "IndependentReceiptRequired"))
+                yield "refusal." + key, refused(frames[key], *expected)
         return
     if "ledger" in frames:
         rows = frames["ledger"]
@@ -165,13 +171,13 @@ def checks(frames):
             and body["class"] == rule and body["holding_period"] == holding)
         yield key + ".flags", hard_false(row) and hard_false(body)
 
-    for key, code, title in [
+    for key, *expected in [
             ("override", "201", "InvalidCaptureSelection"),
-            ("span", "270", "IndependentReceiptRequired"),
-            ("term", "270", "IndependentReceiptRequired"),
+            ("span", "270", "FilingIncomplete", "IndependentReceiptRequired"),
+            ("term", "270", "FilingIncomplete", "IndependentReceiptRequired"),
             ("formula", "704", "NegotiatedFormulaUnauthorized"),
             ("fitted", "704", "NegotiatedFormulaUnauthorized")]:
-        yield "refusal." + key, frames[key] == {"code": "FPLINE-REF-" + code, "title": title}
+        yield "refusal." + key, refused(frames[key], *expected)
 
 
 def main():

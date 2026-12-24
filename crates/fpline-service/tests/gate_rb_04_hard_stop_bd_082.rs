@@ -195,9 +195,11 @@ fn first_adverse_no_wait_dispatches_single_stop_and_ignores_not_run_or_ineligibl
     assert_eq!(e_prem, ExitCode::DomainLaw, "premature resume must refuse: {r_prem:?}");
     assert_eq!(
         r_prem.get("refusal").and_then(|r| r.get("title")).and_then(JsonValue::as_str),
-        Some("StopCannotLiftWithoutNewerPass"),
-        "expected StopCannotLiftWithoutNewerPass: {r_prem:?}"
+        Some("Stale"),
+        "expected 206 Stale: {r_prem:?}"
     );
+    let why = r_prem.get("refusal").and_then(|r| r.get("why")).and_then(JsonValue::as_str);
+    assert!(why.is_some_and(|w| w.starts_with("StopCannotLiftWithoutNewerPass: ")), "{r_prem:?}");
 
     // 6. New eligible GATE-RB-04 PASS rerun (808/808) + lead resume(lift_stop=true) clears delivery_stopped!
     let (e_pass, r_pass) = call(

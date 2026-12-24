@@ -331,6 +331,7 @@ fn ledger_and_clause_must_agree_at_the_same_cut() {
                 object([
                     ("code", text(format!("FPLINE-REF-{:03}", reason.code()))),
                     ("title", text(reason.title())),
+                    ("why", text(reason.why())),
                 ]),
             );
         }
@@ -499,6 +500,7 @@ fn amended_frame() -> JsonValue {
     let revoked = capture(&mut panel);
     refused(&revoked, 270);
     assert!(!revoked.envelope.data().contains_key("segments"));
+    let reason = revoked.envelope.refusal().unwrap();
     object([
         ("data", result),
         ("review", data["tariff_review"].clone()),
@@ -506,6 +508,6 @@ fn amended_frame() -> JsonValue {
         ("coverage", data["coverage"].clone()),
         ("row", row.clone()),
         ("replay", JsonValue::Object(again.envelope.data().clone())),
-        ("revoked", text(revoked.envelope.refusal().unwrap().title())),
+        ("revoked", text(format!("{}: {}", reason.title(), reason.why()))),
     ])
 }

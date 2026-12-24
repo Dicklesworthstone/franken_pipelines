@@ -172,7 +172,8 @@ fn full_roster_checks_values_precision_monthly_capture_and_same_year_version_ide
         let (setup, known, _) = captured(fault); let inputs = setup.inputs.clone();
         let mut setup = deploy(setup, &known, &inputs); let anchor = support::anchor(&mut setup.rig);
         let reply = setup.call(request(&anchor)); refused(&reply, 270);
-        assert_eq!(reply.envelope.refusal().unwrap().title(), "NoticeHistoryMismatch");
+        assert_eq!(reply.envelope.refusal().unwrap().title(), "FilingIncomplete");
+        assert!(reply.envelope.refusal().unwrap().why().starts_with("NoticeHistoryMismatch: "), "{}", reply.human);
         assert_eq!(reply.envelope.data()["conforms"], JsonValue::Bool(false));
         assert_eq!(reply.envelope.data()["resolved_case_count"], JsonValue::unsigned(14));
         assert_eq!(array(&reply.envelope.data()["cases"]).len(), 14);

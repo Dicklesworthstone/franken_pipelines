@@ -854,7 +854,8 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     assert_eq!(explain.envelope.data().get("filing_fact_ids"), Some(fact_ids));
     for id in [&packet_id, &screen_id] {
         let before_commit = call(&mut rig, "explain.id", lookup(id, &cut), None);
-        assert_eq!(before_commit.envelope.refusal().unwrap().title(), "RecordNotFound");
+        assert_eq!(before_commit.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+        assert!(before_commit.envelope.refusal().unwrap().why().starts_with("RecordNotFound: "), "{}", before_commit.human);
         assert_eq!(before_commit.envelope.anchor(), Some(cut.as_str()));
     }
     assert_eq!(rig.node.ledger().all_heads(), packet_heads);

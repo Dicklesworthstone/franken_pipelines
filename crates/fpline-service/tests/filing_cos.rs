@@ -609,7 +609,8 @@ fn wrong_owner_routing_does_not_relabel_another_company_or_its_missing_diagnosti
         rig.node.configure_filing_reads(config).unwrap();
         let denied = call(&mut rig, query);
         unavailable(&denied);
-        assert_eq!(denied.envelope.refusal().unwrap().title(), "CosInputsUnavailable");
+        assert_eq!(denied.envelope.refusal().unwrap().title(), "NoClaimInDomain");
+        assert!(denied.envelope.refusal().unwrap().why().starts_with("CosInputsUnavailable: "), "{}", denied.human);
         assert_ne!(denied.envelope.refusal().unwrap().code(), 270);
     }
     configure(&mut rig, &mapping);

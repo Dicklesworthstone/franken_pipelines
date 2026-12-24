@@ -77,11 +77,11 @@ def controls(cases):
     yield "pin_fresh", dict(args, as_of_date="2026-12-29"), dict(exit=0, pin=fresh)
     reserve = dict(id="new-oac", event="reserve", kind="OB-OAC", quantity_class="scheduled")
     yield "measured", dict(reserve, require_measured=True), refused("ScheduledAsMeasured", 245, 3)
-    yield "oac_limit", dict(reserve, attach_d_plus_3=True), refused("DPlus3ForbiddenForOac", 201, 3)
+    yield "oac_limit", dict(reserve, attach_d_plus_3=True), refused("NoClaimInDomain", 201, 3)
     scheduled = dict(id="scheduled", kind="OB-OAC", evidence_digest=digest("cycle"))
     at = cases["scheduled"]["scheduled"]
     publish = dict(scheduled, published_at_unix=at, available_at_unix=at + 1)
-    yield "illegal", dict(publish, event="post_late"), refused("IllegalObligationTransition", 201, 3)
+    yield "illegal", dict(publish, event="post_late"), refused("NoClaimInDomain", 201, 3)
     for name, delay in [("at_deadline", 0), ("after_deadline", 1)]:
         when = cases["deadlines"]["spring"]["cutoff"] + delay
         yield name, dict(id=name, kind="OB-NONOTICE", event="post_timely", gas_day="2027-03-13",
