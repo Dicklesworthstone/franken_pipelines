@@ -1002,6 +1002,7 @@ dependencies = [
  "fpline-gym-scored",
  "fpline-gym-world",
  "fpline-harvest",
+ "fpline-hydro",
  "fpline-lab",
  "fpline-ledger",
  "fpline-money",
