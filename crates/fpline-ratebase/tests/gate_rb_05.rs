@@ -748,3 +748,54 @@ fn public_rendition_and_permutation_invariance() {
     assert_eq!(err_flag.refusal_code(), 307);
     assert!(matches!(err_flag, PublicRenditionError::FlagAssertion { .. }));
 }
+
+#[test]
+fn an_unmeasured_closure_is_not_run_while_a_reported_or_foreign_closure_fails() {
+    use fpline_ratebase::gate_rb05::GateRb05Error;
+    let cut = base_cut();
+    let witnesses = full_qualified_m0_witnesses(&cut);
+    let claimed = core_claimed();
+    let evaluate = |check| evaluate_gate_rb05("rel-closure", &cut, &witnesses, &claimed, check, true).unwrap();
+
+    // Control: the checked graph, with every in-closure witness passing.
+    let clean = evaluate(clean_closure());
+    assert_eq!(clean.outcome, ReleaseOutcome::Pass);
+    assert!(clean.common_set_missing.is_empty() && clean.common_set_failed.is_empty());
+
+    // No graph measured: fpline-service passes this for "deferred_to_tracker_ci_gate" and
+    // "missing_candidate_graph" (gate_verbs.rs). It is pending evidence, not a measured failure.
+    let pending = evaluate(ClosureCheckResult::unverified(vec![]));
+    assert_eq!(pending.outcome, ReleaseOutcome::NotRunCutIncomplete);
+    assert_eq!(pending.common_set_missing, ["BD-240/closure"]);
+    assert!(pending.common_set_failed.is_empty());
+    assert!(!pending.common_set_satisfied && !pending.closure_check.passed);
+    assert!(attends(&pending));
+    assert!(!publishable(&pending, &claimed));
+    for cap in RatebaseCapability::M0_CORE_CLAIMABLE {
+        assert_eq!(pending.capabilities[&cap].disposition,
+            CapabilityDisposition::Withheld(WithholdReason::CommonSetUnsatisfied), "{}", cap.id());
+    }
+    assert_ne!(pending.receipt_digest, clean.receipt_digest);
+
+    // An adverse report, and an empty result for another root, are measured closure failures.
+    let mut foreign = ClosureCheckResult::unverified(vec![]);
+    foreign.root = "BD-241".into();
+    for check in [ClosureCheckResult::unverified(vec!["negative_report".into()]), foreign] {
+        let failed = evaluate(check);
+        assert_eq!(failed.outcome, ReleaseOutcome::Fail);
+        assert_eq!(failed.common_set_failed, ["BD-240/closure"]);
+        assert!(failed.common_set_missing.is_empty());
+        assert!(attends(&failed));
+        assert!(!publishable(&failed, &claimed));
+        for cap in RatebaseCapability::M0_CORE_CLAIMABLE {
+            assert_eq!(failed.capabilities[&cap].disposition,
+                CapabilityDisposition::Withheld(WithholdReason::ClosureFirewallViolation), "{}", cap.id());
+        }
+    }
+
+    // A blank release id is refused before any witness is read.
+    for id in ["", " \t"] {
+        assert_eq!(evaluate_gate_rb05(id, &cut, &witnesses, &claimed, clean_closure(), true).unwrap_err(),
+            GateRb05Error::InvalidRelease("release_id must not be empty"));
+    }
+}
