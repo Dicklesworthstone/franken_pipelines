@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
@@ -96,8 +95,7 @@ def encode(value):
 def log_measurements(log, inputs, case, fit):
     # Float bits are display metadata. Compare the canonical quantities as fractions.
     def tagged(value):
-        number = float(F(value))
-        return dict(t="f64", v=repr(number), bits=struct.pack(">d", number).hex())
+        return tl.typed_f64(F(value))
 
     def compare(name, expected, observed, row, limit):
         ok = abs(F(expected) - F(observed)) <= limit

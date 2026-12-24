@@ -209,7 +209,7 @@ def exact(mantissa, scale, kind, basis):
 
 
 def number(value):
-    return dict(t="f64", v=repr(float(value)), bits=struct.pack(">d", float(value)).hex())
+    return tl.typed_f64(value)
 
 
 def answers():

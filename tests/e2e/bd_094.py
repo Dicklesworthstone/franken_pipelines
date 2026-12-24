@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 
@@ -48,7 +47,7 @@ def tolerance():
 
 
 def f64(number):
-    return dict(t="f64", v=repr(number), bits=struct.pack(">d", number).hex())
+    return tl.typed_f64(number)
 
 
 def exact(arm, mean, points, years):

@@ -325,6 +325,42 @@ def wire_ordered(value: Any, keys: tuple[str, ...]) -> Any:
     return value
 
 
+def f64_spelling(number: float) -> str:
+    """Spell a finite f64 the way FMT-TESTLOG-1 requires.
+
+    The Rust codec (fpline-formats testlog.rs, typed_value) takes the shorter of `number.to_string()` and
+    `format!("{number:e}")`, the plain one on a tie: "-14236", "0.1", "1e16", "1.23e-4". Both use the
+    shortest digits that read back to the same bits, as Python's repr does, but repr lays them out
+    differently ("-14236.0", "1e-07"), and the Rust validator fails a record spelled that way under V-20.
+    """
+    number = float(number)
+    if not math.isfinite(number) or (number == 0.0 and math.copysign(1.0, number) < 0.0):
+        raise ValueError(f"f64 {number!r} has no FMT-TESTLOG-1 spelling (V-17)")
+    mantissa, _, power = repr(abs(number)).partition("e")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    if not digits:
+        return "0"
+    exponent = int(power or 0) - len(fraction) + len(digits) - len(digits.rstrip("0"))
+    digits = digits.rstrip("0")
+    point = len(digits) + exponent
+    if exponent >= 0:
+        plain = digits + "0" * exponent
+    elif point > 0:
+        plain = digits[:point] + "." + digits[point:]
+    else:
+        plain = "0." + "0" * -point + digits
+    scientific = digits[0] + ("." + digits[1:] if len(digits) > 1 else "") + "e" + str(point - 1)
+    sign = "-" if number < 0 else ""
+    return sign + (scientific if len(scientific) < len(plain) else plain)
+
+
+def typed_f64(number: float) -> dict[str, Any]:
+    """An f64 typed value: its FMT-TESTLOG-1 spelling and its big-endian IEEE 754 bits."""
+    number = float(number)
+    return {"t": "f64", "v": f64_spelling(number), "bits": struct.pack(">d", number).hex()}
+
+
 def capture_typed_value(value: Any) -> dict[str, Any]:
     """Encode diagnostic JSON fields as FMT-TESTLOG-1 values."""
     if value is None:
@@ -884,6 +920,10 @@ def _validate_typed_value(value: object, location: str, *, expectation: bool = F
         actual_bits = struct.pack(">d", number).hex()
         if actual_bits != bits:
             raise AssertionError(f"{location}.bits {bits!r} disagrees with parsed f64 bits {actual_bits!r}")
+        if value["v"] != f64_spelling(number):
+            raise AssertionError(
+                f"{location}.v {value['v']!r} is a non-canonical f64 spelling (expected {f64_spelling(number)!r}; V-20)"
+            )
     elif tag == "inf":
         if value["sign"] not in ("+", "-"):
             raise AssertionError(f"{location}.sign for inf must be '+' or '-'")
@@ -1654,6 +1694,7 @@ def run_self_test() -> dict[str, int]:
         "cases_passed": passed,
         "evidence_cases_passed": evidence_self_test(),
         "wire_value_cases_passed": wire_value_self_test(),
+        "f64_spelling_cases_passed": f64_spelling_self_test(),
         "shared_map_cases_passed": shared_map_self_test(),
         "golden_cases_passed": golden_self_test(),
         "command_failure_cases_passed": command_failure_self_test(),
@@ -1727,6 +1768,38 @@ def shared_map_self_test() -> int:
     return 1
 
 
+def f64_spelling_self_test() -> int:
+    # Each expected spelling is what Rust's `to_string` and `{:e}` give, the shorter one chosen.
+    vectors = (
+        (0.0, "0"), (0.1, "0.1"), (-0.5, "-0.5"), (2.5, "2.5"), (1.0, "1"), (100.0, "100"), (1000.0, "1e3"),
+        (1200.0, "1200"), (-20000.0, "-2e4"),
+        (-14236.0, "-14236"), (123456.0, "123456"), (1e16, "1e16"), (1e21, "1e21"), (1.5e300, "1.5e300"),
+        (1e-7, "1e-7"), (0.00123, "0.00123"), (0.000123, "1.23e-4"), (5e-324, "5e-324"),
+        (1.7976931348623157e308, "1.7976931348623157e308"), (12345678901234567890.0, "12345678901234567000"),
+    )
+    for number, spelling in vectors:
+        assert f64_spelling(number) == spelling, (number, f64_spelling(number), spelling)
+        assert typed_f64(number) == {"t": "f64", "v": spelling, "bits": struct.pack(">d", number).hex()}
+    swept = 0
+    for k in range(-320, 309):
+        for mantissa in (1.0, 1.5, 2.0 / 3.0, 9.999999999999998, 7.0):
+            number = mantissa * 10.0 ** k if k > -300 else mantissa * 1e-300 * 10.0 ** (k + 300)
+            if not math.isfinite(number) or number == 0.0:
+                continue
+            for signed in (number, -number):
+                spelling = f64_spelling(signed)
+                assert struct.pack(">d", float(spelling)) == struct.pack(">d", signed), (signed, spelling)
+                assert spelling.lstrip("-")[0] != "+" and "e+" not in spelling and ".0e" not in spelling, spelling
+                swept += 1
+    for refused in (float("nan"), float("inf"), float("-inf"), -0.0):
+        try:
+            f64_spelling(refused)
+        except ValueError:
+            continue
+        raise AssertionError(f"f64_spelling accepted {refused!r}")
+    return len(vectors) + swept + 4
+
+
 def wire_value_self_test() -> int:
     control = _build_synthetic_log(
         [("step.one", "PASS")], end_verdict="PASS",
@@ -1742,6 +1815,11 @@ def wire_value_self_test() -> int:
         ("observed", {"t": "list", "v": [42]}, "observed.v[0] must be a tagged typed value"),
         ("observed", {"t": "obj", "v": {"sample": 1}}, "not a recognized typed value tag"),
         ("observed", {"t": "f64", "v": "inf", "bits": "7ff0000000000000"}, "v for f64 must be finite"),
+        # repr's spelling of -14236: the e2e_bd_162 records the Rust validator failed under V-20 (svcE).
+        ("observed", {"t": "f64", "v": "-14236.0", "bits": struct.pack(">d", -14236.0).hex()},
+         "non-canonical f64 spelling (expected '-14236'"),
+        ("observed", {"t": "f64", "v": "1e-07", "bits": struct.pack(">d", 1e-7).hex()},
+         "non-canonical f64 spelling (expected '1e-7'"),
         ("expected", {"t": "bool", "v": 1, "src": "spec:self-test"}, "expected.v for bool"),
         ("seed", {"kind": "generator", "value": str(U64_LIMIT)}, "seed.value must be u64"),
         ("seed", {"kind": "generator", "value": True}, "seed.value must be u64"),

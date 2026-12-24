@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import time
@@ -45,12 +44,7 @@ def refusal_rec(code_num: int, title: str) -> dict:
 
 
 def f64_val(val: float) -> dict:
-    num = 0.0 if float(val) == 0.0 else float(val)
-    return {
-        "t": "f64",
-        "v": f"{num:.17g}",
-        "bits": struct.pack(">d", num).hex(),
-    }
+    return tl.typed_f64(0.0 if float(val) == 0.0 else float(val))
 
 
 def main() -> int:
