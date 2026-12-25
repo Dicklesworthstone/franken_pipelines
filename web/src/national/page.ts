@@ -47,7 +47,7 @@ const SOURCES: [name: string, what: string, url: string][] = [
   ["PHMSA annual reports", `Each operator’s miles of pipe by size and its barrel-miles, ${facts.year}, or an earlier year where a line was sold or the latest report can’t be right`, "https://www.phmsa.dot.gov/data-and-statistics/pipeline/gas-distribution-gas-gathering-gas-transmission-hazardous-liquids"],
   ["HIFLD compressor stations", "Where stations stand, with units and horsepower", "https://catalog-old.data.gov/dataset/natural-gas-compressor-stations"],
   ["Terrain Tiles on AWS", "Ground height. USGS 3DEP, SRTM and others, by Mapzen", "https://registry.opendata.aws/terrain-tiles/"],
-  ["USGS National Map", "The aerial photographs", "https://basemap.nationalmap.gov/"],
+  ["USGS National Map", "The ground in photographs: from aeroplanes close in, and from space, by NASA and Landsat, further out", "https://basemap.nationalmap.gov/"],
   ["OpenStreetMap", "Lines in Canada and Mexico, as far as volunteers have drawn them. Open Database License", "https://www.openstreetmap.org/copyright"],
   ["Canada Energy Regulator", `Flow past ${canada.points.length} points on Canada’s pipelines, ${canada.year}. Contains information licensed under the Open Government Licence – Canada`, canada.source],
   ["US Census Bureau", "State outlines", "https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html"],
