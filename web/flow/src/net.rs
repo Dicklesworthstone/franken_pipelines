@@ -5,8 +5,8 @@
 //! 1. [`Net::balance`] finds the flow in every run that balances every place and spends the least against friction, less
 //!    whatever work [`Net::drive`] puts in along the way.
 //! 2. [`Net::pressurise`] walks that flow downstream and sets pressures: friction and height lower or raise them, listed
-//!    compressor stations bring them back to [`TOP`], and where one would fall below [`BOTTOM`] with no station listed,
-//!    the model supposes one, or as many in a row as a long run needs, and counts them. It supposes one too where a side
+//!    compressor stations bring them back to [`TOP`], or as near as their horsepower reaches, and where one would fall
+//!    below [`BOTTOM`] with no station listed, the model supposes one, or as many in a row as a long run needs, and counts them. It supposes one too where a side
 //!    stream reaches a place below the pressure the main stream has there.
 //! 3. [`Net::step`] moves the network through time. Gas in a pipe is stored as pressure, so shutting a line shows first as
 //!    pressure falling downstream, hours before anyone goes short. A station holds its delivery pressure as its suction
@@ -525,7 +525,10 @@ impl Net {
             let Some(&main) = into[i].iter().max_by(|&&x, &&y| self.flow[x].abs().total_cmp(&self.flow[y].abs())) else { continue };
             let p = arrives(self, &square, main).min(TOP * TOP);
             square[i] = if self.station[i] {
-                TOP * TOP
+                self.reach(i, &into[i], &square).unwrap_or_else(|| {
+                    self.supposed += 1;
+                    TOP * TOP
+                })
             } else if p < BOTTOM * BOTTOM {
                 self.supposed += 1;
                 stands[i] = true;
@@ -576,7 +579,7 @@ impl Net {
         self.served = vec![1.0; n];
         let mut asked = vec![0.0; n];
         for i in 0..self.runs.len() {
-            asked[self.outlet(i)] += self.power(i);
+            asked[self.outlet(i)] += self.power(i) / self.fit[i].count.max(1.0);
         }
         for i in 0..self.runs.len() {
             let (to, power) = (self.outlet(i), self.power(i));
@@ -585,6 +588,38 @@ impl Net {
             }
         }
         Ok(())
+    }
+
+    /// The highest squared pressure, up to [`TOP`], at which station `i` can deliver what `runs` bring it with its listed
+    /// horsepower. Where a run needs several stations in a row, `i` is the last of them and works for itself alone. None if
+    /// even [`BOTTOM`] asks for more than it has: another must then stand beside it.
+    fn reach(&self, i: usize, runs: &[usize], square: &[f64]) -> Option<f64> {
+        let needs = |down: f64| -> f64 {
+            let each = runs.iter().map(|&x| {
+                let (r, q) = (&self.runs[x], self.flow[x]);
+                let along = if q < 0.0 { -1.0 } else { 1.0 };
+                let up = square[if q < 0.0 { r.b } else { r.a }];
+                let tilt = (GRAVITY * (self.height[r.b] - self.height[r.a]) / self.gas.zrt).tanh();
+                let fall = (r.head(&self.gas, q).0 + tilt * (up + down)) * along;
+                if down - up + fall <= 1e-9 * TOP * TOP {
+                    return 0.0;
+                }
+                spans(up, down, fall).map_or(f64::INFINITY, |s| compression(&self.gas, q, 1.0, s.ratio.sqrt()))
+            });
+            each.sum()
+        };
+        let (mut low, mut high) = (BOTTOM * BOTTOM, TOP * TOP);
+        if self.listed[i] <= 0.0 || needs(high) <= self.listed[i] {
+            return Some(high);
+        }
+        if needs(low) > self.listed[i] {
+            return None;
+        }
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            if needs(mid) <= self.listed[i] { low = mid } else { high = mid }
+        }
+        Some(low)
     }
 
     /// The place a run's stations deliver into; b for a plain pipe.
@@ -815,6 +850,22 @@ impl Net {
         let high = self.pressure[if f.way > 0.0 { self.runs[i].b } else { self.runs[i].a }];
         let ratio = (1.0 - f.now.abs() / (high * high)).max(1e-6).powf(-0.5 / f.count);
         f.count * compression(&self.gas, self.flow[i], high / ratio, high)
+    }
+
+    /// Shaft power of the station at each place now, W. Of several in a row on one run, only the last stands at its end. Power
+    /// past the listed horsepower is another station's, supposed to stand beside it.
+    #[must_use]
+    pub fn working(&self) -> Vec<f64> {
+        let mut at = vec![0.0; self.height.len()];
+        for i in 0..self.runs.len() {
+            at[self.outlet(i)] += self.power(i) / self.fit[i].count.max(1.0);
+        }
+        for (w, &most) in at.iter_mut().zip(&self.listed) {
+            if most > 0.0 {
+                *w = w.min(most);
+            }
+        }
+        at
     }
 }
 

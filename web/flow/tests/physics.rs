@@ -339,6 +339,47 @@ fn a_station_with_power_to_spare_carries_the_load_of_the_one_before_it() {
 }
 
 #[test]
+fn a_station_short_of_power_starts_at_the_pressure_it_can_reach_and_stays_there() {
+    let mut n = carrying(250.0, &[2, 4, 6, 8]);
+    let (full, before) = (n.power(5), n.pressure.clone());
+    n.listed[6] = 0.6 * full;
+    n.pressurise().unwrap();
+    assert_eq!(n.supposed, 0);
+    close(n.power(5), 0.6 * full, 1e-9);
+    assert_eq!(n.pressure[5], before[5]);
+    assert!(n.pressure[6] < TOP - 50.0 * PSI && n.pressure[6] > n.pressure[5], "{}", n.pressure[6] / PSI);
+    // The next one has no figure listed, so it makes up for it, at the cost of more power.
+    close(n.pressure[8], TOP, 1e-12);
+    assert!(n.power(7) > 1.2 * full);
+    let (start, pack) = (n.pressure.clone(), n.pack());
+    for _ in 0..24 {
+        n.step(3_600.0).unwrap();
+    }
+    for (a, b) in n.pressure.iter().zip(&start) {
+        close(*a, *b, 1e-6);
+    }
+    close(n.pack(), pack, 1e-6);
+}
+
+#[test]
+fn a_place_answers_for_its_own_station_and_not_for_the_row_before_it() {
+    // One run of 350 miles takes five stations in a row, and only the last stands at the place it ends in.
+    let mut n = Net::new(GAS, vec![Run::pipe(&GAS, 0, 1, 350.0 * MILE, 0.85, 1.0)], vec![0.0; 2], vec![380.0, -380.0], vec![true; 2]).unwrap();
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    let one = n.power(0) / 5.0;
+    close(n.working()[1], one, 1e-12);
+    // All five together are far past this listing, and the last alone is within it.
+    n.listed[1] = 1.1 * one;
+    n.pressurise().unwrap();
+    assert_eq!((n.supposed, n.pressure[1]), (4, TOP));
+    // Hopelessly short, another is supposed beside it, and it is credited with no more than it has.
+    n.listed[1] = 1.0;
+    n.pressurise().unwrap();
+    assert_eq!((n.supposed, n.pressure[1], n.working()[1]), (5, TOP, 1.0));
+}
+
+#[test]
 fn two_stations_side_by_side_share_the_load_and_settle() {
     // The one at 8 stands 100 metres after the one at 7, so each delivers into what the other holds.
     let mut n = carrying(250.0, &[2, 4, 6, 7, 8]);

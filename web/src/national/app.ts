@@ -1,7 +1,7 @@
 /** The national map as a reader uses it: look, find, pick a line, shut it, and watch what the gas does. */
 import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
-import { downstream, painted, type Painted, type Totals, working } from "./flow";
+import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
 import { albers, basis, bore, type Colour, drag, gasFlow, HP, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
@@ -191,10 +191,10 @@ async function start() {
   };
   worker.onerror = unsolved;
   // Power at each place's stations, W: now, and when the network opened.
-  let power = new Float64Array(0), rested = power;
+  let power: Float64Array = new Float64Array(0), rested = power;
   const adopt = (state: Told & { said: "state" }) => {
     now = { flow: state.flow, pressure: state.pressure };
-    power = working(flow, state.flows, state.powers);
+    power = state.working;
     totals = state.totals;
     move(state.flows);
     paint();

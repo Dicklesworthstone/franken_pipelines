@@ -225,7 +225,8 @@ pub mod exports {
     }
 
     /// Points at a result: 0 flow of each run, 1 pressure at each place, 2 share served at each place, 3 compressor
-    /// power in each run, 4 totals (gas held, share delivered, all compressor power, stations supposed).
+    /// power in each run, 4 totals (gas held, share delivered, all compressor power, stations supposed), 5 power of the
+    /// station at each place.
     #[unsafe(no_mangle)]
     pub extern "C" fn fl_out(which: u32) -> *const f64 {
         let mut d = desk();
@@ -237,6 +238,7 @@ pub mod exports {
             1 => n.pressure.clone(),
             2 => n.served.clone(),
             3 => power().collect(),
+            5 => n.working(),
             _ => vec![n.pack(), n.delivered(), power().sum(), n.supposed as f64],
         };
         d.out.as_ptr()

@@ -61,6 +61,11 @@ test("compressors burn less than the country's pipelines report burning, and no 
   const powers = net.powers();
   const most = Math.max(...powers);
   expect(most / start.power).toBeLessThan(0.05);
+  // Only a run that needs several stations in a row may take more than the listing of the one place it ends in.
+  const into = new Float64Array(file.places), listed = file.arrays.pumping!;
+  powers.forEach((w, r) => (into[start.flows[r]! < 0 ? file.a[r]! : file.b[r]!]! += w));
+  const past = [...into].filter((w, p) => listed[p]! > 1 && w > (listed[p]! - 1) * 745.7 * 1.001);
+  expect(past.length).toBeLessThan(12);
 });
 
 /** Steps the network on and gives the gas that came from nowhere, over the most that moves in a step. */
