@@ -3,7 +3,7 @@
  * worked out from Terrain Tiles on AWS. The reader's browser loads the few tiles in view. Each tile is square on the web's
  * Mercator grid and is bent here to the map's own.
  */
-import { mercator, unmercator } from "./ground";
+import { blank, mercator, points, unmercator } from "./ground";
 import { albers, lonlat } from "./look";
 import { linked, type Box, type View } from "./map";
 
@@ -25,17 +25,6 @@ const MOST = 320;
 export const shade = (scale: number) => 0.9 * Math.max(0, Math.min(1, Math.log(1 / 45 / scale) / Math.log(200 / 45)));
 /** How bright a photograph is laid. The world's are dark; those from aeroplanes are not, and lie under many lines until the map is close. */
 export const bright = (z: number) => (z <= EVERYWHERE ? 0.52 : Math.min(0.62, 0.42 + 0.05 * (z - EVERYWHERE - 1)));
-
-/** Whether a photograph has nothing in it, or gaps (clear, black or white), from the colours of points spread over it: red, green, blue and alpha, 0 to 255. */
-export function blank(points: Uint8ClampedArray): "all" | "some" | "none" {
-  let none = 0;
-  for (let i = 0; i < points.length; i += 4) {
-    const least = Math.min(points[i]!, points[i + 1]!, points[i + 2]!), most = Math.max(points[i]!, points[i + 1]!, points[i + 2]!);
-    if (points[i + 3]! < 128 || most <= 2 || least >= 253) none++;
-  }
-  // A white roof or a black pond is a point or two.
-  return none * 4 === points.length ? "all" : none > points.length / 100 ? "some" : "none";
-}
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -342,14 +331,4 @@ export class Relief {
       this.tiles.delete(key);
     }
   }
-}
-
-let pen: OffscreenCanvasRenderingContext2D | undefined;
-/** Colours at points spread over a tile, 16 to a side. */
-function points(image: ImageBitmap): Uint8ClampedArray {
-  pen ??= new OffscreenCanvas(16, 16).getContext("2d", { willReadFrequently: true })!;
-  pen.imageSmoothingEnabled = false;
-  pen.clearRect(0, 0, 16, 16);
-  pen.drawImage(image, 0, 0, 16, 16);
-  return pen.getImageData(0, 0, 16, 16).data;
 }

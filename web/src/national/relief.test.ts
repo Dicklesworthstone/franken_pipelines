@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { mercator } from "./ground";
+import { blank, mercator } from "./ground";
 import { albers, lonlat } from "./look";
-import { blank, bright, Relief, shade, VIEW } from "./relief";
+import { bright, Relief, shade, VIEW } from "./relief";
 
 const SCREENS = { phone: [390, 844], laptop: [1440, 900], "2560 wide": [2560, 1440], "4K": [3840, 2160] } as const;
 /** Metres to a pixel, from the whole country to a street. */

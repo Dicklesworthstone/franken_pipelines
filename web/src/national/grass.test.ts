@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { beyond } from "./earthwork";
 import { cover, tufts } from "./grass";
-import { air } from "./ground";
+import { air, still } from "./ground";
 
 /** Average colours of the page's own photographs with the haze out, a square of 500 m each, at places known for what grows there. */
 const GRASSLAND = {
@@ -32,7 +32,7 @@ test("no grass stands in the dig, on the soil thrown out of it, or where the gro
   const cut = { turn: 0.7, half: [6.5, 1.9] as [number, number], round: 0.8 };
   const spoil = { over: (x: number, z: number) => (Math.abs(x) < 6 && z < -3 && z > -8 ? 1 : -1) };
   // West of the dig the photograph shows grass, and east of it a road.
-  const land = { height: (x: number, z: number) => 0.1 * x - 0.05 * z, colour: (x: number): [number, number, number] => (x < 0 ? [90, 110, 71] : [120, 120, 120]) };
+  const land = { height: (x: number, z: number) => 0.1 * x - 0.05 * z, colour: (x: number): [number, number, number] => (x < 0 ? [90, 110, 71] : [120, 120, 120]), water: () => false };
   const all = tufts(land, cut, spoil, 4000);
   expect(all.length).toBeGreaterThan(1000);
   for (const { at: [x, y, z], tall } of all) {
@@ -45,6 +45,26 @@ test("no grass stands in the dig, on the soil thrown out of it, or where the gro
     expect(tall).toBeLessThanOrEqual(0.4);
   }
   expect(tufts({ ...land, colour: () => [199, 191, 176] }, cut, spoil, 4000).length).toBe(0);
+  // A green pond south of the dig.
+  const dry = tufts({ ...land, water: (_, z) => z > 6 }, cut, spoil, 4000);
+  expect(dry.length).toBeGreaterThan(1000);
+  expect(Math.max(...dry.map(({ at }) => at[2]))).toBeLessThanOrEqual(6);
+});
+
+test("still water is told from the flattest field, right up to its shore", () => {
+  const n = 40, heights = new Float32Array(n * n), chance = (i: number) => Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
+  // A round lake in the corner of a field that falls a metre in a kilometre, ploughed five centimetres deep, on pixels of 7 metres.
+  const lake = (x: number, y: number) => Math.hypot(x - 12, y - 12) < 9;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) heights[y * n + x] = lake(x, y) ? 312.4 : 313 + x * 0.007 + 0.05 * chance(y * n + x);
+  const water = still(heights, n);
+  let missed = 0, all = 0;
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      if (!lake(x, y)) expect(water[y * n + x]).toBe(0);
+      else if (all++ >= 0 && !water[y * n + x]) missed++;
+    }
+  // Only the shore's sharpest corners are too tight for the measure.
+  expect(missed / all).toBeLessThan(0.1);
 });
 
 test("haze comes off a photograph as light, and leaves it as bright as it was", () => {

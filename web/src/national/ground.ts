@@ -55,20 +55,57 @@ const picture = async (url: string, left = 2): Promise<ImageBitmap> => {
     return picture(url, left - 1);
   }
 };
-/** A block of tiles as one picture, and which of them never came. A tile that doesn't come leaves its square empty; none at
- *  all is an error. */
-async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number) {
+/** Whether a photograph has nothing in it, or gaps (clear, black or white), from the colours of points spread over it: red, green, blue and alpha, 0 to 255. */
+export function blank(points: Uint8ClampedArray): "all" | "some" | "none" {
+  let none = 0;
+  for (let i = 0; i < points.length; i += 4) {
+    const least = Math.min(points[i]!, points[i + 1]!, points[i + 2]!), most = Math.max(points[i]!, points[i + 1]!, points[i + 2]!);
+    if (points[i + 3]! < 128 || most <= 2 || least >= 253) none++;
+  }
+  // A white roof or a black pond is a point or two.
+  return none * 4 === points.length ? "all" : none > points.length / 100 ? "some" : "none";
+}
+
+let eye: OffscreenCanvasRenderingContext2D | undefined;
+/** Colours at points spread over a tile, 16 to a side. */
+export function points(image: ImageBitmap): Uint8ClampedArray {
+  eye ??= new OffscreenCanvas(16, 16).getContext("2d", { willReadFrequently: true })!;
+  eye.imageSmoothingEnabled = false;
+  eye.clearRect(0, 0, 16, 16);
+  eye.drawImage(image, 0, 0, 16, 16);
+  return eye.getImageData(0, 0, 16, 16).data;
+}
+
+/** Rubs out what a photograph leaves blank past a coast or a border, and the two pixels round it, where the two are mixed. */
+function rub(pen: OffscreenCanvasRenderingContext2D, left: number, top: number) {
+  const image = pen.getImageData(left, top, 256, 256), d = image.data, none: number[] = [];
+  for (let i = 0; i < d.length; i += 4)
+    if (d[i + 3]! < 250 || Math.max(d[i]!, d[i + 1]!, d[i + 2]!) <= 4 || Math.min(d[i]!, d[i + 1]!, d[i + 2]!) >= 250) none.push(i / 4);
+  for (const p of none)
+    for (let y = Math.max(0, (p >> 8) - 2); y <= Math.min(255, (p >> 8) + 2); y++)
+      for (let x = Math.max(0, (p & 255) - 2); x <= Math.min(255, (p & 255) + 2); x++) d[(y * 256 + x) * 4 + 3] = 0;
+  pen.putImageData(image, left, top);
+}
+/** A block of tiles as one picture, and how many failed. A tile that doesn't come leaves its square empty; none at
+ *  all is an error. A photograph can also come with parts of it, or all, left out: then the picture is `bare` there. */
+async function mosaic(url: (x: number, y: number) => string, x0: number, y0: number, w: number, h: number, photos = false) {
+  let bare = false;
   const canvas = new OffscreenCanvas(w * 256, h * 256), pen = canvas.getContext("2d", { willReadFrequently: true })!;
   const came = await Promise.allSettled(
     Array.from({ length: w * h }, async (_, i) => {
       const image = await picture(url(x0 + (i % w), y0 + Math.floor(i / w)));
-      pen.drawImage(image, (i % w) * 256, Math.floor(i / w) * 256);
+      const holes = photos ? blank(points(image)) : "none", at = [(i % w) * 256, Math.floor(i / w) * 256] as const;
+      if (holes !== "all") pen.drawImage(image, ...at);
       image.close();
+      if (holes === "all") throw new Nothing();
+      if (holes === "none") return;
+      rub(pen, ...at);
+      bare = true;
     }),
   );
-  const lost = came.flatMap((c, i) => (c.status === "rejected" ? [i] : []));
-  if (lost.length === came.length) throw (came[0] as PromiseRejectedResult).reason;
-  return { canvas, pen, lost };
+  const lost = came.flatMap((c) => (c.status === "rejected" ? [c.reason as unknown] : [])), failed = lost.filter((e) => !(e instanceof Nothing));
+  if (lost.length === came.length) throw failed[0] ?? lost[0];
+  return { canvas, pen, failed: failed.length, bare: bare || lost.length > 0 };
 }
 
 /** Averages of a square picture over squares of 2r + 1 pixels, its edge pixels standing for what lies past them. */
@@ -211,7 +248,27 @@ export function clear(pixels: Uint8ClampedArray, found: Uint8Array, n: number, p
   }
 }
 
-/** Paints the empty squares of a mosaic in the average colour of the rest. */
+/** The photograph from space that lies under a square: the only one there is of the open sea, Canada and Mexico. */
+async function space(box: readonly [number, number, number, number]) {
+  const n = 2 ** 8, x0 = Math.floor(box[0] * n), y0 = Math.floor(box[1] * n), w = Math.ceil(box[2] * n) - x0, h = Math.ceil(box[3] * n) - y0;
+  return { box: [x0 / n, y0 / n, (x0 + w) / n, (y0 + h) / n] as const, photo: await mosaic((x, y) => `${PHOTOS}/8/${y}/${x}`, x0, y0, w, h) };
+}
+/** Lays a picture under what is left empty, in the colours of the part that is not: its own differ, taken from another height by another lens. */
+function match(pen: OffscreenCanvasRenderingContext2D, from: OffscreenCanvasRenderingContext2D) {
+  const { width, height } = pen.canvas, top = pen.getImageData(0, 0, width, height), under = from.getImageData(0, 0, width, height).data, d = top.data, own = [0, 0, 0], other = [1, 1, 1];
+  for (let i = 0; i < d.length; i += 16) if (d[i + 3]! === 255) for (let c = 0; c < 3; c++) {
+    own[c]! += d[i + c]!;
+    other[c]! += under[i + c]!;
+  }
+  const gain = own.map((v, c) => (v ? Math.max(0.6, Math.min(2.5, v / other[c]!)) : 1));
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3]! / 255;
+    if (a < 1) for (let c = 0; c < 3; c++) d[i + c] = d[i + c]! * a + under[i + c]! * gain[c]! * (1 - a);
+    d[i + 3] = 255;
+  }
+  pen.putImageData(top, 0, 0);
+}
+/** Paints what is left empty in a mosaic in the average colour of the rest. */
 function fill({ canvas, pen }: { canvas: OffscreenCanvas; pen: OffscreenCanvasRenderingContext2D }) {
   const small = new OffscreenCanvas(1, 1).getContext("2d")!;
   small.drawImage(canvas, 0, 0, 1, 1);
@@ -221,6 +278,27 @@ function fill({ canvas, pen }: { canvas: OffscreenCanvas; pen: OffscreenCanvasRe
   pen.fillStyle = `rgb(${r} ${g} ${b})`;
   pen.fillRect(0, 0, canvas.width, canvas.height);
   pen.globalCompositeOperation = "source-over";
+}
+
+/**
+ * Where a square of heights in metres, `wide` across, is still water: level to a centimetre over five pixels by five, some 35
+ * metres. Surveys flatten a lake or the sea. The flattest ploughed field is never so level.
+ */
+export function still(heights: Float32Array, wide: number): Uint8Array {
+  const out = new Uint8Array(heights.length), tall = heights.length / wide;
+  for (let y = 2; y < tall - 2; y++)
+    for (let x = 2; x < wide - 2; x++) {
+      const here = heights[y * wide + x]!;
+      let low = here, high = here;
+      for (let j = y - 2; j <= y + 2 && high - low <= 0.01; j++)
+        for (let i = x - 2; i <= x + 2; i++) {
+          const h = heights[j * wide + i]!;
+          if (h < low) low = h;
+          else if (h > high) high = h;
+        }
+      if (high - low <= 0.01) for (let j = y - 2; j <= y + 2; j++) out.fill(1, j * wide + x - 2, j * wide + x + 3);
+    }
+  return out;
 }
 
 /** Heights over a block of tiles, in metres above the sea. */
@@ -235,11 +313,18 @@ export class Heights {
   ) {}
   static async over(z: number, u0: number, v0: number, u1: number, v1: number) {
     const n = 2 ** z, x0 = Math.floor(u0 * n - 0.01), y0 = Math.floor(v0 * n - 0.01), w = Math.floor(u1 * n + 0.01) - x0 + 1, h = Math.floor(v1 * n + 0.01) - y0 + 1;
-    const { pen, lost } = await mosaic((x, y) => `${HEIGHTS}/${z}/${x}/${y}.png`, x0, y0, w, h);
-    if (lost.length) throw Error("Some of the ground’s heights didn’t download.");
+    const { pen, bare } = await mosaic((x, y) => `${HEIGHTS}/${z}/${x}/${y}.png`, x0, y0, w, h);
+    if (bare) throw Error("Some of the ground’s heights didn’t download.");
     const { data } = pen.getImageData(0, 0, w * 256, h * 256), out = new Float32Array(w * h * 65536);
     for (let i = 0; i < out.length; i++) out[i] = data[i * 4]! * 256 + data[i * 4 + 1]! + data[i * 4 + 2]! / 256 - 32768;
     return new Heights(z, x0, y0, w * 256, h * 256, out);
+  }
+  private wet?: Uint8Array;
+  /** Whether still water lies there. */
+  water(u: number, v: number) {
+    const n = 2 ** this.z * 256, x = Math.floor(u * n - this.x0 * 256), y = Math.floor(v * n - this.y0 * 256);
+    this.wet ??= still(this.data, this.wide);
+    return x >= 0 && y >= 0 && x < this.wide && y < this.tall && !!this.wet[y * this.wide + x];
   }
   at(u: number, v: number) {
     const n = 2 ** this.z * 256;
@@ -278,6 +363,8 @@ export interface Ground {
   reach: number;
   /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
   woods(x: number, z: number): number;
+  /** Whether still water lies at a place on the closest photograph. */
+  water(x: number, z: number): boolean;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
   /**
@@ -298,25 +385,23 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     RINGS.map(async (ring) => {
       const n = 2 ** ring.photo, x0 = Math.floor(u * n) - (ring.side >> 1), y0 = Math.floor(v * n) - (ring.side >> 1);
       const box = [x0 / n, y0 / n, (x0 + ring.side) / n, (y0 + ring.side) / n] as const;
-      const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side), Heights.over(ring.heights, ...box)]);
+      const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side, true), Heights.over(ring.heights, ...box)]);
       return { ring, box, photo, heights, corners: new Float32Array((ring.cells + 1) ** 2) };
     }),
   ).catch((e) => {
     throw e instanceof Nothing ? Error("there are no aerial photographs of this place. Try a line on land.") : e;
   });
-  // Where a photograph is missing the wider and coarser one stands in, and for the widest, its average colour.
+  // Where a photograph is missing, the wider and coarser one lies under it, and under the widest the one from space.
   for (let k = loaded.length - 1; k >= 0; k--) {
-    const { photo, ring, box } = loaded[k]!, under = loaded[k + 1];
-    if (!photo.lost.length) continue;
-    if (!under) {
-      fill(photo);
-      continue;
-    }
-    const scale = under.photo.canvas.width / (under.box[2] - under.box[0]), wide = scale / 2 ** ring.photo;
-    for (const i of photo.lost) {
-      const x = i % ring.side, y = Math.floor(i / ring.side);
-      photo.pen.drawImage(under.photo.canvas, (box[0] - under.box[0]) * scale + x * wide, (box[1] - under.box[1]) * scale + y * wide, wide, wide, x * 256, y * 256, 256, 256);
-    }
+    const { photo, box } = loaded[k]!;
+    if (!photo.bare) continue;
+    const under = loaded[k + 1] ?? (await space(box).catch(() => undefined));
+    if (under) {
+      const scale = under.photo.canvas.width / (under.box[2] - under.box[0]), { width, height } = photo.canvas;
+      const from = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true })!;
+      from.drawImage(under.photo.canvas, (box[0] - under.box[0]) * scale, (box[1] - under.box[1]) * scale, (box[2] - box[0]) * scale, (box[3] - box[1]) * scale, 0, 0, width, height);
+      match(photo.pen, from);
+    } else fill(photo);
   }
   const near = loaded[0]!, sea = near.heights.at(u, v), group = new THREE.Group();
   const side = near.photo.canvas.width, share = (x: number, z: number) => mercator(...plane.from(x, z));
@@ -325,6 +410,12 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     return [((s - u0) / (u1 - u0)) * side, ((t - v0) / (v1 - v0)) * side];
   };
   const image = near.photo.pen.getImageData(0, 0, side, side), pixels = image.data, found = crowns(pixels, side), metre = (pixel(100, 0)[0] - pixel(0, 0)[0]) / 100;
+  // Dark water looks like treetops from above, but no tree stands in it.
+  for (let i = 0; i < found.length; i++) {
+    if (!found[i]) continue;
+    const s = ((i % side) + 0.5) / side, t = (Math.floor(i / side) + 0.5) / side, [u0, v0, u1, v1] = near.box;
+    if (near.heights.water(u0 + s * (u1 - u0), v0 + t * (v1 - v0))) found[i] = 0;
+  }
   // The haze of the closest photograph is taken out of all three, so that they still meet.
   const [red, green, blue] = air(pixels);
   const wash = (p: Uint8ClampedArray) => {
@@ -402,7 +493,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
   return {
     group,
     sea,
-    whole: loaded.every((l) => !l.photo.lost.length),
+    whole: loaded.every((l) => !l.photo.failed),
     reach: Math.max(...pixel(0, 0).flatMap((p) => [p, side - p])) * (Math.SQRT2 / metre),
     woods(x, z) {
       const i = spot(x, z);
@@ -413,6 +504,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const [u0, v0, u1, v1] = ring.box;
       return surface(ring.corners, ring.ring.cells, (s - u0) / (u1 - u0), (t - v0) / (v1 - v0));
     },
+    water: (x, z) => near.heights.water(...share(x, z)),
     colour(x, z) {
       const i = Math.max(0, spot(x, z)) * 4;
       return [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
