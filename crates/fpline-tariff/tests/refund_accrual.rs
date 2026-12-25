@@ -1,5 +1,6 @@
 //! Conditional exposure fixtures only. Expected cents use a separate
 //! quarter-weighted calculation in tests/e2e/bd_1001.py.
+use fpline_tariff::reghazard::RegHazardError;
 use fpline_tariff::reghazard::portfolio::{Portfolio, from_json};
 
 const CALENDAR: &str = include_str!("../../../fixtures/tariff/reghazard/calendar_bd127.json");
@@ -212,6 +213,27 @@ fn incomplete_stale_conflicting_or_unrepresentable_inputs_refuse() {
             .unwrap()
             .accrue(INPUT.as_bytes())
             .is_err()
+    );
+}
+
+#[test]
+fn collection_past_the_cut_refuses_even_when_its_quarter_is_priced() {
+    let p = select(CALENDAR, "50");
+    let rate = r#"{"year":2028,"quarter":1,"annual_bps":365}"#;
+    // Both cuts need the same single rate, so only the cut itself tells them apart.
+    let accrue = |cut: &str| {
+        let input = single(&p, "2028-02-28", "2028-02-29", cut, 25_000_000, rate);
+        p.accrue(input.as_bytes())
+    };
+    assert_eq!(accrue("2028-02-29").unwrap().claims.len(), 1);
+    let refusal = accrue("2028-02-28").unwrap_err();
+    assert!(
+        matches!(
+            &refusal,
+            RegHazardError::InvalidInput { field: "collections", detail }
+                if detail.contains("ending at the cut")
+        ),
+        "{refusal:?}"
     );
 }
 
