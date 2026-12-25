@@ -51,7 +51,8 @@ The plan's §7.6 defines each code. This crate answers with:
 - gas faster than 0.3 of the speed of sound, or a Reynolds number above 1e8 (`FPLINE-REF-132`);
 - a step within a day above 30 minutes, or a wave that crosses more than one cell in a step (`FPLINE-REF-133`);
 - a station that keeps switching between two limits within one step (`FPLINE-REF-134`);
-- a wave window that used its budget of steps before its end (`FPLINE-REF-230`);
+- a wave window that used its budget of steps before its end, or a wave that would take a liquid line below the pressure of
+  the air, where the liquid can boil and part (`FPLINE-REF-230`);
 - a setpoint above the limit where it delivers, or a surge above its limit (`FPLINE-REF-490`).
 
 A document or option that cannot be used is a usage error and carries no code.
@@ -94,4 +95,4 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 - `Model::daily_change` gives the range that unsure inputs put on a day's change in stored gas. It leaves out what the
   model gets wrong, and it has no second equation of state (GERG-2008 or DETAIL) to give §13.9's `eos_model_gap`.
 - Calibration (GATE-HYD-CAL).
-- Pumps, slack flow and column separation on liquid lines.
+- Pumps and slack flow on liquid lines. A line whose liquid would part is refused, not followed.

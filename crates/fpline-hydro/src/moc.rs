@@ -45,6 +45,8 @@ pub(crate) struct Handoff {
     pub(crate) speed: Vec<f64>,
     /// The largest rise in pressure at the valve, Pa.
     pub(crate) rise: f64,
+    /// The lowest head anywhere on the line, m.
+    pub(crate) low: f64,
 }
 
 /// Joukowsky's rise, Pa: the pressure made by stopping liquid of density `density` moving at `speed`, where sound travels
@@ -76,12 +78,12 @@ impl Window {
         if still <= 0.0 {
             return Err(Refused::Model("the tank's head doesn't reach the valve at this speed".into()));
         }
-        let mut valve = vec![still];
+        let (mut valve, mut low) = (vec![still], still);
         for steps in 0..=self.budget {
             if self.step * f64::from(steps) >= self.length * (1.0 - 1e-12) {
                 let top = valve.iter().copied().fold(f64::MIN, f64::max);
                 let rise = (top - still) * line.density * GRAVITY;
-                return Ok(Handoff { trigger: self.trigger.clone(), steps, seconds: self.step * f64::from(steps), rise, valve, head, speed });
+                return Ok(Handoff { trigger: self.trigger.clone(), steps, seconds: self.step * f64::from(steps), rise, low, valve, head, speed });
             }
             // Where the characteristics that meet at each point left the last time level: `courant` of a cell away.
             let from = |v: &[f64], k: usize, side: usize| if courant >= 1.0 { v[side] } else { v[k] + courant * (v[side] - v[k]) };
@@ -108,6 +110,7 @@ impl Window {
             v[n] = if p >= 0.0 { root(p) } else { -root(-p) };
             h[n] = p - b * v[n];
             valve.push(h[n]);
+            low = h.iter().copied().fold(low, f64::min);
             (head, speed) = (h, v);
         }
         Err(Refused::Unvalidated(format!("the window opened by {} used its {} steps before its end condition held", self.trigger, self.budget)))

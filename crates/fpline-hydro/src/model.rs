@@ -635,7 +635,9 @@ impl Surge {
         Ok(surge)
     }
 
-    /// Follows the wave, the valve closing evenly over its time. A peak above the limit is refused (FPLINE-REF-490).
+    /// Follows the wave, the valve closing evenly over its time. A peak above the limit is refused (FPLINE-REF-490), and so
+    /// is a wave that would take the line below the pressure of the air (FPLINE-REF-230). The liquid can boil there and part,
+    /// and the blow when it closes up again can pass any peak found here.
     pub fn check(&self) -> Result<SurgeReport, Refused> {
         const CELLS: u32 = 200;
         let line = &self.line;
@@ -653,6 +655,12 @@ impl Surge {
         let peak = before + h.rise;
         if peak > self.limit {
             return Err(Refused::AboveLimit(Binding { at: "the valve".into(), limit: "surge pressure".into(), wants: self.limit, gets: peak }));
+        }
+        if h.low < 0.0 {
+            return Err(Refused::Unvalidated(format!(
+                "the wave coming back would pull the line {:.0} m below the pressure of the air, where the liquid can boil and part. The blow when it closes up isn't worked out here",
+                -h.low
+            )));
         }
         Ok(SurgeReport {
             before_pa: num(before)?,

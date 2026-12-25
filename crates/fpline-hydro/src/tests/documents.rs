@@ -127,3 +127,19 @@ fn a_fast_valve_makes_the_whole_rise_and_a_slow_one_makes_less() {
     assert_eq!(over.code(), Some(490));
     assert!(matches!(Surge::read("surge length_m=1"), Err(Refused::Model(_))));
 }
+
+/// The wave comes back from the tank as far below the head as it went above it: 1,050 × 2 / g = 214.1 m.
+#[test]
+fn a_surge_that_would_part_the_liquid_has_no_peak_to_give() {
+    let check = |head: f64, shut: f64, limit: &str| {
+        let text = format!("surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m={head} speed_m_s=2 shut_s={shut} limit_pa={limit}");
+        Surge::read(&text).unwrap().check()
+    };
+    assert!(check(215.0, 0.0, "9e6").is_ok());
+    let parts = check(200.0, 0.0, "9e6").unwrap_err();
+    assert_eq!(parts.code(), Some(230));
+    assert!(parts.to_string().contains("pull the line 14 m below the pressure of the air"), "{parts}");
+    // Shut slowly, the same line keeps its liquid whole. A peak already over the limit is refused for that first.
+    assert!(check(200.0, 120.0, "9e6").is_ok());
+    assert_eq!(check(200.0, 0.0, "3e6").unwrap_err().code(), Some(490));
+}
