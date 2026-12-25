@@ -71,7 +71,7 @@ The plan describes a system that keeps the evidence attached, end to end:
   and fuel lines of the US, Canada and Mexico from public map data. The US gas network is solved in the browser with
   FrankenSim's sparse solver, and responds over time when a visitor shuts a line or stops a station. US pipe sizes are
   estimates, and the pressures and gas flows are simulated. The flows are fitted to EIA's reports of gas crossing state
-  borders. On borders whose reports were kept from the fit they miss by 33% on average, against 39% without it.
+  borders. On borders whose reports were kept from the fit they miss by 33% on average, against 38% without it.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`

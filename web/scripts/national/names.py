@@ -57,6 +57,22 @@ RENAMED = {
     "MILLENIUM": "MILLENNIUM",
 }
 
+# A gas line on the map → the company whose PHMSA report has its pipe, because one owner files for both. The filer reports
+# enough pipe in every state the line runs through.
+FILED_BY = {
+    "ACADIAN HAYNESVILLE": "ACADIAN",
+    "BISON": "TRANSCANADA NORTHERN BORDER",  # 127, 97 and 78 miles of 30-inch in ND, MT and WY, where Bison runs 122, 94 and 76
+    "CHEYENNE PLAINS": "COLORADO INTERSTATE",  # 191 miles of 36-inch in Kansas, where Cheyenne Plains runs 187
+    "GRASSLANDS": "WBI ENERGY",
+    "GULF XPRESS": "COLUMBIA GULF",
+    "LOST CREEK GATHERING HEADER": "LOST CREEK GATHERING",
+    "OVERTHRUST": "MOUNTAINWEST",
+    "PNGTS MARITIMES NORTHEAST": "MARITIMES NORTHEAST",  # 30-inch in MA, NH and ME, where only the line they share is that big
+    "SOUTH GEORGIA": "SOUTHERN",
+    "WEST TEXAS": "WEST TEXAS UTILITY",
+    "WYOMING INTERSTATE": "COLORADO INTERSTATE",  # 106 miles in Utah, where Colorado Interstate has no line of its own
+}
+
 # Words that aren't written as a capital and small letters.
 WRITTEN = {
     w.upper(): w
@@ -98,8 +114,15 @@ def spoken(name, short=False):
     return name[:1].upper() + name[1:]
 
 
-# A liquids line on the map → the companies that report its pipe to PHMSA. The map names the parent, PHMSA the operator.
+# A liquids line on the map → the companies that report its pipe to PHMSA. The map names the parent, PHMSA the operator. A key
+# with a layer holds for that product only. Each match agrees with the miles drawn, state by state.
 FAMILY = {
+    ("crude", "ENERGY TRANSFER"): ["DAPL ETCO OPERATIONS MANAGEMENT", "BAYOU BRIDGE"],  # Dakota Access: 360 miles in ND, both ways
+    ("crude", "SUNOCO"): ["ENERGY TRANSFER", "MID VALLEY", "WEST TEXAS GULF"],
+    ("hgl", "TARGA RESOURCES"): ["TARGA DOWNSTREAM"],
+    ("hgl", "ENTERPRISE PRODUCTS"): ["ENTERPRISE PRODUCTS", "DIXIE"],
+    "BP": ["BP", "AMOCO OIL"],
+    "CENTURION": ["ENERGY TRANSFER"],
     "PLAINS ALL AMERICAN": ["PLAINS", "PLAINS MARKETING", "PLAINS MIDCON"],
     "TRANSCANADA": ["SOUTH BOW INFRASTRUCTURE OPERATIONS"],
     "SPECTRA ENERGY": ["EXPRESS"],

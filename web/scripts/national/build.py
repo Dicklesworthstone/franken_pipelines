@@ -120,22 +120,21 @@ def liquid(twin, layer, lines, states, sizes, barrels):
             put[mine] -= put[mine].mean()
         q, _, _ = model.flows(len(nodes), a[moving], b[moving], np.maximum(miles[moving], 0.01), put, tolerance=1e-4)
         busy[moving] += np.abs(q)
-    everyone, reported, moved = Counter(), {}, {}
-    for (l, k), v in sizes.items():
-        if l == layer:
-            everyone.update(v)
+    everyone = sum((facts.whole(v) for (l, _), v in sizes.items() if l == layer), Counter())
+    reported, moved = {}, {}
     for name in np.unique(operator):
-        family = [k for k in FAMILY.get(name, [name]) if (layer, k) in sizes]
+        family = [k for k in FAMILY.get((layer, name), FAMILY.get(name, [name])) if (layer, k) in sizes]
         if family:
-            stock = Counter()
+            reported[name] = defaultdict(Counter)
             for k in family:
-                stock.update(sizes[layer, k])
-            reported[name] = stock
+                for s, v in sizes[layer, k].items():
+                    reported[name][s].update(v)
             # The average is over the pipe of those whose volume is known.
             told = [k for k in family if barrels.get((layer, k))]
             if told:
-                moved[name] = sum(barrels[layer, k] for k in told) / sum(sum(sizes[layer, k].values()) for k in told) / 365
-    inches, strands = model.diameters(busy, miles, operator, reported, everyone)
+                moved[name] = sum(barrels[layer, k] for k in told) / sum(sum(facts.whole(sizes[layer, k]).values()) for k in told) / 365
+    owner, stocked = model.stocks(operator, states.of([network.halfway(points) for *_, points in links]), miles, reported, everyone)
+    inches, strands = model.diameters(busy, miles, owner, stocked)
     state = states.of([n[:2] for n in nodes])
     return nodes, links, joins, miles, operator, inches, strands, reported, moved, state
 
@@ -222,7 +221,7 @@ def main(twin, sources, out):
     n = gasnet.build(twin, sources)
     ground = facts.Terrain(sources)
     drawn = network.load(f"{twin}/Geography.sqlite")
-    sizes, barrels = facts.sizes(twin), facts.barrel_miles(twin)
+    sizes, barrels = facts.sizes(twin, n.states.names), facts.barrel_miles(twin)
 
     # Every company once, by its name as written here; the same company can move several products.
     names, company = {}, []
@@ -253,10 +252,9 @@ def main(twin, sources, out):
             for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(where)), ("miles", round(miles[i] * 1000)), ("inches", int(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
                 columns[name].append(v)
 
-    known = np.array([o in n.reported for o in n.operator])
-    lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, known, n.state)
+    lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, n.state)
     gas_links = len(n.links)
-    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[known].sum())}
+    totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known].sum())}
     for layer in LAYERS[1:]:
         layer_nodes, links, joins, miles, operator, inches, strands, reported, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         known = np.array([o in reported for o in operator])

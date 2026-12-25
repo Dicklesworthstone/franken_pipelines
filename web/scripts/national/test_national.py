@@ -9,6 +9,7 @@ import struct
 import tempfile
 import types
 import unittest
+from collections import Counter
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -192,6 +193,17 @@ class Names(unittest.TestCase):
 
     def test_no_name_leads_to_another_that_is_itself_replaced(self):
         self.assertFalse(set(names.RENAMED) & set(names.RENAMED.values()))
+        self.assertFalse((set(names.FILED_BY) | set(names.RENAMED)) & set(names.FILED_BY.values()))
+
+    def test_every_line_said_to_be_in_anothers_report_is_on_the_map(self):
+        with open(os.path.join(os.path.dirname(__file__), "../../data/national/facts.json"), encoding="utf-8") as f:
+            gas = {names.key(c["name"]) for c in json.load(f)["companies"] if "gas" in c["miles"]}
+        self.assertEqual(set(names.FILED_BY) - gas, set())
+
+    def test_every_family_for_one_product_has_a_line_of_it_on_the_map(self):
+        with open(os.path.join(os.path.dirname(__file__), "../../data/national/facts.json"), encoding="utf-8") as f:
+            drawn = {(layer, names.key(c["name"])) for c in json.load(f)["companies"] for layer in c["miles"]}
+        self.assertEqual({k for k in names.FAMILY if isinstance(k, tuple)} - drawn, set())
 
 
 class Flows(unittest.TestCase):
@@ -372,16 +384,16 @@ class Sizes(unittest.TestCase):
     def test_a_line_gets_the_size_that_most_of_its_operators_pipe_has(self):
         # ETC Tiger reports 196 of its 198 miles as 42 inches. Its quiet 4-mile stub isn't 6 inches because it comes last.
         stock = {6: 1.11, 16: 0.65, 42: 195.86}
-        inches, _ = model.diameters(np.array([9.0, 5.0, 0.1]), np.array([90.0, 77.0, 4.2]), np.array(["T"] * 3), {"T": stock}, {})
+        inches, _ = model.diameters(np.array([9.0, 5.0, 0.1]), np.array([90.0, 77.0, 4.2]), np.array(["T"] * 3), {"T": stock})
         self.assertEqual(list(inches), [42, 42, 42])
 
     def test_an_operators_only_line_gets_its_middle_size_not_its_smallest(self):
-        inches, _ = model.diameters(np.array([1.0]), np.array([50.0]), np.array(["T"]), {"T": {8: 10, 24: 40}}, {})
+        inches, _ = model.diameters(np.array([1.0]), np.array([50.0]), np.array(["T"]), {"T": {8: 10, 24: 40}})
         self.assertEqual(list(inches), [24])
 
     def test_the_busiest_lines_get_the_widest_pipe_and_the_miles_add_up(self):
         miles, busy = np.full(100, 1.0), 1.3 ** np.arange(100.0)  # each a line of its own, not one trunk
-        inches, strands = model.diameters(busy, miles, np.array(["T"] * 100), {"T": {8: 25, 16: 25, 36: 50}}, {})
+        inches, strands = model.diameters(busy, miles, np.array(["T"] * 100), {"T": {8: 25, 16: 25, 36: 50}})
         self.assertTrue((np.diff(inches) >= 0).all())
         self.assertEqual([int((inches == s).sum()) for s in (8, 16, 36)], [25, 25, 50])
         self.assertTrue((strands == 1).all())
@@ -420,20 +432,90 @@ class Reducing(unittest.TestCase):
         self.assertEqual(model.trunks(np.array([100.0, 95.0, 81.0, 79.0, 70.0, 10.0, 0.0, 0.0])).tolist(), [0, 0, 0, 1, 1, 2, 3, 3])
         # Four links of one trunk and a lateral, from a company with a little small pipe.
         busy, long = np.array([98.0, 100.0, 97.0, 96.0, 5.0]), np.array([20.0, 30.0, 25.0, 25.0, 10.0])
-        inches, strands = model.diameters(busy, long, np.array(["x"] * 5), {"x": {36: 88.0, 16: 12.0, 8: 10.0}}, {})
+        inches, strands = model.diameters(busy, long, np.array(["x"] * 5), {"x": {36: 88.0, 16: 12.0, 8: 10.0}})
         self.assertEqual((inches.tolist(), strands.tolist()), ([36, 36, 36, 36, 8], [1] * 5))
 
     def test_sizes_carry_the_reported_capacity_and_the_flow(self):
         q = np.array([1.0, 1.0, 100.0, 1.0, 1.0])  # standard cubic metres a second
         inches, strands, factor = np.array([16.0, 36.0, 10.0, 36.0, 36.0]), np.array([1, 2, 1, 1, 1]), np.array([8.2, 1.0, 1.0, 3.0, 0.25])
         operator, stock = np.array(["x"] * 5), {"x": {10: 5.0, 16: 5.0, 24: 5.0, 36: 50.0}}
-        big, many, left = model.fitted(q, inches, strands, factor, operator, stock, {})
+        big, many, left = model.fitted(q, inches, strands, factor, np.ones(5), operator, stock)
         self.assertEqual((big[0], many[0]), (36, 1), "a 16-inch line that must carry eight times as much is a 36-inch line")
         self.assertEqual((big[1], many[1], round(left[1], 9)), (36, 2, 1), "a line that already fits is left alone")
         self.assertEqual((big[3], many[3]), (36, 3), "beyond the largest size owned, pipes lie side by side")
         self.assertEqual((big[4], many[4], left[4]), (36, 1, 0.25), "a pipe held under what it could carry is still that pipe")
         np.testing.assert_allclose(model.capacity(big, many) * left, model.capacity(inches, strands) * factor * np.array([1, 1, (model.resistance(np.ones(1), [10.0], 1)[0] * 1e4 / model.CLOSEST) ** 0.5, 1, 1]))
         self.assertTrue((model.resistance(np.ones(5), big, many) / left**2 * q**2 <= model.CLOSEST * (1 + 1e-9)).all())
+
+
+class ByState(unittest.TestCase):
+    def test_pipe_is_added_up_by_operator_and_state(self):
+        def row(name, state, commodity="Natural Gas", **miles):
+            return {"PARTA2NAMEOFCOMP": name, "PARTA5COMMODITY": commodity, "STATE_NAME": state, **{f"PARTH{k}": v for k, v in miles.items()}}
+
+        rows = [
+            row("ALPHA GAS CO", "KANSAS", ON36="190.9", ON4LESS="2.5"),
+            row("ALPHA GAS CO", "KANSAS", ON36="1.1"),
+            row("ALPHA GAS CO", "OCS-Gulf of America", OFF24="7"),
+            row("ALPHA GAS CO", "WASHINGTON DC", ON12="1"),
+            row("BRAVO PIPELINE", "KANSAS", "Crude Oil", ON20="5"),
+            row("BRAVO PIPELINE", "KANSAS", "Hydrogen Gas", ON20="5"),
+        ]
+        got = facts.pipe(rows, {"KS": "Kansas", "DC": "District of Columbia"})
+        self.assertEqual(got["gas", "ALPHA"], {"KS": {36: 192.0, 4: 2.5}, "": {24: 7.0}, "DC": {12: 1.0}})
+        self.assertEqual({k: dict(v) for k, v in got.items() if k[1] != "ALPHA"}, {("crude", "BRAVO"): {"KS": {20: 5.0}}})
+        self.assertEqual(facts.whole(got["gas", "ALPHA"]), {36: 192.0, 4: 2.5, 24: 7.0, 12: 1.0})
+        with self.assertRaises(KeyError):
+            facts.pipe([row("ALPHA GAS CO", "KANSSAS", ON36="1")], {"KS": "Kansas"})
+
+    def test_a_line_takes_its_size_from_its_operators_pipe_in_its_own_state(self):
+        # Alpha has small pipe in Kansas and large in Utah. It reports none in Iowa, and nobody knows who Bravo is.
+        reported, everyone = {"ALPHA": {"KS": Counter({8: 50.0}), "UT": Counter({36: 150.0})}}, {20: 1000.0}
+        filer, state, miles = ["ALPHA"] * 4 + ["BRAVO"], ["KS", "UT", "UT", "IA", "KS"], np.array([50.0, 60.0, 40.0, 10.0, 5.0])
+        owner, stocked = model.stocks(filer, state, miles, reported, everyone)
+        self.assertEqual(owner.tolist(), ["ALPHA, KS", "ALPHA, UT", "ALPHA, UT", "ALPHA", ""])
+        self.assertAlmostEqual(sum(stocked["ALPHA"].values()), 10)
+        self.assertAlmostEqual(stocked["ALPHA"][36] / stocked["ALPHA"][8], 3)
+        self.assertEqual(stocked[""], {20: 5.0})
+        inches, strands = model.diameters(np.array([9.0, 5.0, 1.0, 1.0, 1.0]), miles, owner, stocked)
+        self.assertEqual(inches.tolist(), [8, 36, 36, 36, 20])
+        # Utah has 150 miles of pipe on 100 miles of line, so half of it lies double. Borrowed pipe never does.
+        self.assertEqual(strands.tolist(), [1, 2, 1, 1, 1])
+
+    def test_a_line_that_changes_state_where_two_runs_meet_still_crosses(self):
+        # Alpha runs 0-1 in Colorado and 1-2 in Kansas. Bravo's one run crosses by itself, and Charlie never leaves Kansas.
+        a, b = np.array([0, 1, 0, 2]), np.array([1, 2, 2, 3])
+        s, t = np.array(["CO", "KS", "CO", "KS"]), np.array(["CO", "KS", "KS", "KS"])
+        operator, inches, strands = np.array(["ALPHA", "ALPHA", "BRAVO", "CHARLIE"]), np.array([36.0, 20.0, 24.0, 24.0]), np.ones(4)
+        own = model.capacity(inches, strands)
+        room = {("ALPHA", "CO", "KS"): 2 * own[1], ("BRAVO", "CO", "KS"): 0.5 * own[2], ("CHARLIE", "CO", "KS"): 9.0}
+        np.testing.assert_allclose(model.border_factors(a, b, s, t, operator, inches, strands, room), [2, 2, 0.5, 1])
+
+    def test_a_trunk_stands_out_by_its_listed_capacity_even_when_quiet(self):
+        # Kansas (0) to Colorado (1), on through Colorado to 2, then into Utah (3). At 1 a branch of 50 miles leads off to 4.
+        a, b = np.array([0, 1, 2, 1]), np.array([1, 2, 3, 4])
+        s, t = np.array(["KS", "CO", "CO", "CO"]), np.array(["CO", "CO", "UT", "CO"])
+        q, miles, operator = np.array([1.0, 1.0, 1.0, 40.0]), np.array([10.0, 90.0, 10.0, 50.0]), np.array(["ALPHA"] * 4)
+        listed = {("ALPHA", "KS", "CO"): 1000.0, ("ALPHA", "CO", "UT"): 800.0, ("ALPHA", "UT", "CO"): 300.0, ("BRAVO", "CO", "UT"): 9e9}
+        got = model.designed(a, b, s, t, operator, miles, q, listed)
+        # 1,000 comes in and 800 goes on, so the branch was built for the other 200.
+        np.testing.assert_allclose(got, [1000, 800, 800, 200], rtol=1e-6)
+        self.assertEqual(model.designed(a, b, s, t, np.array(["CHARLIE"] * 4), miles, q, listed).tolist(), [0] * 4)
+
+    def test_a_trunk_in_two_runs_that_meet_at_the_border_was_built_for_its_capacity(self):
+        a, b, s = np.array([0, 1]), np.array([1, 2]), np.array(["CO", "KS"])
+        got = model.designed(a, b, s, s, np.array(["ALPHA"] * 2), np.ones(2), np.ones(2), {("ALPHA", "CO", "KS"): 820.0})
+        np.testing.assert_allclose(got, [820, 820], rtol=1e-6)
+
+    def test_a_line_grows_only_into_pipe_its_company_has_enough_of(self):
+        # Both lines need far more than 16 inches. The company has 2 miles of 42-inch pipe and 100 of 30-inch.
+        owner, stocked = np.array(["x", "x"]), {"x": {16: 50.0, 30: 100.0, 42: 2.0}}
+        inches, strands, _ = model.fitted(np.ones(2), np.full(2, 16.0), np.ones(2, int), np.full(2, 12.0), np.array([40.0, 1.5]), owner, stocked)
+        self.assertEqual(inches.tolist(), [30, 42])
+
+    def test_halfway_goes_by_distance_not_by_points(self):
+        np.testing.assert_allclose(network.halfway([(0, 0), (0.1, 0), (0.2, 0), (10, 0)]), [5, 0], rtol=1e-12)
+        self.assertEqual(network.halfway([(3, 4), (3, 4)]), [3, 4])
 
 
 class Volumes(unittest.TestCase):
