@@ -25,6 +25,8 @@ import random
 import sqlite3
 from collections import Counter, defaultdict
 
+import numpy as np
+
 LAYERS = ("gas", "crude", "products", "hgl")
 # Lines a layer still shows after they stopped carrying its product. Pony Express was turned from gas to crude oil in 2014: its
 # owner, Tallgrass, reports 1,042 miles of crude line to PHMSA and none of gas, EIA's own capacity table has no gas on it, and
@@ -311,6 +313,59 @@ def halfway(points):
 
 def length(points):
     return sum(miles(a, b) for a, b in zip(points, points[1:]))
+
+
+STEP, SLIVER = 3, 5  # miles
+
+
+def at_borders(nodes, links, states):
+    """Cuts each link where it goes from one state into another, so that each piece can have the pipe reported there. A
+    stretch shorter than SLIVER doesn't count: many borders are rivers, and a line along one wanders across. A line with no
+    longer stretch is in the state at its middle.
+
+    Returns the nodes with the cuts added, the pieces, the link each piece is from and the state it is in.
+    """
+    walks = []  # each link's own points, and between them one every STEP: (lon, lat, is its own)
+    for *_, points in links:
+        walk = [(*points[0][:2], True)]
+        for p, q in zip(points, points[1:]):
+            n = max(1, math.ceil(miles(p, q) / STEP))
+            walk += [(p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n, j == n) for j in range(1, n + 1)]
+        walks.append(walk)
+    found = iter(states.of([p[:2] for walk in walks for p in walk]))
+    nodes, pieces, whole, where = list(nodes), [], [], []
+    for i, (walk, (line, a, b, points)) in enumerate(zip(walks, links)):
+        runs = []  # [state, first point, last point]
+        for j, s in enumerate(str(next(found)) for _ in walk):
+            if runs and runs[-1][0] == s:
+                runs[-1][2] = j
+            else:
+                runs.append([s, j, j])
+        kept = [r for r in runs if length(walk[r[1] : r[2] + 1]) >= SLIVER] or [next(r for r in runs if r[2] >= len(walk) // 2)]
+        kept = [r for n, r in enumerate(kept) if not n or kept[n - 1][0] != r[0]]
+        start, piece = a, [points[0]]
+        at = 0
+        for n, (s, *_) in enumerate(kept):
+            if n + 1 < len(kept):
+                end = kept[n + 1][1]
+                border = (*walk[end][:2], "border")
+                nodes.append(border)
+                piece += [p[:2] for p in walk[at + 1 : end] if p[2]] + [border[:2]]
+                pieces.append((line, start, len(nodes) - 1, piece))
+                start, piece, at = len(nodes) - 1, [border[:2]], end
+            else:
+                piece += [p[:2] for p in walk[at + 1 :] if p[2]]
+                pieces.append((line, start, b, piece))
+            whole.append(i)
+            where.append(s)
+    return nodes, pieces, whole, where
+
+
+def shared(miles_long, whole, pieces):
+    """The miles of each piece, which add up to those of the link it's from. A cut lies a little off the great circle, so the
+    pieces measured one by one would come to slightly more."""
+    each = np.array([length(p) for *_, p in pieces])
+    return each * (miles_long / np.bincount(whole, each, len(miles_long)))[whole]
 
 
 def components(count, links):

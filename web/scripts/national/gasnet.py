@@ -68,7 +68,7 @@ def build(twin, sources):
         q[moving] = last
         if r < ROUNDS - 1:
             busy = np.abs(q) / model.DAY + model.designed(a, b, a_state, b_state, operator, miles, q, listed)
-            inches, strands = model.diameters(busy, miles, owner, stocked)
+            inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
             factor = model.border_factors(a, b, a_state, b_state, operator, inches, strands, room)
             inches, strands, factor = model.fitted(np.abs(q), inches, strands, factor, miles, owner, stocked)
     return SimpleNamespace(lines=lines, nodes=nodes, links=links, drawn=drawn, report=report, crossed=crossed, gaps=gaps, far=far, states=states, state=state, operator=operator, group=group, count=count, a=a, b=b, a_state=a_state, b_state=b_state, group_state=group_state, miles=miles, put=put, kinds=kinds, notes=notes, stations=stations, known=owner != "", inches=inches, strands=strands, factor=factor, k=k, q=q, potential=potential, solved=solved, account=account, degree=degree, pipeline_fuel=year.pipeline_fuel())

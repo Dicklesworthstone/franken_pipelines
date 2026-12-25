@@ -187,21 +187,36 @@ def trunks(busy):
     return out
 
 
-def stocks(filer, state, miles_long, reported, everyone):
-    """The pipe each link's size comes from: what its operator reports in the link's state. Where it reports none there, the
-    sizes it has elsewhere stand in, and for an operator that reports nothing, everyone's do. Those two say only how common
-    each size is, so they are scaled to the miles drawn.
+def stretches(busy, a, b):
+    """Numbers links, given busiest first, so that a trunk's links share a number where they connect. Two lines far apart
+    that happen to carry as much as each other are two trunks. `a` and `b` are the places each link joins."""
+    out, n = np.zeros(len(busy), int), 0
+    band = trunks(busy)
+    for k in range(band.max() + 1 if len(band) else 0):
+        mine = np.flatnonzero(band == k)
+        places, ends = np.unique(np.concatenate([a[mine], b[mine]]), return_inverse=True)
+        part = merged(len(places), zip(ends[: len(mine)], ends[len(mine) :]))[ends[: len(mine)]]
+        _, first, number = np.unique(part, return_index=True, return_inverse=True)
+        out[mine] = n + np.argsort(np.argsort(first))[number]
+        n += len(first)
+    return out
 
-    reported  {operator: {state: {inches: miles}}}, and `everyone` is {inches: miles}
+
+def stocks(filer, state, miles_long, reported, everyone, other=None):
+    """The pipe each link's size comes from: what its operator reports in the link's state. Where it reports none there, its
+    pipe for other products in that state stands in, then the sizes it has elsewhere, and for an operator that reports
+    nothing, everyone's. Those three say only how common each size is, so they are scaled to the miles drawn.
+
+    reported  {operator: {state: {inches: miles}}}, `other` is the same for other products and `everyone` is {inches: miles}
     Returns the name of each link's stock ("" for everyone's) and {name: {inches: miles}}.
     """
     label, out, borrowed = [], {}, set()
     for o, s in zip(filer, state):
-        own = reported.get(o, {})
-        name = f"{o}, {s}" if s in own else str(o) if own else ""
+        own, near = reported.get(o, {}), (other or {}).get(o, {})
+        name = f"{o}, {s}" if s in own or s in near else str(o) if own else ""
         label.append(name)
         if name not in out:
-            out[name] = own[s] if s in own else sum(own.values(), Counter()) if own else everyone
+            out[name] = own[s] if s in own else near[s] if s in near else sum(own.values(), Counter()) if own else everyone
             if s not in own:
                 borrowed.add(name)
     label = np.array(label)
@@ -211,10 +226,10 @@ def stocks(filer, state, miles_long, reported, everyone):
     return label, out
 
 
-def diameters(busy, miles_long, owner, stocked):
+def diameters(busy, a, b, miles_long, owner, stocked):
     """Nominal size and number of parallel pipes for each link, from the miles by size of the stock it draws on.
 
-    busy     how much each link carries
+    busy     how much each link carries, between the places `a` and `b`
     owner    the name of each link's stock, and `stocked` is {name: {inches: miles}} (see `stocks`)
     """
     inches, strands = np.zeros(len(busy)), np.ones(len(busy), int)
@@ -232,7 +247,7 @@ def diameters(busy, miles_long, owner, stocked):
         edge = np.cumsum([m for _, m in order]) / total
         pipe = miles_long[mine] * strands[mine]
         # Each trunk takes the size found at its own middle, along all of the operator's pipe laid end to end.
-        trunk = trunks(busy[mine])
+        trunk = stretches(busy[mine], a[mine], b[mine])
         length = np.bincount(trunk, pipe)
         middle = ((np.cumsum(length) - length / 2) / max(pipe.sum(), 1e-9))[trunk]
         inches[mine] = np.array([s for s, _ in order])[np.minimum(np.searchsorted(edge, middle), len(order) - 1)]

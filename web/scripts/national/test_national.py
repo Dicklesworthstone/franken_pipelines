@@ -10,6 +10,7 @@ import tempfile
 import types
 import unittest
 from collections import Counter
+from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -204,6 +205,8 @@ class Names(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "../../data/national/facts.json"), encoding="utf-8") as f:
             drawn = {(layer, names.key(c["name"])) for c in json.load(f)["companies"] for layer in c["miles"]}
         self.assertEqual({k for k in names.FAMILY if isinstance(k, tuple)} - drawn, set())
+        used = {(layer, f) for layer, k in drawn for f in names.FAMILY.get((layer, k), names.FAMILY.get(k, [k]))}
+        self.assertEqual(set(names.SOLD) - used, set())
 
 
 class Flows(unittest.TestCase):
@@ -384,16 +387,16 @@ class Sizes(unittest.TestCase):
     def test_a_line_gets_the_size_that_most_of_its_operators_pipe_has(self):
         # ETC Tiger reports 196 of its 198 miles as 42 inches. Its quiet 4-mile stub isn't 6 inches because it comes last.
         stock = {6: 1.11, 16: 0.65, 42: 195.86}
-        inches, _ = model.diameters(np.array([9.0, 5.0, 0.1]), np.array([90.0, 77.0, 4.2]), np.array(["T"] * 3), {"T": stock})
+        inches, _ = model.diameters(np.array([9.0, 5.0, 0.1]), *chain(3), np.array([90.0, 77.0, 4.2]), np.array(["T"] * 3), {"T": stock})
         self.assertEqual(list(inches), [42, 42, 42])
 
     def test_an_operators_only_line_gets_its_middle_size_not_its_smallest(self):
-        inches, _ = model.diameters(np.array([1.0]), np.array([50.0]), np.array(["T"]), {"T": {8: 10, 24: 40}})
+        inches, _ = model.diameters(np.array([1.0]), *chain(1), np.array([50.0]), np.array(["T"]), {"T": {8: 10, 24: 40}})
         self.assertEqual(list(inches), [24])
 
     def test_the_busiest_lines_get_the_widest_pipe_and_the_miles_add_up(self):
         miles, busy = np.full(100, 1.0), 1.3 ** np.arange(100.0)  # each a line of its own, not one trunk
-        inches, strands = model.diameters(busy, miles, np.array(["T"] * 100), {"T": {8: 25, 16: 25, 36: 50}})
+        inches, strands = model.diameters(busy, *chain(100), miles, np.array(["T"] * 100), {"T": {8: 25, 16: 25, 36: 50}})
         self.assertTrue((np.diff(inches) >= 0).all())
         self.assertEqual([int((inches == s).sum()) for s in (8, 16, 36)], [25, 25, 50])
         self.assertTrue((strands == 1).all())
@@ -432,7 +435,7 @@ class Reducing(unittest.TestCase):
         self.assertEqual(model.trunks(np.array([100.0, 95.0, 81.0, 79.0, 70.0, 10.0, 0.0, 0.0])).tolist(), [0, 0, 0, 1, 1, 2, 3, 3])
         # Four links of one trunk and a lateral, from a company with a little small pipe.
         busy, long = np.array([98.0, 100.0, 97.0, 96.0, 5.0]), np.array([20.0, 30.0, 25.0, 25.0, 10.0])
-        inches, strands = model.diameters(busy, long, np.array(["x"] * 5), {"x": {36: 88.0, 16: 12.0, 8: 10.0}})
+        inches, strands = model.diameters(busy, *chain(5), long, np.array(["x"] * 5), {"x": {36: 88.0, 16: 12.0, 8: 10.0}})
         self.assertEqual((inches.tolist(), strands.tolist()), ([36, 36, 36, 36, 8], [1] * 5))
 
     def test_sizes_carry_the_reported_capacity_and_the_flow(self):
@@ -448,7 +451,56 @@ class Reducing(unittest.TestCase):
         self.assertTrue((model.resistance(np.ones(5), big, many) / left**2 * q**2 <= model.CLOSEST * (1 + 1e-9)).all())
 
 
+def chain(n):
+    """The places joined by n links that follow each other."""
+    return np.arange(n), np.arange(1, n + 1)
+
+
+class Squares:
+    """States as columns one degree wide: A, B, C and so on from longitude 0. Nothing lies west of it."""
+
+    def of(self, points):
+        return np.array(["ABCDEF"[int(x)] if x >= 0 else "" for x, _ in points])
+
+
 class ByState(unittest.TestCase):
+    def test_a_trunk_is_one_connected_stretch(self):
+        # Two lines carry the same, 0-1-2 and 5-6-7. A third, 2-3, carries nearly as much, and 3-4 carries little.
+        busy = np.array([10.0, 10, 10, 10, 9, 1])
+        a, b = np.array([0, 5, 1, 6, 2, 3]), np.array([1, 6, 2, 7, 3, 4])
+        self.assertEqual(model.stretches(busy, a, b).tolist(), [0, 1, 0, 1, 0, 2])
+        self.assertEqual(model.stretches(np.zeros(0), a[:0], b[:0]).tolist(), [])
+        # So the company's two sizes go to its two lines, where one trunk would have made both the same.
+        inches, _ = model.diameters(np.full(4, 10.0), a[:4], b[:4], np.full(4, 50.0), np.array(["x"] * 4), {"x": {30: 100.0, 12: 100.0}})
+        self.assertEqual(inches.tolist(), [30, 12, 30, 12])
+
+    def test_a_line_is_cut_where_it_changes_state(self):
+        # At the equator a degree is 69 miles. The first line runs from A into C, and the second stays in B.
+        nodes = [(0.5, 0, "end"), (2.5, 0, "end"), (1.5, 0.2, "end"), (1.9, 0.2, "end")]
+        links = [(7, 0, 1, [(0.5, 0), (0.6, 0), (2.4, 0), (2.5, 0)]), (8, 2, 3, [(1.5, 0.2), (1.9, 0.2)])]
+        got, pieces, whole, where = network.at_borders(nodes, links, Squares())
+        self.assertEqual((whole, where, got[:4]), ([0, 0, 0, 1], ["A", "B", "C", "B"], nodes))
+        self.assertEqual([p[:3] for p in pieces], [(7, 0, 4), (7, 4, 5), (7, 5, 1), (8, 2, 3)])
+        for n, at in ((4, 1), (5, 2)):
+            self.assertLess(abs(got[n][0] - at) * 69, network.STEP)
+        self.assertEqual([len(p[3]) for p in pieces], [3, 2, 3, 2])
+        self.assertAlmostEqual(sum(network.length(p[3]) for p in pieces[:3]), network.length(links[0][3]), 6)
+        # Off the equator the pieces of a long straight line measure longer than it does, but they share its miles.
+        links = [(7, 0, 1, [(0.5, 45), (2.5, 46)]), (8, 2, 3, [(1.5, 0.2), (1.9, 0.2)])]
+        miles = np.array([network.length(p) for *_, p in links])
+        _, pieces, whole, _ = network.at_borders(nodes, links, Squares())
+        self.assertGreater(sum(network.length(p) for *_, p in pieces[:3]), miles[0] + 1e-3)
+        each = network.shared(miles, whole, pieces)
+        self.assertAlmostEqual(each[:3].sum(), miles[0], 9)
+        self.assertAlmostEqual(each[3], miles[1], 9)
+
+    def test_a_line_that_wanders_over_a_border_river_stays_whole(self):
+        # It dips from A into B for under 3 miles, twice. A line shorter than that has a state all the same.
+        links = [(0, 0, 1, [(0.5, 0), (0.98, 0), (1.01, 0.01), (0.98, 0.02), (0.9, 0.5), (1.01, 0.51), (0.5, 0.6)]), (0, 2, 3, [(0.99, 0), (1.02, 0)])]
+        got, pieces, whole, where = network.at_borders([(0, 0, "end")] * 4, links, Squares())
+        self.assertEqual((len(got), [p[:3] for p in pieces], whole, where), (4, [(0, 0, 1), (0, 2, 3)], [0, 1], ["A", "B"]))
+        self.assertEqual(pieces[0][3], links[0][3])
+
     def test_pipe_is_added_up_by_operator_and_state(self):
         def row(name, state, commodity="Natural Gas", **miles):
             return {"PARTA2NAMEOFCOMP": name, "PARTA5COMMODITY": commodity, "STATE_NAME": state, **{f"PARTH{k}": v for k, v in miles.items()}}
@@ -477,10 +529,68 @@ class ByState(unittest.TestCase):
         self.assertAlmostEqual(sum(stocked["ALPHA"].values()), 10)
         self.assertAlmostEqual(stocked["ALPHA"][36] / stocked["ALPHA"][8], 3)
         self.assertEqual(stocked[""], {20: 5.0})
-        inches, strands = model.diameters(np.array([9.0, 5.0, 1.0, 1.0, 1.0]), miles, owner, stocked)
+        inches, strands = model.diameters(np.array([9.0, 5.0, 1.0, 1.0, 1.0]), *chain(5), miles, owner, stocked)
         self.assertEqual(inches.tolist(), [8, 36, 36, 36, 20])
         # Utah has 150 miles of pipe on 100 miles of line, so half of it lies double. Borrowed pipe never does.
         self.assertEqual(strands.tolist(), [1, 2, 1, 1, 1])
+
+    def test_pipe_reported_for_another_product_stands_in_before_pipe_in_another_state(self):
+        # Alpha's gas liquids line runs through Kansas, where it reports only crude pipe, and Utah, where it reports both.
+        reported, other = {"ALPHA": {"UT": Counter({8: 10.0})}}, {"ALPHA": {"KS": Counter({30: 900.0}), "UT": Counter({30: 900.0})}}
+        miles = np.array([50.0, 10.0, 5.0])
+        owner, stocked = model.stocks(["ALPHA"] * 3, ["KS", "UT", "IA"], miles, reported, {20: 1.0}, other)
+        inches, strands = model.diameters(np.ones(3), *chain(3), miles, owner, stocked)
+        self.assertEqual((inches.tolist(), strands.tolist()), ([30, 8, 8], [1, 1, 1]))
+
+    def test_companies_that_share_a_report_share_its_pipe(self):
+        sizes = {("crude", "BRIDGER"): {"WY": Counter({12: 100.0})}, ("crude", "DELTA"): {"WY": Counter({8: 40.0})}, ("hgl", "BRIDGER"): {"MT": Counter({6: 9.0})}}
+        with patch.dict(names.FAMILY, {"TRUE": ["BRIDGER"], ("crude", "ECHO"): ["BRIDGER", "DELTA"]}, clear=True):
+            pool, reported, other, moved = build.reports("crude", dict.fromkeys(["BRIDGER", "TRUE", "ECHO", "FOXTROT"], {"WY"}), sizes, {("crude", "BRIDGER"): 365e3})
+        self.assertEqual(pool, dict.fromkeys(["BRIDGER", "TRUE", "ECHO"], "BRIDGER + DELTA"))
+        self.assertEqual(reported["BRIDGER + DELTA"], {"WY": {12: 100.0, 8: 40.0}})
+        self.assertEqual(other["BRIDGER + DELTA"], {"MT": {6: 9.0}})
+        self.assertEqual(moved, dict.fromkeys(["BRIDGER", "TRUE", "ECHO"], 10.0))
+        # Matched for this product, a report under another one counts. Otherwise its volume belongs to other lines.
+        with patch.dict(names.FAMILY, {("products", "TRUE"): ["BRIDGER"]}, clear=True):
+            alone, _, other, moved = build.reports("products", dict.fromkeys(["BRIDGER", "TRUE"], {"WY"}), sizes, {("crude", "BRIDGER"): 365e3})
+        self.assertEqual((alone, moved), ({"TRUE": "BRIDGER"}, {"TRUE": 10.0}))
+        self.assertEqual(other["BRIDGER"], {"WY": {12: 100.0}, "MT": {6: 9.0}})
+        # Three lines of 40 miles draw on 140 miles of pipe, so 20 miles lie double. It isn't 140 miles for each.
+        miles = np.full(12, 10.0)
+        owner, stocked = model.stocks([pool[o] for o in ["BRIDGER", "TRUE", "ECHO"] * 4], ["WY"] * 12, miles, reported, {})
+        inches, strands = model.diameters(1.3 ** np.arange(12.0), *chain(12), miles, owner, stocked)
+        self.assertEqual(int((miles * strands).sum()), 140)
+
+    def test_a_volume_counts_only_where_the_map_has_most_of_its_pipe(self):
+        sizes = {("hgl", "ALPHA"): {"TX": Counter({20: 60.0}), "OH": Counter({6: 40.0})}, ("hgl", "BRAVO"): {"OH": Counter({6: 10.0})}}
+        volumes = {("hgl", "ALPHA"): 365e3, ("hgl", "BRAVO"): 365e3}
+        with patch.dict(names.FAMILY, {"TWIN": ["ALPHA"]}, clear=True):
+            moved = lambda **drawn: build.reports("hgl", drawn, sizes, volumes)[3]
+            self.assertEqual(moved(ALPHA={"OH"}, BRAVO={"OH"}), {"BRAVO": 100.0})
+            self.assertEqual(moved(ALPHA={"OH", "TX"}), {"ALPHA": 10.0})
+            # Two operators that share a report share where it is drawn.
+            self.assertEqual(moved(ALPHA={"OH"}, TWIN={"TX"}), {"ALPHA": 10.0, "TWIN": 10.0})
+            # Its pipe is still what its lines in Ohio are sized from.
+            self.assertEqual(build.reports("hgl", {"ALPHA": {"OH"}}, sizes, volumes)[1]["ALPHA"]["OH"], {6: 40.0})
+
+    def test_sold_pipe_goes_back_to_the_line_it_was_built_for(self):
+        with patch.dict(facts.SOLD, {("crude", "SELLER"): (2023, "BUYER")}, clear=True):
+            self.assertEqual((facts.sold(2023), facts.sold(2024)), ({}, {("crude", "SELLER"): (2023, "BUYER")}))
+        now = facts.pipe([], {}) | {("crude", "BUYER"): {"TX": Counter({30: 457.0, 12: 60.0}), "NM": Counter({8: 5.0}), "OK": Counter({8: 7.0})}}
+        facts.handed_back(now, ("crude", "SELLER"), ("crude", "BUYER"), {"TX": Counter({30: 456.0}), "NM": Counter({8: 5.0})})
+        self.assertEqual(now["crude", "SELLER"], {"TX": {30: 456.0}, "NM": {8: 5.0}})
+        self.assertEqual(now["crude", "BUYER"], {"TX": {30: 1.0, 12: 60.0}, "OK": {8: 7.0}})
+        # A seller that kept some lines gets back only what it sold, and the buyer's other 8-inch pipe stays its own.
+        now["crude", "SELLER"] = {"TX": Counter({8: 20.0}), "KS": Counter({6: 2.0})}
+        now["crude", "BUYER"] = {"TX": Counter({30: 495.0, 8: 11.0})}
+        facts.handed_back(now, ("crude", "SELLER"), ("crude", "BUYER"), {"TX": Counter({30: 494.0, 8: 20.0})})
+        self.assertEqual(now["crude", "SELLER"], {"TX": {30: 494.0, 8: 20.0}, "KS": {6: 2.0}})
+        self.assertEqual(now["crude", "BUYER"], {"TX": {30: 1.0, 8: 11.0}})
+        # Someone who reports only what it bought has nothing left.
+        del now["crude", "SELLER"]
+        now["crude", "BUYER"] = {"TX": Counter({30: 456.0}), "NM": Counter({8: 5.0})}
+        facts.handed_back(now, ("crude", "SELLER"), ("crude", "BUYER"), {"TX": Counter({30: 456.0}), "NM": Counter({8: 5.0})})
+        self.assertNotIn(("crude", "BUYER"), now)
 
     def test_a_line_that_changes_state_where_two_runs_meet_still_crosses(self):
         # Alpha runs 0-1 in Colorado and 1-2 in Kansas. Bravo's one run crosses by itself, and Charlie never leaves Kansas.

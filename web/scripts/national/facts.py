@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
-from names import key
+from names import SOLD, key
 
 YEAR = 2025
 PIPE_SIZES = [4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 52, 56, 58]
@@ -71,8 +71,33 @@ def layer_of(commodity):
 def sizes(twin, names):
     """Miles of pipe by nominal diameter that each operator reports in each state (PHMSA annual report, Part H). `names` is
     {state code: name}. Returns {(layer, operator key): {state code: {inches: miles}}}."""
-    gas = table(f"{twin}/sources/phmsagas_gas_transmission_gathering_2010_present.zip", f"GT AR {YEAR} Part H.csv")
-    return pipe(gas + table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part H.csv"), names)
+    rows = {}
+    gone = sold(YEAR)
+    for year in {YEAR} | {year for year, _ in gone.values()}:
+        rows[year] = table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {year} Part H.csv")
+    then = {year: pipe(liquid, names) for year, liquid in rows.items() if year != YEAR}
+    now = pipe(table(f"{twin}/sources/phmsagas_gas_transmission_gathering_2010_present.zip", f"GT AR {YEAR} Part H.csv") + rows[YEAR], names)
+    for (layer, seller), (year, buyer) in gone.items():
+        handed_back(now, (layer, seller), (layer, buyer), then[year][layer, seller])
+    return now
+
+
+def sold(year):
+    """The lines that had changed hands by a year's reports."""
+    return {at: (last, buyer) for at, (last, buyer) in SOLD.items() if last < year}
+
+
+def handed_back(now, seller, buyer, then):
+    """Puts sold pipe back under the name it was last reported by, and takes it out of what the buyer reports. What was sold is
+    what the seller had `then` and doesn't have now."""
+    kept = now.pop(seller, {})
+    now[seller] = {state: kept.get(state, Counter()) | then.get(state, Counter()) for state in {*kept, *then}}
+    for state, sizes in then.items():
+        left = now[buyer].pop(state, Counter()) - (sizes - kept.get(state, Counter()))
+        if left:
+            now[buyer][state] = left
+    if not now[buyer]:
+        del now[buyer]
 
 
 def pipe(rows, names):
@@ -99,7 +124,12 @@ def whole(places):
 
 def barrel_miles(twin):
     """Barrel-miles moved in the year, for each liquid and operator (PHMSA annual report, Part C)."""
-    return volumes(table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {YEAR} Part A to E.csv"))
+    read = lambda year: volumes(table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {year} Part A to E.csv"))
+    now, gone = read(YEAR), sold(YEAR)
+    for year in {year for year, _ in gone.values()}:
+        then = read(year)
+        now.update({at: then[at] for at, (last, _) in gone.items() if last == year and at in then})
+    return now
 
 
 def volumes(rows):

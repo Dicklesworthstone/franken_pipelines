@@ -101,6 +101,44 @@ def thin(points, tol):
     return [points[k] for k in sorted(keep)]
 
 
+def reports(layer, drawn, sizes, barrels):
+    """The PHMSA reports behind the operators of one liquids product. Operators that share a report share its pipe, or it
+    would be drawn once for each of them. A line can be reported under another product than the map has it in: Enbridge
+    reports Line 5 as crude, and the map draws it with the gas liquids.
+
+    A volume is for a whole report, so it counts only if most of the pipe it went through is in the states where the map draws
+    those operators. Marathon's gas liquids move in Texas, and the map has only its lines in Illinois, Indiana and Ohio.
+
+    drawn    {operator: the states the map draws it in}
+
+    Returns {operator: pool}, {pool: {state: {inches: miles}}}, the same for the pool's other products, and {operator: barrels
+    a day}, the average over the pipe of those whose volume is known.
+    """
+    products = [layer] + [l for l in LAYERS[1:] if l != layer]
+    # Only a line matched for this very product can have its whole report under another one.
+    family = {o: [k for k in FAMILY.get((layer, o), FAMILY.get(o, [o])) if any((l, k) in sizes for l in (products if (layer, o) in FAMILY else [layer]))] for o in drawn}
+    pools = {}
+    for mine in filter(None, family.values()):
+        joined = set(mine).union(*(p for p in pools.values() if p & set(mine)))
+        pools.update(dict.fromkeys(joined, joined))
+    pool = {o: " + ".join(sorted(pools[mine[0]])) for o, mine in family.items() if mine}
+    reported, other, moved = {}, {}, {}
+    for name in set(pool.values()):
+        reported[name], other[name] = defaultdict(Counter), defaultdict(Counter)
+        for k in name.split(" + "):
+            for l in products:
+                for s, v in sizes.get((l, k), {}).items():
+                    (reported if l == layer else other)[name][s].update(v)
+    for o, mine in family.items():
+        said = [(next(l for l in products if (l, k) in sizes), k) for k in mine]
+        told = [at for at in said if barrels.get(at)]
+        here = set().union(*(drawn[p] for p in pool if pool[p] == pool.get(o)))
+        pipe = sum(sum(facts.whole(sizes[at]).values()) for at in told)
+        if told and sum(sum(v.values()) for at in told for s, v in sizes[at].items() if s in here) > pipe / 2:
+            moved[o] = sum(barrels[at] for at in told) / pipe / 365
+    return pool, reported, other, moved
+
+
 def liquid(twin, layer, lines, states, sizes, barrels):
     """One liquids product: its links, with a size for each. No one reports how these lines divide their flow, so a line is
     taken to be busy if it lies between many of its product's line ends."""
@@ -120,23 +158,16 @@ def liquid(twin, layer, lines, states, sizes, barrels):
             put[mine] -= put[mine].mean()
         q, _, _ = model.flows(len(nodes), a[moving], b[moving], np.maximum(miles[moving], 0.01), put, tolerance=1e-4)
         busy[moving] += np.abs(q)
+    nodes, links, whole, state = network.at_borders(nodes, links, states)
+    miles, operator, busy = network.shared(miles, whole, links), operator[whole], busy[whole]
+    a, b = np.array([l[1] for l in links]), np.array([l[2] for l in links])
     everyone = sum((facts.whole(v) for (l, _), v in sizes.items() if l == layer), Counter())
-    reported, moved = {}, {}
-    for name in np.unique(operator):
-        family = [k for k in FAMILY.get((layer, name), FAMILY.get(name, [name])) if (layer, k) in sizes]
-        if family:
-            reported[name] = defaultdict(Counter)
-            for k in family:
-                for s, v in sizes[layer, k].items():
-                    reported[name][s].update(v)
-            # The average is over the pipe of those whose volume is known.
-            told = [k for k in family if barrels.get((layer, k))]
-            if told:
-                moved[name] = sum(barrels[layer, k] for k in told) / sum(sum(facts.whole(sizes[layer, k]).values()) for k in told) / 365
-    owner, stocked = model.stocks(operator, states.of([network.halfway(points) for *_, points in links]), miles, reported, everyone)
-    inches, strands = model.diameters(busy, miles, owner, stocked)
-    state = states.of([n[:2] for n in nodes])
-    return nodes, links, joins, miles, operator, inches, strands, reported, moved, state
+    drawn = {o: {s for s, p in zip(state, operator.tolist()) if p == o} for o in np.unique(operator).tolist()}
+    pool, reported, other, moved = reports(layer, drawn, sizes, barrels)
+    filer = [pool.get(o, o) for o in operator.tolist()]
+    owner, stocked = model.stocks(filer, state, miles, reported, everyone, other)
+    inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
+    return nodes, links, joins, miles, operator, inches, strands, owner != "", moved, state
 
 
 def reduced(n, stations):
@@ -246,18 +277,16 @@ def main(twin, sources, out):
             shape = thin([albers(*p) for p in points], TOLERANCE)[1:-1]
             inner.extend((round(x / UNIT), round(y / UNIT)) for x, y in shape)
             starts.append(len(inner))
-            where = state[a] or state[b]
             c = of(lines[line].operator)
             company[c]["miles"][layer] = company[c]["miles"].get(layer, 0) + float(miles[i])
-            for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(where)), ("miles", round(miles[i] * 1000)), ("inches", int(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
+            for name, v in (("a", base + a), ("b", base + b), ("company", c), ("layer", LAYERS.index(layer)), ("kind", kinds.get(lines[line].label, 0)), ("state", codes.index(state[i])), ("miles", round(miles[i] * 1000)), ("inches", int(inches[i])), ("strands", int(strands[i])), ("known", int(known[i])), ("feature", lines[line].feature)):
                 columns[name].append(v)
 
-    lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, n.state)
+    lay("gas", n.lines, n.nodes, n.links, n.miles, n.inches, n.strands, n.known, [n.state[a] or n.state[b] for _, a, b, _ in n.links])
     gas_links = len(n.links)
     totals["gas"] = {"features": len({(l.feature) for l in n.lines}), "miles": float(n.miles.sum()), "sized": float(n.miles[n.known].sum())}
     for layer in LAYERS[1:]:
-        layer_nodes, links, joins, miles, operator, inches, strands, reported, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
-        known = np.array([o in reported for o in operator])
+        layer_nodes, links, joins, miles, operator, inches, strands, known, moved, state = liquid(twin, layer, drawn[layer], n.states, sizes, barrels)
         lay(layer, drawn[layer], layer_nodes, links, miles, inches, strands, known, state)
         totals[layer] = {"features": len({l.feature for l in drawn[layer]}), "miles": float(miles.sum()), "sized": float(miles[known].sum())}
         liquids[layer] = moved

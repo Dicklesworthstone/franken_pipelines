@@ -114,15 +114,41 @@ def spoken(name, short=False):
     return name[:1].upper() + name[1:]
 
 
+# A company that sold lines the map still has under its name → the last year it reported them, and who has reported them since.
+# Pipe keeps its size when it changes hands. The buyer's miles rose by what was sold the year after, in each state.
+SOLD = {
+    ("crude", "BUTTE"): (2021, "BRIDGER"),
+    ("crude", "CENTURION"): (2024, "ENERGY TRANSFER"),
+    ("crude", "EPIC CONSOLIDATED OPERATIONS"): (2024, "PLAINS"),
+    ("crude", "PHILLIPS 66"): (2022, "ENBRIDGE"),  # Gray Oak: 495 miles of 30-inch in TX. It kept the rest
+    ("crude", "WESTERN REFINING"): (2017, "MPLX"),
+    ("products", "BELLE FOURCHE"): (2021, "BRIDGER"),
+    ("products", "WEST SHORE"): (2023, "BUCKEYE DEVELOPMENT LOGISTICS"),
+    ("hgl", "EPIC CONSOLIDATED OPERATIONS"): (2024, "PHILLIPS 66"),
+}
+
 # A liquids line on the map → the companies that report its pipe to PHMSA. The map names the parent, PHMSA the operator. A key
 # with a layer holds for that product only. Each match agrees with the miles drawn, state by state.
 FAMILY = {
     ("crude", "ENERGY TRANSFER"): ["DAPL ETCO OPERATIONS MANAGEMENT", "BAYOU BRIDGE"],  # Dakota Access: 360 miles in ND, both ways
     ("crude", "SUNOCO"): ["ENERGY TRANSFER", "MID VALLEY", "WEST TEXAS GULF"],
+    ("crude", "ENBRIDGE"): ["ENBRIDGE", "ENBRIDGE ENERGY", "NORTH DAKOTA", "CCPS", "KIANTONE", "ILLINOIS EXTENSION", "MUSTANG"],
+    ("crude", "PLAINS ALL AMERICAN"): ["PLAINS", "PLAINS MARKETING", "PLAINS MIDCON", "PACIFIC", "PLAINS MARKETING CA"],
+    ("crude", "SHELL"): ["SHELL", "MARATHON"],  # Capline: 289 miles of 40-inch in MS, where the map has 283
+    ("crude", "KINDER MORGAN"): ["HILAND EXPRESS"],  # 267 miles in MT and 245 in WY, where the map has 242 and 233
+    ("crude", "CHS ENERGY"): ["JAYHAWK", "FRONT RANGE"],
+    ("crude", "WESTERN"): ["WHITE CLIFFS"],  # 527 miles, both ways
+    ("crude", "EXXONMOBIL WEST COAST"): ["TORRANCE VALLEY"],  # 181 miles in CA, where the map has 179
+    ("products", "ENBRIDGE"): ["ENBRIDGE", "OLYMPIC"],
+    ("products", "PLAINS ALL AMERICAN"): ["MAGELLAN"],
+    ("products", "CHEVRON"): ["MARATHON"],  # its northwest lines, in ID, OR, WA and UT
+    ("hgl", "KINDER MORGAN"): ["PEMBINA COCHIN", "KINDER MORGAN UTOPIA"],
     ("hgl", "TARGA RESOURCES"): ["TARGA DOWNSTREAM"],
     ("hgl", "ENTERPRISE PRODUCTS"): ["ENTERPRISE PRODUCTS", "DIXIE"],
+    ("hgl", "ONEOK"): ["ONEOK NGL", "WILLIAMS FIELD SERVICES"],
+    ("hgl", "WILLIAMS"): ["WILLIAMS FIELD SERVICES", "BOARDWALK ETHANE"],
     "BP": ["BP", "AMOCO OIL"],
-    "CENTURION": ["ENERGY TRANSFER"],
+    "EPIC": ["EPIC CONSOLIDATED OPERATIONS"],
     "PLAINS ALL AMERICAN": ["PLAINS", "PLAINS MARKETING", "PLAINS MIDCON"],
     "TRANSCANADA": ["SOUTH BOW INFRASTRUCTURE OPERATIONS"],
     "SPECTRA ENERGY": ["EXPRESS"],
@@ -134,8 +160,6 @@ FAMILY = {
     "TALLGRASS ENERGY": ["TALLGRASS PONY EXPRESS"],
     "ALYESKA": ["ALYESKA SERVICE"],
     "TRUE OIL": ["BRIDGER"],
-    "BUTTE": ["BRIDGER"],
-    "BELLE FOURCHE": ["BRIDGER"],
     "NUSTAR ENERGY": ["NUSTAR", "NUSTAR LOGISTICS"],
     "WESTERN": ["WESTERN MIDSTREAM"],
     "KINDER MORGAN": ["SFPP", "CALNEV", "CENTRAL FLORIDA", "PRODUCTS", "KINDER MORGAN WINK", "KINDER MORGAN CRUDE CONDENSATE", "KINDER MORGAN UTOPIA", "PEMBINA COCHIN"],
