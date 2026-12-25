@@ -1,6 +1,7 @@
 /** The dig a pipe lies open in: that it meets the ground with no gap, and leaves the pipe clear. */
 import { expect, test } from "bun:test";
-import { beyond, dug, edge, heap, inside, OUT, type Pit, type Point, rounded } from "./earthwork";
+import type { Mesh } from "three";
+import { beyond, dug, earthworks, edge, heap, inside, OUT, type Pit, type Point, rounded } from "./earthwork";
 import { dig, lie, outside, soilOf } from "./stand";
 
 /** Sloping, uneven ground, with the floor and the pipe where the view lays them. */
@@ -42,6 +43,20 @@ test("no daylight shows where the dig meets the ground", () => {
     expect(least).toBeGreaterThan(0.005);
     expect(last).toBeLessThan(-0.05);
     expect(back).toBe(0);
+  }
+});
+
+test("the floor faces up everywhere, its middle too", () => {
+  for (const [inches, strands] of SIZES) {
+    const { pit: p, at } = pit(inches, strands), hole = earthworks(p, heap(p, at.pipes, at.od)).children[0] as Mesh, way = hole.geometry.getAttribute("normal");
+    let least = Infinity, off = 0;
+    for (let i = 0; i < way.count; i++) {
+      off = Math.max(off, Math.abs(Math.hypot(way.getX(i), way.getY(i), way.getZ(i)) - 1));
+      // The first six points of each row are floor, short of the crumbs at the foot of the wall.
+      if (i % OUT < 6) least = Math.min(least, way.getY(i));
+    }
+    expect(off).toBeLessThan(1e-6);
+    expect(least).toBeGreaterThan(0.8);
   }
 });
 

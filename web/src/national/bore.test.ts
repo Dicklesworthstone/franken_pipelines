@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { clear, DYE, LEFT, OPENING, profile, Stream } from "./bore";
 import { LAYERS } from "./data";
 
-const OD = 1.0668, BORE = 1.0414, LONG = 5.5, DIG = { half: [6.5, 1.9] as [number, number], turn: 0.4, rise: 1.44 };
+const OD = 1.0668, BORE = 1.0414, LONG = 5.5, PIPE = 13, DIG = { half: [6.5, 1.9] as [number, number], turn: 0.4, rise: 1.44 };
 /** Every corner of a mesh with the pipe's middle as its middle: x along it, then distance from it and angle from level. */
 function corners(mesh: THREE.Mesh) {
   mesh.updateMatrixWorld(true);
@@ -15,7 +15,7 @@ function corners(mesh: THREE.Mesh) {
   });
 }
 const apart = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
-const parts = (layer: "gas" | "crude") => clear(layer, OD, BORE, LONG, DIG, new THREE.Color(0.24, 0.15, 0.09)).group.children as THREE.Mesh[];
+const parts = (layer: "gas" | "crude") => clear(layer, OD, BORE, LONG, PIPE, DIG, new THREE.Color(0.24, 0.15, 0.09)).group.children as THREE.Mesh[];
 
 test("steel and clear wall make one round pipe, with the steel's cut edges along the opening", () => {
   expect(LEFT[1] + 2 * OPENING.half).toBeCloseTo(2 * Math.PI, 12);
@@ -31,10 +31,13 @@ test("steel and clear wall make one round pipe, with the steel's cut edges along
     }
   });
   expect(ends.map((m) => corners(m)[0]!.x).sort((a, b) => a - b).map((x) => +x.toFixed(6))).toEqual([-LONG / 2, LONG / 2]);
-  // Coated steel, its bare inside and the clear wall. Only the clear wall lies within the opening.
-  expect(round.length).toBe(3);
-  const inside = round.map((m) => corners(m).filter((c) => apart(c.angle, OPENING.middle) < OPENING.half - 1e-6).length > 0);
-  expect(inside).toEqual([false, false, true]);
+  // Coated steel, its bare inside, the bore going on to the pipe's two ends, and the clear wall. Of the three that lie along
+  // the clear length only the clear wall is within the opening.
+  expect(round.length).toBe(5);
+  const reach = (m: THREE.Mesh) => corners(m).map((c) => c.x);
+  const [middle, rest] = [round.filter((m) => Math.max(...reach(m)) < LONG / 2 + 1e-6 && Math.min(...reach(m)) > -LONG / 2 - 1e-6), round.filter((m) => Math.max(...reach(m).map(Math.abs)) > LONG / 2 + 1e-6)];
+  expect(middle.map((m) => corners(m).some((c) => apart(c.angle, OPENING.middle) < OPENING.half - 1e-6))).toEqual([false, false, true]);
+  expect(rest.map((m) => [Math.min(...reach(m)), Math.max(...reach(m))].map((x) => +x.toFixed(6)))).toEqual([[-PIPE / 2, -LONG / 2], [LONG / 2, PIPE / 2]]);
 });
 
 test("crude hides what is behind it, and the rest can be seen through", () => {

@@ -17,7 +17,8 @@ import { crewOf } from "../scene/set";
 import { clouds, Stage } from "../scene/stage";
 import { clear, shell, Stream } from "./bore";
 import type { Layer, Station } from "./data";
-import { beyond, earthworks, type Heap, heap, rounded } from "./earthwork";
+import { earthworks, type Heap, heap, rounded } from "./earthwork";
+import { grass } from "./grass";
 import { flat, type Ground, ground, laid } from "./ground";
 import { drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
 import type { Moving } from "./oil";
@@ -91,21 +92,16 @@ function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
   // Coated steel. The pipe nearest the visitor has a clear length in the middle.
   const pipe = new THREE.Group(), y = axis(0), window_ = 5.5, end = (long - window_) / 2;
   const earth = new THREE.Color(0.243, 0.149, 0.088).multiply(soilTint.value);
-  const seen = clear(spot.layer, od, spot.bore, window_, { half, turn, rise: deep - BED - od / 2 }, earth);
-  const dark = new THREE.MeshStandardMaterial({ color: "#1d1b19", roughness: 0.9, side: THREE.BackSide, envMapIntensity: 0.1 });
-  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, z: number) => {
-    const mesh = new THREE.Mesh(geometry, material);
+  const seen = clear(spot.layer, od, spot.bore, window_, long, { half, turn, rise: deep - BED - od / 2 }, earth);
+  const add = (geometry: THREE.BufferGeometry, x: number, z: number) => {
+    const mesh = new THREE.Mesh(geometry, seen.coat);
     mesh.position.set(x, 0, z);
-    mesh.receiveShadow = true;
-    mesh.castShadow = material === seen.coat;
+    mesh.receiveShadow = mesh.castShadow = true;
     pipe.add(mesh);
   };
   const lines: number[] = Array.from({ length: pipes }, (_, i) => (i - (pipes - 1) / 2) * pitch), near = lines[pipes - 1]!;
-  for (const z of lines.slice(0, -1)) add(shell(od / 2, long), seen.coat, 0, z);
-  for (const s of [-1, 1]) {
-    add(shell(od / 2, end), seen.coat, (s * (window_ + end)) / 2, near);
-    add(shell(spot.bore / 2, end), dark, (s * (window_ + end)) / 2, near);
-  }
+  for (const z of lines.slice(0, -1)) add(shell(od / 2, long), 0, z);
+  for (const s of [-1, 1]) add(shell(od / 2, end), (s * (window_ + end)) / 2, near);
   seen.group.position.z = near;
   pipe.add(seen.group);
   pipe.position.y = y;
@@ -128,35 +124,6 @@ export function soilOf(land: Pick<Ground, "colour">): THREE.Color {
   if (bare < 1) return one.setRGB(1, 1, 1);
   const share = (0.5 * bare) / 400, to = [sum.r, sum.g, sum.b].map((c, k) => Math.min(2.2, Math.max(0.5, c / bare / brown[k]!)) ** share);
   return one.setRGB(to[0]!, to[1]!, to[2]!);
-}
-
-/** Grass where the photograph is green, in the photograph's own colours, so that a desert stays bare. */
-function grass(land: Ground, cut: { turn: number; half: [number, number]; round: number }, spoil: Heap) {
-  const reach = 34, count = 26000, blade = new THREE.BufferGeometry();
-  blade.setAttribute("position", new THREE.Float32BufferAttribute([-0.012, 0, 0, 0.012, 0, 0, 0.007, 0.55, 0.05, -0.007, 0.55, 0.05, 0, 1, 0.2], 3));
-  blade.setAttribute("normal", new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
-  blade.setIndex([0, 1, 2, 0, 2, 3, 3, 2, 4]);
-  const mesh = new THREE.InstancedMesh(blade, new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide, envMapIntensity: 0.6 }), count);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), colour = new THREE.Color();
-  let n = 0;
-  for (let i = 0; i < count * 2 && n < count; i++) {
-    const far = reach * Math.sqrt((i * 0.7548776662) % 1) ** 1.35, t = i * 2.399963, x = Math.cos(t) * far, z = Math.sin(t) * far;
-    const along = x * Math.cos(cut.turn) + z * Math.sin(cut.turn), over = z * Math.cos(cut.turn) - x * Math.sin(cut.turn);
-    // None on soil that has just been thrown out.
-    if (beyond(cut, along, over) < 0.45 || spoil.over(along, over) > 0) continue;
-    const [r, g, b] = land.colour(x, z), green = (g - (r + b) / 2) / Math.max(30, g);
-    if (green < 0.03 + 0.1 * ((i * 0.3819) % 1)) continue;
-    const tall = 0.07 + 0.2 * ((i * 0.6180339) % 1);
-    q.setFromAxisAngle(up, i * 1.7);
-    m.compose(new THREE.Vector3(x, land.height(x, z) - 0.01, z), q, new THREE.Vector3(1, tall, 1));
-    mesh.setMatrixAt(n, m);
-    mesh.setColorAt(n, colour.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace).multiplyScalar(0.9 + 0.7 * ((i * 0.4142) % 1)));
-    n++;
-  }
-  mesh.count = n;
-  mesh.receiveShadow = true;
-  mesh.frustumCulled = false;
-  return mesh;
 }
 
 /** The lines of the map laid over the ground, the chosen one with dashes that run the way its product goes. */
@@ -227,7 +194,7 @@ export async function open(spot: Spot): Promise<void> {
   grains(renderer);
   soilTint.value.copy(soilOf(land));
   const dug = trench(spot, land, turn, spoil), lines = routes(spot, land, local);
-  scene.add(dug.group, grass(land, { turn, half, round }, spoil), lines.group, posts(spot, land, local));
+  scene.add(dug.group, grass(land, { turn, half, round }, spoil, matchMedia("(pointer: coarse)").matches), lines.group, posts(spot, land, local));
 
   let dirty = true, over = false;
   /* Speed of what is in the pipe, along the way the line is drawn. */

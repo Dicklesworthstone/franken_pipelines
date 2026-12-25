@@ -51,21 +51,35 @@ float clears(vec3 l, float wide) {
 const OUT = `vec3 l_ = along_(reflectVec);
 vec3 earth_ = uEarth * (0.35 * textureCubeUV(envMap, envMapRotation * vec3(0.0, 1.0, 0.0), 1.0).rgb + 0.3);
 vec3 seen_ = mix(earth_, envMapColor.rgb, clears(l_, 0.05 + 0.6 * roughness));`;
+/**
+ * How much light reaches the wall of the bore at a place along it: all of what comes in by the clear length, less what is lost
+ * off its ends. The share of its surroundings that a place on a tube's wall sees through the tube's end is known exactly.
+ */
+const ALONG = `uniform float uHalf;
+float end_(float s) {
+  float a = abs(s), f = (a * a + 2.0) / (2.0 * sqrt(a * a + 4.0)) - 0.5 * a;
+  return s < 0.0 ? f : 1.0 - f;
+}
+float reach_(float x) {
+  float r = length(vBore.yz);
+  return max(0.0, end_((uHalf - x) / r) + end_((uHalf + x) / r) - 1.0);
+}`;
 /** The same for a point of the bore, where most rays meet the wall opposite. */
 const INNER = `
 vec2 p_ = normalize(vBore.yz), d_ = l_.yz;
-vec2 q_ = p_ - 2.0 * dot(p_, d_) / max(dot(d_, d_), 1e-4) * d_;
+float t_ = -2.0 * dot(p_, d_) / max(dot(d_, d_), 1e-4), r_ = length(vBore.yz), x_ = vBore.x + t_ * r_ * l_.x;
+vec2 q_ = p_ + t_ * d_;
 float off_ = abs(mod(atan(q_.x, q_.y) - ${f(OPENING.middle)} + PI, 2.0 * PI) - PI) - ${f(OPENING.half)};
 // The wall opposite is lit through the same opening, and best where it faces it.
-vec3 wall_ = uSteel * uDim * (0.55 + 0.45 * cos(atan(q_.x, q_.y) - ${f(OPENING.middle + Math.PI)}));
+vec3 wall_ = uSteel * uDim * reach_(x_) * (0.55 + 0.45 * cos(atan(q_.x, q_.y) - ${f(OPENING.middle + Math.PI)}));
 float wide_ = 0.05 + 1.1 * roughness;
-seen_ = mix(seen_, wall_, smoothstep(-wide_, wide_, off_));`;
+seen_ = mix(seen_, wall_, max(smoothstep(-wide_, wide_, off_), smoothstep(-wide_, wide_, (abs(x_) - uHalf) / r_)));`;
 
-/** Gives a material the light of the dig, and with `inner` that of the bore as well. */
-function lit(m: THREE.MeshStandardMaterial, dig: Dig, earth: THREE.Color, inner = false): THREE.MeshStandardMaterial {
+/** Gives a material the light of the dig, and with `inner`, the length of the clear part, that of the bore as well. */
+function lit(m: THREE.MeshStandardMaterial, dig: Dig, earth: THREE.Color, inner = 0): THREE.MeshStandardMaterial {
   m.onBeforeCompile = (s) => {
     const [a, b] = [Math.cos(dig.turn), Math.sin(dig.turn)];
-    Object.assign(s.uniforms, { uDig: { value: new THREE.Vector4(...dig.half, a, b) }, uRise: { value: dig.rise }, uEarth: { value: earth }, uSteel: { value: m.color }, uDim: { value: 0.32 } });
+    Object.assign(s.uniforms, { uDig: { value: new THREE.Vector4(...dig.half, a, b) }, uRise: { value: dig.rise }, uEarth: { value: earth }, uSteel: { value: m.color }, uDim: { value: 0.32 }, uHalf: { value: inner / 2 } });
     s.vertexShader = s.vertexShader.replace("#include <common>", `#include <common>\n${VERTEX}`).replace("#include <begin_vertex>", `#include <begin_vertex>\n${PLACE}`);
     const chunk = THREE.ShaderChunk.envmap_physical_pars_fragment, plain = "return envMapColor.rgb * envMapIntensity;";
     if (chunk.split(plain).length !== 2) throw Error("three.js reads its reflections another way now");
@@ -75,6 +89,7 @@ function lit(m: THREE.MeshStandardMaterial, dig: Dig, earth: THREE.Color, inner 
         `#include <common>
 ${VERTEX}
 ${LIGHT}
+${ALONG}
 uniform vec3 uSteel;
 uniform float uDim;
 float fleck(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -103,12 +118,12 @@ diffuseColor.rgb *= mix(vec3(0.62, 0.55, 0.49), vec3(1.12), scale_);`,
   // The share of what this point faces that is the opening, and the light that gets here off the walls.
   vec2 p_ = normalize(vBore.yz);
   vec2 a_ = vec2(sin(${f(OPENING.middle - OPENING.half)}), cos(${f(OPENING.middle - OPENING.half)})) - p_, b_ = vec2(sin(${f(OPENING.middle + OPENING.half)}), cos(${f(OPENING.middle + OPENING.half)})) - p_;
-  float open_ = 0.5 * abs((a_.x * p_.y - a_.y * p_.x) / max(length(a_), 1e-3) - (b_.x * p_.y - b_.y * p_.x) / max(length(b_), 1e-3));
+  float open_ = reach_(vBore.x) * 0.5 * abs((a_.x * p_.y - a_.y * p_.x) / max(length(a_), 1e-3) - (b_.x * p_.y - b_.y * p_.x) / max(length(b_), 1e-3));
   reflectedLight.indirectDiffuse *= open_ / (1.0 - 0.45 * (1.0 - open_));
 }`,
       );
   };
-  m.customProgramCacheKey = () => `bore-${inner}`;
+  m.customProgramCacheKey = () => `bore-${inner > 0}`;
   return m;
 }
 
@@ -122,14 +137,17 @@ float chord() {
 /** A round shell along x, or with `arc` the part of one from an angle, for a length of them. */
 export const shell = (radius: number, length: number, arc: [number, number] = [0, 2 * Math.PI]) => new THREE.CylinderGeometry(radius, radius, length, 64, 1, true, ...arc).rotateZ(Math.PI / 2);
 
-/** The see-through length and what fills it, lying along x with its middle at nought. `od` and `bore` are across, m. */
-export function clear(layer: Layer, od: number, bore: number, length: number, dig: Dig, earth: THREE.Color): { group: THREE.Group; coat: THREE.MeshStandardMaterial } {
+/**
+ * The see-through length and what fills it, lying along x with its middle at nought, and the bore on both sides of it as far
+ * as the pipe is `long`. `od` and `bore` are across, m.
+ */
+export function clear(layer: Layer, od: number, bore: number, length: number, long: number, dig: Dig, earth: THREE.Color): { group: THREE.Group; coat: THREE.MeshStandardMaterial } {
   const group = new THREE.Group();
   const coat = lit(new THREE.MeshStandardMaterial({ color: "#2d6a57", roughness: 0.42, metalness: 0.05 }), dig, earth);
   // Its shadow is that of its outer face, so that the steel a few millimetres behind it isn't speckled with it.
   const jacket = lit(coat.clone(), dig, earth);
   jacket.shadowSide = THREE.FrontSide;
-  const steel = lit(new THREE.MeshStandardMaterial({ color: "#a19d97", roughness: 0.4, metalness: 0.75, side: THREE.BackSide }), dig, earth, true);
+  const steel = lit(new THREE.MeshStandardMaterial({ color: "#a19d97", roughness: 0.4, metalness: 0.75, side: THREE.BackSide }), dig, earth, length);
   const cut = lit(new THREE.MeshStandardMaterial({ color: "#b9bdbf", roughness: 0.35, metalness: 0.9, side: THREE.DoubleSide }), dig, earth);
   const add = (g: THREE.BufferGeometry, m: THREE.Material, order = 0) => {
     const mesh = new THREE.Mesh(g, m);
@@ -140,6 +158,7 @@ export function clear(layer: Layer, od: number, bore: number, length: number, di
   };
   add(shell(od / 2, length, LEFT), jacket).castShadow = true;
   add(shell(bore / 2, length, LEFT), steel);
+  for (const s of [-1, 1]) add(shell(bore / 2, (long - length) / 2).translate((s * (long + length)) / 4, 0, 0), steel);
   // The cut edges of the steel, along both sides of the opening and round both ends of it.
   for (const angle of [LEFT[0], LEFT[0] + LEFT[1]]) {
     const edge = add(new THREE.PlaneGeometry(length, (od - bore) / 2), cut), r = (od + bore) / 4;

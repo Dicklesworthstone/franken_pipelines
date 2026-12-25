@@ -168,14 +168,14 @@ export class Sheet {
     const { along, across, place, normal } = this;
     const [first, last] = [Math.max(0, from - 1), Math.min(along - 1, to + 1)];
     for (let i = first; i <= last; i++)
-      for (let k = 0; k < across; k++) {
+      for (let k = across - 1; k >= 0; k--) {
         const [l, r, b, f] = [(i * across + Math.max(0, k - 1)) * 3, (i * across + Math.min(across - 1, k + 1)) * 3, (Math.max(0, i - 1) * across + k) * 3, (Math.min(along - 1, i + 1) * across + k) * 3];
         const [ax, ay, az] = [place[r]! - place[l]!, place[r + 1]! - place[l + 1]!, place[r + 2]! - place[l + 2]!];
         const [bx, by, bz] = [place[f]! - place[b]!, place[f + 1]! - place[b + 1]!, place[f + 2]! - place[b + 2]!];
         const [x, y, z] = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
-        const long = Math.hypot(x, y, z) || 1;
-        const o = (i * across + k) * 3;
-        [normal[o], normal[o + 1], normal[o + 2]] = [x / long, y / long, z / long];
+        const long = Math.hypot(x, y, z), o = (i * across + k) * 3;
+        // Where rows run together in one point it has no way of its own to face, and faces as the next one out does.
+        [normal[o], normal[o + 1], normal[o + 2]] = long > 1e-12 ? [x / long, y / long, z / long] : k + 1 < across ? [normal[o + 3]!, normal[o + 4]!, normal[o + 5]!] : [0, 1, 0];
       }
     for (const name of ["position", "normal", "wear"] as const) {
       const a = this.mesh.geometry.attributes[name] as THREE.BufferAttribute;

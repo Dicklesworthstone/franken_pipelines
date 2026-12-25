@@ -5,6 +5,7 @@
  */
 import * as THREE from "three";
 import { GRAINS, grainUniforms } from "../scene/soil";
+import { GRASS } from "./grass";
 
 const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
 const PHOTOS = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile";
@@ -139,6 +140,40 @@ export function crowns(pixels: Uint8ClampedArray, n: number): Uint8Array {
   const found = new Uint8Array(all);
   for (let i = 0; i < all; i++) found[i] = sure[i] || wood[i] ? 1 : 0;
   return found;
+}
+
+/**
+ * Takes the haze out of a photograph. The air between the aeroplane and the ground adds light of its own, mostly blue and green,
+ * and as much of it everywhere. The darkest things in the picture are deep shade, which is all but black, so what is seen
+ * there is the haze (dark-object subtraction, Chavez 1988). It is taken off as light, and the picture made as bright as it
+ * was. The answer is what each red, green and blue from 0 to 255 becomes.
+ */
+export function air(pixels: Uint8ClampedArray): [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray] {
+  const light = Float32Array.from({ length: 256 }, (_, v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4)), count = new Uint32Array(766);
+  for (let p = 0; p < pixels.length; p += 4) count[pixels[p]! + pixels[p + 1]! + pixels[p + 2]!]!++;
+  let dim = 0;
+  for (let seen = count[0]!; seen < pixels.length / 400; ) seen += count[++dim]!;
+  const all = [0, 0, 0], dark = [0, 0, 0];
+  let shade = 0;
+  for (let p = 0; p < pixels.length; p += 4) {
+    const r = pixels[p]!, g = pixels[p + 1]!, b = pixels[p + 2]!;
+    all[0]! += light[r]!;
+    all[1]! += light[g]!;
+    all[2]! += light[b]!;
+    if (r + g + b > dim) continue;
+    dark[0]! += light[r]!;
+    dark[1]! += light[g]!;
+    dark[2]! += light[b]!;
+    shade++;
+  }
+  // Shade is not quite black. Where there is none the darkest thing is soil, or water: but air scatters blue the most, so what
+  // is redder or greener than that is no haze, and no more than half of all the light is.
+  const mean = all.map((c) => (c * 4) / pixels.length), haze = mean.map((m, c) => Math.min((0.8 * Math.min(dark[c]!, 1.25 * dark[2]!)) / shade, 0.5 * m));
+  const bright = ([r, g, b]: number[]) => 0.2126 * r! + 0.7152 * g! + 0.0722 * b!, gain = bright(mean) / Math.max(1e-6, bright(mean) - bright(haze));
+  return haze.map((h) => Uint8ClampedArray.from({ length: 256 }, (_, v) => {
+    const l = Math.max(0, light[v]! - h) * gain;
+    return 255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055);
+  })) as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray];
 }
 
 /** Half the width of the strip kept clear of trees over the pipe, metres. Companies keep about fifty feet. */
@@ -290,6 +325,21 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     return [((s - u0) / (u1 - u0)) * side, ((t - v0) / (v1 - v0)) * side];
   };
   const image = near.photo.pen.getImageData(0, 0, side, side), pixels = image.data, found = crowns(pixels, side), metre = (pixel(100, 0)[0] - pixel(0, 0)[0]) / 100;
+  // The haze of the closest photograph is taken out of all three, so that they still meet.
+  const [red, green, blue] = air(pixels);
+  const wash = (p: Uint8ClampedArray) => {
+    for (let i = 0; i < p.length; i += 4) {
+      p[i] = red[p[i]!]!;
+      p[i + 1] = green[p[i + 1]!]!;
+      p[i + 2] = blue[p[i + 2]!]!;
+    }
+  };
+  wash(pixels);
+  for (const { photo } of loaded.slice(1)) {
+    const wide = photo.pen.getImageData(0, 0, photo.canvas.width, photo.canvas.height);
+    wash(wide.data);
+    photo.pen.putImageData(wide, 0, 0);
+  }
   if (line.length > 1) clear(pixels, found, side, line.map(([x, z]) => pixel(x, z)), STRIP * metre);
   // Close to, a photograph of treetops makes poor soil, so the floor of the woods is laid under the trees round the cut.
   const [cx, cy] = pixel(0, 0), floor = [96, 86, 60], span = 60 * metre;
@@ -384,6 +434,7 @@ interface Trees {
   cast: { value: THREE.Texture };
   share: { value: number };
 }
+const f = (n: number) => n.toFixed(4);
 /** Close to, a pixel of the photograph is two paces wide. The soil's own grain is laid over it there, and the cut taken out. */
 function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees) {
   m.onBeforeCompile = (s) => {
@@ -417,6 +468,13 @@ vec2 at_ = vAt.xz;
 vec2 wander = vec2(cloud(at_ * 0.55) + 0.5 * cloud(at_ * 1.7), cloud(at_.yx * 0.55 + 37.0) + 0.5 * cloud(at_.yx * 1.7 + 11.0)) - 0.75;
 vec4 shot = textureGrad(map, vMapUv + wander * mid * ${(0.9 / (RINGS[0].side * 256)).toFixed(7)}, dFdx(vMapUv), dFdy(vMapUv));
 diffuseColor *= shot;
+// Between tufts of grass the soil is in their shade. The same measure of where they stand is in grass.ts.
+{
+  vec3 c = pow(shot.rgb, vec3(0.4545));
+  float over = max(c.g, 0.12), green = (c.g - 0.5 * (c.r + c.b)) / over, straw = (min(c.r, c.g) - c.b) / over, red = (c.r - c.g) / over;
+  float grass = max(smoothstep(${GRASS.green.map(f).join()}, green), 0.85 * smoothstep(${GRASS.straw.map(f).join()}, straw) * (1.0 - smoothstep(${GRASS.red.map(f).join()}, red)));
+  diffuseColor.rgb *= 1.0 - 0.38 * grass * (1.0 - smoothstep(18.0, 34.0, length(vAt.xz)));
+}
 // Tufts and clods from there down to what the screen can show; hardly any on what is grey, as roads and roofs are.
 float dot_ = max(length(dFdx(at_)), length(dFdy(at_))), tuft = 0.0;
 tuft += (cloud(at_ * 0.33 + 5.0) - 0.5) * 0.7 * (1.0 - smoothstep(0.2, 0.6, 0.33 * dot_));
