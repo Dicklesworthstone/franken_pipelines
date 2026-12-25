@@ -57,10 +57,15 @@ fn fresh() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    private(
-        &root.canonicalize().unwrap(),
-        &format!("cr-{}-{ns}", std::process::id()),
-    )
+    let name = format!("cr-{}-{ns}", std::process::id());
+    let mut root = root.canonicalize().unwrap();
+    // A Unix socket's path holds 107 bytes on Linux and 103 on a Mac. The
+    // temporary folder of an rch worker alone is 80, so it uses /tmp.
+    let longest = root.join(&name).join("s00/withheld");
+    if longest.as_os_str().len() > 103 {
+        root = Path::new("/tmp").canonicalize().unwrap();
+    }
+    private(&root, &name)
 }
 
 #[derive(Default)]
