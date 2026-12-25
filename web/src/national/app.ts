@@ -3,7 +3,7 @@ import { $, $$, esc, fmt, reduced } from "../client/lib";
 import { type Abroad, abroad, type Canada, type Facts, fetched, flowFile, type Layer, LAYERS, lines, unzipped } from "./data";
 import { downstream, painted, type Painted, type Totals } from "./flow";
 import type { Asked, Told } from "./flow-worker";
-import { albers, bore, type Colour, drag, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
+import { albers, basis, bore, type Colour, drag, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
 import { atValve, type Slam, TAKE, type Valve, valve, wash } from "./surge";
@@ -320,7 +320,7 @@ async function start() {
         if (slam.half) rows.splice(2, 0, ["Its front is down to half in", `${fmt(slam.half / 1609.344)} miles`, tag("modelled", "Simulated")]);
       }
     }
-    rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
+    rows.push([basis(net.known[i]!), `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
     const st = station(i);
     if (st) rows.push(["Compressor station", `${esc(st.name)}${st.hp ? `, ${fmt(st.hp)} hp` : ""}`, tag("reported", "Listed")]);
     const kind = ["", "Interstate line", "Line within one state", "Gathering line"][net.kind[i]!], home = net.states[net.state[i]!]!;
@@ -722,6 +722,7 @@ async function start() {
         layer: layerOf(link),
         owner: ownerOf(link).name,
         inches: net.inches[link]!,
+        known: net.known[link]!,
         strands: net.strands[link]!,
         bore: bore(net.inches[link]!),
         flow: link < net.gas ? now.flow[link]! : 0,

@@ -77,6 +77,8 @@ export const pace = (q: number) => (q === 0 ? 0 : Math.sign(q) * Math.max(0.04, 
 
 /** Inside diameter in metres for a nominal size, as scripts/national/model.py takes it. */
 export const bore = (inches: number) => (inches < 14 ? inches + 0.6 : inches) * 0.0254 * 0.975;
+/** The name of a line's size, with where it is from (`known` in data.ts): the pipe its own company reports, or for a company that reports none, everyone's. */
+export const basis = (known: number) => (known ? "Pipe, from the company’s own sizes" : "Pipe, from common sizes");
 /** Gas speed in m/s from flow, pressure, size and the number of pipes side by side. */
 export const speed = (q: number, p: number, inches: number, strands: number, gas: { rho: number; zrt: number }) => (Math.abs(q) * gas.rho * gas.zrt) / (p * (Math.PI / 4) * bore(inches) ** 2 * strands);
 

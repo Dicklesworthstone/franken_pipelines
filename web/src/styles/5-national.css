@@ -191,7 +191,10 @@
   .nat-table td { width: auto; }
   .nat-stand-foot dl { gap: 0.4rem 1.1rem; }
   .nat-stand-foot dd { font-size: 0.875rem; }
-  .nat-stand-foot .flag { display: none; }
+  /* The tag goes beside its reading's name, without its box, to keep the panel short. */
+  .nat-stand-foot dl > div { display: grid; grid-template-columns: auto 1fr; column-gap: 0.5rem; align-items: center; }
+  .nat-stand-foot dd { grid-area: 2 / 1 / auto / -1; }
+  .nat-stand-foot .flag { grid-area: 1 / 2; justify-self: start; padding: 0; border: 0; background: none; font-size: 0.6875rem; }
   .nat-stand-foot p { font-size: 0.75rem; }
   .nat-stand-foot .btn { padding-inline: 0.6rem; font-size: 0.8125rem; }
 }

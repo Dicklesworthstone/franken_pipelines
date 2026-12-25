@@ -341,6 +341,8 @@ export interface Ground {
   woods(x: number, z: number): number;
   /** Whether water stands or runs at a place, all year round. */
   water(x: number, z: number): boolean;
+  /** Whether the shapes of the water came. If they didn't, nothing here knows where it lies. */
+  shored: boolean;
   /** Moves the waves on, to a time in seconds, and says whether there are any to move. */
   waves(seconds: number): boolean;
   /** The photograph's colour at a place close by, 0 to 255 each. */
@@ -536,6 +538,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     sea,
     whole: loaded.every((l) => !l.photo.failed),
     aerial: !loaded[0]!.photo.none,
+    shored: !!close && !!wide,
     reach: Math.max(...pixel(0, 0).flatMap((p) => [p, side - p])) * (Math.SQRT2 / metre),
     woods(x, z) {
       const i = spot(x, z);

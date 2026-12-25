@@ -31,21 +31,36 @@ export function address([u0, v0, u1, v1]: Square): string {
   return `${SERVICE}?${new URLSearchParams(ask)}`;
 }
 
+/** The last few pictures that came. A dig moved along its line mostly needs the same two again. */
+const kept = new Map<string, Uint8Array<ArrayBuffer>>();
+
 /** Where water lies in a square: `SIDE` by `SIDE` from the north-west corner, 255 for water and 0 for land. */
 export class Water {
   constructor(readonly box: Square, readonly mask: Uint8Array<ArrayBuffer>) {}
-  /** None if the service doesn't answer in good time, and then the ground is as the photograph shows it. */
+  /** None if the service doesn't answer in eight seconds, or fails twice. Then the ground is as the photograph shows it. */
   static async over(box: Square): Promise<Water | undefined> {
-    try {
-      const r = await fetch(address(box), { signal: AbortSignal.timeout(6000) });
+    const url = address(box), stop = new AbortController(), bell = setTimeout(() => stop.abort(), 8000);
+    const ask = async (cache: RequestCache) => {
+      const r = await fetch(url, { signal: stop.signal, cache });
       const image = await createImageBitmap(await r.blob()), pen = new OffscreenCanvas(SIDE, SIDE).getContext("2d", { willReadFrequently: true })!;
       pen.drawImage(image, 0, 0);
       image.close();
       const { data } = pen.getImageData(0, 0, SIDE, SIDE);
-      return new Water(box, Uint8Array.from({ length: SIDE * SIDE }, (_, i) => data[i * 4 + 3]!));
-    } catch {
-      return undefined;
+      return Uint8Array.from({ length: SIDE * SIDE }, (_, i) => data[i * 4 + 3]!);
+    };
+    let mask = kept.get(url);
+    if (!mask) {
+      // Now and then an answer hangs while a fresh one comes in a second or two. So it is asked again after three seconds, or
+      // as soon as it fails, and the first to come is used. A browser would hold back a second request that may use its cache.
+      const first = ask("default"), late = new Promise((go) => setTimeout(go, 3000));
+      const second = Promise.race([first.catch(() => undefined), late]).then((came) => (came ? first : ask("no-store")));
+      mask = await Promise.any([first, second]).catch(() => undefined);
+      if (mask) kept.set(url, mask);
+      if (kept.size > 6) kept.delete(kept.keys().next().value!);
     }
+    clearTimeout(bell);
+    stop.abort();
+    return mask && new Water(box, mask.slice());
   }
   /** Whether the picture takes in a place, its edges with it. */
   holds(u: number, v: number): boolean {

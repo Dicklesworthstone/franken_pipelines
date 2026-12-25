@@ -20,7 +20,7 @@ import type { Layer, Station } from "./data";
 import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { grass } from "./grass";
 import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
-import { albers, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
+import { albers, basis, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
 import type { Moving } from "./oil";
 import { ashore } from "./water";
 import { outlook, Woods } from "./woods";
@@ -34,6 +34,8 @@ export interface Spot {
   layer: Layer;
   owner: string;
   inches: number;
+  /** Whether the size is from pipe the company itself reports, 1 or 0. */
+  known: number;
   strands: number;
   /** Inside diameter, m. */
   bore: number;
@@ -233,11 +235,12 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
-  rows.push(["Pipe", `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
+  rows.push([basis(spot.known), `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
+  const usgs = [land.aerial && "real photographs", land.shored && (land.aerial ? "shores" : "real shores")].filter(Boolean).join(" and ");
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
 <div class="nat-acts">${afloat ? "" : `<button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button>`}<button type="button" class="btn sm" data-view="hill" aria-pressed="${afloat}">${afloat ? "Over the water" : "From a hill"}</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>${moved ? `The line runs under water here, so this is the nearest dry ground on it, ${moved < 300 ? `${fmt(moved * 3.28084)} feet` : `${fmt(moved / 1609.344, 1)} miles`} along. ` : ""}Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, ${land.aerial ? "real photographs and shores" : "shores"} from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. ${afloat ? "The pipe is on the bottom, under open water." : "The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them."}${land.aerial ? "" : " No aerial photograph covers this place, so its colours come from pictures from space and the nearest photographs."}${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
+<p>${moved ? `The line runs under water here, so this is the nearest dry ground on it, ${moved < 300 ? `${fmt(moved * 3.28084)} feet` : `${fmt(moved / 1609.344, 1)} miles`} along. ` : ""}Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>${usgs ? `, ${usgs} from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>` : ""}. The line follows EIA’s map, so the pipe itself can lie some way off. ${afloat ? "The pipe is on the bottom, under open water." : "The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them."}${land.aerial ? "" : " No aerial photograph covers this place, so its colours come from pictures from space and the nearest photographs."}${land.shored || afloat ? "" : " The shores didn’t come this time, so the dig may stand in water."}${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 

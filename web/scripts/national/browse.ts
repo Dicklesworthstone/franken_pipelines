@@ -80,7 +80,26 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     await page.locator(".nat-map").focus();
     await page.keyboard.press("Enter");
     await page.waitForSelector('[data-slot="side"]:not([hidden]) [data-do="shut"]', { timeout: 5000 });
-    need("the picked line shows a pressure", /psi/.test(await text("side")));
+    const picked = await text("side");
+    need("the picked line shows a pressure", /psi/.test(picked));
+    need("the picked line shows its product, company and length", /Natural gas/i.test(picked) && /Northern Border/.test(picked) && /miles? drawn here in Montana/.test(picked));
+    need("the picked line shows its size and where that is from", /from the company’s own sizes\s+\d+ inches\s+Estimated/i.test(picked));
+    // Rows whose words run into each other or out of their panel.
+    const crowded = (where: string) =>
+      page.evaluate((w) => {
+        const panel = document.querySelector(w)!.getBoundingClientRect();
+        const rows = [...document.querySelectorAll(`${w} dl > div`)].filter((row) => {
+          const parts = [...row.children].map((c) => {
+            const words = document.createRange();
+            words.selectNodeContents(c);
+            return (c.matches(".flag") ? c : words).getBoundingClientRect();
+          });
+          return parts.some((a, i) => a.left < panel.left || a.right > panel.right || parts.slice(i + 1).some((b) => a.left < b.right - 2 && b.left < a.right - 2 && a.top < b.bottom - 4 && b.top < a.bottom - 4));
+        });
+        return rows.map((row) => row.querySelector("dt")!.textContent!).join("; ");
+      }, where);
+    const squeezed = await crowded('[data-slot="side"]');
+    need(`words on the map run into each other: ${squeezed}`, !squeezed);
     await shot("3-picked");
     await page.click('[data-do="shut"]');
     await page.locator('[data-do="shut"]').evaluate((b) => (b as HTMLElement).focus());
@@ -102,6 +121,13 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     const opened = Date.now() - asked;
     await page.waitForTimeout(4000);
     await shot("5-pipe");
+    const readings = (where: string) =>
+      page.evaluate((w) => Object.fromEntries([...document.querySelectorAll(`${w} dl > div`)].map((d) => [d.querySelector("dt")!.textContent!.split(",")[0]!, d.querySelector("dd")!.textContent!])), where);
+    const [map, view] = [await readings('[data-slot="side"]'), await readings(".nat-stand")];
+    for (const k of ["Gas moving", "Pressure", "Gas speed", "Pipe"]) need(`${k} reads ${view[k]} in the 3D view and ${map[k]} on the map`, !!map[k] && map[k] === view[k]);
+    const cramped = await crowded(".nat-stand-foot");
+    need(`words in the 3D view run into each other: ${cramped}`, !cramped);
+    need("every reading in the 3D view says what it is", await page.locator(".nat-stand-foot dl > div").evaluateAll((rows) => rows.length > 3 && rows.every((row) => !!row.querySelector(".flag")?.getBoundingClientRect().width)));
     const rate = await page.evaluate(() => new Promise<number>((done) => {
       const from = performance.now();
       let frames = 0;
@@ -183,7 +209,21 @@ async function corners(browser: Browser, name: string) {
     const sea = await wet("-93.1996,28.9129,60", "sea");
     if (!/No aerial photograph covers this place/.test(sea.foot)) failed.push("the view does not say that no aerial photograph shows the open sea");
     if (!/on the bottom, under open water/.test(sea.foot) || sea.digs) failed.push(`a line under the open sea is shown with a trench: ${sea.foot.slice(-200)}`);
+    // The first time each picture of the water is asked for, one fails and the next is never answered. On the second visit all fail.
+    const waters = new Set<string>();
+    let dry = false;
+    await page.route("**/hydro.nationalmap.gov/**", async (route) => {
+      const url = route.request().url(), fresh = !waters.has(url);
+      waters.add(url);
+      if (dry || (fresh && waters.size % 2)) await route.abort();
+      else if (!fresh) await route.continue();
+    });
     const river = await wet("-90.0927,35.0987,60", "river");
+    dry = true;
+    const unknown = await wet("-90.0927,35.0987,60", "unknown");
+    dry = false;
+    if (!/The shores didn’t come this time/.test(unknown.foot) || /and shores from/.test(unknown.foot)) failed.push(`the view does not say that the shores are missing: ${unknown.foot.slice(-500)}`);
+    if (/shores didn’t come/.test(river.foot) || !/and shores from/.test(river.foot)) failed.push("shores that failed once were not asked for again");
     if (/No aerial photograph/.test(river.foot)) failed.push("the view says that Memphis has no aerial photograph");
     if (!/nearest dry ground on it, \d+ feet along/.test(river.foot) || !river.digs) failed.push(`a dig under a river did not move to its bank: ${river.foot.slice(-400, -200)}`);
     await come();
@@ -214,7 +254,7 @@ async function corners(browser: Browser, name: string) {
     await stand("-95.2,30.1,300");
     const first = await open();
     if (first.trees < 10_000) failed.push(`only ${first.trees} trees grew in the woods north of Houston`);
-    if (/didn’t come/.test(first.foot)) failed.push("a photograph that failed once was not asked for again");
+    if (/photographs didn’t come/.test(first.foot)) failed.push("a photograph that failed once was not asked for again");
     if (folder) await page.screenshot({ path: join(folder, `${name}-woods.png`) });
     again = true;
     await page.keyboard.press("Escape");
