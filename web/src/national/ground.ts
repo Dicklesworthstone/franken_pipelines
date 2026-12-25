@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { GRAINS, grainUniforms } from "../scene/soil";
 import { GRASS } from "./grass";
+import { Water, wetted } from "./water";
 
 const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
 const PHOTOS = "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile";
@@ -104,7 +105,7 @@ async function mosaic(url: (x: number, y: number) => string, x0: number, y0: num
     }),
   );
   const lost = came.flatMap((c) => (c.status === "rejected" ? [c.reason as unknown] : [])), failed = lost.filter((e) => !(e instanceof Nothing));
-  if (lost.length === came.length) throw failed[0] ?? lost[0];
+  if (lost.length === came.length && (failed.length || !photos)) throw failed[0] ?? lost[0];
   return { canvas, pen, failed: failed.length, bare: bare || lost.length > 0 };
 }
 
@@ -335,6 +336,10 @@ export interface Ground {
   reach: number;
   /** How much of the ground round about is under trees, 0 to 1, where a crown stands at this very place; 0 where none does. */
   woods(x: number, z: number): number;
+  /** Whether water stands or runs at a place, all year round. */
+  water(x: number, z: number): boolean;
+  /** Moves the waves on, to a time in seconds, and says whether there are any to move. */
+  waves(seconds: number): boolean;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
   /**
@@ -348,19 +353,74 @@ export interface Ground {
   shade(share: number): void;
 }
 
+/** Carries the colours of the water in a photograph, `seen`, on over the sea past its edge. From space the same sea has another colour. */
+function onward(pen: OffscreenCanvasRenderingContext2D, seen: Uint8ClampedArray, water: (s: number, t: number) => boolean) {
+  const n = pen.canvas.width, own = new OffscreenCanvas(n, n).getContext("2d", { willReadFrequently: true })!, kept = own.createImageData(n, n);
+  const wet = Uint8Array.from({ length: n * n }, (_, i) => Number(water(((i % n) + 0.5) / n, (Math.floor(i / n) + 0.5) / n)));
+  let some = 0;
+  for (let i = 0; i < wet.length; i++) {
+    if (!wet[i] || seen[i * 4 + 3]! < 255) continue;
+    kept.data.set(seen.subarray(i * 4, i * 4 + 4), i * 4);
+    some++;
+  }
+  if (some < 20 * n) return;
+  own.putImageData(kept, 0, 0);
+  // Each picture is half the size of the last, so what one lacks the next has from further off.
+  const halves = [own.canvas];
+  for (let w = n; w > 1; ) {
+    const half = new OffscreenCanvas((w = Math.ceil(w / 2)), w).getContext("2d")!;
+    half.drawImage(halves.at(-1)!, 0, 0, w, w);
+    halves.push(half.canvas);
+  }
+  own.globalCompositeOperation = "destination-over";
+  own.imageSmoothingQuality = "high";
+  for (const half of halves.slice(1)) own.drawImage(half, 0, 0, n, n);
+  own.fillStyle = `rgb(${[...halves.at(-1)!.getContext("2d")!.getImageData(0, 0, 1, 1).data.subarray(0, 3)].join(" ")})`;
+  own.fillRect(0, 0, n, n);
+  const on = own.getImageData(0, 0, n, n).data, top = pen.getImageData(0, 0, n, n);
+  for (let i = 0; i < wet.length; i++) if (wet[i] && !seen[i * 4 + 3]) top.data.set(on.subarray(i * 4, i * 4 + 3), i * 4);
+  pen.putImageData(top, 0, 0);
+}
+
+/** The squares of the web's map that the rings take in about a place. */
+const squares = (lon: number, lat: number) => {
+  const [u, v] = mercator(lon, lat);
+  return RINGS.map((ring) => {
+    const n = 2 ** ring.photo, x0 = Math.floor(u * n) - (ring.side >> 1), y0 = Math.floor(v * n) - (ring.side >> 1);
+    return { x0, y0, box: [x0 / n, y0 / n, (x0 + ring.side) / n, (y0 + ring.side) / n] as const };
+  });
+};
+
+/** The water about a place, close by and further out. The closest ring lies well inside the next, and shares its picture. */
+export async function shores(lon: number, lat: number) {
+  const tiles = squares(lon, lat), plane = flat(lon, lat), [close, wide] = await Promise.all([Water.over(tiles[1]!.box), Water.over(tiles[2]!.box)]);
+  const water = (x: number, z: number) => {
+    const at = mercator(...plane.from(x, z));
+    return !!(close?.holds(...at) ? close : wide)?.at(...at);
+  };
+  return { close, wide, water };
+}
+
 /** The ground about a point, with the sun the way `sun` points. `line` is the way the pipe runs through it, in metres, which is kept clear of trees. */
-export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, sun: THREE.Vector3, line: readonly (readonly [number, number])[] = []): Promise<Ground> {
+export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, sun: THREE.Vector3, line: readonly (readonly [number, number])[] = [], asked = shores(lon, lat)): Promise<Ground> {
   const [u, v] = mercator(lon, lat), plane = flat(lon, lat);
+  const tiles = squares(lon, lat);
   const loaded = await Promise.all(
-    RINGS.map(async (ring) => {
-      const n = 2 ** ring.photo, x0 = Math.floor(u * n) - (ring.side >> 1), y0 = Math.floor(v * n) - (ring.side >> 1);
-      const box = [x0 / n, y0 / n, (x0 + ring.side) / n, (y0 + ring.side) / n] as const;
+    RINGS.map(async (ring, k) => {
+      const { x0, y0, box } = tiles[k]!;
       const [photo, heights] = await Promise.all([mosaic((x, y) => `${PHOTOS}/${ring.photo}/${y}/${x}`, x0, y0, ring.side, ring.side, true), Heights.over(ring.heights, ...box)]);
       return { ring, box, photo, heights, corners: new Float32Array((ring.cells + 1) ** 2) };
     }),
-  ).catch((e) => {
-    throw e instanceof Nothing ? Error("there are no aerial photographs of this place. Try a line on land.") : e;
-  });
+  );
+  const { close, wide, water } = await asked, wet = [close, close, wide];
+  let coast: Uint8ClampedArray | undefined;
+  for (const [k, water] of [[1, close], [2, wide]] as const) {
+    const { photo, box, heights } = loaded[k]!;
+    if (!water || !photo.bare) continue;
+    const { width } = photo.canvas, seen = photo.pen.getImageData(0, 0, width, width).data;
+    water.offshore((s, t) => !seen[(Math.floor(((t - box[1]) / (box[3] - box[1])) * width) * width + Math.floor(((s - box[0]) / (box[2] - box[0])) * width)) * 4 + 3], (s, t) => heights.at(s, t));
+    if (k === 2) coast = seen;
+  }
   // Where a photograph is missing, the wider and coarser one lies under it, and under the widest the one from space.
   for (let k = loaded.length - 1; k >= 0; k--) {
     const { photo, box } = loaded[k]!;
@@ -372,14 +432,24 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       from.drawImage(under.photo.canvas, (box[0] - under.box[0]) * scale, (box[1] - under.box[1]) * scale, (box[2] - box[0]) * scale, (box[3] - box[1]) * scale, 0, 0, width, height);
       match(photo.pen, from);
     } else fill(photo);
+    if (k === 2 && coast) onward(photo.pen, coast, (s, t) => wide!.at(box[0] + s * (box[2] - box[0]), box[1] + t * (box[3] - box[1])));
   }
-  const near = loaded[0]!, sea = near.heights.at(u, v), group = new THREE.Group();
+  // Off the coast and in rivers the tide reaches, the heights are those of the bed. Water lies over it, level with the sea.
+  const level = (k: number, s: number, t: number) => {
+    const h = loaded[k]!.heights.at(s, t);
+    return h < 0 && wet[k]?.at(s, t) ? 0 : h;
+  };
+  const near = loaded[0]!, sea = level(0, u, v), group = new THREE.Group();
   const side = near.photo.canvas.width, share = (x: number, z: number) => mercator(...plane.from(x, z));
   const pixel = (x: number, z: number): [number, number] => {
     const [s, t] = share(x, z), [u0, v0, u1, v1] = near.box;
     return [((s - u0) / (u1 - u0)) * side, ((t - v0) / (v1 - v0)) * side];
   };
   const image = near.photo.pen.getImageData(0, 0, side, side), pixels = image.data, found = crowns(pixels, side), metre = (pixel(100, 0)[0] - pixel(0, 0)[0]) / 100;
+  // Dark water looks like treetops from above, but no tree stands in it.
+  if (close)
+    for (let i = 0; i < found.length; i++)
+      if (found[i] && close.at(near.box[0] + (((i % side) + 0.5) / side) * (near.box[2] - near.box[0]), near.box[1] + ((Math.floor(i / side) + 0.5) / side) * (near.box[3] - near.box[1]))) found[i] = 0;
   // The haze of the closest photograph is taken out of all three, so that they still meet.
   const [red, green, blue] = air(pixels);
   const wash = (p: Uint8ClampedArray) => {
@@ -407,13 +477,13 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
   const about = blur(new Float32Array(found), side, Math.round(30 * metre));
   const bare = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat);
   bare.needsUpdate = true;
-  const trees: Trees = { cast: { value: bare }, share: { value: 0 } };
-  loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights, corners }, k) => {
+  const trees: Trees = { cast: { value: bare }, share: { value: 0 } }, time = { value: 0 }, rippled = wet.map((w) => w?.any);
+  loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, corners }, k) => {
     const inner = loaded[k - 1]?.box, n = ring.cells;
     const at: number[] = [], uv: number[] = [], index: number[] = [];
     const put = (i: number, j: number, drop = 0) => {
       const s = u0 + ((u1 - u0) * i) / n, t = v0 + ((v1 - v0) * j) / n, [x, z] = plane.to(...unmercator(s, t));
-      at.push(x, heights.at(s, t) - sea - drop, z);
+      at.push(x, level(k, s, t) - sea - drop, z);
       uv.push(i / n, 1 - j / n);
       return at.length / 3 - 1;
     };
@@ -443,8 +513,12 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     const map = new THREE.CanvasTexture(photo.canvas);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
-    const m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0, side: THREE.DoubleSide, envMapIntensity: 0.55 });
-    if (!k) closer(m, renderer, cut, trees);
+    const dull = 0.55, m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0, side: THREE.DoubleSide, envMapIntensity: dull }), water = rippled[k] ? wet[k] : undefined;
+    m.onBeforeCompile = (s) => {
+      if (!k) closer(s, renderer, cut, trees);
+      if (water) wetted(s, water, [u0, v0, u1, v1], time, dull);
+    };
+    m.customProgramCacheKey = () => `ground ${k ? "far" : "near"} ${water ? "wet" : "dry"}`;
     const mesh = new THREE.Mesh(g, m);
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -467,6 +541,11 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const [s, t] = share(x, z), ring = loaded.find(({ box }) => s >= box[0] && s <= box[2] && t >= box[1] && t <= box[3]) ?? loaded[2]!;
       const [u0, v0, u1, v1] = ring.box;
       return surface(ring.corners, ring.ring.cells, (s - u0) / (u1 - u0), (t - v0) / (v1 - v0));
+    },
+    water,
+    waves(seconds) {
+      time.value = seconds;
+      return rippled.some(Boolean);
     },
     colour(x, z) {
       const i = Math.max(0, spot(x, z)) * 4;
@@ -491,14 +570,13 @@ interface Trees {
 }
 const f = (n: number) => n.toFixed(4);
 /** Close to, a pixel of the photograph is two paces wide. The soil's own grain is laid over it there, and the cut taken out. */
-function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees) {
-  m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round }, uCast: trees.cast, uShade: trees.share });
-    s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
-    s.fragmentShader = s.fragmentShader
-      .replace(
-        "#include <common>",
-        `#include <common>
+function closer(s: THREE.WebGLProgramParametersWithUniforms, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees) {
+  Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round }, uCast: trees.cast, uShade: trees.share });
+  s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
+  s.fragmentShader = s.fragmentShader
+    .replace(
+      "#include <common>",
+      `#include <common>
 varying vec3 vAt;
 uniform vec4 uCut;
 uniform float uRound;
@@ -511,10 +589,10 @@ float cloud(vec2 p) {
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(speck(i), speck(i + vec2(1, 0)), f.x), mix(speck(i + vec2(0, 1)), speck(i + vec2(1, 1)), f.x), f.y);
 }`,
-      )
-      .replace(
-        "#include <map_fragment>",
-        `vec2 across_ = vec2(dot(vAt.xz, uCut.xy), dot(vAt.xz, vec2(-uCut.y, uCut.x)));
+    )
+    .replace(
+      "#include <map_fragment>",
+      `vec2 across_ = vec2(dot(vAt.xz, uCut.xy), dot(vAt.xz, vec2(-uCut.y, uCut.x)));
 vec2 corner_ = abs(across_) - uCut.zw + uRound;
 if (length(max(corner_, 0.0)) + min(max(corner_.x, corner_.y), 0.0) < uRound) discard;
 float away = length(vViewPosition), mid = 1.0 - smoothstep(400.0, 1100.0, away), fine = 1.0 - smoothstep(25.0, 170.0, away);
@@ -558,5 +636,4 @@ if (uShade > 0.0) {
 #endif`,
       )
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * mix(0.18, 0.62, near_) * fine);");
-  };
 }

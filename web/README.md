@@ -65,7 +65,7 @@ bun scripts/national/alliance.ts TWIN/study/Gas.sqlite       # score the solver 
 
 EIA's state-to-state flows never size a pipe or place any gas: `check.py` scores the plain model on them, so keep them out of `gasnet.py`. Only `fit.py` uses them. It gives each run over a state border a drive toward the reported flow, and scores the result on borders whose reports it kept from the fit. The page shows those scores and predictions, never the fitted ones as if they were blind. Links the map doesn't draw are supposed by `ties.py` and never shown as pipe. The page tags pipe sizes Estimated and flows Simulated.
 
-The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map.
+The ground under the map and in the 3D view loads in the reader's browser from Terrain Tiles on AWS and the USGS National Map. So do the lakes, rivers and shores in the 3D view, which the National Map draws from the National Hydrography Dataset.
 
 ## Pictures
 

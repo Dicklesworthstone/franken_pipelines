@@ -13,6 +13,7 @@ import { noiseTexture } from "./material";
 import type { Name } from "./species";
 import { GRAINS, grainUniforms, TILE } from "./soil";
 import { ROW, Turf, WHAT } from "./turf";
+import { WAVES } from "./waves";
 
 /** Trees this near the place can be drawn whole when the camera comes to them. */
 const WHOLE = 420;
@@ -418,35 +419,11 @@ normal = normalize(normal - (viewMatrix * vec4(mSlope.x, 0.0, mSlope.y, 0.0)).xy
       shader.uniforms.uNoise = { value: noiseTexture() };
       shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vAt;\nuniform float uTime;\nuniform sampler2D uNoise;")
+        .replace("#include <common>", `#include <common>\nvarying vec3 vAt;\nuniform float uTime;\nuniform sampler2D uNoise;\n${WAVES}`)
         .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>
-// Wind waves a quarter of a metre to three metres long, each travelling at the speed gravity and surface tension give a
-// wave of its length, spread either side of the wind. Gusts roughen one reach and leave the next like glass. Waves too
-// small to see from here still blur what the water mirrors.
-vec2 mSlope = vec2(0.0);
-float mBlur = 0.0;
-{
-  float seen = length(fwidth(vAt.xz));
-  vec2 drift = vAt.xz - vec2(0.8, 0.6) * uTime * 2.2;
-  float gust = smoothstep(0.38, 0.66, texture2D(uNoise, drift / 340.0).r * 0.6 + texture2D(uNoise, drift.yx / 90.0).g * 0.4);
-  float long_ = 2.9;
-  for (int i = 0; i < 14; i++) {
-    float n = float(i);
-    float k = 6.2832 / long_;
-    float w = sqrt(9.81 * k + 7.3e-5 * k * k * k);
-    float a = 0.64 + (fract(n * 0.618 + 0.13) - 0.5) * 2.3;
-    vec2 d = vec2(cos(a), sin(a));
-    float steep = 0.034 * mix(0.12, 1.0, gust);
-    float shown = 1.0 - smoothstep(0.12, 0.45, seen / long_);
-    // Short waves ride in groups, so no crest runs on for long.
-    float group = 0.5 + 0.5 * sin(dot(vec2(-d.y, d.x), vAt.xz) * k * 0.21 + n * 2.4) * sin(dot(d, vAt.xz) * k * 0.13 - w * uTime * 0.065 + n);
-    mSlope += d * cos(dot(d, vAt.xz) * k - w * uTime + n * 1.7) * steep * group * shown;
-    mBlur += steep * steep * 0.5 * (1.0 - shown * shown);
-    long_ *= 0.79;
-  }
-}
-roughnessFactor = min(1.0, sqrt(roughnessFactor * roughnessFactor + 2.0 * sqrt(mBlur) * 0.55));`)
-        .replace("#include <normal_fragment_maps>", "normal = normalize((viewMatrix * vec4(-mSlope.x, 1.0, -mSlope.y, 0.0)).xyz);");
+vec3 wave_ = waves(vAt.xz, uTime, length(fwidth(vAt.xz)), gusts(vAt.xz, uTime));
+roughnessFactor = ruffled(roughnessFactor, wave_.z);`)
+        .replace("#include <normal_fragment_maps>", "normal = normalize((viewMatrix * vec4(-wave_.x, 1.0, -wave_.y, 0.0)).xyz);");
     };
     const mesh = new THREE.Mesh(g, m);
     mesh.receiveShadow = true;

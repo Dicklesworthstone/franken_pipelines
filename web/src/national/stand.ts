@@ -19,9 +19,10 @@ import { clear, shell, Stream } from "./bore";
 import type { Layer, Station } from "./data";
 import { earthworks, type Heap, heap, rounded } from "./earthwork";
 import { grass } from "./grass";
-import { flat, type Ground, ground, laid } from "./ground";
-import { drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
+import { type Cut, flat, type Ground, ground, laid, shores } from "./ground";
+import { albers, drag, gasFlow, lonlat, PRODUCT, PSI, speed, stroll } from "./look";
 import type { Moving } from "./oil";
+import { ashore } from "./water";
 import { outlook, Woods } from "./woods";
 
 declare const SOLVER_URL: string;
@@ -71,7 +72,7 @@ function frame(spot: Spot) {
   const local = (x: number, y: number) => plane.to(...lonlat(x, y));
   // The map's north leans away from true north towards the coasts, so the way of the line is measured on the ground.
   const [dx, dz] = local(spot.at.x + Math.cos(spot.at.along) * 50, spot.at.y + Math.sin(spot.at.along) * 50);
-  return { lon, lat, local, turn: Math.atan2(dz, dx) };
+  return { lon, lat, plane, local, turn: Math.atan2(dz, dx) };
 }
 
 /** The floor of the cut and the middle of the pipe above it, along the line. Both keep the slope of the ground there. */
@@ -156,7 +157,7 @@ function posts(spot: Spot, land: Ground, local: (x: number, y: number) => [numbe
     const [ax, az] = path[i - 1]!, [bx, bz] = path[i]!, long = Math.hypot(bx - ax, bz - az);
     for (; gone < long; gone += 120) {
       const x = ax + ((bx - ax) * gone) / long - ((bz - az) / long) * 2.2, z = az + ((bz - az) * gone) / long + ((bx - ax) / long) * 2.2;
-      if (Math.hypot(x, z) < 1500 && Math.hypot(x, z) > 11) spots.push([x, z, Math.atan2(bz - az, bx - ax)]);
+      if (Math.hypot(x, z) < 1500 && Math.hypot(x, z) > 11 && !land.water(x, z)) spots.push([x, z, Math.atan2(bz - az, bx - ax)]);
     }
     gone -= long;
   }
@@ -175,16 +176,36 @@ function posts(spot: Spot, land: Ground, local: (x: number, y: number) => [numbe
 let sky: Promise<THREE.Texture> | undefined;
 /** Resolves once the view is closed. */
 export async function open(spot: Spot): Promise<void> {
-  const { lon, lat, local, turn } = frame(spot);
+  let { lon, lat, plane, local, turn } = frame(spot), moved = 0, afloat = false;
   const box = document.createElement("dialog");
   box.className = "nat-stand";
   box.setAttribute("aria-label", `${spot.owner} in 3D`);
   const canvas = document.createElement("canvas"), stage = new Stage({ place: "day", clouds: await (sky ??= clouds()), detail: 2048, haze: 0.000028 }, canvas);
   const { renderer, scene, camera } = stage;
   const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = spot.lines.find((l) => l.link === spot.link);
+  const cut: Cut = { turn, half, round };
   let land: Ground;
   try {
-    land = await ground(renderer, lon, lat, { turn, half, round }, stage.towards, own && laid(own.points, local));
+    const path = own ? laid(own.points, local) : [], asked = shores(lon, lat), here = ground(renderer, lon, lat, cut, stage.towards, path, asked);
+    // Whether it fails is asked further down, and not at all if the view moves.
+    here.catch(() => undefined);
+    // Under a river or a lake no trench is open. The nearest dry ground on the line is where a visitor could stand by one.
+    // Its shores say so first, and out at sea the finished ground does.
+    let bank = own && ashore(path, (await asked).water), there: Ground | undefined;
+    if (own && !bank?.gone) bank = ashore(path, (there = await here).water);
+    if (own && bank?.gone) {
+      const [x, z] = bank.at, [a, b] = [albers(...plane.from(x, z)), albers(...plane.from(x + bank.way[0] * 50, z + bank.way[1] * 50))];
+      spot = { ...spot, at: { x: a[0], y: a[1], along: Math.atan2(b[1] - a[1], b[0] - a[0]) } };
+      ({ lon, lat, local, turn } = frame(spot));
+      cut.turn = turn;
+      moved = bank.gone;
+      there = await ground(renderer, lon, lat, cut, stage.towards, laid(own.points, local));
+    } else if (own && !bank) {
+      // Far out there is none, and the sea is left whole.
+      afloat = true;
+      cut.half = [-1e5, -1e5];
+    }
+    land = there ?? (await here);
   } catch (e) {
     renderer.dispose();
     throw e;
@@ -194,13 +215,14 @@ export async function open(spot: Spot): Promise<void> {
   grains(renderer);
   soilTint.value.copy(soilOf(land));
   const dug = trench(spot, land, turn, spoil), lines = routes(spot, land, local);
-  scene.add(dug.group, grass(land, { turn, half, round }, spoil, matchMedia("(pointer: coarse)").matches), lines.group, posts(spot, land, local));
+  if (!afloat) scene.add(dug.group, grass(land, cut, spoil, matchMedia("(pointer: coarse)").matches), posts(spot, land, local));
+  scene.add(lines.group);
 
   let dirty = true, over = false;
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
   const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
-  const stream = pace ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
+  const stream = pace && !afloat ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
     dug.pipe.add(stream.mesh);
@@ -211,18 +233,18 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
   if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
-  rows.push(["Pipe", `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]);
+  rows.push(["Pipe", `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ...(afloat ? [] : ([["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]] as [string, string, string, string][])));
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
-<div class="nat-acts"><button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button><button type="button" class="btn sm" data-view="hill" aria-pressed="false">From a hill</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
+<div class="nat-acts">${afloat ? "" : `<button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button>`}<button type="button" class="btn sm" data-view="hill" aria-pressed="${afloat}">${afloat ? "Over the water" : "From a hill"}</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
+<p>${moved ? `The line runs under water here, so this is the nearest dry ground on it, ${moved < 300 ? `${fmt(moved * 3.28084)} feet` : `${fmt(moved / 1609.344, 1)} miles`} along. ` : ""}Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs and shores from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. ${afloat ? "The pipe is on the bottom, under open water." : "The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them."}${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 
   // An inspector on the far bank gives the pipe its scale.
   let inspector: { step(seconds: number): void } | undefined;
   const bank = half[1] + 1, [bx, bz] = [-2.1 * Math.cos(turn) + bank * Math.sin(turn), -2.1 * Math.sin(turn) - bank * Math.cos(turn)];
-  void crewOf([{ role: "operator", at: [bx, land.height(bx, bz), bz], to: [0, dug.y, 0], work: "tablet", seed: 31 }], scene)
+  if (!afloat) void crewOf([{ role: "operator", at: [bx, land.height(bx, bz), bz], to: [0, dug.y, 0], work: "tablet", seed: 31 }], scene)
     .then((c) => {
       inspector = c;
       dirty = true;
@@ -278,7 +300,7 @@ export async function open(spot: Spot): Promise<void> {
     air: () => Object.assign(see, { target: new THREE.Vector3(0, 0, 0), yaw: Math.PI / 2, pitch: 0.82, far: 3400 }),
     station: () => Object.assign(see, { target: stand.clone().add(new THREE.Vector3(0, 3, 0)), yaw: Math.PI / 2 + turn + 0.6, pitch: 0.3, far: 62 }),
   };
-  views.pipe!();
+  views[afloat ? "hill" : "pipe"]!();
   let last = performance.now(), dash = 0, lift = 0;
   const aim = () => {
     see.pitch = Math.max(0.03, Math.min(1.5, see.pitch));
@@ -313,7 +335,7 @@ export async function open(spot: Spot): Promise<void> {
       inspector?.step(dt);
       if (works && spot.running) for (let left = dt; left > 1e-6; left -= 1 / 60) works.step(Math.min(left, 1 / 60));
       woods?.step(dt);
-      dirty ||= !!stream || !!lines.run || !!works || !!inspector || !!woods;
+      dirty ||= land.waves(now / 1000) || !!stream || !!lines.run || !!works || !!inspector || !!woods;
     }
     if (!dirty) return;
     dirty = false;
@@ -370,7 +392,7 @@ export async function open(spot: Spot): Promise<void> {
   const watch = new ResizeObserver(size);
   const closed = new Promise<void>((done) => box.addEventListener("close", () => done(), { once: true }));
   box.showModal();
-  $<HTMLButtonElement>(box, '[data-view="pipe"]').focus();
+  $<HTMLButtonElement>(box, '[data-view][aria-pressed="true"]').focus();
   watch.observe(box);
   size();
   requestAnimationFrame(tick);
