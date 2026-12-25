@@ -10,6 +10,8 @@ stations and terrain tiles. Writes to web/data/national by default:
   states.json    the lower 48's outlines (Census Bureau)
   facts.json     companies, stations, state-to-state flows as reported and as solved, sources, and the build's own checks
 
+Then fit.py fits the flows in flow.bin.gz to the reported ones, and adds its scores to facts.json.
+
 The format of the .bin.gz files is that of the franken_railroads national map ("FRRNET2"), and so is the code that reads it.
 """
 import gzip

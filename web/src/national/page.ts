@@ -28,11 +28,11 @@ const colours = [["product", "Product"], ["flow", "Flow"], ["pressure", "Pressur
 
 /** The largest borders by reported flow. Direction follows what was reported. */
 const borders = [...facts.borders].sort((a, b) => Math.abs(b.reported) - Math.abs(a.reported)).slice(0, 24);
-const most = Math.max(...borders.map((b) => Math.max(Math.abs(b.reported), Math.abs(b.solved))));
+const most = Math.max(...borders.map((b) => Math.max(Math.abs(b.reported), Math.abs(b.hidden))));
 const table = borders
   .map((b) => {
     const [from, to] = b.reported >= 0 ? [b.from, b.to] : [b.to, b.from];
-    const solved = b.solved * Math.sign(b.reported || 1);
+    const solved = b.hidden * Math.sign(b.reported || 1);
     const bar = (v: number, kind: string) => `<span class="${kind}" style="--w:${((Math.max(0, v) / most) * 100).toFixed(1)}%">${solved < 0 && kind === "solved" ? `${bcf(v)} the other way` : bcf(v)}</span>`;
     return `<tr><th scope="row">${escape(facts.states[from]!)} <i aria-hidden="true">→</i><span class="sr"> to </span> ${escape(facts.states[to]!)}</th><td>${bar(Math.abs(b.reported), "reported")}</td><td>${bar(solved, "solved")}</td></tr>`;
   })
@@ -78,9 +78,9 @@ export const page = () => `<section class="nat" data-national aria-label="Nation
 </section>
 <section class="wrap nat-more" id="flows">
 ${eyebrow("Held to the record")}
-<h2>${title("The solver never sees these numbers. *It’s scored on them.*")}</h2>
-<p class="kicker">It gets each state’s production and use, every power plant’s burn, and what crosses the border. From those and the pipes it works out how gas moves between the states. EIA reports the same flows, so here they are side by side.</p>
-<div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div><div><b>${pct(facts.checks.least_error)}</b><span>the least any flow could miss by, because EIA’s state accounts and border flows don’t agree with each other</span></div></div>
+<h2>${title("Every number here was hidden. *The solver had to find it.*")}</h2>
+<p class="kicker">The solver gets each state’s production and use, every power plant’s burn, what crosses the country’s edge, and EIA’s reports of gas crossing state borders. To test it, we hide a fifth of those reports, have it work them out from everything else, and go round until every border has had its turn. Here is what it said of the ${borders.length} busiest, next to what EIA reported.</p>
+<div class="nat-score"><div><b>${pct(facts.checks.error)}</b><span>average miss on a hidden border, weighted by volume, over ${facts.borders.length} state borders</span></div><div><b>${pct(facts.checks.physics_error)}</b><span>with every border hidden at once, from the pipes and the accounts alone</span></div><div><b>${pct(facts.checks.simple_rule_error)}</b><span>for the usual shortcut, sharing gas out by pipeline capacity</span></div><div><b>${pct(facts.checks.least_error)}</b><span>the least any flow could miss by, because EIA’s state accounts and border flows don’t agree with each other</span></div></div>
 <div class="nat-table"><table><caption class="sr">Gas carried between states in ${facts.year}, billion cubic feet</caption><thead><tr><th scope="col">Billion ft³ in ${facts.year}</th><th scope="col">${flag("reported", "Reported")}</th><th scope="col">${flag("modelled", "Simulated")}</th></tr></thead><tbody>${table}</tbody></table></div>
 </section>
 <section class="wrap nat-more" id="how">
@@ -89,7 +89,8 @@ ${eyebrow("How it works")}
 <div class="nat-how">
 <div><h3>The network</h3><p>${copy(`EIA draws ${grouped(total("features") + facts.checks.without_a_line + facts.checks.converted)} separate lines, and all but ${facts.checks.without_a_line} come with a route to draw. The map leaves off ${facts.checks.converted} that show Pony Express as the gas line it was until 2014. It carries crude oil now, and it’s drawn as that. The build joins the ends that meet, then lets gas pass where lines cross or one company’s drawing breaks off, which ties ${(facts.checks.in_one_piece * 100).toFixed(1)}% of gas mileage into one system. Those ${grouped(Object.values(facts.checks.supposed).reduce((a, b) => a + b, 0))} links are the model’s own.`)}</p></div>
 <div><h3>The pipes</h3><p>${copy("Every operator reports its miles of pipe by diameter. The build gives its largest pipe to its busiest line and works down. Where EIA reports how much a system can carry over a state border, its pipes there are fitted to that, from the sizes its owner has. Sizes on the map are marked **Estimated**.")}</p></div>
-<div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines, and the model adds a station of its own wherever a line would fall under 500.")}</p></div>
+<div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines, and the model adds a station of its own wherever a line would fall under 500, or arrive too low to join a bigger one.")}</p></div>
+<div><h3>The reports</h3><p>${copy(`Gas goes where contracts send it, and not only where it flows most easily. So each line over a state border gets a push toward the flow EIA reports there, weighed against friction, and the solver balances the whole country again with those pushes in. Fitted to every report at once, the map’s flows miss them by ${pct(facts.checks.fitted_error)}.`)}</p></div>
 <div><h3>The oil</h3><p>${copy(`Oil and fuel travel at a slow walk. The average barrel makes ${walk.toFixed(1)} mph, so 100 miles takes it ${Math.round(100 / walk)} hours. Each company’s speed comes from the barrel-miles it reported and what its pipes hold, and on the Trans-Alaska line it lands within 1% of the operator’s own figures. The map leaves out ${oil.left} of the ${oil.reports} reports, which describe oil at speeds no working pipe could have. What friction takes on the way is the solver’s work too.`)}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
 </div>

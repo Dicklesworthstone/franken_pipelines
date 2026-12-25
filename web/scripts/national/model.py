@@ -12,7 +12,8 @@ PHMSA reports each operator's miles of pipe by diameter, not which line has whic
 pipe to its busiest line, down to its smallest pipe on its quietest, so each operator's reported miles by size are kept.
 
 The flow is the one that carries the gas for the least work against friction, which is what the pressure equations of an
-unthrottled network also give. The state-to-state flows EIA reports are never used here: they are what the result is held to.
+unthrottled network also give. The state-to-state flows EIA reports are what the result is held to, and only `fit.py` hands
+`flows` any of them.
 """
 from collections import defaultdict
 

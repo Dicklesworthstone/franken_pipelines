@@ -110,6 +110,53 @@ fn gas_at_rest_follows_the_barometric_law() {
     close(n.pressure[1], TOP, 1e-12);
 }
 
+#[test]
+fn a_drive_on_one_line_takes_gas_from_the_line_beside_it() {
+    // Two alike, and a drive on the first: k·q₁² = fall + drive and k·q₂² = fall, while q₁ + q₂ is what the ends ask for.
+    let pipe = Run::pipe(&GAS, 0, 1, 1e5, 0.8, 1.0);
+    let mut n = net(vec![pipe, pipe], &[400.0, -400.0]);
+    let drive = pipe.head(&GAS, 240.0).0 - pipe.head(&GAS, 160.0).0;
+    n.drive[0] = drive;
+    n.balance().unwrap();
+    close(n.flow[0], 240.0, 1e-7);
+    close(n.flow[1], 160.0, 1e-7);
+    // The same drive on both sends nothing from one to the other, and one against the drawing works the other way.
+    n.drive[1] = drive;
+    n.balance().unwrap();
+    close(n.flow[0], 200.0, 1e-7);
+    n.drive = vec![0.0, -drive];
+    n.balance().unwrap();
+    close(n.flow[1], 160.0, 1e-7);
+}
+
+#[test]
+fn gas_driven_round_a_circle_is_given_pressures_and_stays_as_it_is() {
+    // Nothing enters or leaves this triangle's far corner, and one side drives gas round it against the way it would go.
+    let p = |a, b| Run::pipe(&GAS, a, b, 1e5, 0.6, 1.0);
+    let mut n = net(vec![p(0, 1), p(1, 2), p(2, 0), p(0, 3)], &[50.0, 0.0, 0.0, -50.0]);
+    let around = p(0, 1).head(&GAS, 60.0).0 * 3.0;
+    n.drive[2] = around;
+    n.balance().unwrap();
+    for i in 0..3 {
+        close(n.flow[i], 60.0, 1e-7);
+    }
+    close(n.flow[3], 50.0, 1e-7);
+    n.pressurise().unwrap();
+    assert!(n.pressure.iter().all(|p| *p >= BOTTOM && *p <= TOP * (1.0 + 1e-12)));
+    let (before, power) = (n.pressure.clone(), (0..4).map(|i| n.power(i)).sum::<f64>());
+    assert!(power > 0.0, "nothing goes round in a circle for free");
+    for _ in 0..24 {
+        assert!(n.step(3_600.0).unwrap().imbalance < 1e-7);
+    }
+    for (a, b) in n.pressure.iter().zip(&before) {
+        close(*a, *b, 1e-6);
+    }
+    n.shut(1, true);
+    n.step(3_600.0).unwrap();
+    n.reset().unwrap();
+    close(n.flow[1], 60.0, 1e-7);
+}
+
 /// 350 miles of 34-inch pipe. At this flow gas falls from 1,000 to 517 psi in 70 miles, so a station every 70 is enough.
 fn trunk(stations: &[usize]) -> Net {
     let count = 11;
@@ -303,6 +350,27 @@ fn a_long_line_without_stations_is_given_them_and_says_so() {
 }
 
 #[test]
+fn a_side_stream_that_arrives_too_low_needs_a_station_and_it_is_counted() {
+    // A large stream over a short line and a small one over a long line meet at 2 and go on to 3.
+    let runs = vec![Run::pipe(&GAS, 0, 2, 5e4, 0.85, 1.0), Run::pipe(&GAS, 1, 2, 3e5, 0.5, 1.0), Run::pipe(&GAS, 2, 3, 3e4, 0.9, 1.0)];
+    let meet = |listed: bool| {
+        let mut n = Net::new(GAS, runs.clone(), vec![0.0; 4], vec![200.0, 55.0, 0.0, -255.0], vec![false, false, listed, false]).unwrap();
+        n.balance().unwrap();
+        n.pressurise().unwrap();
+        n
+    };
+    let n = meet(false);
+    let alone = (TOP * TOP - runs[1].head(&GAS, 55.0).0).sqrt();
+    assert!(alone > BOTTOM && alone < n.pressure[2], "the small stream would come in at {} of {} psi", alone / PSI, n.pressure[2] / PSI);
+    assert!(n.power(1) > 0.0 && n.power(0) == 0.0);
+    assert_eq!(n.supposed, 1);
+    // With a station listed there, both streams are its work and none is supposed.
+    let n = meet(true);
+    assert!(n.power(0) > 0.0 && n.power(1) > 0.0);
+    assert_eq!(n.supposed, 0);
+}
+
+#[test]
 fn what_cannot_be_is_refused() {
     let run = Run::pipe(&GAS, 0, 1, 1e5, 0.6, 1.0);
     assert!(net(vec![run], &[10.0, -9.0]).balance().unwrap_err().contains("more than it gives out"));
@@ -311,6 +379,11 @@ fn what_cannot_be_is_refused() {
     assert!(cut.balance().is_err(), "a shut line can't deliver");
     assert!(Net::new(GAS, vec![Run { b: 0, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
     assert!(Net::new(GAS, vec![Run { k: f64::NAN, ..run }], vec![0.0; 2], vec![0.0; 2], vec![false; 2]).is_err());
+    let mut sheet = vec![121_398.0, 0.72, 1.1e-5, 1.8e-5, 0.0, 1.0, run.k, run.volume, run.bore, run.pipes, 10.0, f64::NAN];
+    sheet.extend([0.0, 0.0, 10.0, -10.0, 0.0, 0.0]);
+    assert!(fpline_web_flow::read(2, 1, &sheet).err().unwrap().contains("drive"));
+    sheet[11] = 0.0;
+    assert!(fpline_web_flow::read(2, 1, &sheet).is_ok());
     assert!(cut.step(0.0).is_err());
     assert!(cut.step(f64::NAN).is_err());
 }

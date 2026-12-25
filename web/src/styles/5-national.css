@@ -122,7 +122,9 @@
 .nat-more h2 { font-size: clamp(1.6rem, 3.6vw, 2.6rem); line-height: 1.12; letter-spacing: -0.025em; max-width: 24ch; text-wrap: balance; }
 .nat-more h3 { font-size: 1.05rem; margin-bottom: 0.35rem; }
 .nat-more .kicker { max-width: 62ch; color: var(--soft); margin-top: 1rem; }
-.nat-score { display: flex; flex-wrap: wrap; gap: 1rem 3rem; margin: 1.8rem 0; }
+.nat-score { display: grid; gap: 1.2rem 2rem; margin: 1.8rem 0; }
+@media (min-width: 45rem) { .nat-score { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 75rem) { .nat-score { grid-template-columns: repeat(4, 1fr); } }
 .nat-score > div { display: flex; align-items: baseline; gap: 0.8rem; max-width: 25rem; }
 .nat-score b { font-size: 2.6rem; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .nat-score span { color: var(--soft); }

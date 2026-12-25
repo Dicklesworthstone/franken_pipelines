@@ -16,11 +16,11 @@ use pipe::{Gas, Run};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Numbers for each run and each place, in the order the page sends them.
-const RUN: usize = 7;
+const RUN: usize = 8;
 const PLACE: usize = 3;
 
-/// Reads a network: gas (zrt, rho, mu, rough), then a, b, k, volume, bore, pipes and starting flow of every run, then
-/// height, amount put in and whether a station stands there for every place.
+/// Reads a network: gas (zrt, rho, mu, rough), then a, b, k, volume, bore, pipes, starting flow and drive of every run,
+/// then height, amount put in and whether a station stands there for every place.
 pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     if v.len() != 4 + runs * RUN + places * PLACE {
         return Err(format!("{} numbers don't describe {places} places and {runs} runs", v.len()));
@@ -39,6 +39,10 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     let at = 4 + runs * RUN;
     let place = |k: usize| v[at + k * places..at + (k + 1) * places].to_vec();
     let mut net = Net::new(gas, list, place(0), place(1), place(2).iter().map(|s| *s > 0.0).collect())?;
+    if column(7).iter().any(|v| !v.is_finite()) {
+        return Err("a run's drive isn't a number".into());
+    }
+    net.drive.copy_from_slice(column(7));
     net.began.copy_from_slice(&flow);
     net.flow = flow;
     Ok(net)

@@ -2,10 +2,12 @@
 //!
 //! Places hold gas in, gas out and height; runs join them. Three steps, each resting on the one before:
 //!
-//! 1. [`Net::balance`] finds the flow in every run that balances every place and spends the least against friction.
+//! 1. [`Net::balance`] finds the flow in every run that balances every place and spends the least against friction, less
+//!    whatever work [`Net::drive`] puts in along the way.
 //! 2. [`Net::pressurise`] walks that flow downstream and sets pressures: friction and height lower or raise them, listed
 //!    compressor stations bring them back to [`TOP`], and where one would fall below [`BOTTOM`] with no station listed,
-//!    the model supposes one, or as many in a row as a long run needs, and counts them.
+//!    the model supposes one, or as many in a row as a long run needs, and counts them. It supposes one too where a side
+//!    stream reaches a place below the pressure the main stream has there.
 //! 3. [`Net::step`] moves the network through time. Gas in a pipe is stored as pressure, so shutting a line shows first as
 //!    pressure falling downstream, hours before anyone goes short.
 //!
@@ -95,6 +97,10 @@ pub struct Net {
     pub height: Vec<f64>,
     pub put: Vec<f64>,
     pub station: Vec<bool>,
+    /// Squared pressure that works on each run's gas toward b besides what balances the network, Pa². Gas goes where
+    /// contracts and compressors send it, and not only where it's easiest; `scripts/national/fit.py` finds how much of
+    /// that the reported flows between states call for.
+    pub drive: Vec<f64>,
     fit: Vec<Fit>,
     /// Flow in each run, standard m³/s from a to b.
     pub flow: Vec<f64>,
@@ -166,6 +172,7 @@ impl Net {
             hold[r.b] += half;
         }
         Ok(Net {
+            drive: vec![0.0; runs.len()],
             fit: vec![Fit::default(); runs.len()],
             flow: vec![0.0; runs.len()],
             began: vec![0.0; runs.len()],
@@ -249,7 +256,8 @@ impl Net {
         (roots, piece)
     }
 
-    /// The flow that balances every place at the least work against friction, ignoring heights, stations and valves.
+    /// The flow that balances every place at the least work against friction beyond what `drive` gives, ignoring heights,
+    /// stations and valves.
     /// Refuses a network with a piece where more is put in than taken out.
     pub fn balance(&mut self) -> Result<Report, Refused> {
         let scale = self.throughput();
@@ -278,7 +286,7 @@ impl Net {
                 }
                 let (h, slope) = r.head(&self.gas, q[i]);
                 w[i] = 1.0 / slope;
-                still[i] = q[i] - h / slope;
+                still[i] = q[i] + (self.drive[i] - h) / slope;
                 right[r.a] -= still[i];
                 right[r.b] += still[i];
             }
@@ -330,6 +338,45 @@ impl Net {
         left.iter().fold(0.0, |m: f64, v| m.max(v.abs()))
     }
 
+    /// Every place once, each after the places its gas comes from. Where gas is driven round in a circle there is no such
+    /// order, and the circle is entered at its place of highest potential.
+    fn downstream(&self, into: &[Vec<usize>]) -> Vec<usize> {
+        let n = into.len();
+        let mut from: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut waiting: Vec<usize> = into.iter().map(Vec::len).collect();
+        for (i, runs) in into.iter().enumerate() {
+            for &x in runs {
+                let r = &self.runs[x];
+                from[if r.a == i { r.b } else { r.a }].push(i);
+            }
+        }
+        let mut high: Vec<usize> = (0..n).collect();
+        high.sort_by(|&i, &j| self.potential[j].total_cmp(&self.potential[i]).then(i.cmp(&j)));
+        let mut spare = high.iter().copied();
+        let mut order: Vec<usize> = high.iter().copied().filter(|&i| waiting[i] == 0).collect();
+        let mut done = vec![false; n];
+        for &i in &order {
+            done[i] = true;
+        }
+        let mut next = 0;
+        while next < n {
+            if next == order.len() {
+                let i = spare.find(|&i| !done[i]).expect("a place is left while the order is short");
+                done[i] = true;
+                order.push(i);
+            }
+            for &j in &from[order[next]] {
+                waiting[j] -= 1;
+                if waiting[j] == 0 && !done[j] {
+                    done[j] = true;
+                    order.push(j);
+                }
+            }
+            next += 1;
+        }
+        order
+    }
+
     /// Sets the pressures that go with the balanced flow, and the stations and valves that make them.
     pub fn pressurise(&mut self) -> Result<(), Refused> {
         let n = self.height.len();
@@ -340,10 +387,10 @@ impl Net {
                 into[if self.flow[i] > 0.0 { r.b } else { r.a }].push(i);
             }
         }
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&i, &j| self.potential[j].total_cmp(&self.potential[i]).then(i.cmp(&j)));
+        let order = self.downstream(&into);
         let mut square = vec![TOP * TOP; n];
         self.supposed = 0;
+        let mut stands = self.station.clone(); // where there is a station, listed or supposed
         let arrives = |net: &Net, square: &[f64], i: usize| {
             let r = &net.runs[i];
             let (up, down) = if net.flow[i] > 0.0 { (r.a, r.b) } else { (r.b, r.a) };
@@ -359,6 +406,7 @@ impl Net {
                 TOP * TOP
             } else if p < BOTTOM * BOTTOM {
                 self.supposed += 1;
+                stands[i] = true;
                 TOP * TOP
             } else {
                 p
@@ -383,6 +431,9 @@ impl Net {
                 fit.way = along;
                 fit.count = f64::from(s.count);
                 if s.count == 1 {
+                    let at = if along > 0.0 { r.b } else { r.a };
+                    self.supposed += usize::from(!stands[at]);
+                    stands[at] = true;
                     fit.boost = rest * along;
                     fit.keep = rest / down;
                 } else {

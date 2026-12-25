@@ -24,7 +24,7 @@ export interface Totals {
   delivered: number;
   /** Shaft power of every compressor, W. */
   power: number;
-  /** Stations the model needs that the station file doesn't list. */
+  /** Stations the model needs that the station file doesn't list, however little some of them lift the gas. */
   supposed: number;
 }
 export class FlowNet {
@@ -34,12 +34,14 @@ export class FlowNet {
     const { instance } = (await WebAssembly.instantiate(bytes, {})) as unknown as WebAssembly.WebAssemblyInstantiatedSource;
     const net = new FlowNet(instance.exports as unknown as Exports, file);
     const { places, runs, arrays, head } = file;
-    const n = 4 + runs * 7 + places * 3;
+    const n = 4 + runs * 8 + places * 3;
     const at = net.x.fl_room(n);
     const room = new Float64Array(net.x.memory.buffer, at, n);
     room.set([head.zrt, head.rho, MU, head.rough]);
-    [file.a, file.b, arrays.k!, arrays.volume!, arrays.bore!, arrays.pipes!, arrays.flow!].forEach((v, i) => room.set(v, 4 + i * runs));
-    [arrays.height!, arrays.put!, arrays.pumping!].forEach((v, i) => room.set(v, 4 + runs * 7 + i * places));
+    // A network fitted to no reports has no drives.
+    const drive = arrays.drive ?? new Float32Array(runs);
+    [file.a, file.b, arrays.k!, arrays.volume!, arrays.bore!, arrays.pipes!, arrays.flow!, drive].forEach((v, i) => room.set(v, 4 + i * runs));
+    [arrays.height!, arrays.put!, arrays.pumping!].forEach((v, i) => room.set(v, 4 + runs * 8 + i * places));
     net.told(net.x.fl_open(places, runs));
     return net;
   }

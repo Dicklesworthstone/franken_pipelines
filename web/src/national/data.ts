@@ -139,7 +139,10 @@ export interface Border {
   to: string;
   /** Billion cubic feet over the year, from the first state to the second. */
   reported: number;
+  /** What the map's own flows carry, fitted to every report. */
   solved: number;
+  /** What the model says when this report, and a fifth of all the others, are kept from it. */
+  hidden: number;
   /** Million cubic feet a day. */
   capacity: number;
 }
@@ -158,7 +161,11 @@ export interface Facts {
     /** Features left off because the pipe carries another product now, and is drawn under that. */
     converted: number;
     in_one_piece: number;
+    /** The miss on hidden borders, over the gas reported. The page's score. */
     error: number;
+    /** The miss with every report kept from the model, and with none. */
+    physics_error: number;
+    fitted_error: number;
     /** The smallest error any flow could have, since EIA's state accounts and border flows don't agree with each other. */
     least_error: number;
     simple_rule_error: number;

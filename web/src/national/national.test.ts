@@ -54,18 +54,23 @@ test("every link names a real company, state and product, and gas comes first", 
 test("the scores follow from the flows the page lists", () => {
   // The list leaves out borders with next to nothing on them, so it comes within half a point.
   const out = new Map<string, number>(), send = (s: string, v: number) => out.set(s, (out.get(s) ?? 0) + v);
-  let miss = 0, all = 0;
+  let miss = 0, hidden = 0, all = 0;
   for (const b of facts.borders) {
     miss += Math.abs(b.solved - b.reported);
+    hidden += Math.abs(b.hidden - b.reported);
     all += Math.abs(b.reported);
     send(b.from, b.solved - b.reported);
     send(b.to, b.reported - b.solved);
   }
-  const { error, least_error, simple_rule_error } = facts.checks;
-  expect(Math.abs(miss / all - error)).toBeLessThan(0.005);
+  const { error, physics_error, fitted_error, least_error, simple_rule_error } = facts.checks;
+  expect(Math.abs(miss / all - fitted_error)).toBeLessThan(0.005);
+  // The table gives the middle of four shuffles, which can only come nearer than they do one by one.
+  expect(hidden / all).toBeLessThan(error + 0.005);
+  expect(hidden / all).toBeGreaterThan(error - 0.03);
   expect(Math.abs([...out.values()].reduce((sum, v) => sum + Math.abs(v), 0) / 2 / all - least_error)).toBeLessThan(0.005);
-  expect(least_error).toBeLessThan(error);
-  expect(error).toBeLessThan(simple_rule_error);
+  // Reports from other borders have to help on one that is hidden, or the fit has no business on the map.
+  expect([least_error, fitted_error, error, physics_error, simple_rule_error]).toEqual([least_error, fitted_error, error, physics_error, simple_rule_error].sort());
+  expect(error).toBeLessThan(physics_error - 0.03);
 });
 
 test("a size says whether its owner reported it, and the reported miles are the ones the page gives", () => {

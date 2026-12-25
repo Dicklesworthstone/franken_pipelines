@@ -24,6 +24,17 @@ test("it finds the flows that the data build's own solver found", () => {
   expect(apart / all).toBeLessThan(0.02);
 });
 
+test("the drives are what bring it to the fitted flows", async () => {
+  const { drive: _, ...arrays } = file.arrays;
+  const alone = (await FlowNet.open(read("flow/dist/flow.wasm"), { ...file, arrays })).flows();
+  let apart = 0, all = 0;
+  for (let r = 0; r < file.runs; r++) {
+    apart += Math.abs(alone[r]! - file.flow[r]!);
+    all += Math.abs(file.flow[r]!);
+  }
+  expect(apart / all).toBeGreaterThan(0.1);
+}, 60_000);
+
 test("what comes into each place goes out of it", () => {
   const left = Float64Array.from(file.arrays.put!);
   let most = 0;

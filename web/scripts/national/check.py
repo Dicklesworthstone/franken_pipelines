@@ -1,4 +1,4 @@
-"""Holds the national gas model to the state-to-state flows EIA reports, which the model never uses.
+"""Holds the national gas model to the state-to-state flows EIA reports, which the model has not seen before `fit.py`.
 
     python3 -B check.py TWIN SOURCES 2024 2023 ...
 
