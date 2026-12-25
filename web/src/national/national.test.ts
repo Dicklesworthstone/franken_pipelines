@@ -209,7 +209,7 @@ test("oil moves as fast as the companies' own figures say it does", () => {
   // https://www.spglobal.com/commodity-insights/en/news-research/latest-news/refined-products/040425-colonial-pipeline-shippers-face-off-in-gasoline-liquidity-grade-volatility-tariff-feud
   expect(colonial).toBeLessThan(1.37e6 / volume(40, 1, 1) / 24);
   // The map's own average, which stands in for a company that reports no volume. It moves with the pipe sizes.
-  expect(average(net, of) * 2.236936).toBeCloseTo(3.3, 1);
+  expect(average(net, of) * 2.236936).toBeCloseTo(3.4, 1);
 });
 
 test("two pipes side by side carry twice as much, no faster", () => {
@@ -232,17 +232,31 @@ test("a line that was turned over to oil is drawn as oil, and every line EIA dra
 test("a report that no pipe could match is left out, and only those", () => {
   const { of, reports, left } = moving(net, facts);
   const out = facts.companies.flatMap((c, i) => LAYERS.flatMap((l, k) => (c.barrels_a_day?.[l] && !of.has(i * LAYERS.length + k) ? [`${c.name}, ${l}`] : [])));
-  // EnLink's would need it at 11 mph and Genesis's at 42. Tallgrass's would take two years to go 100 miles.
-  expect(out.sort()).toEqual(["EnLink Midstream, hgl", "Genesis Energy, crude", "Tallgrass Energy, crude"]);
+  // It would need it at 11 mph in the pipe drawn.
+  expect(out).toEqual(["EnLink Midstream, hgl"]);
   // The build takes no volume from a report with most of its pipe in states where the map has none of the company's lines.
   // Marathon's gas liquids move in Texas, and the map has only its lines in Illinois, Indiana and Ohio.
   const marathon = facts.companies.find((c) => c.miles.hgl && /^Marathon/.test(c.name))!;
   expect(marathon.barrels_a_day?.crude).toBeGreaterThan(0);
   expect(marathon.barrels_a_day?.hgl).toBeUndefined();
-  expect([reports, left]).toEqual([77, 3]);
+  // Every report of Genesis's own lines would need its oil at 13 mph or more.
+  expect(facts.companies.find((c) => c.name === "Genesis Energy")!.barrels_a_day).toBeUndefined();
+  expect([reports, left]).toEqual([76, 1]);
   // Oil pipelines are said to run at 3 to 8 mph. An average can be lower, but none that is kept is higher.
   // https://s3.documentcloud.org/documents/3891297/Briefing-Paper-Page-9-Pipeline-Safety.pdf
   for (const [at, { speed }] of of) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 8)) throw Error(`${facts.companies[Math.floor(at / LAYERS.length)]!.name}: ${speed * 2.236936} mph`);
+});
+
+test("a volume from an earlier report says which year it is for", () => {
+  const of = (name: string) => facts.companies.find((c) => c.name === name)!;
+  // These two gave barrels in place of barrel-miles in 2025 and in 2023, and came out 35 and 610 times too low.
+  expect(of("Kuparuk Transportation").barrels_year).toEqual({ crude: 2024 });
+  expect(of("Tallgrass Energy").barrels_year).toEqual({ crude: 2022 });
+  // Phillips 66 bought EPIC's gas liquids line after 2024, and its next report has that line's volume in it.
+  expect(of("Phillips 66 Pipeline").barrels_year!.hgl).toBe(2024);
+  expect(of("Phillips 66 Pipeline").barrels_a_day!.hgl!).toBeLessThan(of("EPIC").barrels_a_day!.hgl! / 10);
+  expect(of("Colonial Pipeline Co").barrels_year).toBeUndefined();
+  for (const c of facts.companies) for (const [l, year] of Object.entries(c.barrels_year ?? {})) if (!(year < facts.year && c.barrels_a_day![l as Layer])) throw Error(`${c.name}, ${l}: ${year}`);
 });
 
 test("speeds and friction read as a person would say them", () => {

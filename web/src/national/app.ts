@@ -260,8 +260,8 @@ async function start() {
       if (p) rows.push(["Pressure", `${fmt(p / PSI)} psi`, tag("modelled", "Simulated")]);
       if (p && !shut) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
-      const m = moves(net.company[i]!, layer), l = lost(i);
-      if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", "Reported")], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
+      const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
+      if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
       if (l) rows.push(["Lost to friction", drag(l), tag("modelled", "Simulated")]);
     }
     rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);

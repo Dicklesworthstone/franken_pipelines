@@ -115,7 +115,8 @@ def spoken(name, short=False):
 
 
 # A company that sold lines the map still has under its name → the last year it reported them, and who has reported them since.
-# Pipe keeps its size when it changes hands. The buyer's miles rose by what was sold the year after, in each state.
+# Pipe keeps its size when it changes hands. The buyer's miles rose by what was sold the year after, in each state. Only MPLX
+# is less sure: its first report is for 2022, with 546 miles in NM, where Western Refining had 621.
 SOLD = {
     ("crude", "BUTTE"): (2021, "BRIDGER"),
     ("crude", "CENTURION"): (2024, "ENERGY TRANSFER"),

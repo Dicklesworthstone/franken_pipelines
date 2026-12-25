@@ -130,9 +130,11 @@ export interface Station {
 export interface Company {
   name: string;
   miles: Partial<Record<Layer, number>>;
-  /** Average flow in one pipe in 2025: the barrel-miles the company reported over its miles of pipe. Where pipes lie side by
-   * side, each carries this. */
+  /** Average flow in one pipe over a year: the barrel-miles the company reported over its miles of pipe. Where pipes lie side
+   * by side, each carries this. */
   barrels_a_day?: Partial<Record<Layer, number>>;
+  /** The year that is for, where it isn't the latest: the line has been sold since, or the latest report can't be right. */
+  barrels_year?: Partial<Record<Layer, number>>;
 }
 export interface Border {
   from: string;

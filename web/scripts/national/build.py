@@ -110,9 +110,10 @@ def reports(layer, drawn, sizes, barrels):
     those operators. Marathon's gas liquids move in Texas, and the map has only its lines in Illinois, Indiana and Ohio.
 
     drawn    {operator: the states the map draws it in}
+    barrels  as `facts.barrel_miles` gives them
 
-    Returns {operator: pool}, {pool: {state: {inches: miles}}}, the same for the pool's other products, and {operator: barrels
-    a day}, the average over the pipe of those whose volume is known.
+    Returns {operator: pool}, {pool: {state: {inches: miles}}}, the same for the pool's other products, and {operator: (barrels
+    a day, year)}, the average over the pipe of those whose volume is known and the oldest report it is from.
     """
     products = [layer] + [l for l in LAYERS[1:] if l != layer]
     # Only a line matched for this very product can have its whole report under another one.
@@ -132,10 +133,13 @@ def reports(layer, drawn, sizes, barrels):
     for o, mine in family.items():
         said = [(next(l for l in products if (l, k) in sizes), k) for k in mine]
         here = set().union(*(drawn[p] for p in pool if pool[p] == pool.get(o)))
-        pipe = {at: sum(facts.whole(sizes[at]).values()) for at in said if barrels.get(at)}
-        told = [at for at in pipe if sum(sum(v.values()) for s, v in sizes[at].items() if s in here) > pipe[at] / 2]
+        told = []
+        for volume, places, year in (barrels[at] for at in said if at in barrels):
+            pipe = sum(facts.whole(places).values())
+            if sum(sum(v.values()) for s, v in places.items() if s in here) > pipe / 2:
+                told.append((volume, pipe, year))
         if told:
-            moved[o] = sum(barrels[at] for at in told) / sum(pipe[at] for at in told) / 365
+            moved[o] = sum(v for v, *_ in told) / sum(p for _, p, _ in told) / 365, min(y for *_, y in told)
     return pool, reported, other, moved
 
 
@@ -252,7 +256,7 @@ def main(twin, sources, out):
     n = gasnet.build(twin, sources)
     ground = facts.Terrain(sources)
     drawn = network.load(f"{twin}/Geography.sqlite")
-    sizes, barrels = facts.sizes(twin, n.states.names), facts.barrel_miles(twin)
+    sizes, barrels = facts.sizes(twin, n.states.names), facts.barrel_miles(twin, n.states.names)
 
     # Every company once, by its name as written here; the same company can move several products.
     names, company = {}, []
@@ -294,9 +298,12 @@ def main(twin, sources, out):
     for c in company:
         k = c.pop("key")
         c["miles"] = {l: round(m, 1) for l, m in c["miles"].items()}
-        flow = {l: round(liquids[l][k]) for l in liquids if k in liquids[l] and l in c["miles"]}
+        flow = {l: liquids[l][k] for l in liquids if k in liquids[l] and l in c["miles"]}
         if flow:
-            c["barrels_a_day"] = flow
+            c["barrels_a_day"] = {l: round(v) for l, (v, _) in flow.items()}
+        older = {l: year for l, (_, year) in flow.items() if year != facts.YEAR}
+        if older:
+            c["barrels_year"] = older
 
     # Stations go on their own company's line where one is near, or else on any line.
     middle = [(i, k) for i, (*_, points) in enumerate(n.links) for k in range(len(points))]

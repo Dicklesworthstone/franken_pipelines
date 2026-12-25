@@ -545,15 +545,15 @@ class ByState(unittest.TestCase):
     def test_companies_that_share_a_report_share_its_pipe(self):
         sizes = {("crude", "BRIDGER"): {"WY": Counter({12: 100.0})}, ("crude", "DELTA"): {"WY": Counter({8: 40.0})}, ("hgl", "BRIDGER"): {"MT": Counter({6: 9.0})}}
         with patch.dict(names.FAMILY, {"TRUE": ["BRIDGER"], ("crude", "ECHO"): ["BRIDGER", "DELTA"]}, clear=True):
-            pool, reported, other, moved = build.reports("crude", dict.fromkeys(["BRIDGER", "TRUE", "ECHO", "FOXTROT"], {"WY"}), sizes, {("crude", "BRIDGER"): 365e3})
+            pool, reported, other, moved = build.reports("crude", dict.fromkeys(["BRIDGER", "TRUE", "ECHO", "FOXTROT"], {"WY"}), sizes, {("crude", "BRIDGER"): (365e3, sizes["crude", "BRIDGER"], 2025)})
         self.assertEqual(pool, dict.fromkeys(["BRIDGER", "TRUE", "ECHO"], "BRIDGER + DELTA"))
         self.assertEqual(reported["BRIDGER + DELTA"], {"WY": {12: 100.0, 8: 40.0}})
         self.assertEqual(other["BRIDGER + DELTA"], {"MT": {6: 9.0}})
-        self.assertEqual(moved, dict.fromkeys(["BRIDGER", "TRUE", "ECHO"], 10.0))
+        self.assertEqual(moved, dict.fromkeys(["BRIDGER", "TRUE", "ECHO"], (10.0, 2025)))
         # Matched for this product, a report under another one counts. Otherwise its volume belongs to other lines.
         with patch.dict(names.FAMILY, {("products", "TRUE"): ["BRIDGER"]}, clear=True):
-            alone, _, other, moved = build.reports("products", dict.fromkeys(["BRIDGER", "TRUE"], {"WY"}), sizes, {("crude", "BRIDGER"): 365e3})
-        self.assertEqual((alone, moved), ({"TRUE": "BRIDGER"}, {"TRUE": 10.0}))
+            alone, _, other, moved = build.reports("products", dict.fromkeys(["BRIDGER", "TRUE"], {"WY"}), sizes, {("crude", "BRIDGER"): (365e3, sizes["crude", "BRIDGER"], 2025)})
+        self.assertEqual((alone, moved), ({"TRUE": "BRIDGER"}, {"TRUE": (10.0, 2025)}))
         self.assertEqual(other["BRIDGER"], {"WY": {12: 100.0}, "MT": {6: 9.0}})
         # Three lines of 40 miles draw on 140 miles of pipe, so 20 miles lie double. It isn't 140 miles for each.
         miles = np.full(12, 10.0)
@@ -563,19 +563,57 @@ class ByState(unittest.TestCase):
 
     def test_a_volume_counts_only_where_the_map_has_most_of_its_pipe(self):
         sizes = {("hgl", "ALPHA"): {"TX": Counter({20: 60.0}), "OH": Counter({6: 40.0})}, ("hgl", "BRAVO"): {"OH": Counter({6: 10.0})}}
-        volumes = {("hgl", "ALPHA"): 365e3, ("hgl", "BRAVO"): 365e3}
+        volumes = {("hgl", "ALPHA"): (365e3, sizes["hgl", "ALPHA"], 2025), ("hgl", "BRAVO"): (365e3, sizes["hgl", "BRAVO"], 2024)}
         with patch.dict(names.FAMILY, {"TWIN": ["ALPHA"]}, clear=True):
             moved = lambda **drawn: build.reports("hgl", drawn, sizes, volumes)[3]
-            self.assertEqual(moved(ALPHA={"OH"}, BRAVO={"OH"}), {"BRAVO": 100.0})
-            self.assertEqual(moved(ALPHA={"OH", "TX"}), {"ALPHA": 10.0})
+            self.assertEqual(moved(ALPHA={"OH"}, BRAVO={"OH"}), {"BRAVO": (100.0, 2024)})
+            self.assertEqual(moved(ALPHA={"OH", "TX"}), {"ALPHA": (10.0, 2025)})
             # Two operators that share a report share where it is drawn.
-            self.assertEqual(moved(ALPHA={"OH"}, TWIN={"TX"}), {"ALPHA": 10.0, "TWIN": 10.0})
+            self.assertEqual(moved(ALPHA={"OH"}, TWIN={"TX"}), {"ALPHA": (10.0, 2025), "TWIN": (10.0, 2025)})
             # Each report is judged by itself. Bravo's 10 miles are where the map draws the two, and Alpha's mostly aren't.
             with patch.dict(names.FAMILY, {"PARENT": ["ALPHA", "BRAVO"]}):
-                self.assertEqual(moved(PARENT={"OH"}), {"PARENT": 100.0})
-                self.assertAlmostEqual(moved(PARENT={"OH", "TX"})["PARENT"], 2000 / 110)
+                self.assertEqual(moved(PARENT={"OH"}), {"PARENT": (100.0, 2024)})
+                both, oldest = moved(PARENT={"OH", "TX"})["PARENT"]
+                self.assertAlmostEqual(both, 2000 / 110)
+                self.assertEqual(oldest, 2024)
+            # The volume goes with the pipe in its own report, whatever pipe the lines are sized from now.
+            volumes["hgl", "BRAVO"] = 365e3, {"OH": Counter({6: 40.0})}, 2021
+            self.assertEqual(moved(BRAVO={"OH"}), {"BRAVO": (25.0, 2021)})
             # Its pipe is still what its lines in Ohio are sized from.
             self.assertEqual(build.reports("hgl", {"ALPHA": {"OH"}}, sizes, volumes)[1]["ALPHA"]["OH"], {6: 40.0})
+
+    def test_a_volume_comes_from_the_latest_report_that_can_be_right(self):
+        # 100 miles of 12-inch pipe hold about 80,000 barrels, so 40,000 barrels a day go 50 miles in one.
+        line = {"TX": Counter({12: 100.0})}
+        year = lambda *each: facts.believable({2025 - len(each) + 1 + i: (v * 100 * 365, line) for i, v in enumerate(each)})
+        self.assertEqual(year(40e3, 41e3, 39e3, 30e3), 2025)
+        self.assertEqual(year(40e3, 41e3, 39e3, 14e3), 2025)  # a third of its usual or more may be a poor year
+        # Barrels in place of barrel-miles, for one year and for two. Then ten thousand times too much.
+        self.assertEqual(year(40e3, 41e3, 39e3, 400), 2024)
+        self.assertEqual(year(40e3, 41e3, 39e3, 400, 390), 2023)
+        self.assertEqual(year(40e3, 41e3, 39e3, 390e6), 2024)
+        # Early years filed that way don't cast doubt on the later ones, and a line that is always slow is only slow.
+        self.assertEqual(year(400, 410, 390, 40e3, 41e3), 2025)
+        self.assertEqual(year(500, 510, 490), 2025)
+        self.assertIsNone(year(390e6))
+        self.assertIsNone(facts.believable({}))
+
+    def test_both_sides_of_a_sale_report_volumes_from_before_it(self):
+        own, both = {"TX": Counter({12: 20.0})}, {"TX": Counter({12: 30.0})}
+        filed = {
+            ("crude", "SELLER"): {2023: (4e7, {"TX": Counter({12: 10.0})})},
+            ("crude", "BUYER"): {2022: (9e7, own), 2023: (8e7, own), 2024: (12e7, both), 2025: (12e7, both)},
+            ("crude", "NEW"): {2025: (12e7, both)},
+            ("crude", "GONE"): {2024: (12e7, both)},
+        }
+        got = facts.chosen(filed, {("crude", "SELLER"): (2023, "BUYER")})
+        self.assertEqual(got["crude", "SELLER"], (4e7, {"TX": {12: 10.0}}, 2023))
+        self.assertEqual(got["crude", "BUYER"], (8e7, own, 2023))
+        # A buyer that filed nothing until later has only its later reports. Someone who has stopped filing has none.
+        self.assertEqual(facts.chosen(filed, {("crude", "OTHER"): (2023, "NEW")})["crude", "NEW"][2], 2025)
+        self.assertNotIn(("crude", "GONE"), got)
+        # Two sales: the buyer's volume is from before the first.
+        self.assertEqual(facts.chosen(filed, {("crude", "SELLER"): (2023, "BUYER"), ("crude", "OTHER"): (2022, "BUYER")})["crude", "BUYER"][2], 2022)
 
     def test_sold_pipe_goes_back_to_the_line_it_was_built_for(self):
         with patch.dict(facts.SOLD, {("crude", "SELLER"): (2023, "BUYER")}, clear=True):

@@ -16,9 +16,16 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
+from model import bore
 from names import SOLD, key
+from network import MILE
 
 YEAR = 2025
+# PHMSA's reports are CSV files from this year on.
+FIRST = 2017
+# Metres a second: the most API RP 14E allows a liquid in steel pipe, 15 feet a second, and 100 miles in a year.
+FASTEST, SLOWEST = 15 * 0.3048, 100 * MILE / (365 * 86400)
+BARREL = 0.158987294928  # cubic metres
 PIPE_SIZES = [4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 52, 56, 58]
 # Where EIA's border and export points are: the town or terminal's own position, to about a mile. EIA gives only names.
 PLACES = {
@@ -122,14 +129,51 @@ def whole(places):
     return sum(places.values(), Counter())
 
 
-def barrel_miles(twin):
-    """Barrel-miles moved in the year, for each liquid and operator (PHMSA annual report, Part C)."""
-    read = lambda year: volumes(table(f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", f"HL AR {year} Part A to E.csv"))
-    now, gone = read(YEAR), sold(YEAR)
-    for year in {year for year, _ in gone.values()}:
-        then = read(year)
-        now.update({at: then[at] for at, (last, _) in gone.items() if last == year and at in then})
-    return now
+def barrel_miles(twin, names):
+    """What each operator moved of each liquid (PHMSA annual report, Parts C and H): {(layer, operator key): (barrel-miles in the
+    year, the pipe they went through as {state code: {inches: miles}}, the year)}. Volume and pipe are from one report, or
+    their ratio would mean nothing."""
+    archive, filed = f"{twin}/sources/phmsagas_hazardous_liquid_2010_present.zip", defaultdict(dict)
+    for year in range(FIRST, YEAR + 1):
+        laid = pipe(table(archive, f"HL AR {year} Part H.csv"), names)
+        for at, moved in volumes(table(archive, f"HL AR {year} Part A to E.csv")).items():
+            if at in laid:
+                filed[at][year] = moved, laid[at]
+    return chosen(filed, sold(YEAR))
+
+
+def chosen(filed, gone):
+    """The report to take each operator's volume from, of {(layer, operator): {year: (barrel-miles, pipe)}}. After a sale the
+    buyer's volume is for the line it bought too, so both sides' come from before it. `gone` is as `sold` gives it."""
+    until = {}
+    for (layer, seller), (last, buyer) in gone.items():
+        for at in ((layer, seller), (layer, buyer)):
+            until[at] = min(last, until.get(at, last))
+    out = {}
+    for at, years in filed.items():
+        if at in until:
+            years = {year: v for year, v in years.items() if year <= until[at]} or years
+        elif YEAR not in years:
+            continue
+        year = believable(years)
+        if year:
+            out[at] = *years[year], year
+    return out
+
+
+def believable(years):
+    """The latest year whose volume can be right, or None. Some reports give barrels where barrel-miles belong: Kuparuk's volume
+    fell 35-fold in 2025 on a line of 37 miles, and Pony Express's 610-fold in 2023 on one of 1,042. Such a year comes out
+    slower than any line in use, or under a third of the operator's usual. One that would need its oil to go faster than
+    pipe allows is wrong too."""
+    each = {}
+    for year, (moved, places) in years.items():
+        laid = whole(places)
+        speed = moved * BARREL / (365 * 86400) / sum(math.pi / 4 * float(bore(inches)) ** 2 * m for inches, m in laid.items())
+        if SLOWEST <= speed <= FASTEST:
+            each[year] = moved / sum(laid.values())
+    usual = np.median(list(each.values())) if each else 0
+    return max((year for year, v in each.items() if v > usual / 3), default=None)
 
 
 def volumes(rows):
