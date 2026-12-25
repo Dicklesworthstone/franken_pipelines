@@ -220,6 +220,27 @@ fn a_tank_close_by_holds_the_jump_to_michauds() {
     }
 }
 
+/// Where a line to a tank close by is cut must not matter much either. A piece of less than half a cell is not drawn, and the
+/// rise loses the inertia it had, so a line cut in two loses at most half a cell of its way. In many pieces all that short it
+/// would lose nearly all of it; the map has no such line beside a valve.
+#[test]
+fn a_cut_on_the_way_to_a_tank_costs_half_a_cell_at_most() {
+    let take = Take { shut: 10.0, step: 0.1, length: 10.0, frame: 0.1 };
+    let places = [Place::Before, Place::Tank, Place::After, Place::On, Place::Joint];
+    let most = |way: &[Piece], places: &[Place]| {
+        let line: Vec<Piece> = way.iter().copied().chain([piece(2, 3, 50e3, 1)]).collect();
+        let w = follow(&CRUDE, ROUGH, &line, places, &take).unwrap();
+        (0..w.frames).map(|k| picture(&w, k)[0]).fold(0.0, f64::max)
+    };
+    let half = cells(0.5, take.step);
+    for long in [500.0, 1_300.0, 2_700.0, 4_900.0] {
+        let whole = most(&[piece(0, 1, long, 1)], &places[..4]);
+        for share in [0.03, 0.11, 0.37, 0.5, 0.8, 0.97] {
+            close(most(&[piece(0, 4, share * long, 1), piece(4, 1, (1.0 - share) * long, 1)], &places), whole, half / long);
+        }
+    }
+}
+
 /// A tank on a short narrow pipe off a wide line, 1.9 km from the valve and right beside it, as on the map. What holds the rise
 /// there is the inertia of both, and a step sixteen times finer, where every piece is nearly its own length, is the judge of it.
 #[test]
