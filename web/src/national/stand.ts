@@ -15,6 +15,7 @@ import { soilTint } from "../scene/earth";
 import { grains } from "../scene/soil";
 import { crewOf } from "../scene/set";
 import { clouds, Stage } from "../scene/stage";
+import { clear, shell, Stream } from "./bore";
 import type { Layer, Station } from "./data";
 import { beyond, earthworks, type Heap, heap, rounded } from "./earthwork";
 import { flat, type Ground, ground, laid } from "./ground";
@@ -61,9 +62,6 @@ export function dig(inches: number, strands: number) {
   return { od, pitch, pipes, deep, long: LENGTH, round: rounded(deep), half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
 }
 
-/** Speed at a share `r` of the radius from the middle, over the average: the one-seventh power law for rough flow. */
-export const profile = (r: number) => (1 - Math.min(0.999, r)) ** (1 / 7) / 0.8167;
-
 /** Outside diameter in metres of a nominal size: pipe of 14 inches and more is as wide as its name, smaller is wider. */
 export const outside = (inches: number) => (inches < 14 ? ({ 2: 2.375, 3: 3.5, 4: 4.5, 6: 6.625, 8: 8.625, 10: 10.75, 12: 12.75 }[inches] ?? inches + 0.625) : inches) * 0.0254;
 
@@ -75,13 +73,13 @@ function frame(spot: Spot) {
   return { lon, lat, local, turn: Math.atan2(dz, dx) };
 }
 
-/** The open cut with the pipe lying in it, and a window through the pipe's near side. */
 /** The floor of the cut and the middle of the pipe above it, along the line. Both keep the slope of the ground there. */
 export function lie({ od, deep, half }: Pick<ReturnType<typeof dig>, "od" | "deep" | "half">, top: (x: number, z: number) => number) {
   const [a, b] = [top(-half[0], 0), top(half[0], 0)], grade = (b - a) / (2 * half[0]);
   const floor = (x: number) => (a + b) / 2 - deep + grade * x;
   return { grade, floor, axis: (x: number) => floor(x) + BED + od / 2 };
 }
+/** The open cut with the pipe lying in it. */
 function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
   const hole = dig(spot.inches, spot.strands), { od, pitch, pipes, deep, long, round, half } = hole;
   const group = new THREE.Group();
@@ -90,78 +88,30 @@ function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
   const { grade, floor, axis } = lie(hole, top);
   group.add(earthworks({ half, round, deep, top, bottom: floor }, spoil));
 
-  // Coated steel, with a length of the near side taken out to show the inside.
-  const pipe = new THREE.Group(), y = axis(0), window_ = 5.5, thick = (od - spot.bore) / 2;
-  const coat = new THREE.MeshStandardMaterial({ color: "#2d6a57", roughness: 0.42, metalness: 0.05 });
-  const steel = new THREE.MeshStandardMaterial({ color: "#8d9396", roughness: 0.38, metalness: 0.85, side: THREE.DoubleSide });
-  const lip = new THREE.MeshStandardMaterial({ color: "#c9cfd1", roughness: 0.3, metalness: 0.9, side: THREE.DoubleSide });
+  // Coated steel. The pipe nearest the visitor has a clear length in the middle.
+  const pipe = new THREE.Group(), y = axis(0), window_ = 5.5, end = (long - window_) / 2;
+  const earth = new THREE.Color(0.243, 0.149, 0.088).multiply(soilTint.value);
+  const seen = clear(spot.layer, od, spot.bore, window_, { half, turn, rise: deep - BED - od / 2 }, earth);
+  const dark = new THREE.MeshStandardMaterial({ color: "#1d1b19", roughness: 0.9, side: THREE.BackSide, envMapIntensity: 0.1 });
   const add = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, z: number) => {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(x, 0, z);
-    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.receiveShadow = true;
+    mesh.castShadow = material === seen.coat;
     pipe.add(mesh);
-    return mesh;
   };
-  /** A round shell along x. The opening faces up and towards +z, where the visitor stands. */
-  const shell = (radius: number, length: number, open: boolean) => {
-    const g = open ? new THREE.CylinderGeometry(radius, radius, length, 64, 1, true, Math.PI * 0.62, Math.PI * 1.28) : new THREE.CylinderGeometry(radius, radius, length, 64, 1, true);
-    return g.rotateZ(Math.PI / 2);
-  };
-  const lines: number[] = Array.from({ length: pipes }, (_, i) => (i - (pipes - 1) / 2) * pitch);
-  lines.forEach((z, i) => {
-    const cutaway = i === pipes - 1, end = (long - window_) / 2;
-    if (!cutaway) return void add(shell(od / 2, long, false), coat, 0, z);
-    for (const s of [-1, 1]) {
-      add(shell(od / 2, end, false), coat, (s * (window_ + end)) / 2, z);
-      add(shell(spot.bore / 2, end, false), steel, (s * (window_ + end)) / 2, z);
-      const ring = add(new THREE.RingGeometry(spot.bore / 2, od / 2, 64), lip, (s * window_) / 2, z);
-      ring.rotation.y = Math.PI / 2;
-    }
-    const open = shell(od / 2, window_, true);
-    add(open, coat, 0, z);
-    add(shell(spot.bore / 2, window_, true), steel, 0, z);
-    for (const angle of [Math.PI * 0.62, Math.PI * 1.9]) {
-      const edge = add(new THREE.PlaneGeometry(window_, thick), lip, 0, z), r = (od + spot.bore) / 4;
-      // The cylinder's own angles, turned with it to lie along x.
-      const [py, pz] = [-Math.sin(angle) * r, Math.cos(angle) * r];
-      edge.position.y += py;
-      edge.position.z += pz;
-      edge.rotation.x = Math.atan2(pz, py) + Math.PI;
-    }
-  });
+  const lines: number[] = Array.from({ length: pipes }, (_, i) => (i - (pipes - 1) / 2) * pitch), near = lines[pipes - 1]!;
+  for (const z of lines.slice(0, -1)) add(shell(od / 2, long), seen.coat, 0, z);
+  for (const s of [-1, 1]) {
+    add(shell(od / 2, end), seen.coat, (s * (window_ + end)) / 2, near);
+    add(shell(spot.bore / 2, end), dark, (s * (window_ + end)) / 2, near);
+  }
+  seen.group.position.z = near;
+  pipe.add(seen.group);
   pipe.position.y = y;
   pipe.rotation.z = Math.atan(grade);
   group.add(pipe);
-  return { group, pipe, half, y, z: lines[pipes - 1]!, window: window_ };
-}
-
-/** Marks carried by the gas or oil. Each keeps its own distance from the wall, and nearer the wall it goes slower. */
-class Stream {
-  readonly mesh: THREE.InstancedMesh;
-  private readonly at: { x: number; y: number; z: number; pace: number }[] = [];
-  constructor(private readonly length: number, radius: number, private readonly speed: number, colour: string, count = 420) {
-    const g = new THREE.SphereGeometry(1, 8, 6), long = Math.min(0.5, 0.05 + Math.abs(speed) * 0.022);
-    this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: new THREE.Color(colour).multiplyScalar(1.6), transparent: true, opacity: 0.5, depthWrite: false }), count);
-    this.mesh.frustumCulled = false;
-    const m = new THREE.Matrix4();
-    for (let i = 0; i < count; i++) {
-      const r = Math.sqrt(((i * 0.7548776662) % 1) * 0.94), t = i * 2.399963, x = ((i * 0.5698402909) % 1) * length;
-      this.at.push({ x, y: Math.cos(t) * r * radius, z: Math.sin(t) * r * radius, pace: profile(r) });
-      this.mesh.setMatrixAt(i, m.makeScale(long / 2, radius * 0.012 + 0.0016, radius * 0.012 + 0.0016));
-    }
-    this.size = [long / 2, radius * 0.012 + 0.0016];
-    this.step(0);
-  }
-  private readonly size: [number, number];
-  step(dt: number) {
-    const m = new THREE.Matrix4(), { length } = this;
-    this.at.forEach((p, i) => {
-      p.x = (((p.x + this.speed * p.pace * dt) % length) + length) % length;
-      m.makeScale(this.size[0], this.size[1], this.size[1]).setPosition(p.x - length / 2, p.y, p.z);
-      this.mesh.setMatrixAt(i, m);
-    });
-    this.mesh.instanceMatrix.needsUpdate = true;
-  }
+  return { group, pipe, half, y, z: near, window: window_ };
 }
 
 /** The earth's own colour, as far as bare ground in the photograph tells it: half of the way there from the valley's brown. */
@@ -283,7 +233,7 @@ export async function open(spot: Spot): Promise<void> {
   /* Speed of what is in the pipe, along the way the line is drawn. */
   const gas = spot.layer === "gas";
   const pace = gas ? (spot.pressure && spot.flow ? speed(spot.flow, spot.pressure, spot.inches, spot.strands, spot.gas) * Math.sign(spot.flow) : 0) : (spot.oil?.speed ?? 0);
-  const stream = pace ? new Stream(dug.window, (spot.bore / 2) * 0.96, pace, PRODUCT[spot.layer].colour) : undefined;
+  const stream = pace ? new Stream(dug.window, spot.bore, pace, PRODUCT[spot.layer].colour, spot.layer) : undefined;
   if (stream) {
     stream.mesh.position.set(0, 0, dug.z);
     dug.pipe.add(stream.mesh);
@@ -298,7 +248,7 @@ export async function open(spot: Spot): Promise<void> {
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>
 <div class="nat-stand-foot"><dl>${rows.map(([k, v, kind, t]) => `<div><dt>${k}</dt><dd>${v}</dd><span class="flag ${kind}">${t}</span></div>`).join("")}</dl>
 <div class="nat-acts"><button type="button" class="btn sm" data-view="pipe" aria-pressed="true">At the pipe</button><button type="button" class="btn sm" data-view="hill" aria-pressed="false">From a hill</button><button type="button" class="btn sm" data-view="air" aria-pressed="false">From the air</button>${spot.station ? `<button type="button" class="btn sm" data-view="station" aria-pressed="false">${esc(spot.station.name)} station</button>` : ""}</div>
-<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The dig, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
+<p>Real ground from <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles</a>, real photographs from the <a href="https://basemap.nationalmap.gov/">USGS National Map</a>. The line follows EIA’s map, so the pipe itself can lie some way off. The dig, the clear length of pipe, the clearing round it, posts, inspector and any station are drawn in, and so are the trees, which stand where the photograph shows them.${land.whole ? "" : " Some of the photographs didn’t come, and coarser ones stand in for them."}</p></div>`;
   box.prepend(canvas);
   document.body.append(box);
 
