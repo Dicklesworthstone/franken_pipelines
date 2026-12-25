@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import keys_m0_matrix as km
 import testlog_v1 as tl
@@ -32,6 +33,12 @@ def line(invoice, key, quantity, cents, period):
 
 
 def main(tickets, bead):
+    began = time.monotonic()
+
+    def reached(what):
+        """For the harness, which shows this if it has to stop the driver."""
+        print(f"{time.monotonic() - began:6.1f} s {what}", file=sys.stderr, flush=True)
+
     csv_mode = bead == "BD-1004"
     settlement = bead == "BD-1003" or csv_mode
     revenue = bead == "BD-1002" or settlement
@@ -42,6 +49,7 @@ def main(tickets, bead):
         expected = os.environ.get(name.upper() + "_DIGEST")
         if "FREIGHT_FIXTURE_DIR" in os.environ and expected != pins["bin:" + name]:
             raise ValueError("candidate binary changed")
+    reached("binaries hashed")
     pins.update({k: tl.blake3_file(path) for k, path in PATHS.items()})
     if tickets:
         pins["ticket_cases"] = tl.blake3_file("tests/e2e/bd_998.py")
@@ -85,6 +93,7 @@ def main(tickets, bead):
     def call(name, batch=None, *, inline=False, reject=False, check=None, exports=None, invalid=False):
         nonlocal stage
         stage = name
+        reached(name)
         args = ["tariff", "ceiling", "run", "--movement=synthetic-ceiling-movement",
                 "--index-year=2025", "--as-of=" + anchor, "--json"]
         digest = None

@@ -23,7 +23,7 @@ use std::{
         fs::{DirBuilderExt, OpenOptionsExt},
         net::UnixListener,
     },
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::Duration,
 };
 
@@ -96,6 +96,13 @@ fn agent_separates_open_and_paid_freight_after_credits_and_cash_refunds() {
 #[test]
 fn agent_checks_raw_shipment_and_payable_exports_against_pinned_registers() {
     run_freight("BD-1004");
+}
+
+/// Stops the driver and says why, with what it had reached and when.
+fn stopped(mut child: Child, why: &str) -> ! {
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    panic!("freight driver stopped: {why}\n{}", String::from_utf8_lossy(&output.stderr));
 }
 
 fn run_freight(bead: &str) {
@@ -282,17 +289,18 @@ fn run_freight(bead: &str) {
     let started = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > Duration::from_secs(300) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("freight driver deadline");
+            stopped(child, "deadline");
         }
         match socket.accept() {
-            Ok((stream, _)) => fpline_service::handle_connection_with_timeout(
-                &mut s.rig.node,
-                stream,
-                Duration::from_secs(12),
-            )
-            .unwrap(),
+            Ok((stream, _)) => {
+                if let Err(error) = fpline_service::handle_connection_with_timeout(
+                    &mut s.rig.node,
+                    stream,
+                    Duration::from_secs(12),
+                ) {
+                    stopped(child, &error);
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(5))
             }
