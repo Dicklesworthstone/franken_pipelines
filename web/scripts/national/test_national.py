@@ -570,6 +570,10 @@ class ByState(unittest.TestCase):
             self.assertEqual(moved(ALPHA={"OH", "TX"}), {"ALPHA": 10.0})
             # Two operators that share a report share where it is drawn.
             self.assertEqual(moved(ALPHA={"OH"}, TWIN={"TX"}), {"ALPHA": 10.0, "TWIN": 10.0})
+            # Each report is judged by itself. Bravo's 10 miles are where the map draws the two, and Alpha's mostly aren't.
+            with patch.dict(names.FAMILY, {"PARENT": ["ALPHA", "BRAVO"]}):
+                self.assertEqual(moved(PARENT={"OH"}), {"PARENT": 100.0})
+                self.assertAlmostEqual(moved(PARENT={"OH", "TX"})["PARENT"], 2000 / 110)
             # Its pipe is still what its lines in Ohio are sized from.
             self.assertEqual(build.reports("hgl", {"ALPHA": {"OH"}}, sizes, volumes)[1]["ALPHA"]["OH"], {6: 40.0})
 

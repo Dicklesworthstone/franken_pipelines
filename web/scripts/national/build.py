@@ -131,11 +131,11 @@ def reports(layer, drawn, sizes, barrels):
                     (reported if l == layer else other)[name][s].update(v)
     for o, mine in family.items():
         said = [(next(l for l in products if (l, k) in sizes), k) for k in mine]
-        told = [at for at in said if barrels.get(at)]
         here = set().union(*(drawn[p] for p in pool if pool[p] == pool.get(o)))
-        pipe = sum(sum(facts.whole(sizes[at]).values()) for at in told)
-        if told and sum(sum(v.values()) for at in told for s, v in sizes[at].items() if s in here) > pipe / 2:
-            moved[o] = sum(barrels[at] for at in told) / pipe / 365
+        pipe = {at: sum(facts.whole(sizes[at]).values()) for at in said if barrels.get(at)}
+        told = [at for at in pipe if sum(sum(v.values()) for s, v in sizes[at].items() if s in here) > pipe[at] / 2]
+        if told:
+            moved[o] = sum(barrels[at] for at in told) / sum(pipe[at] for at in told) / 365
     return pool, reported, other, moved
 
 
@@ -164,7 +164,7 @@ def liquid(twin, layer, lines, states, sizes, barrels):
     everyone = sum((facts.whole(v) for (l, _), v in sizes.items() if l == layer), Counter())
     drawn = {o: {s for s, p in zip(state, operator.tolist()) if p == o} for o in np.unique(operator).tolist()}
     pool, reported, other, moved = reports(layer, drawn, sizes, barrels)
-    filer = [pool.get(o, o) for o in operator.tolist()]
+    filer = [pool.get(o, "") for o in operator.tolist()]
     owner, stocked = model.stocks(filer, state, miles, reported, everyone, other)
     inches, strands = model.diameters(busy, a, b, miles, owner, stocked)
     return nodes, links, joins, miles, operator, inches, strands, owner != "", moved, state

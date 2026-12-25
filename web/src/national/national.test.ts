@@ -232,11 +232,14 @@ test("a line that was turned over to oil is drawn as oil, and every line EIA dra
 test("a report that no pipe could match is left out, and only those", () => {
   const { of, reports, left } = moving(net, facts);
   const out = facts.companies.flatMap((c, i) => LAYERS.flatMap((l, k) => (c.barrels_a_day?.[l] && !of.has(i * LAYERS.length + k) ? [`${c.name}, ${l}`] : [])));
-  // EnLink's would need it at 11 mph. Tallgrass's would take two years to go 100 miles.
-  expect(out.sort()).toEqual(["EnLink Midstream, hgl", "Tallgrass Energy, crude"]);
-  // The build takes no volume from a company with most of its pipe in states where the map has none of its lines.
-  expect(facts.companies.find((c) => c.name === "Genesis Energy")!.barrels_a_day).toBeUndefined();
-  expect([reports, left]).toEqual([76, 2]);
+  // EnLink's would need it at 11 mph and Genesis's at 42. Tallgrass's would take two years to go 100 miles.
+  expect(out.sort()).toEqual(["EnLink Midstream, hgl", "Genesis Energy, crude", "Tallgrass Energy, crude"]);
+  // The build takes no volume from a report with most of its pipe in states where the map has none of the company's lines.
+  // Marathon's gas liquids move in Texas, and the map has only its lines in Illinois, Indiana and Ohio.
+  const marathon = facts.companies.find((c) => c.miles.hgl && /^Marathon/.test(c.name))!;
+  expect(marathon.barrels_a_day?.crude).toBeGreaterThan(0);
+  expect(marathon.barrels_a_day?.hgl).toBeUndefined();
+  expect([reports, left]).toEqual([77, 3]);
   // Oil pipelines are said to run at 3 to 8 mph. An average can be lower, but none that is kept is higher.
   // https://s3.documentcloud.org/documents/3891297/Briefing-Paper-Page-9-Pipeline-Safety.pdf
   for (const [at, { speed }] of of) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 8)) throw Error(`${facts.companies[Math.floor(at / LAYERS.length)]!.name}: ${speed * 2.236936} mph`);
