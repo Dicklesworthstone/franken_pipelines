@@ -124,7 +124,7 @@ def main():
         is_score = step == "arm.build.n_clim"
         score = None
         try:
-            valid = reply.get("verb") == verb and (not body if code else bool(reply.get("anchor")))
+            valid = reply.get("verb") == verb and (body == {"untrusted": []} if code else bool(reply.get("anchor")))
             if not code:
                 if is_score:
                     score = empirical(body)

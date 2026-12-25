@@ -200,7 +200,7 @@ def main(replay):
             execution["argv"][3] = "<blinded-id>"
         expected = dict(allowed_exit=True, envelope=True, checks=True)
         success = rc == 0 and reply.get("event") == "result" and not refusal and bool(body)
-        unavailable = rc == 7 and reply.get("event") == "refusal" and denied and not body
+        unavailable = rc == 7 and reply.get("event") == "refusal" and denied and body == {"untrusted": []}
         actual = dict(allowed_exit=rc in allowed, envelope=bool(success or unavailable), checks=bool(ok))
         emit(f"{step}.{calls}" if replay else step, expected, actual, ms, execution,
              dict(code=refusal["code"], title=refusal["title"]) if refusal else None)

@@ -154,7 +154,7 @@ def main():
                and len(b["manifest_digest"]) == 64, cut, reviewer)
         altered = dict(packet, receipt_proof_digest="11" * 32)
         invoke("gate.changed_proof", [*gate[:-1], tl.canonical_json([altered])], "gate.run",
-               lambda b: not b, credential=reviewer)
+               lambda b: b == {"untrusted": []}, credential=reviewer)
         invoke("filing.replay", cos, "tariff.cos", lambda b: complete(b) and b == first, filing)
         invoke("forecast.replay", show, "forecast.show", lambda b: b == prior, cut)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:

@@ -48,6 +48,11 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     }
     if number == 966 { rig.configure(); }
     rig.set_time(later_cut.unwrap_or(20) + 10);
+    // What the service serves before the script's first call: opening it again publishes an anchor of its own.
+    let observer = rig.node.sessions_mut().issue("anchor-observer", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Service, "fplined", 501);
+    let served = signed::call(&mut rig.node, &observer, "anchor.show", BTreeMap::new());
+    assert_eq!(served.exit, ExitCode::Ok, "{}", served.human);
     let uid = fpline_runtime::unix_peer::current_process_uid()?;
     let mut roles = BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite]);
     if later_cut.is_some() { roles.insert(ServiceRoleCap::PublicRead); }
@@ -108,6 +113,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         .env(format!("BD{number}_SIGNED_CARD"), card)
         .env(format!("BD{number}_SIGNED_ID"), &registration.id)
         .env(format!("BD{number}_SIGNED_CUT"), recorded.envelope.anchor().unwrap())
+        .env(format!("BD{number}_SIGNED_HEAD"), served.envelope.anchor().unwrap())
         .env(format!("BD{number}_SIGNED_WORLD"), cos_rpc_common::world().to_string())
         .env(format!("BD{number}_SIGNED_BEFORE"), &registration.before_source)
         .env(format!("BD{number}_SIGNED_COMMITMENT"), registration.commitment.to_hex())
@@ -145,7 +151,9 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         assert_eq!(heads, rig.node.ledger().all_heads(), "read altered ledger");
         assert_eq!(roots, *rig.node.cas().published_roots(), "read altered CAS roots");
     }
-    assert!(run.status.success(), "BD-{number} {:?}, log {log:?}: {} {}",
-        run.status.code(), String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    let text = String::from_utf8_lossy(&bytes);
+    let failed: Vec<_> = text.lines().filter(|line| line.contains(r#""verdict":"FAIL""#)).collect();
+    assert!(run.status.success(), "BD-{number} {:?}, log {log:?}: {} {}\n{}",
+        run.status.code(), String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr), failed.join("\n"));
     Ok(records)
 }

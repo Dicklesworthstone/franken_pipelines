@@ -39,7 +39,7 @@ def main():
             "registry": registry, "script": script, "fixtures": fixture, "mutation_library": LIBRARY,
         }, replay_argv=["bash", "tests/e2e/bd095_t1_register"])
     root = Path(tempfile.mkdtemp(prefix="fpl095-", dir="/tmp"))
-    proc = head = None
+    proc = head = cut = None
 
     def invoke(step, words, verb, check=None, key=None, reviewer_path=None):
         rc, reply, _, execution, ms = client.invoke(reviewer_path or reader, words, verb, {}, key, anchor_before=head)
@@ -48,9 +48,10 @@ def main():
         expected = dict(exit={201: 3, 560: 6, 608: 7, None: 0}[code],
                         event="refusal" if code else "result", code=f"FPLINE-REF-{code}" if code else "none", valid=True)
         try:
-            valid = reply.get("verb") == verb and (not body if code else bool(check(body)))
+            valid = reply.get("verb") == verb and (body == {"untrusted": []} if code else bool(check(body)))
             if not code and head:
-                valid = valid and reply.get("anchor") == head
+                # A replay names the anchor the reopened service published, and a read names the cut it was asked for.
+                valid = valid and reply.get("anchor") == (head if verb == "forecast.register" else cut)
         except (ValueError, KeyError, TypeError, IndexError):
             valid = False
         actual = dict(exit=rc, event=reply.get("event", "missing"), code=refusal.get("code", "none"), valid=valid)
@@ -95,7 +96,9 @@ def main():
             raise ValueError("signed socket must be the Shadow fixture")
         client = matrix.Client(Path(os.environ["BD95_SIGNED_SOCKET"]), CLI, cli)
         reader = Path(os.environ["BD95_SIGNED_READER"])
-        head = cut = os.environ["BD95_SIGNED_CUT"]
+        head, cut = os.environ["BD95_SIGNED_HEAD"], os.environ["BD95_SIGNED_CUT"]
+        if head == cut:
+            raise ValueError("the reopened service must have published its own anchor")
         rid = os.environ["BD95_SIGNED_ID"]
         signed = os.environ["BD95_SIGNED_COMMITMENT"]
         reviewer = Path(os.environ["BD95_SIGNED_REVIEWER"])

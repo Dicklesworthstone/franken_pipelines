@@ -163,7 +163,7 @@ def main() -> int:
                 "--observation-source-digest", "6" * 64, "--outcome-value", "142.10"]
         step = "tie" if late else ("replay" if replay else "resolve")
         return invoke(step + "." + name, argv, "forecast.resolve",
-                      lambda d, a: not d if late else (
+                      lambda d, a: d == {"untrusted": []} if late else (
                           d.items() >= UNVERIFIED.items() and d["disposition"] == name
                           and (not replay or d["already_prepared"] is True)),
                       key=f"fpline1:{matrix.WORLD}:fcst:C001060:Q-BD965-{name.upper()}-{int(late)}:RES:g0",
@@ -228,9 +228,9 @@ def main() -> int:
             invoke("show.protocol", ["forecast", "show", rid, "--as-of", current], "forecast.show",
                    lambda d, a: a == current and d["disposition"] == "counted" and d.items() >= UNVERIFIED.items())
             invoke("show.verify", ["forecast", "show", rid, "--verify", "--as-of", current], "forecast.show",
-                   lambda d, a: a == current and not d, refuse=True, fault="ascii_slice")
+                   lambda d, a: a == current and d == {"untrusted": []}, refuse=True, fault="ascii_slice")
             invoke("gate.unverified", ["gate", "run", "GATE-CORE-12"], "gate.run",
-                   lambda d, a: not d, refuse=True, fault="unconfigured_gate")
+                   lambda d, a: d == {"untrusted": []}, refuse=True, fault="unconfigured_gate")
             register("nowcast", False)
             resolve("nowcast")
             final = current

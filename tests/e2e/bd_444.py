@@ -80,7 +80,7 @@ def main():
                         event="refusal" if code else "result", code=f"FPLINE-REF-{code}" if code else "none", valid=True)
         try:
             valid = (reply.get("verb") == verb and
-                     (not body if code else bool(reply.get("anchor")) and bool(check(body))))
+                     (body == {"untrusted": []} if code else bool(reply.get("anchor")) and bool(check(body))))
             if "--as-of" in words and verb != "forecast.register":
                 valid = valid and reply.get("anchor") == words[words.index("--as-of") + 1]
         except (ValueError, KeyError, TypeError, IndexError):
