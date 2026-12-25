@@ -59,6 +59,10 @@ repository = "https://github.com/Dicklesworthstone/franken_pipelines"
 [profile.dev.package.fpline-hydro]
 opt-level = 2
 
+# The e2e tests hash 1.5 GB of debug binaries before and after each driver, with this crate's portable code.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

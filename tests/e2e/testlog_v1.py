@@ -244,24 +244,104 @@ def _chunk_output(data: bytes, chunk_counter: int) -> tuple[list[int], list[int]
     return (cv, _words(blk), chunk_counter, len(rem), fl)
 
 
+# How a round's eight mixes pick their words: columns, then diagonals.
+_B3_MIX = [
+    (0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+    (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14),
+]
+# What b3sum prints for this many bytes, each its own index modulo 251 as in BLAKE3's published vectors.
+BLAKE3_CASES = {
+    0: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    1: "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213",
+    1024: "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
+    1025: "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+    8192: "aae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63",
+    8193: "bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b",
+    9221: "c2bef971584b0144cf5463803f5110b4cba1382ccd897ebd03c164a2a17a97c2",
+    74752: "ed87fee9b7cb93d5746fbe7ed7ff400638e3caa388c28ae87409ed2462077ad3",
+    525319: "df5b3cc9febfb55d5408d7d061f323e70e9ad1cc0828ffbecc9004621d4dba58",
+    4194304: "4e94e6f582581a0f3855f3ce504b153e951e65036fe9e2f010b7e25473c54f98",
+    4195329: "5e854331c8e64ba0cd85e209bffff9c882575fd2e24ada0ca34fa7afbc1a4eb6",
+}
+
+
+def _lanes(words) -> int:
+    """32-bit words side by side in one integer, each in the low half of its own 64 bits."""
+    room = memoryview(bytearray(8 * len(words))).cast("I")
+    room[::2] = words
+    return int.from_bytes(room, "little")
+
+
+def _subtree(chunks: memoryview, counter: int) -> list[int]:
+    """Chaining value of a full subtree, a power of two of 1 KiB chunks, the first numbered `counter`.
+
+    BLAKE3's chunks don't depend on each other, so this hashes them all at once: each integer below holds one word of
+    every chunk. Plain Python hashes 1 MB/s that way round, and a worker without b3sum has 1.5 GB of debug binaries.
+    """
+    n = len(chunks) // 1024
+    ones = int.from_bytes(b"\1\0\0\0\0\0\0\0" * n, "little")
+    low = ones * _M32
+
+    def compress(cv: list[int], m: list[int], tail: list[int]) -> list[int]:
+        st = cv + [ones * v for v in _B3_IV[:4]] + tail
+        for _ in range(7):
+            for i, (a, b, c, d) in enumerate(_B3_MIX):
+                va, vb, vc, vd = st[a], st[b], st[c], st[d]
+                va = (va + vb + m[2 * i]) & low
+                vd ^= va
+                vd = (vd >> 16 | vd << 16) & low
+                vc = (vc + vd) & low
+                vb ^= vc
+                vb = (vb >> 12 | vb << 20) & low
+                va = (va + vb + m[2 * i + 1]) & low
+                vd ^= va
+                vd = (vd >> 8 | vd << 24) & low
+                vc = (vc + vd) & low
+                vb ^= vc
+                st[a], st[b], st[c], st[d] = va, (vb >> 7 | vb << 25) & low, vc, vd
+            m = [m[i] for i in _B3_PERM]
+        return [st[i] ^ st[i + 8] for i in range(8)]
+
+    words = chunks.cast("I")
+    number = [_lanes(memoryview(struct.pack(f"<{n}I", *(c >> s & _M32 for c in range(counter, counter + n)))).cast("I"))
+              for s in (0, 32)]
+    cv = [ones * v for v in _B3_IV]
+    for block in range(16):
+        flags = (block == 0) | (block == 15) << 1
+        cv = compress(cv, [_lanes(words[16 * block + w :: 256]) for w in range(16)], number + [ones * 64, ones * flags])
+    while n > 1:
+        # Each pair of neighbours becomes one parent: the left one's words, then the right one's.
+        rows = [memoryview(v.to_bytes(8 * n, "little")).cast("I") for v in cv]
+        n //= 2
+        ones &= (1 << 64 * n) - 1
+        low = ones * _M32
+        cv = compress([ones * v for v in _B3_IV], [_lanes(row[at::4]) for at in (0, 2) for row in rows], [0, 0, ones * 64, ones * 4])
+    return cv
+
+
 def blake3_hex(data: bytes) -> str:
     """Compute standard 256-bit unkeyed BLAKE3 digest as 64 lowercase hex characters."""
     cv_stack: list[list[int]] = []
     pos = 0
     chunk_counter = 0
     n = len(data)
+    # The root is finished differently, so the last chunk always stays out of this loop.
+    size = 4096 if sys.byteorder == "little" else 1
     while n - pos > 1024:
-        chunk = data[pos : pos + 1024]
-        out = _chunk_output(chunk, chunk_counter)
-        new_cv = _compress(*out)[:8]
-        chunk_counter += 1
-        tc = chunk_counter
+        while n - pos <= 1024 * size:
+            size = size // 8 if size > 8 else 1
+        if size > 1:
+            new_cv = _subtree(memoryview(data)[pos : pos + 1024 * size], chunk_counter)
+        else:
+            new_cv = _compress(*_chunk_output(data[pos : pos + 1024], chunk_counter))[:8]
+        chunk_counter += size
+        tc = chunk_counter // size
         while (tc & 1) == 0:
             left = cv_stack.pop()
             new_cv = _compress(_B3_IV, left + new_cv, 0, 64, 4)[:8]
             tc >>= 1
         cv_stack.append(new_cv)
-        pos += 1024
+        pos += 1024 * size
     out = _chunk_output(data[pos:], chunk_counter)
     while cv_stack:
         left = cv_stack.pop()
@@ -276,6 +356,14 @@ def blake3_bytes(data: bytes) -> str:
 
 
 _B3SUM_PATH = shutil.which("b3sum")
+
+
+def blake3_self_test() -> int:
+    """The sizes round which the tree changes shape, against the digests b3sum prints."""
+    for size, digest in BLAKE3_CASES.items():
+        if blake3_hex(bytes(i % 251 for i in range(size))) != digest:
+            raise AssertionError(f"self-test blake3: wrong digest for {size} bytes")
+    return len(BLAKE3_CASES)
 
 
 def blake3_file(path: str) -> str:
@@ -1715,6 +1803,7 @@ def run_self_test() -> dict[str, int]:
     )
     return {
         "cases_passed": passed,
+        "blake3_cases_passed": blake3_self_test(),
         "evidence_cases_passed": evidence_self_test(),
         "wire_value_cases_passed": wire_value_self_test(),
         "f64_spelling_cases_passed": f64_spelling_self_test(),
