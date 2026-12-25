@@ -128,6 +128,7 @@ def roster(enrollment, expected):
         require(card["support"] in (("direct_quarter", "q1_ytd") if quarterly else ("annual",)),
                 "unsupported duration")
         if card["support"] == "q1_ytd":
+            require(card.get("q1_equivalence_proof"), "year-to-date target without proof that it equals the quarter")
             raw(card["q1_equivalence_proof"])
         for name in ("concept", "context", "question_id", "source_locator", "input_anchor"):
             require(isinstance(card[name], str) and card[name].strip(), "missing selector")
