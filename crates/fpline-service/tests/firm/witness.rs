@@ -13,56 +13,57 @@ pub(super) use fpline_coupon::testlog::ValidationContext;
 pub(super) type Source = (&'static str, &'static str, &'static [u8]);
 pub(super) type Fault = (&'static str, &'static str, u16);
 // Compile the byte identities into the test. The worker checks its tree
-// against them before the driver measures those files independently.
+// against them before the driver measures those files independently. Each
+// path is written out in full, so check-scope can follow it.
 macro_rules! pin {
-    ($k:literal, $p:literal) => {
-        ($k, $p, include_bytes!(concat!("../../../../", $p)) as &[u8])
+    ($k:literal, $p:literal, $bytes:expr) => {
+        ($k, $p, $bytes as &[u8])
     };
 }
 pub(super) use pin;
 
 macro_rules! inputs {
-    ($($k:literal => $p:literal,)*) => {
+    ($($k:literal => $p:literal, $bytes:expr;)*) => {
         &[
-            $crate::witness::pin!("stack_lock", "franken-stack.lock"),
-            $crate::witness::pin!("format", "tests/e2e/testlog_v1.py"),
-            $crate::witness::pin!("parent", "tests/e2e/cargo_parent.py"),
-            $crate::witness::pin!("registry", "registries/refusals.toml"),
-            $crate::witness::pin!("gates", "registries/gates.toml"),
-            $crate::witness::pin!("patterns", "registries/injection_patterns.toml"),
-            $crate::witness::pin!("s01", "fixtures/wp15/gtn_ioc_design.raw"),
-            $crate::witness::pin!("s02", "fixtures/wp15/nng_c000060_20261001.raw"),
-            $crate::witness::pin!("p313", "fixtures/wp15/firm_313_design.csv"),
-            $crate::witness::pin!("tariff", "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml"),
-            $crate::witness::pin!("authority", "crates/fpline-service/tests/ebb_ioc/proof.rs"),
-            $crate::witness::pin!("source", "crates/fpline-harvest/tests/ebb_ioc/common.rs"),
-            $crate::witness::pin!("policy", "crates/fpline-harvest/tests/source_common/mod.rs"),
-            $crate::witness::pin!("pilot", "crates/fpline-service/tests/firm/pilot.rs"),
-            $crate::witness::pin!("captures", "crates/fpline-service/tests/firm/captures.rs"),
-            $crate::witness::pin!("filings", "crates/fpline-service/tests/firm/filings.rs"),
-            $crate::witness::pin!("book", "crates/fpline-firm/src/book.rs"),
-            $crate::witness::pin!("terms", "crates/fpline-firm/src/terms.rs"),
-            $crate::witness::pin!("kernel", "crates/fpline-firm/src/lib.rs"),
-            $crate::witness::pin!("admission", "crates/fpline-firm/src/evidence.rs"),
-            $crate::witness::pin!("joins", "crates/fpline-firm/src/joins.rs"),
-            $crate::witness::pin!("calendar", "crates/fpline-firm/src/calendar.rs"),
-            $crate::witness::pin!("events", "crates/fpline-ratebase/src/position_event.rs"),
-            $crate::witness::pin!("bound_dates", "crates/fpline-ratebase/src/position_event/firm.rs"),
-            $crate::witness::pin!("service", "crates/fpline-service/src/firm.rs"),
-            $crate::witness::pin!("store", "crates/fpline-service/src/firm/store.rs"),
-            $crate::witness::pin!("startup", "crates/fpline-service/src/main.rs"),
-            $crate::witness::pin!("read", "crates/fpline-service/src/firm/read.rs"),
-            $crate::witness::pin!("index", "crates/fpline-service/src/firm/index.rs"),
-            $crate::witness::pin!("cli", "crates/fpline-cli/src/client.rs"),
-            $crate::witness::pin!("verbs", "crates/fpline-cli/catalog/verbs.toml"),
-            $crate::witness::pin!("witness", "crates/fpline-service/tests/firm/witness.rs"),
-            $crate::witness::pin!("screen", "crates/fpline-firm/src/screen.rs"),
-            $crate::witness::pin!("core_ld", "crates/fpline-firm/src/ladder.rs"),
-            $crate::witness::pin!("ld_ingest", "crates/fpline-firm/src/ladder/ingest.rs"),
-            $crate::witness::pin!("ld_compare", "crates/fpline-firm/src/ladder/comparison.rs"),
-            $crate::witness::pin!("ld_read", "crates/fpline-service/src/firm/ladder.rs"),
-            $crate::witness::pin!("ld_parent", "crates/fpline-service/src/firm/parent.rs"),
-            $( $crate::witness::pin!($k, $p), )*
+            $crate::witness::pin!("stack_lock", "franken-stack.lock", include_bytes!("../../../../franken-stack.lock")),
+            $crate::witness::pin!("format", "tests/e2e/testlog_v1.py", include_bytes!("../../../../tests/e2e/testlog_v1.py")),
+            $crate::witness::pin!("parent", "tests/e2e/cargo_parent.py", include_bytes!("../../../../tests/e2e/cargo_parent.py")),
+            $crate::witness::pin!("registry", "registries/refusals.toml", include_bytes!("../../../../registries/refusals.toml")),
+            $crate::witness::pin!("gates", "registries/gates.toml", include_bytes!("../../../../registries/gates.toml")),
+            $crate::witness::pin!("patterns", "registries/injection_patterns.toml", include_bytes!("../../../../registries/injection_patterns.toml")),
+            $crate::witness::pin!("s01", "fixtures/wp15/gtn_ioc_design.raw", include_bytes!("../../../../fixtures/wp15/gtn_ioc_design.raw")),
+            $crate::witness::pin!("s02", "fixtures/wp15/nng_c000060_20261001.raw", include_bytes!("../../../../fixtures/wp15/nng_c000060_20261001.raw")),
+            $crate::witness::pin!("p313", "fixtures/wp15/firm_313_design.csv", include_bytes!("../../../../fixtures/wp15/firm_313_design.csv")),
+            $crate::witness::pin!("tariff", "crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml", include_bytes!("../../../../crates/fpline-filing/fuzz/corpus/etariff_xml/synthetic_export.xml")),
+            $crate::witness::pin!("authority", "crates/fpline-service/tests/ebb_ioc/proof.rs", include_bytes!("../../../../crates/fpline-service/tests/ebb_ioc/proof.rs")),
+            $crate::witness::pin!("source", "crates/fpline-harvest/tests/ebb_ioc/common.rs", include_bytes!("../../../../crates/fpline-harvest/tests/ebb_ioc/common.rs")),
+            $crate::witness::pin!("policy", "crates/fpline-harvest/tests/source_common/mod.rs", include_bytes!("../../../../crates/fpline-harvest/tests/source_common/mod.rs")),
+            $crate::witness::pin!("pilot", "crates/fpline-service/tests/firm/pilot.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/pilot.rs")),
+            $crate::witness::pin!("captures", "crates/fpline-service/tests/firm/captures.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/captures.rs")),
+            $crate::witness::pin!("filings", "crates/fpline-service/tests/firm/filings.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/filings.rs")),
+            $crate::witness::pin!("book", "crates/fpline-firm/src/book.rs", include_bytes!("../../../../crates/fpline-firm/src/book.rs")),
+            $crate::witness::pin!("terms", "crates/fpline-firm/src/terms.rs", include_bytes!("../../../../crates/fpline-firm/src/terms.rs")),
+            $crate::witness::pin!("kernel", "crates/fpline-firm/src/lib.rs", include_bytes!("../../../../crates/fpline-firm/src/lib.rs")),
+            $crate::witness::pin!("admission", "crates/fpline-firm/src/evidence.rs", include_bytes!("../../../../crates/fpline-firm/src/evidence.rs")),
+            $crate::witness::pin!("joins", "crates/fpline-firm/src/joins.rs", include_bytes!("../../../../crates/fpline-firm/src/joins.rs")),
+            $crate::witness::pin!("calendar", "crates/fpline-firm/src/calendar.rs", include_bytes!("../../../../crates/fpline-firm/src/calendar.rs")),
+            $crate::witness::pin!("events", "crates/fpline-ratebase/src/position_event.rs", include_bytes!("../../../../crates/fpline-ratebase/src/position_event.rs")),
+            $crate::witness::pin!("bound_dates", "crates/fpline-ratebase/src/position_event/firm.rs", include_bytes!("../../../../crates/fpline-ratebase/src/position_event/firm.rs")),
+            $crate::witness::pin!("service", "crates/fpline-service/src/firm.rs", include_bytes!("../../../../crates/fpline-service/src/firm.rs")),
+            $crate::witness::pin!("store", "crates/fpline-service/src/firm/store.rs", include_bytes!("../../../../crates/fpline-service/src/firm/store.rs")),
+            $crate::witness::pin!("startup", "crates/fpline-service/src/main.rs", include_bytes!("../../../../crates/fpline-service/src/main.rs")),
+            $crate::witness::pin!("read", "crates/fpline-service/src/firm/read.rs", include_bytes!("../../../../crates/fpline-service/src/firm/read.rs")),
+            $crate::witness::pin!("index", "crates/fpline-service/src/firm/index.rs", include_bytes!("../../../../crates/fpline-service/src/firm/index.rs")),
+            $crate::witness::pin!("cli", "crates/fpline-cli/src/client.rs", include_bytes!("../../../../crates/fpline-cli/src/client.rs")),
+            $crate::witness::pin!("verbs", "crates/fpline-cli/catalog/verbs.toml", include_bytes!("../../../../crates/fpline-cli/catalog/verbs.toml")),
+            $crate::witness::pin!("witness", "crates/fpline-service/tests/firm/witness.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/witness.rs")),
+            $crate::witness::pin!("screen", "crates/fpline-firm/src/screen.rs", include_bytes!("../../../../crates/fpline-firm/src/screen.rs")),
+            $crate::witness::pin!("core_ld", "crates/fpline-firm/src/ladder.rs", include_bytes!("../../../../crates/fpline-firm/src/ladder.rs")),
+            $crate::witness::pin!("ld_ingest", "crates/fpline-firm/src/ladder/ingest.rs", include_bytes!("../../../../crates/fpline-firm/src/ladder/ingest.rs")),
+            $crate::witness::pin!("ld_compare", "crates/fpline-firm/src/ladder/comparison.rs", include_bytes!("../../../../crates/fpline-firm/src/ladder/comparison.rs")),
+            $crate::witness::pin!("ld_read", "crates/fpline-service/src/firm/ladder.rs", include_bytes!("../../../../crates/fpline-service/src/firm/ladder.rs")),
+            $crate::witness::pin!("ld_parent", "crates/fpline-service/src/firm/parent.rs", include_bytes!("../../../../crates/fpline-service/src/firm/parent.rs")),
+            $( $crate::witness::pin!($k, $p, $bytes), )*
         ]
     };
 }

@@ -6,18 +6,18 @@ const BEAD: &str = "BD-138";
 const GATE: &str = "GATE-CAP-01";
 const STAGE: &str = "GATE-CAP-01/M4/posted-index";
 const FILES: &[witness::Source] = witness::inputs! {
-    "harness" => "tests/e2e/firm_pilot.py",
-    "driver" => "tests/e2e/bd138_cr_pilot.py",
-    "script" => "tests/e2e/bd138_cr_pilot.sh",
-    "s03" => "fixtures/wp15/keystone_committed_design.csv",
-    "series" => "crates/fpline-harvest/tests/cer_common/mod.rs",
-    "test" => "crates/fpline-service/tests/e2e_bd_138.rs",
-    "liquids" => "crates/fpline-service/tests/firm/liquids.rs",
-    "evidence" => "crates/fpline-service/tests/firm/evidence.rs",
-    "tranche" => "crates/fpline-firm/src/tranche.rs",
-    "oil" => "crates/fpline-service/src/firm/cer.rs",
-    "right_schema" => "crates/fpline-cli/catalog/firm-right-show.schema.json",
-    "events_schema" => "crates/fpline-cli/catalog/firm-event-list.schema.json",
+    "harness" => "tests/e2e/firm_pilot.py", include_bytes!("../../../../tests/e2e/firm_pilot.py");
+    "driver" => "tests/e2e/bd138_cr_pilot.py", include_bytes!("../../../../tests/e2e/bd138_cr_pilot.py");
+    "script" => "tests/e2e/bd138_cr_pilot.sh", include_bytes!("../../../../tests/e2e/bd138_cr_pilot.sh");
+    "s03" => "fixtures/wp15/keystone_committed_design.csv", include_bytes!("../../../../fixtures/wp15/keystone_committed_design.csv");
+    "series" => "crates/fpline-harvest/tests/cer_common/mod.rs", include_bytes!("../../../../crates/fpline-harvest/tests/cer_common/mod.rs");
+    "test" => "crates/fpline-service/tests/e2e_bd_138.rs", include_bytes!("../../../../crates/fpline-service/tests/e2e_bd_138.rs");
+    "liquids" => "crates/fpline-service/tests/firm/liquids.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/liquids.rs");
+    "evidence" => "crates/fpline-service/tests/firm/evidence.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/evidence.rs");
+    "tranche" => "crates/fpline-firm/src/tranche.rs", include_bytes!("../../../../crates/fpline-firm/src/tranche.rs");
+    "oil" => "crates/fpline-service/src/firm/cer.rs", include_bytes!("../../../../crates/fpline-service/src/firm/cer.rs");
+    "right_schema" => "crates/fpline-cli/catalog/firm-right-show.schema.json", include_bytes!("../../../../crates/fpline-cli/catalog/firm-right-show.schema.json");
+    "events_schema" => "crates/fpline-cli/catalog/firm-event-list.schema.json", include_bytes!("../../../../crates/fpline-cli/catalog/firm-event-list.schema.json");
 };
 
 // All failure classes have distinct applicability. A refusal on one host

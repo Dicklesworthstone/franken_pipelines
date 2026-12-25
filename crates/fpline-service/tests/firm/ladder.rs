@@ -5,18 +5,18 @@ use super::*;
 use fpline_service::firm::ParentSelection;
 
 const FILES: &[witness::Source] = witness::inputs! {
-    "harness" => "tests/e2e/firm_pilot.py",
-    "right_schema" => "crates/fpline-cli/catalog/firm-right-show.schema.json",
-    "driver" => "tests/e2e/bd-141-firm-ladder.py",
-    "script" => "tests/e2e/bd-141-firm-ladder.sh",
-    "test" => "crates/fpline-service/tests/e2e_bd_141.rs",
-    "evidence" => "crates/fpline-service/tests/firm/ladder.rs",
-    "ladder_schema" => "crates/fpline-cli/catalog/firm-ladder-show.schema.json",
-    "ka" => "fixtures/wp15/ka_cap_02_2025q2.csv",
-    "history" => "fixtures/wp15/ka_cap_02_2025q2.ndjson",
-    "oracle" => "tests/e2e/bd141_nbpl.py",
-    "doc_s01" => "fixtures/wp15/ladder_s01_design.csv",
-    "doc_s02" => "fixtures/wp15/ladder_s02_design.csv",
+    "harness" => "tests/e2e/firm_pilot.py", include_bytes!("../../../../tests/e2e/firm_pilot.py");
+    "right_schema" => "crates/fpline-cli/catalog/firm-right-show.schema.json", include_bytes!("../../../../crates/fpline-cli/catalog/firm-right-show.schema.json");
+    "driver" => "tests/e2e/bd-141-firm-ladder.py", include_bytes!("../../../../tests/e2e/bd-141-firm-ladder.py");
+    "script" => "tests/e2e/bd-141-firm-ladder.sh", include_bytes!("../../../../tests/e2e/bd-141-firm-ladder.sh");
+    "test" => "crates/fpline-service/tests/e2e_bd_141.rs", include_bytes!("../../../../crates/fpline-service/tests/e2e_bd_141.rs");
+    "evidence" => "crates/fpline-service/tests/firm/ladder.rs", include_bytes!("../../../../crates/fpline-service/tests/firm/ladder.rs");
+    "ladder_schema" => "crates/fpline-cli/catalog/firm-ladder-show.schema.json", include_bytes!("../../../../crates/fpline-cli/catalog/firm-ladder-show.schema.json");
+    "ka" => "fixtures/wp15/ka_cap_02_2025q2.csv", include_bytes!("../../../../fixtures/wp15/ka_cap_02_2025q2.csv");
+    "history" => "fixtures/wp15/ka_cap_02_2025q2.ndjson", include_bytes!("../../../../fixtures/wp15/ka_cap_02_2025q2.ndjson");
+    "oracle" => "tests/e2e/bd141_nbpl.py", include_bytes!("../../../../tests/e2e/bd141_nbpl.py");
+    "doc_s01" => "fixtures/wp15/ladder_s01_design.csv", include_bytes!("../../../../fixtures/wp15/ladder_s01_design.csv");
+    "doc_s02" => "fixtures/wp15/ladder_s02_design.csv", include_bytes!("../../../../fixtures/wp15/ladder_s02_design.csv");
 };
 const SLOTS: &[&str] = &["s01", "s02"];
 const FAULTS: &[witness::Fault] = &[
