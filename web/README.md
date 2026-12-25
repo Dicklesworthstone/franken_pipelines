@@ -44,7 +44,7 @@ FERC filings are public records. Values are as filed. Each pipeline carries the 
 
 | Path | What it does |
 |---|---|
-| `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports |
+| `scripts/national/` | Builds the map's files in Python with numpy and scipy. `network.py` joins the lines, `facts.py` reads the public sources, `model.py` sizes the pipes from what each operator reports in each state and balances the flows, `check.py` scores the flows against EIA, `fit.py` fits them to EIA's border reports |
 | `data/national/` | What the page downloads: `lines.bin.gz`, `flow.bin.gz`, `facts.json`, `states.json` and `canada.json`, the flows Canada's pipelines report |
 | `data/openstreetmap/` | Lines in Canada and Mexico, under the Open Database License. Keep them in their own file |
 | `flow/` | The network solver, in Rust on FrankenSim's sparse factorization. `bun run wasm flow` builds it |
