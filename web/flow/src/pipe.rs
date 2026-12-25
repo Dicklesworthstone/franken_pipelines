@@ -102,12 +102,27 @@ pub fn speed(gas: &Gas, run: &Run, q: f64, p: f64) -> f64 {
 /// pipeline gas, over the efficiency of a good centrifugal unit.
 #[must_use]
 pub fn compression(gas: &Gas, q: f64, low: f64, high: f64) -> f64 {
-    const RATIO: f64 = 0.231; // (γ − 1)/γ for γ = 1.3
-    const EFFICIENCY: f64 = 0.8;
     if high <= low {
         return 0.0;
     }
-    q.abs() * gas.rho * gas.zrt / RATIO * ((high / low).powf(RATIO) - 1.0) / EFFICIENCY
+    q.abs() * gas.rho * gas.zrt / HEATS * ((high / low).powf(HEATS) - 1.0) / EFFICIENCY
+}
+const HEATS: f64 = 0.231; // (γ − 1)/γ for γ = 1.3
+const EFFICIENCY: f64 = 0.8;
+
+/// The pressure ratio that a shaft power `watts` gives `q`: [`compression`] the other way round. No bound at no flow.
+#[must_use]
+pub fn ratio(gas: &Gas, q: f64, watts: f64) -> f64 {
+    if watts <= 0.0 {
+        return 1.0;
+    }
+    (1.0 + watts * EFFICIENCY * HEATS / (q.abs() * gas.rho * gas.zrt)).powf(1.0 / HEATS)
+}
+
+/// How fast the ratio `r` that a given power allows falls as the flow `q` grows.
+#[must_use]
+pub fn ratio_falls(r: f64, q: f64) -> f64 {
+    r * (1.0 - r.powf(-HEATS)) / (HEATS * q.abs())
 }
 
 /// Pressure lost by a liquid along one pipe, Pa: friction and the climb from `from` to `to` metres above the sea.

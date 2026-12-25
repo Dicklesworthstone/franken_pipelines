@@ -20,6 +20,8 @@ export function ramp(t: number): RGB {
 }
 const FAINT: RGB = [46, 66, 68];
 
+/** A mechanical horsepower, W. */
+export const HP = 745.7;
 export const PSI = 6894.757;
 /** Standard cubic metres a second in a million cubic feet a day. */
 export const MMCFD = 28316.846592 / 86400;

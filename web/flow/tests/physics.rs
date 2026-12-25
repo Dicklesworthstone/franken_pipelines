@@ -1,7 +1,7 @@
 //! The solver against answers known without it: closed forms, symmetry, conservation and refusals.
 
 use fpline_web_flow::net::{BOTTOM, Net, PSI, TOP};
-use fpline_web_flow::pipe::{GRAVITY, Gas, Run, friction, fully_rough, liquid_loss, speed};
+use fpline_web_flow::pipe::{GRAVITY, Gas, Run, compression, friction, fully_rough, liquid_loss, ratio, ratio_falls, speed};
 
 const GAS: Gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
 const MILE: f64 = 1_609.344;
@@ -159,11 +159,14 @@ fn gas_driven_round_a_circle_is_given_pressures_and_stays_as_it_is() {
 
 /// 350 miles of 34-inch pipe. At this flow gas falls from 1,000 to 517 psi in 70 miles, so a station every 70 is enough.
 fn trunk(stations: &[usize]) -> Net {
+    carrying(380.0, stations)
+}
+fn carrying(flow: f64, stations: &[usize]) -> Net {
     let count = 11;
     let runs = (0..count - 1).map(|i| Run::pipe(&GAS, i, i + 1, 35.0 * MILE, 0.85, 1.0)).collect();
     let mut put = vec![0.0; count];
-    put[0] = 380.0;
-    put[count - 1] = -380.0;
+    put[0] = flow;
+    put[count - 1] = -flow;
     let mut n = Net::new(GAS, runs, vec![0.0; count], put, (0..count).map(|i| stations.contains(&i)).collect()).unwrap();
     n.balance().unwrap();
     n.pressurise().unwrap();
@@ -189,8 +192,10 @@ fn a_base_state_stays_put_and_keeps_its_gas() {
 #[test]
 fn stored_gas_is_exactly_what_came_in_less_what_went_out() {
     let mut n = trunk(&[2, 4, 6, 8]);
-    // Line pack by hand: volume times pressure over ZRT gives mass, and each run holds half at either end.
-    let by_hand: f64 = n.runs.iter().map(|r| r.volume * (n.pressure[r.a] + n.pressure[r.b]) / 2.0 / GAS.zrt / GAS.rho).sum();
+    // Line pack by hand: volume times pressure over ZRT gives mass, and each run holds half at either end. Its far end is at
+    // what friction leaves there, which is before the station and not after it.
+    let far = |r: &Run| (n.pressure[r.a].powi(2) - r.head(&GAS, 380.0).0).sqrt();
+    let by_hand: f64 = n.runs.iter().map(|r| r.volume * (n.pressure[r.a] + far(r)) / 2.0 / GAS.zrt / GAS.rho).sum();
     close(n.pack(), by_hand, 1e-12);
     n.need = 1.25;
     let dt = 1_800.0;
@@ -309,6 +314,77 @@ fn stopping_a_station_lowers_what_lies_beyond_it_and_saves_its_power() {
 }
 
 #[test]
+fn a_station_with_power_to_spare_carries_the_load_of_the_one_before_it() {
+    // At 250 m³/s each station works across a ratio of 1.2, and the one at 8 needs 1.65 once the one at 6 is gone.
+    let after = |spare: f64| {
+        let mut n = carrying(250.0, &[2, 4, 6, 8]);
+        let base = n.power(7);
+        n.listed[8] = spare * base;
+        n.pressurise().unwrap();
+        n.stop(6, true);
+        let mut most: f64 = 0.0;
+        for _ in 0..48 {
+            n.step(1_800.0).unwrap();
+            most = most.max(n.power(7));
+        }
+        (n.pressure[8], most / base)
+    };
+    // With no figure listed it keeps its ratio and sags. With plenty it holds, and pays for it. Between, it gives what it has.
+    let ((sags, _), (held, paid), (short, all)) = (after(0.0), after(4.0), after(1.3));
+    assert!(sags < TOP - 200.0 * PSI, "{}", sags / PSI);
+    close(held, TOP, 1e-6);
+    assert!(paid > 2.6 && paid < 2.9, "{paid}");
+    assert!(short > sags + 20.0 * PSI && short < TOP - 100.0 * PSI, "{}", short / PSI);
+    close(all, 1.3, 1e-3);
+}
+
+#[test]
+fn two_stations_side_by_side_share_the_load_and_settle() {
+    // The one at 8 stands 100 metres after the one at 7, so each delivers into what the other holds.
+    let mut n = carrying(250.0, &[2, 4, 6, 7, 8]);
+    n.runs[7] = Run::pipe(&GAS, 7, 8, 100.0, n.runs[7].bore, n.runs[7].pipes);
+    let mut n = Net::new(GAS, n.runs.clone(), n.height.clone(), n.put.clone(), n.station.clone()).unwrap();
+    n.balance().unwrap();
+    n.listed[7] = 1e9;
+    n.listed[8] = 1e9;
+    n.pressurise().unwrap();
+    n.stop(6, true);
+    for _ in 0..24 {
+        let report = n.step(1_800.0).unwrap();
+        assert!(report.rounds <= 40 && report.imbalance < 1e-7, "{report:?}");
+    }
+    close(n.pressure[8], TOP, 1e-3);
+}
+
+#[test]
+fn a_long_run_with_several_supposed_stations_settles_when_its_supply_falls() {
+    // Each of its stations keeps its ratio, so the end of the run feels many times what happens at its start.
+    let far = Run::pipe(&GAS, 1, 2, 600_000.0, 0.9, 1.0);
+    let mut n = net(vec![Run::pipe(&GAS, 0, 1, 80_000.0, 0.9, 1.0), far], &[250.0, 0.0, -250.0]);
+    n.balance().unwrap();
+    n.pressurise().unwrap();
+    assert!(n.supposed >= 3, "{} stations", n.supposed);
+    let pack = n.pack();
+    n.shut(0, true);
+    for _ in 0..48 {
+        let report = n.step(1_800.0).unwrap();
+        assert!(report.rounds <= 60 && report.imbalance < 1e-7, "{report:?}");
+    }
+    assert!(n.pack() < pack && n.pressure.iter().all(|p| *p > 0.0 && *p <= TOP * (1.0 + 1e-9)));
+}
+
+#[test]
+fn when_a_station_stops_the_gas_on_its_two_sides_meets_and_none_is_lost() {
+    let mut n = trunk(&[2, 4, 6, 8]);
+    let suction = (n.pressure[5].powi(2) - n.runs[5].head(&GAS, 380.0).0).sqrt();
+    let pack = n.pack();
+    n.stop(6, true);
+    n.step(1.0).unwrap();
+    assert!(n.pressure[6] < TOP - 10.0 * PSI && n.pressure[6] > suction, "{} between {} and {}", n.pressure[6] / PSI, suction / PSI, TOP / PSI);
+    close(n.pack(), pack, 1e-6);
+}
+
+#[test]
 fn putting_it_back_ends_exactly_where_it_began() {
     let mut n = trunk(&[2, 4, 6, 8]);
     let (flow, pressure, power) = (n.flow.clone(), n.pressure.clone(), n.power(5));
@@ -386,6 +462,17 @@ fn what_cannot_be_is_refused() {
     assert!(fpline_web_flow::read(2, 1, &sheet).is_ok());
     assert!(cut.step(0.0).is_err());
     assert!(cut.step(f64::NAN).is_err());
+}
+
+#[test]
+fn power_gives_back_the_ratio_it_was_worked_out_from() {
+    for (q, low) in [(50.0, 600.0), (380.0, 800.0), (900.0, 990.0)] {
+        close(ratio(&GAS, q, compression(&GAS, q, low * PSI, TOP)), TOP / (low * PSI), 1e-12);
+    }
+    assert_eq!(ratio(&GAS, 380.0, 0.0), 1.0);
+    assert!(ratio(&GAS, 0.0, 1e6).is_infinite());
+    let (r, e) = (|q: f64| ratio(&GAS, q, 1e7), 1e-3);
+    close(ratio_falls(r(380.0), 380.0), (r(380.0 - e) - r(380.0 + e)) / (2.0 * e), 1e-6);
 }
 
 #[test]

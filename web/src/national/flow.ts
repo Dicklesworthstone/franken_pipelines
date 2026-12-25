@@ -30,6 +30,13 @@ export interface Totals {
   /** Stations the model needs that the station file doesn't list, however little some of them lift the gas. */
   supposed: number;
 }
+/** Shaft power of the stations at each place, W, from the flow and power of every run. */
+export function working(file: Pick<FlowFile, "a" | "b" | "places">, flows: ArrayLike<number>, powers: ArrayLike<number>) {
+  const at = new Float64Array(file.places);
+  for (let r = 0; r < powers.length; r++) if (powers[r]! > 0) at[flows[r]! >= 0 ? file.b[r]! : file.a[r]!]! += powers[r]!;
+  return at;
+}
+
 export class FlowNet {
   private constructor(private x: Exports, readonly file: FlowFile) {}
 
