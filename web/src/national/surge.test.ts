@@ -41,7 +41,8 @@ test("the jump at the valve is Joukowsky's and a third of what friction took, at
     // While the valve shuts, over a time T, the oil that still arrives packs the line behind it. What reaches the valve at T
     // met the wave halfway through, where the line stood higher by friction over c·T/2. On its way down it crosses liquid
     // slowing evenly from u to rest, which takes a third of that back: 1/2 − 1/6 of friction over c·T is left. The wave
-    // itself slows the liquid it runs into a little less than this says, so the solver comes out just under.
+    // itself slows the liquid it runs into a little less than this says, so the solver comes out just under: 0.94, 0.93 and
+    // 0.96 of that third on these lines when this was written.
     const whole = rho * held * u, taken = ((friction(liquid, d, u) * rho * u ** 2) / 2 / d) * held * TAKE.shut;
     const packed = (s.jump - whole) / (taken / 3);
     expect(packed).toBeGreaterThan(0.9);

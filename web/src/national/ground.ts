@@ -245,10 +245,19 @@ export interface Ground {
   woods(x: number, z: number): number;
   /** The photograph's colour at a place close by, 0 to 255 each. */
   colour(x: number, z: number): [number, number, number];
+  /**
+   * Squares of about four metres over the closest photograph: how many to a side, how many to a metre, where among them a
+   * place lies, from the north-west corner, and how many a sunbeam crosses, east and south, for each metre up.
+   */
+  grid: { side: number; metre: number; pixel(x: number, z: number): [number, number]; beam: [number, number] };
+  /** Takes the shade the trees cast on that grid (`cast` in woods.ts), to lie on the ground where the true shadows end. */
+  shadow(cast: Uint8Array<ArrayBuffer>): void;
+  /** How much of that shade is laid, 0 to 1. None once the trees have given way to the photograph, which has its own. */
+  shade(share: number): void;
 }
 
-/** The ground about a point. `line` is the way the pipe runs through it, in metres, which is kept clear of trees. */
-export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, line: readonly (readonly [number, number])[] = []): Promise<Ground> {
+/** The ground about a point, with the sun the way `sun` points. `line` is the way the pipe runs through it, in metres, which is kept clear of trees. */
+export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: number, cut: Cut, sun: THREE.Vector3, line: readonly (readonly [number, number])[] = []): Promise<Ground> {
   const [u, v] = mercator(lon, lat), plane = flat(lon, lat);
   const loaded = await Promise.all(
     RINGS.map(async (ring) => {
@@ -291,6 +300,9 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     }
   near.photo.pen.putImageData(image, 0, 0);
   const about = blur(new Float32Array(found), side, Math.round(30 * metre));
+  const bare = new THREE.DataTexture(new Uint8Array(2), 1, 1, THREE.RGFormat);
+  bare.needsUpdate = true;
+  const trees: Trees = { cast: { value: bare }, share: { value: 0 } };
   loaded.forEach(({ ring, box: [u0, v0, u1, v1], photo, heights, corners }, k) => {
     const inner = loaded[k - 1]?.box, n = ring.cells;
     const at: number[] = [], uv: number[] = [], index: number[] = [];
@@ -327,7 +339,7 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
     const m = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0, side: THREE.DoubleSide, envMapIntensity: 0.55 });
-    if (!k) closer(m, renderer, cut);
+    if (!k) closer(m, renderer, cut, trees);
     const mesh = new THREE.Mesh(g, m);
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -355,13 +367,27 @@ export async function ground(renderer: THREE.WebGLRenderer, lon: number, lat: nu
       const i = Math.max(0, spot(x, z)) * 4;
       return [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!];
     },
+    grid: { side: side / 2, metre: metre / 2, pixel: (x, z) => pixel(x, z).map((p) => p / 2) as [number, number], beam: [((sun.x / sun.y) * metre) / 2, ((sun.z / sun.y) * metre) / 2] },
+    shadow(cast) {
+      const t = new THREE.DataTexture(cast, side / 2, side / 2, THREE.RGFormat);
+      t.magFilter = t.minFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      trees.cast.value = t;
+    },
+    shade(share) {
+      trees.share.value = trees.cast.value === bare ? 0 : share;
+    },
   };
 }
 
+interface Trees {
+  cast: { value: THREE.Texture };
+  share: { value: number };
+}
 /** Close to, a pixel of the photograph is two paces wide. The soil's own grain is laid over it there, and the cut taken out. */
-function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cut: Cut) {
+function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cut: Cut, trees: Trees) {
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round } });
+    Object.assign(s.uniforms, grainUniforms(renderer), { uCut: { value: new THREE.Vector4(Math.cos(cut.turn), Math.sin(cut.turn), ...cut.half) }, uRound: { value: cut.round }, uCast: trees.cast, uShade: trees.share });
     s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvAt = position;");
     s.fragmentShader = s.fragmentShader
       .replace(
@@ -370,6 +396,8 @@ function closer(m: THREE.MeshStandardMaterial, renderer: THREE.WebGLRenderer, cu
 varying vec3 vAt;
 uniform vec4 uCut;
 uniform float uRound;
+uniform sampler2D uCast;
+uniform float uShade;
 ${GRAINS}
 float speck(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float cloud(vec2 p) {
@@ -403,6 +431,18 @@ float mottle = 0.72 + 0.56 * (0.6 * cloud(vAt.xz * 0.45) + 0.4 * cloud(vAt.xz * 
 // Within a few paces crumbs and stones stand up from the ground and shade each other.
 float near_ = 1.0 - smoothstep(9.0, 34.0, away);
 diffuseColor.rgb *= mix(1.0, mottle * mix(0.45 + 0.85 * soil.light, 0.2 + 1.25 * soil.light, near_), fine);`,
+      )
+      .replace(
+        "#include <aomap_fragment>",
+        `#include <aomap_fragment>
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+if (uShade > 0.0) {
+  // The true shadows stop at the edge of their square, which in the woods drew a line across the ground.
+  vec2 square_ = abs(vDirectionalShadowCoord[0].xy / vDirectionalShadowCoord[0].w - 0.5) * 2.0, cast_ = texture2D(uCast, vec2(vMapUv.x, 1.0 - vMapUv.y)).rg * uShade;
+  reflectedLight.directDiffuse *= 1.0 - 0.88 * cast_.r * smoothstep(0.7, 0.94, max(square_.x, square_.y));
+  reflectedLight.indirectDiffuse *= 1.0 - 0.35 * cast_.g;
+}
+#endif`,
       )
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = normalize(normal + (viewMatrix * vec4(-soil.slope.x, 0.0, -soil.slope.y, 0.0)).xyz * mix(0.18, 0.62, near_) * fine);");
   };

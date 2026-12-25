@@ -7,7 +7,7 @@ import { clear, crowns, flat, laid, mercator, surface, unmercator } from "./grou
 import { albers, drag, flowShare, gasFlow, lonlat, MMCFD, nearestOn, pace, past, RAMP, ramp, speed, stroll, style, wide, within } from "./look";
 import { fit, index, ruler, toSegment } from "./map";
 import { average, moving, volume } from "./oil";
-import { mixOf, outlook, stand } from "./woods";
+import { canopy, cast, mixOf, outlook, ROOF, stand } from "./woods";
 
 const file = (name: string) => readFileSync(join(import.meta.dir, "../../data/national", name));
 const net = lines(unpack(Bun.gunzipSync(file("lines.bin.gz"))));
@@ -386,6 +386,41 @@ test("a long straight run on the map passes through the place chosen on it, on t
       expect(path.length).toBeLessThan(900);
     }
 });
+test("the trees seen from above cover the ground under their crowns, and the tallest crown counts", () => {
+  // A hundred squares of two metres, with the north-west corner 100 m west and north of the middle.
+  const side = 100, metre = 0.5, pixel = (x: number, z: number): [number, number] => [x * metre + 50, z * metre + 50];
+  const tree = (x: number, z: number, size: number) => ({ name: "redOak" as const, at: [x, 0, z] as [number, number, number], size, turn: 0, chance: 0, open: false });
+  const seen = canopy([tree(20, -30, 1), tree(20, -24, 0.5), tree(-400, 0, 1), tree(99, 99, 1)], { side, metre, pixel });
+  const over = (x: number, z: number) => {
+    const [px, py] = pixel(x, z), k = (Math.floor(py) * side + Math.floor(px)) * 2;
+    return { cover: seen[k]! / 255, top: (seen[k + 1]! * ROOF) / 255 };
+  };
+  expect(over(20, -30).cover).toBe(1);
+  // Tall and low trees stand here together: 36 m for a full-grown one.
+  expect(over(20, -25.5).top).toBeCloseTo(36, 0);
+  expect(over(20, -23).top).toBeCloseTo(18, 0);
+  expect(over(27, -30)).toEqual({ cover: 0, top: 0 });
+  expect(over(-20, 30)).toEqual({ cover: 0, top: 0 });
+  // About the area of a crown six metres from its trunk to the ends of its limbs, thinning over its outer half.
+  let sum = 0;
+  for (let k = 0; k < seen.length; k += 2) sum += seen[k]! / 255 / metre ** 2;
+  expect(sum).toBeGreaterThan(Math.PI * 9);
+  expect(sum).toBeLessThan(2.3 * Math.PI * 36);
+
+  // With the sun in the south-west at a slope of 1, a tree's shade falls to its north-east as far as the tree is tall.
+  const slope = Math.SQRT1_2, shade = cast(canopy([tree(0, 0, 1)], { side, metre, pixel }), { side, beam: [-slope * metre, slope * metre] });
+  const dark = (away: number, across = 0) => {
+    const [px, py] = pixel(slope * (away + across), slope * (across - away));
+    return shade[(Math.floor(py) * side + Math.floor(px)) * 2]! / 255;
+  };
+  for (const away of [12, 20, 30, 34]) expect(dark(away)).toBeGreaterThan(0.9);
+  for (const away of [-12, -30, 46, 60]) expect(dark(away)).toBe(0);
+  for (const across of [-12, 12]) expect(dark(22, across)).toBe(0);
+  // The trunk lets the sun by under the crown, and what lies there is still under it.
+  expect(dark(0)).toBe(0);
+  expect(shade[(50 * side + 50) * 2 + 1]).toBe(255);
+});
+
 test("the hill view stands where the pipe can be seen, through woods, beside them and over a rise", () => {
   const turn = 0.6, across = (x: number, z: number) => z * Math.cos(turn) - x * Math.sin(turn);
   /** Whether a line from the eye to the pipe misses the ground and every crown, 36 m to the top and 5 m about the trunk. */

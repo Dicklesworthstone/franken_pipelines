@@ -59,7 +59,48 @@ export function stand(land: Pick<Ground, "woods" | "height" | "reach">, mix: Mix
   return out.sort((a, b) => a.chance - b.chance).slice(0, most);
 }
 
-/** The wind solver's numbers as they last came from its own thread. Still air until the first come. */
+/** A height that fills a byte of `canopy`, metres. */
+export const ROOF = 48;
+/**
+ * The trees seen from straight above on the ground's own grid, two bytes to a square: how much of it lies
+ * under a crown, and how high that crown reaches.
+ */
+export function canopy(trees: readonly Planted[], { side, metre, pixel }: Pick<Ground["grid"], "side" | "metre" | "pixel">): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(side * side * 2);
+  for (const { at, size } of trees) {
+    const [px, py] = pixel(at[0], at[2]), r = LIMB * size * metre, high = Math.min(255, Math.round((TALLEST * size * 255) / ROOF));
+    for (let y = Math.max(0, Math.floor(py - r)); y <= Math.min(side - 1, py + r); y++)
+      for (let x = Math.max(0, Math.floor(px - r)); x <= Math.min(side - 1, px + r); x++) {
+        // Thick to half the way out and thin at the ends of the limbs.
+        const dx = x + 0.5 - px, dy = y + 0.5 - py, s = Math.min(1, 2 - (2 * Math.sqrt(dx * dx + dy * dy)) / r) * 255, k = (y * side + x) * 2;
+        if (s <= 0) continue;
+        if (s > out[k]!) out[k] = s;
+        if (high > out[k + 1]!) out[k + 1] = high;
+      }
+  }
+  return out;
+}
+/**
+ * The shade those crowns cast on level ground, two bytes to a square: how much of the sun they keep from it, and how much
+ * of it lies under a crown. A crown fills the upper three quarters of its tree.
+ */
+export function cast(seen: Uint8Array, { side, beam: [bx, by] }: Pick<Ground["grid"], "side" | "beam">): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(side * side * 2), step = Math.max(1, 0.8 / Math.max(1e-6, Math.hypot(bx, by)));
+  for (let y = 0, k = 0; y < side; y++)
+    for (let x = 0; x < side; x++, k += 2) {
+      const cover = seen[k]!, top = (seen[k + 1]! * ROOF) / 255;
+      if (!cover) continue;
+      out[k + 1] = cover;
+      for (let up = top / 4; up <= top; up += step) {
+        const i = Math.round(x - bx * up), j = Math.round(y - by * up);
+        if (i < 0 || j < 0 || i >= side || j >= side) break;
+        const at = (j * side + i) * 2;
+        if (cover > out[at]!) out[at] = cover;
+      }
+    }
+  return out;
+}
+
 /**
  * Which way to stand from the pipe, `back` metres off, to see it from a hill: the usual place where nothing is in the way, or
  * else along the line, which is kept clear, or higher, to look over the trees. `turn` is the way the line runs, radians from
@@ -88,6 +129,7 @@ export function outlook(land: Pick<Ground, "woods" | "height">, turn: number, ba
   return { ...usual, pitch: 1.1 };
 }
 
+/** The wind solver's numbers as they last came from its own thread. Still air until the first come. */
 class Wind {
   private readonly worker = new Worker(WIND_WORKER_URL, { type: "module" });
   private readonly names: string[] = [];
@@ -147,6 +189,7 @@ export class Woods {
     private readonly far: THREE.InstancedBufferGeometry,
     readonly count: number,
     private readonly from: readonly THREE.Vector3[],
+    private readonly land: Ground,
   ) {
     this.group = forest.group;
   }
@@ -177,7 +220,10 @@ export class Woods {
       if (o.over()) return wind.stop(), undefined;
       await renderer.compileAsync(forest.group, camera, scene);
       if (o.over()) return wind.stop(), undefined;
-      return new Woods(forest, wind, far.geometry as THREE.InstancedBufferGeometry, trees.length, o.light ? [] : o.from);
+      const seen = canopy(trees, land.grid);
+      await breath();
+      land.shadow(cast(seen, land.grid));
+      return new Woods(forest, wind, far.geometry as THREE.InstancedBufferGeometry, trees.length, o.light ? [] : o.from, land);
     } catch (e) {
       wind.stop();
       throw e;
@@ -193,6 +239,7 @@ export class Woods {
   face(camera: THREE.PerspectiveCamera, towards: THREE.Vector3, back: number) {
     const share = Math.max(0, Math.min(1, (GONE - back) / (GONE - FADE)));
     this.group.visible = share > 0;
+    this.land.shade(share);
     if (!share) return;
     this.far.instanceCount = Math.ceil(this.count * share);
     const { x, z } = camera.position;

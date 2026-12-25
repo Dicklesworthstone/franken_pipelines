@@ -267,7 +267,7 @@ export async function open(spot: Spot): Promise<void> {
   const hole = dig(spot.inches, spot.strands), { half, round } = hole, spoil = heap(hole, hole.pipes, hole.od), own = spot.lines.find((l) => l.link === spot.link);
   let land: Ground;
   try {
-    land = await ground(renderer, lon, lat, { turn, half, round }, own && laid(own.points, local));
+    land = await ground(renderer, lon, lat, { turn, half, round }, stage.towards, own && laid(own.points, local));
   } catch (e) {
     renderer.dispose();
     throw e;
@@ -372,7 +372,7 @@ export async function open(spot: Spot): Promise<void> {
     camera.near = Math.max(0.05, Math.min(30, see.far * 0.015));
     camera.far = 140_000;
     camera.updateProjectionMatrix();
-    stage.shade({ reach: Math.max(9, Math.min(120, see.far * 0.9)), at: see.target.toArray() });
+    stage.shade({ reach: Math.max(20, Math.min(120, see.far * 0.9)), at: see.target.toArray() });
     // Close to, the map's lines would lie across the view of the pipe.
     lines.group.visible = see.far > 40;
   };
