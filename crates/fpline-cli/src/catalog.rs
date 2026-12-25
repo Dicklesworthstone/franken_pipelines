@@ -1073,8 +1073,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "linepack.inventory.get",
         "linepack_inventory_get",
-        "Show the gas each pipe holds when the installed network has settled.",
-        vec![],
+        "Show the gas each pipe holds when the installed network has settled, and how well its change over a day can be known.",
+        vec![str_arg("unsure", "How far off each kind of input may be, nine times out of ten: pressure_pa, drift_pa (by the end of the day), take_percent, efficiency_percent and temperature_k, each as name=value. One left out is taken as exact.", false)],
         None,
     );
     add_daemon(

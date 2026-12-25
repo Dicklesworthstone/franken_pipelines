@@ -939,10 +939,11 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:linepack.inventory.get:input:1"
 output_schema = "urn:fpline:linepack.inventory.get:output:1"
-refusals = [130, 131, 132, 134, 201, 305, 306, 490]
+refusals = [130, 131, 132, 133, 134, 201, 230, 305, 306, 490]
 idempotency = "none"
 examples = [
   { description = "Show the gas in every pipe.", argv = ["fpline", "linepack", "inventory", "get"] },
+  { description = "See whether a day's lost gas would show when the held pressures may drift by half a bar.", argv = ["fpline", "linepack", "inventory", "get", "--unsure", "drift_pa=50000 take_percent=1"] },
   { description = "Print it as JSON.", argv = ["fpline", "linepack", "inventory", "get", "--json"] },
 ]
 mcp_cluster = "linepack"
