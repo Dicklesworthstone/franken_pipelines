@@ -16,8 +16,9 @@ const facts: Facts = JSON.parse(file("facts.json").toString());
 const now = painted(flow, flow.flow);
 
 test("the map holds the miles the federal files give for each product", () => {
-  // Miles from the source database itself, summed there on 23 December 2026.
-  const source: Record<Layer, number> = { gas: 226_442.7, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
+  // Miles from the source database itself, summed there on 23 December 2026. Pony Express's 14 features, 716.1 miles by the same
+  // sum, come off the gas: that pipe carries crude now, and the crude miles already have it.
+  const source: Record<Layer, number> = { gas: 226_442.7 - 716.1, crude: 45_443.9, products: 44_348.7, hgl: 35_862.7 };
   const got: Record<string, number> = {};
   for (let i = 0; i < net.links; i++) got[LAYERS[net.layer[i]!]!] = (got[LAYERS[net.layer[i]!]!] ?? 0) + net.miles[i]! / 1000;
   for (const l of LAYERS) {
@@ -212,6 +213,14 @@ test("two pipes side by side carry twice as much, no faster", () => {
   const speed = (strands: number) => moving(line(strands), said).of.get(1)!.speed * 2.236936;
   expect(speed(1)).toBeCloseTo(200_000 / volume(24, 1, 1) / 24, 3);
   expect(speed(2)).toBeCloseTo(speed(1), 9);
+});
+
+test("a line that was turned over to oil is drawn as oil, and every line EIA draws is accounted for", () => {
+  // Tallgrass has run Pony Express as a crude line since 2014. EIA's gas layer still shows it.
+  expect(facts.companies.filter((c) => /pony express/i.test(c.name))).toEqual([]);
+  expect(Object.keys(facts.companies.find((c) => c.name === "Tallgrass Energy")!.miles)).toEqual(["crude"]);
+  const drawn = LAYERS.reduce((n, l) => n + facts.totals[l].features, 0);
+  expect([drawn, facts.checks.converted, facts.checks.without_a_line]).toEqual([33_593, 14, 52]);
 });
 
 test("a report that no pipe could match is left out, and only those", () => {

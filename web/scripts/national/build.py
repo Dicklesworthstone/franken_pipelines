@@ -349,6 +349,7 @@ def main(twin, sources, out):
         "pipeline_fuel": round(n.pipeline_fuel / 1000, 1),
         "checks": {
             "without_a_line": network.shapeless(f"{twin}/Geography.sqlite"),
+            "converted": network.converted(f"{twin}/Geography.sqlite"),
             "in_one_piece": round(one_piece(n), 4),
             "error": round(check.error(got, truth), 4),
             # EIA's state accounts and its border flows don't agree with each other, so no flow could score nothing.

@@ -119,11 +119,14 @@ def place(nodes, state, degree, onshore, gas, offshore, points, places, small, p
     return put * M3S, {k: v * M3S for k, v in kinds.items()}, {"other use scaled by": scale, **missed}
 
 
-def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60):
+def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60, reports=None):
     """Flow on each link (from a to b) that balances every node and spends the least Σ K|q|³.
 
     Newton's method on the network's own equations (Todini and Pilati's form): each round solves one symmetric sparse
     system for the potentials. Links are held away from zero slope by `soft`, far below any flow that matters.
+
+    `reports` is (B, y, weight): B q should come near y, and missing it by m costs weight·m²/2 besides. That leaves an extra
+    `drive` on the links B counts, in the units of the potential, and it comes back with the rest.
     """
     m = len(a)
     scale = np.abs(put).sum() / 2
@@ -141,19 +144,30 @@ def flows(count, a, b, k, put, start=None, tolerance=1e-6, rounds=60):
     put = put - (off / size)[union]
     rows, cols = np.concatenate([a, b]), np.concatenate([np.arange(m)] * 2)
     A = coo_matrix((np.concatenate([np.ones(m), -np.ones(m)]), (rows, cols)), shape=(count, m)).tocsr()[free]
+    drive = np.zeros(m)
     for r in range(rounds):
         slope = 2 * k * np.sqrt(q * q + soft * soft)
         head = k * q * np.sqrt(q * q + soft * soft)
         W = csc_matrix((1 / slope, (np.arange(m), np.arange(m))), shape=(m, m))
-        step = splu((A @ W @ A.T).tocsc(), permc_spec="MMD_AT_PLUS_A", options={"SymmetricMode": True}, diag_pivot_thresh=0.0).solve(put[free] - A @ (q - head / slope))
+        factor = splu((A @ W @ A.T).tocsc(), permc_spec="MMD_AT_PLUS_A", options={"SymmetricMode": True}, diag_pivot_thresh=0.0)
+        still = q - head / slope
+        step = factor.solve(put[free] - A @ still)
+        if reports is not None:
+            # The drive is Bᵀp with p = weight·(y − B q), and q itself moves with it: one small dense system gives p.
+            B, y, weight = reports
+            C = (A @ W @ B.T).toarray()
+            X = factor.solve(C)
+            p = np.linalg.solve((B @ W @ B.T).toarray() - C.T @ X + np.eye(len(y)) / weight, y - B @ still - C.T @ step)
+            step -= X @ p
+            drive = B.T @ p
         potential = np.zeros(count)
         potential[free] = step
-        new = q - head / slope + (potential[a] - potential[b]) / slope
+        new = still + (potential[a] - potential[b] + drive) / slope
         change = np.abs(new - q).sum() / np.abs(new).sum()
         q = new
         if change < tolerance:
             break
-    return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale)}
+    return q, potential, {"rounds": r + 1, "change": change, "imbalance": float(np.abs(A @ q - put[free]).max() / scale), "drive": drive}
 
 
 TRUNK = 0.8

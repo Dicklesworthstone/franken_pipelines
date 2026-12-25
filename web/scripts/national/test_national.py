@@ -4,18 +4,21 @@ import json
 import math
 import os
 import random
+import sqlite3
 import struct
 import tempfile
 import types
 import unittest
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 import abroad
 import build
 import canada
 import check
 import facts
+import fit
 import model
 import names
 import network
@@ -90,6 +93,21 @@ class Joining(unittest.TestCase):
     def pieces(self, *lines):
         nodes, links, report = network.join(list(lines))
         return len(components(len(nodes), links)[0]), nodes, links, report
+
+    def test_a_line_that_now_carries_oil_is_not_read_as_gas(self):
+        rows = [("gas", 1, "Pony Express Pipeline"), ("gas", 2, "Rockies Express Pipeline"), ("crude", 1, "Tallgrass Energy")]
+        with tempfile.TemporaryDirectory() as folder:
+            db = sqlite3.connect(os.path.join(folder, "map.sqlite"))
+            db.execute("CREATE TABLE features (layer, feature, operator, label)")
+            db.execute("CREATE TABLE line_parts (layer, feature, part, coordinates)")
+            for layer, feature, operator in rows:
+                db.execute("INSERT INTO features VALUES (?, ?, ?, '')", (layer, feature, operator))
+                db.execute("INSERT INTO line_parts VALUES (?, ?, 0, '[[-104, 41], [-103, 41]]')", (layer, feature))
+            db.commit()
+            db.close()
+            got = network.load(os.path.join(folder, "map.sqlite"))
+            self.assertEqual(network.converted(os.path.join(folder, "map.sqlite")), 1)
+        self.assertEqual([(layer, x.operator) for layer in network.LAYERS for x in got[layer]], [("gas", "Rockies Express Pipeline"), ("crude", "Tallgrass Energy")])
 
     def test_a_branch_that_stops_just_short_is_joined(self):
         # Its nearest point on the main line isn't a vertex, so the main line must be cut there.
@@ -168,6 +186,10 @@ class Names(unittest.TestCase):
         for a, b in (("Transcontinental Gas Pipe Line Company, LLC", "TRANSCONTINENTAL GAS PIPE LINE CO"), ("GAS  TRANSMISSION NORTHWEST LLC", "Gas Transmission Northwest")):
             self.assertEqual(names.key(a), names.key(b))
 
+    def test_a_name_one_source_misspells_still_finds_its_company(self):
+        for a, b in (("Mohave Pipeline Co", "Mojave Pipeline Co"), ("Ozark Gas Tranmission", "Ozark Gas Transmission, LLC"), ("Millenium Pipeline", "Millennium Pipeline Co")):
+            self.assertEqual(names.key(a), names.key(b))
+
     def test_no_name_leads_to_another_that_is_itself_replaced(self):
         self.assertFalse(set(names.RENAMED) & set(names.RENAMED.values()))
 
@@ -234,7 +256,84 @@ class Scoring(unittest.TestCase):
         self.assertAlmostEqual(check.error(more, truth), 3 / 14)
 
 
+class Fitting(unittest.TestCase):
+    """Two states joined by two lines alike, and a third state fed through the second."""
+
+    a, b = np.array([0, 0, 1]), np.array([1, 1, 2])
+    k, put = np.array([1.0, 1.0, 2.0]), np.array([10.0, -6.0, -4.0])
+
+    def solve(self, B, y, weight):
+        return model.flows(3, self.a, self.b, self.k, self.put, tolerance=1e-12, reports=(csr_matrix(B), np.array(y), weight))
+
+    def test_a_report_it_already_meets_changes_nothing(self):
+        alone, _, info = model.flows(3, self.a, self.b, self.k, self.put, tolerance=1e-12)
+        self.assertEqual(list(info["drive"]), [0, 0, 0])
+        fitted, _, info = self.solve([[1.0, 1.0, 0.0]], [10.0], 50.0)
+        np.testing.assert_allclose(fitted, alone, atol=1e-5)
+        np.testing.assert_allclose(info["drive"], 0, atol=1e-3)
+
+    def test_the_drive_is_what_the_miss_costs_and_the_flow_still_balances(self):
+        # A report of 7 on the first line alone, where friction would send 5.
+        for weight in (0.1, 10.0, 1e4):
+            q, potential, info = self.solve([[1.0, 0.0, 0.0]], [7.0], weight)
+            self.assertAlmostEqual(q[0] + q[1], 10, 6)
+            self.assertAlmostEqual(q[2], 4, 6)
+            self.assertTrue(5 < q[0] < 7)
+            self.assertAlmostEqual(info["drive"][0] / (weight * (7 - q[0])), 1, 5)
+            self.assertEqual(list(info["drive"][1:]), [0, 0])
+            # Friction on each line is the fall in potential and its drive.
+            fall = potential[self.a] - potential[self.b] + info["drive"]
+            np.testing.assert_allclose(self.k * q * np.abs(q), fall, rtol=1e-5)
+        self.assertAlmostEqual(q[0], 7, 2)
+
+    def test_two_reports_that_disagree_are_missed_by_the_same(self):
+        q, _, _ = self.solve([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], [9.0, 11.0], 1e3)
+        self.assertAlmostEqual(q[0] + q[1], 10, 6)
+
+    def test_every_border_is_hidden_once_in_each_shuffle(self):
+        for seed in fit.SHUFFLES:
+            parts = fit.folds(102, seed)
+            self.assertEqual(len(parts), fit.FOLDS)
+            self.assertEqual(sorted(i for p in parts for i in p), list(range(102)))
+        self.assertNotEqual(fit.folds(102, 2), fit.folds(102, 3))
+
+    def test_what_is_said_of_a_hidden_border_owes_nothing_to_its_report(self):
+        class Net:
+            pairs, used = ["AB", "BC", "CD"], []
+
+            def solve(self, use, start):
+                self.used.append(use)
+                return np.zeros(1), None
+
+            def between(self, q):
+                return dict.fromkeys(self.pairs, 0.0)
+
+        net = Net()
+        self.assertEqual(fit.hide(net, None, [1]), {1: 0.0})
+        self.assertEqual(net.used, [[0, 2]])
+
+    def test_a_point_is_within_a_ring_or_not(self):
+        ring = np.array([[0, 0], [10, 0], [10, 10], [5, 3], [0, 10]], float)
+        points = np.array([[5, 1], [5, 8], [1, 7], [9, 7], [11, 1], [-1, 1]], float)
+        self.assertEqual(fit.within(points, ring).tolist(), [True, False, True, True, False, False])
+
+
 class Packing(unittest.TestCase):
+    def test_the_fits_own_reader_gives_back_what_was_packed(self):
+        pack = build.Packer()
+        pack.add("a", "I", [5, 3, 100000, 7], delta=1)
+        pack.add("p", "i", [10, 20, 11, 22, 9, 25], delta=2)
+        pack.add("n", "B", [0, 255, 3])
+        pack.add("f", "f", [0.5, -2.25])
+        with tempfile.TemporaryDirectory() as folder:
+            one, two = os.path.join(folder, "1.gz"), os.path.join(folder, "2.gz")
+            pack.write(one, {"links": 4})
+            head, arrays, stored = fit.unpack(one)
+            self.assertEqual({k: v.tolist() for k, v in arrays.items()}, {"a": [5, 3, 100000, 7], "p": [10, 20, 11, 22, 9, 25], "n": [0, 255, 3], "f": [0.5, -2.25]})
+            fit.pack(two, head, arrays, stored)
+            with open(one, "rb") as x, open(two, "rb") as y:
+                self.assertEqual(x.read(), y.read())
+
     def test_a_written_file_reads_back(self):
         """Read here as web/src/national/data.ts reads it."""
         pack = build.Packer()

@@ -26,6 +26,10 @@ import sqlite3
 from collections import Counter, defaultdict
 
 LAYERS = ("gas", "crude", "products", "hgl")
+# Lines a layer still shows after they stopped carrying its product. Pony Express was turned from gas to crude oil in 2014: its
+# owner, Tallgrass, reports 1,042 miles of crude line to PHMSA and none of gas, EIA's own capacity table has no gas on it, and
+# the crude layer draws the same pipe under the owner's name.
+CONVERTED = {("gas", "Pony Express Pipeline")}
 TOUCH = 1.0
 REACH = 60.0
 EXCHANGE = 1.0
@@ -92,7 +96,7 @@ def load(path):
     lines = {layer: [] for layer in LAYERS}
     for layer, feature, part, coordinates in db.execute("SELECT layer, feature, part, coordinates FROM line_parts ORDER BY layer, feature, part"):
         points = json.loads(coordinates) if coordinates else []
-        if len(points) > 1:
+        if len(points) > 1 and (layer, about[layer, feature][0]) not in CONVERTED:
             lines[layer].append(Line(layer, feature, part, *about[layer, feature], points))
     db.close()
     return lines
@@ -104,6 +108,14 @@ def shapeless(path):
     (every,), (drawn,) = db.execute("SELECT count(*) FROM features").fetchone(), db.execute("SELECT count(DISTINCT layer || ' ' || feature) FROM line_parts WHERE json_array_length(coordinates) > 1").fetchone()
     db.close()
     return every - drawn
+
+
+def converted(path):
+    """How many drawn features `load` leaves out because the line carries something else now."""
+    db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    drawn = db.execute("SELECT DISTINCT f.layer, f.feature, f.operator FROM features f JOIN line_parts p ON p.layer = f.layer AND p.feature = f.feature WHERE json_array_length(p.coordinates) > 1").fetchall()
+    db.close()
+    return sum((layer, operator) in CONVERTED for layer, _, operator in drawn)
 
 
 def nearest(p, a, b):

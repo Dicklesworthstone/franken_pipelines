@@ -51,6 +51,10 @@ RENAMED = {
     "COVE POINT": "DOMINION COVE POINT LNG",
     "DESTIN OFFSHORE": "DESTIN",
     "MISSISSIPPI CANYON GATHERING": "MISSISSIPPI CANYON",
+    # Misspelled in one source.
+    "MOHAVE": "MOJAVE",
+    "OZARK TRANMISSION": "OZARK",
+    "MILLENIUM": "MILLENNIUM",
 }
 
 # Words that aren't written as a capital and small letters.

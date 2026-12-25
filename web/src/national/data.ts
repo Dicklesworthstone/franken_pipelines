@@ -155,6 +155,8 @@ export interface Facts {
   pipeline_fuel: number;
   checks: {
     without_a_line: number;
+    /** Features left off because the pipe carries another product now, and is drawn under that. */
+    converted: number;
     in_one_piece: number;
     error: number;
     /** The smallest error any flow could have, since EIA's state accounts and border flows don't agree with each other. */
