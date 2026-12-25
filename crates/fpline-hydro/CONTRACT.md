@@ -44,22 +44,22 @@ and the worst gain or loss of gas in any step.
 
 ## Refusals
 
-| Code | When |
-|---|---|
-| 130 | Newton's method did not settle |
-| 131 | No steady flow meets the conditions, or a customer falls below their floor; the places are named |
-| 132 | Gas faster than 0.3 of the speed of sound, or a Reynolds number above 1e8 |
-| 133 | A step within a day above 30 minutes, or a wave that crosses more than one cell in a step |
-| 134 | A station that keeps switching between two limits within one step |
-| 230 | A wave window that used its budget of steps before its end |
-| 490 | A setpoint above the limit where it delivers, or a surge above its limit |
+The plan's §7.6 defines each code. This crate answers with:
+
+- Newton's method did not settle (`FPLINE-REF-130`);
+- no steady flow meets the conditions, or a customer falls below their floor; the places are named (`FPLINE-REF-131`);
+- gas faster than 0.3 of the speed of sound, or a Reynolds number above 1e8 (`FPLINE-REF-132`);
+- a step within a day above 30 minutes, or a wave that crosses more than one cell in a step (`FPLINE-REF-133`);
+- a station that keeps switching between two limits within one step (`FPLINE-REF-134`);
+- a wave window that used its budget of steps before its end (`FPLINE-REF-230`);
+- a setpoint above the limit where it delivers, or a surge above its limit (`FPLINE-REF-490`).
 
 A document or option that cannot be used is a usage error and carries no code.
 
 ## Determinism class
 
-Same input, same bits on one instruction set, on any number of threads. Powers and logarithms come from `fpline_core::det`,
-and every reduction runs in a fixed order.
+`DeterministicPerIsa` (§43.1): the same input gives the same bits on one instruction set, on any number of threads.
+Powers and logarithms come from `fpline_core::det`, and every reduction runs in a fixed order.
 
 ## Evidence class of outputs
 

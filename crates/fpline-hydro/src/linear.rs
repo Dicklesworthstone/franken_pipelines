@@ -1,7 +1,7 @@
 //! Gaussian elimination with row exchanges, in one fixed order, so that the same inputs give the same bits.
 
 /// Solves a·x = b in place; `a` is n×n by rows. Returns the row at which the matrix proved singular, if it did.
-pub fn solve(a: &mut [f64], b: &mut [f64]) -> Result<(), usize> {
+pub(crate) fn solve(a: &mut [f64], b: &mut [f64]) -> Result<(), usize> {
     let n = b.len();
     for k in 0..n {
         let best = (k + 1..n).fold(k, |best, i| if a[i * n + k].abs() > a[best * n + k].abs() { i } else { best });
