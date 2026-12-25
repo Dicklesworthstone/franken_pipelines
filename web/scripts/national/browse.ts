@@ -12,7 +12,7 @@ import { serve } from "../../src/serve";
 const root = resolve(import.meta.dir, "../..");
 const folder = process.argv[2], only = process.env.ONLY?.split(",");
 if (folder) mkdirSync(folder, { recursive: true });
-const server = serve(join(root, "out"), 0);
+const server = serve(join(root, "out"), 0, "127.0.0.1");
 const KINDS: [name: string, type: BrowserType, launch: Parameters<BrowserType["launch"]>[0]][] = [
   ["chrome", chromium, { channel: "chrome", args: ["--use-angle=metal"] }],
   ["safari", webkit, {}],

@@ -2,7 +2,8 @@
 import { existsSync, statSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 
-export function serve(out: string, port: number) {
+/** `host` keeps it to one address. On all of them a port is only free on some, and a browser may meet another program there. */
+export function serve(out: string, port: number, host?: string) {
   const find = (path: string) => {
     const file = normalize(join(out, decodeURIComponent(path)));
     if (file !== out && !file.startsWith(out + "/")) return undefined;
@@ -10,6 +11,7 @@ export function serve(out: string, port: number) {
   };
   return Bun.serve({
     port,
+    hostname: host,
     fetch(request) {
       const file = find(new URL(request.url).pathname);
       if (!file) return new Response(Bun.file(join(out, "404.html")), { status: 404 });
