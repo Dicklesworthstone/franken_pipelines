@@ -49,14 +49,16 @@ export interface Spot {
 
 /** Metres of soil over the pipe. Federal rules ask for 30 to 36 inches over most lines, 49 CFR 192.327 and 195.248. */
 const COVER = 0.91;
+/** Fine soil under the pipe. */
+const BED = 0.12;
 const LENGTH = 13;
 /** Room to work beside the pipe, each side. */
 const ROOM = 1.35;
 
 /** Half the length and half the width of the cut and its corners' radius, how deep it is, and the pitch between pipes side by side. */
 export function dig(inches: number, strands: number) {
-  const od = outside(inches), pitch = od + 0.9, pipes = Math.min(4, strands), deep = COVER + od + 0.12;
-  return { od, pitch, pipes, deep, round: rounded(deep), half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
+  const od = outside(inches), pitch = od + 0.9, pipes = Math.min(4, strands), deep = COVER + od + BED;
+  return { od, pitch, pipes, deep, long: LENGTH, round: rounded(deep), half: [LENGTH / 2, (pitch * (pipes - 1) + od) / 2 + ROOM] as [number, number] };
 }
 
 /** Speed at a share `r` of the radius from the middle, over the average: the one-seventh power law for rough flow. */
@@ -74,17 +76,22 @@ function frame(spot: Spot) {
 }
 
 /** The open cut with the pipe lying in it, and a window through the pipe's near side. */
+/** The floor of the cut and the middle of the pipe above it, along the line. Both keep the slope of the ground there. */
+export function lie({ od, deep, half }: Pick<ReturnType<typeof dig>, "od" | "deep" | "half">, top: (x: number, z: number) => number) {
+  const [a, b] = [top(-half[0], 0), top(half[0], 0)], grade = (b - a) / (2 * half[0]);
+  const floor = (x: number) => (a + b) / 2 - deep + grade * x;
+  return { grade, floor, axis: (x: number) => floor(x) + BED + od / 2 };
+}
 function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
-  const { od, pitch, pipes, deep, round, half } = dig(spot.inches, spot.strands), floor = -deep;
+  const hole = dig(spot.inches, spot.strands), { od, pitch, pipes, deep, long, round, half } = hole;
   const group = new THREE.Group();
   group.rotation.y = -turn;
   const top = (x: number, z: number) => land.height(x * Math.cos(turn) - z * Math.sin(turn), x * Math.sin(turn) + z * Math.cos(turn));
-  // The pipe and the floor under it keep the slope of the ground along the line.
-  const grade = (top(half[0], 0) - top(-half[0], 0)) / LENGTH, mid = (top(half[0], 0) + top(-half[0], 0)) / 2;
-  group.add(earthworks({ half, round, deep, top, bottom: (x) => mid + floor + grade * x }, spoil));
+  const { grade, floor, axis } = lie(hole, top);
+  group.add(earthworks({ half, round, deep, top, bottom: floor }, spoil));
 
   // Coated steel, with a length of the near side taken out to show the inside.
-  const pipe = new THREE.Group(), y = mid + floor + 0.12 + od / 2, window_ = 5.5, thick = (od - spot.bore) / 2;
+  const pipe = new THREE.Group(), y = axis(0), window_ = 5.5, thick = (od - spot.bore) / 2;
   const coat = new THREE.MeshStandardMaterial({ color: "#2d6a57", roughness: 0.42, metalness: 0.05 });
   const steel = new THREE.MeshStandardMaterial({ color: "#8d9396", roughness: 0.38, metalness: 0.85, side: THREE.DoubleSide });
   const lip = new THREE.MeshStandardMaterial({ color: "#c9cfd1", roughness: 0.3, metalness: 0.9, side: THREE.DoubleSide });
@@ -102,8 +109,8 @@ function trench(spot: Spot, land: Ground, turn: number, spoil: Heap) {
   };
   const lines: number[] = Array.from({ length: pipes }, (_, i) => (i - (pipes - 1) / 2) * pitch);
   lines.forEach((z, i) => {
-    const cutaway = i === pipes - 1, end = (LENGTH - window_) / 2;
-    if (!cutaway) return void add(shell(od / 2, LENGTH, false), coat, 0, z);
+    const cutaway = i === pipes - 1, end = (long - window_) / 2;
+    if (!cutaway) return void add(shell(od / 2, long, false), coat, 0, z);
     for (const s of [-1, 1]) {
       add(shell(od / 2, end, false), coat, (s * (window_ + end)) / 2, z);
       add(shell(spot.bore / 2, end, false), steel, (s * (window_ + end)) / 2, z);

@@ -1,12 +1,12 @@
 /** The dig a pipe lies open in: that it meets the ground with no gap, and leaves the pipe clear. */
 import { expect, test } from "bun:test";
 import { beyond, dug, edge, heap, inside, OUT, type Pit, type Point, rounded } from "./earthwork";
-import { dig, outside, soilOf } from "./stand";
+import { dig, lie, outside, soilOf } from "./stand";
 
-/** Sloping, uneven ground, and a floor that keeps the slope along the line as the view lays it. */
-function pit(inches: number, strands: number): { pit: Pit; at: ReturnType<typeof dig>; low: number } {
-  const at = dig(inches, strands), top = (x: number, z: number) => 0.06 * x - 0.09 * z + 0.04 * Math.sin(x) * Math.cos(z * 1.3), grade = (top(at.half[0], 0) - top(-at.half[0], 0)) / (2 * at.half[0]);
-  return { pit: { half: at.half, round: rounded(at.deep), deep: at.deep, top, bottom: (x) => -at.deep + grade * x }, at, low: grade };
+/** Sloping, uneven ground, with the floor and the pipe where the view lays them. */
+function pit(inches: number, strands: number): { pit: Pit; at: ReturnType<typeof dig>; laid: ReturnType<typeof lie> } {
+  const at = dig(inches, strands), top = (x: number, z: number) => 0.06 * x - 0.09 * z + 0.04 * Math.sin(x) * Math.cos(z * 1.3), laid = lie(at, top);
+  return { pit: { half: at.half, round: rounded(at.deep), deep: at.deep, top, bottom: laid.floor }, at, laid };
 }
 const SIZES = [[2, 1], [8, 2], [24, 1], [42, 1], [48, 4]] as const;
 const rows = (p: Pit) => edge(p, 700).map((at) => Array.from({ length: OUT }, (_, k) => dug(p, at, k)));
@@ -47,22 +47,21 @@ test("no daylight shows where the dig meets the ground", () => {
 
 test("the walls and the floor leave every pipe clear, and the pipe's ends are in the earth", () => {
   for (const [inches, strands] of SIZES) {
-    const { pit: p, at, low } = pit(inches, strands), od = outside(inches);
+    const { pit: p, at, laid } = pit(inches, strands), od = outside(inches);
     const pipes = Array.from({ length: at.pipes }, (_, i) => (i - (at.pipes - 1) / 2) * at.pitch);
     const all = rows(p);
     let nearest = Infinity;
     for (const row of all)
       for (const q of row)
         for (const z of pipes) {
-          const axis = -at.deep + 0.12 + od / 2 + low * q.x;
-          if (Math.abs(q.x) < p.half[0] - inside(at.deep) - 0.3) nearest = Math.min(nearest, Math.hypot(q.y - axis, q.z - z) - od / 2);
+          if (Math.abs(q.x) < p.half[0] - inside(at.deep) - 0.3) nearest = Math.min(nearest, Math.hypot(q.y - laid.axis(q.x), q.z - z) - od / 2);
         }
     // Earth touches no pipe, not even with the crumbs at the foot of the wall.
     expect(nearest).toBeGreaterThan(0);
     // The end wall at the height of the pipe's top stands inside the pipe's end.
     const wall = all.flat().filter((q) => q.x > p.half[0] - 1.2 && Math.abs(q.z) < od && q.deep > 0.95 && q.deep < at.deep - 0.1);
     expect(wall.length).toBeGreaterThan(0);
-    expect(Math.max(...wall.map((q) => q.x))).toBeLessThan(p.half[0]);
+    expect(Math.max(...wall.map((q) => q.x))).toBeLessThan((at.long / 2) * Math.cos(Math.atan(laid.grade)));
   }
 });
 
@@ -90,8 +89,9 @@ test("the heap is what came out, as far as it isn't held down, and stands clear 
     const { pit: p, at } = pit(inches, strands), spoil = heap(p, at.pipes, outside(inches));
     const step = 0.1;
     let soil = 0, near = -Infinity, astray = 0;
-    for (let x = -10; x <= 10; x += step)
-      for (let z = -14; z <= 0; z += step) {
+    const [wide, back] = [spoil.half[0] + 1, spoil.half[1] + 1];
+    for (let x = -wide; x <= wide; x += step)
+      for (let z = spoil.z - back; z <= spoil.z + back; z += step) {
         const y = Math.max(0, spoil.over(x, z));
         soil += y * step * step;
         if (!y) continue;
