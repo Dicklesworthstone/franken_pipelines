@@ -17,7 +17,7 @@ const unfit = oil.left ? ` ${oil.left === 1 ? "One is" : `${oil.left} are`} left
 const older = facts.companies.reduce((n, c) => n + Object.keys(c.barrels_year ?? {}).length, 0);
 const total = (key: "miles" | "features") => LAYERS.reduce((sum, l) => sum + facts.totals[l][key], 0);
 export const miles = grouped(Math.round(total("miles")));
-export const about = `All ${miles} miles of oil and gas pipeline on the federal map, with the country’s gas moving through it. Shut a line and watch the pressure fall, or stand beside it in 3D.`;
+export const about = `All ${miles} miles of oil and gas pipeline on the federal map, with the country’s gas moving through it. Shut a gas line and watch the pressure fall, slam a valve on an oil line and watch the jump run, or stand beside it in 3D.`;
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 const bcf = (v: number) => grouped(Math.round(Math.abs(v)));
 
@@ -94,6 +94,7 @@ ${eyebrow("How it works")}
 <div><h3>The physics</h3><p>${copy("Gas pressure falls with friction and height, stations raise it again, and the pipes store gas as pressure. The solver is Rust, with [FrankenSim](https://frankensim.org)’s sparse factorization inside, and it runs in your browser. Pressures assume stations restore 1,000 psi, a typical figure for long lines, and the model adds a station of its own wherever a line would fall under 500, or arrive too low to join a bigger one.")}</p></div>
 <div><h3>The reports</h3><p>${copy(`Gas goes where contracts send it, and not only where it flows most easily. So each line over a state border gets a push toward the flow EIA reports there, weighed against friction, and the solver balances the whole country again with those pushes in. Fitted to every report at once, the map’s flows miss them by ${pct(facts.checks.fitted_error)}.`)}</p></div>
 <div><h3>The oil</h3><p>${copy(`Oil and fuel travel at a slow walk. The average barrel makes ${walk.toFixed(1)} mph, so 100 miles takes it ${Math.round(100 / walk)} hours. Each company’s speed comes from the barrel-miles it reported and what its pipes hold, and on the Trans-Alaska line it lands within 1% of the operator’s own figures. Of the ${oil.reports} volumes, ${older} come from an earlier report. Those lines have been sold since, or the latest report gives a speed no working pipe could have, or under a third of the usual volume.${unfit} What friction takes on the way is the solver’s work too.`)}</p></div>
+<div><h3>A slammed valve</h3><p>${copy("Pick an oil line and slam a valve shut on it. The oil stops, its pressure jumps, and the jump runs off along the pipe at the speed of sound, more than 1,600 miles an hour. It splits where lines join, turns back at the tanks where they end, and fades as it spends itself on the oil still moving ahead. At the valve the pressure keeps climbing for minutes, because the oil still on its way packs the line. The solver follows it all in steps of a tenth of a second. It has only the pipe in its way: no pumps, and none of the relief valves that catch such a jump on a real line.")}</p></div>
 <div><h3>The routes</h3><p>${copy("EIA’s routes are drawn for maps, so a line can sit some way from the pipe itself. To dig, call [811](https://call811.com) first.")}</p></div>
 </div>
 <h3>Sources</h3>

@@ -114,7 +114,22 @@ async function pass(browser: Browser, name: string, width: number, height: numbe
     need("the 3D view gives a gas speed", /mph/.test(await page.locator(".nat-stand").innerText()));
     await page.keyboard.press("Escape");
     await page.waitForSelector(".nat-stand", { state: "detached" });
-    console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut, 3D open in ${opened} ms at ${rate.toFixed(0)} frames a second`);
+
+    // Sunoco's crude line in Tennessee, with no other line within 40 km.
+    await page.goto(`${server.url.href}map/#at=-87.965,36.015,300`);
+    await page.reload();
+    await page.waitForSelector("[data-national][data-solved]", { timeout: 90_000 });
+    await page.locator(".nat-map").focus();
+    await page.keyboard.press("Enter");
+    await page.click('[data-do="slam"]', { timeout: 5000 });
+    await page.waitForSelector("[data-national][data-slammed]", { timeout: 30_000 });
+    await page.waitForFunction(() => /Rise at the valve after ([1-9]\d*:|0:[2-5])/.test(document.querySelector('[data-slot="side"]')!.textContent ?? ""), undefined, { timeout: 30_000 });
+    const rise = Number((await text("side")).match(/Rise at the valve after [\d:]+\s*([\d,]+) psi/)?.[1]?.replace(",", ""));
+    need(`the slammed valve reads ${rise} psi`, rise > 50 && rise < 500);
+    await shot("7-slam");
+    await page.click('[data-do="slam"]');
+    need("the valve opens again", !/Rise at the valve/.test(await text("side")));
+    console.log(`${name}: ${failed.length ? "FAILED" : "passed"}, solved in ${solved} ms, ${held}% delivered after two hours shut, 3D open in ${opened} ms at ${rate.toFixed(0)} frames a second, a rise of ${rise} psi on an oil line`);
   } catch (e) {
     failed.push(e instanceof Error ? e.message.split("\n")[0]! : String(e));
     await shot("failed").catch(() => undefined);

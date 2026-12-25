@@ -1,6 +1,7 @@
 /** The network solver in a thread of its own: one step of the national network can take a good part of a second. */
 import { fetched, flowFile, type FlowFile } from "./data";
 import { FlowNet, painted, type Totals } from "./flow";
+import type { Slam } from "./surge";
 
 export type Asked =
   | { do: "open"; wasm: string; data: string }
@@ -9,11 +10,13 @@ export type Asked =
   | { do: "stop"; place: number; off: boolean }
   | { do: "need"; scale: number }
   | { do: "friction"; lines: Float64Array }
+  | { do: "wave"; room: Float64Array; places: number; pieces: number; marks: number; call: number }
   | { do: "reset" };
 export type Told =
   | { said: "state"; flows: Float64Array; pressures: Float64Array; served: Float64Array; powers: Float64Array; flow: Float32Array; pressure: Float32Array; totals: Totals; ms: number; because: "open" | "step" | "reset" }
   | { said: "stopped"; place: number; count: number }
   | { said: "friction"; loss: Float64Array }
+  | { said: "wave"; slam: Slam; call: number }
   | { said: "refused"; why: string; asked: Asked["do"] };
 
 const page = self as unknown as { postMessage(told: Told, transfer?: Transferable[]): void; onmessage: ((e: MessageEvent<Asked>) => void) | null };
@@ -53,7 +56,10 @@ page.onmessage = ({ data }) => {
       } else if (data.do === "shut") net.shut(data.run, data.shut);
       else if (data.do === "need") net.need(data.scale);
       else if (data.do === "friction") page.postMessage({ said: "friction", loss: net.friction(data.lines) });
-      else page.postMessage({ said: "stopped", place: data.place, count: net.stop(data.place, data.off) });
+      else if (data.do === "wave") {
+        const slam = net.wave(data.room, data.places, data.pieces, data.marks);
+        page.postMessage({ said: "wave", slam, call: data.call }, [slam.film.buffer]);
+      } else page.postMessage({ said: "stopped", place: data.place, count: net.stop(data.place, data.off) });
     } catch (e) {
       page.postMessage({ said: "refused", why: e instanceof Error ? e.message : String(e), asked: data.do });
     }

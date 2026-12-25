@@ -6,12 +6,15 @@ import type { Asked, Told } from "./flow-worker";
 import { albers, bore, type Colour, drag, gasFlow, LEGEND, lonlat, long, nearestOn, pace, past, PRODUCT, PSI, RAMP, speed, stroll, style, wide, within } from "./look";
 import { liquids, moving } from "./oil";
 import { patch } from "./patch";
+import { atValve, type Slam, TAKE, type Valve, valve, wash } from "./surge";
 import { type Box, fit, NationalMap, ruler } from "./map";
 
 declare const LINES_URL: string, FLOW_URL: string, FACTS_URL: string, STATES_URL: string, ABROAD_URL: string, CANADA_URL: string, FLOW_WASM_URL: string, FLOW_WORKER_URL: string;
 
 /** Seconds of the network's own time in each step of the solver. */
 const STEP = 1800;
+/** Seconds of a wave's own time that pass in each second on the screen. */
+const HURRY = 12;
 const el = $(document, "[data-national]");
 const slot = (name: string) => $(el, `[data-slot="${name}"]`);
 const canvas = $<HTMLCanvasElement>(el, ".nat-map");
@@ -106,11 +109,24 @@ async function start() {
     const p = map.shape(link);
     for (let i = 0; i + 3 < p.length; i += 2) out.push(p[i]!, p[i + 1]!, p[i + 2]!, p[i + 3]!, ...c, width);
   };
+  /** A valve slammed shut on an oil line: what was sent to the solver, what it said, and the seconds since. */
+  let slammed: { valve: Valve; call: number; slam?: Slam; seconds: number } | undefined, calls = 0;
+  /** The panel is read out when a line is picked, and not again with every step of the gas or of a wave. */
+  const quiet = () => side.setAttribute("aria-live", playing || slammed?.slam ? "off" : "polite");
+  let still = new Float32Array();
+  const over = () => {
+    const wave = slammed?.slam ? wash(slammed.valve, slammed.slam, slammed.seconds) : [];
+    const all = new Float32Array(still.length + wave.length);
+    all.set(still);
+    all.set(wave, still.length);
+    map.setStrokes(all);
+  };
   const strokes = () => {
     const out: number[] = [], scale = map.view.scale;
     for (const ring of Object.values(outlines).flat()) for (let i = 0; i + 3 < ring.length; i += 2) out.push(ring[i]! * 100, ring[i + 1]! * 100, ring[i + 2]! * 100, ring[i + 3]! * 100, 0.2, 0.31, 0.31, 0.8);
     if (shutRuns.size) for (let i = 0; i < net.gas; i++) if (shutRuns.has(flow.run[i]! - 1)) along(i, [1, 0.45, 0.45], 5, out);
-    if (chosen) along(chosen.link, [1, 1, 1], 4.5, out);
+    // The picked line steps back while a wave runs on it.
+    if (chosen) along(chosen.link, slammed?.slam ? [0.42, 0.48, 0.5] : [1, 1, 1], slammed?.slam ? 3 : 4.5, out);
     if (away && awayOn >= 0) for (let k = away.starts[awayOn]!; k < away.starts[awayOn + 1]! - 1; k++) out.push(...away.points.subarray(k * 2, k * 2 + 4), 1, 1, 1, 4.5);
     if (shown.has("gas"))
       for (const s of facts.stations) {
@@ -126,7 +142,8 @@ async function start() {
       const c = [1, 3, 5].map((k) => parseInt(PRODUCT[layer].colour.slice(k, k + 2), 16) / 255) as [number, number, number];
       out.push(x, y, x, y, 1, 1, 1, w + 3, x, y, x, y, ...c, w);
     });
-    map.setStrokes(new Float32Array(out));
+    still = new Float32Array(out);
+    over();
   };
   const legend = () => {
     const at = slot("legend");
@@ -157,8 +174,7 @@ async function start() {
     playing = on;
     play.innerHTML = mark(on ? PAUSE : PLAY);
     play.setAttribute("aria-label", on ? "Pause" : "Carry on");
-    // Read out when a line is picked, and not again with every step.
-    side.setAttribute("aria-live", on ? "off" : "polite");
+    quiet();
     next();
   };
   const tell = () => {
@@ -185,6 +201,11 @@ async function start() {
       if (data.asked === "open") return unsolved();
       // It was asked for along with the opening, which has already said what is wrong.
       if (data.asked === "friction") return;
+      if (data.asked === "wave") {
+        slammed = undefined;
+        facing();
+        return say(`The wave can’t be followed here: ${data.why}`);
+      }
       if (data.asked === "reset") returning--;
       busy = false;
       if (data.asked === "step" && returning) return next();
@@ -193,6 +214,11 @@ async function start() {
     }
     if (data.said === "stopped") {
       if (!data.count) stopped.delete(data.place);
+      return;
+    }
+    if (data.said === "wave") {
+      // The reader may have picked another line, or opened the valve, before the answer came.
+      if (slammed?.call === data.call) roll(data.slam);
       return;
     }
     if (data.said === "friction") {
@@ -238,6 +264,30 @@ async function start() {
     if (chosen) facing();
   };
 
+  /** Runs the film of a slammed valve. With less motion asked for, it shows how the line stands at the end. */
+  const roll = (slam: Slam) => {
+    const mine = slammed!;
+    mine.slam = slam;
+    mine.seconds = reduced ? TAKE.length : 0;
+    let last = performance.now(), wrote = 0;
+    const turn = (now: number) => {
+      if (slammed !== mine) return;
+      // A page in the background gets no turns, and the film waits for it.
+      mine.seconds = Math.min(TAKE.length, mine.seconds + (Math.min(now - last, 100) / 1000) * HURRY);
+      last = now;
+      over();
+      if (now - wrote > 250 || mine.seconds === TAKE.length) {
+        wrote = now;
+        facing();
+      }
+      if (mine.seconds < TAKE.length) requestAnimationFrame(turn);
+    };
+    quiet();
+    strokes();
+    requestAnimationFrame(turn);
+    el.dataset.slammed = slam.jump.toFixed(0);
+  };
+
   /* ---------- The picked line ---------- */
   const runOf = (link: number) => (link < net.gas ? flow.run[link]! - 1 : -1);
   const station = (link: number) => {
@@ -263,6 +313,12 @@ async function start() {
       const m = moves(net.company[i]!, layer), l = lost(i), year = facts.companies[net.company[i]!]!.barrels_year?.[layer];
       if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", `Reported${year ? ` for ${year}` : ""}`)], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
       if (l) rows.push(["Lost to friction", drag(l), tag("modelled", "Simulated")]);
+      if (slammed?.slam) {
+        const { valve: v, slam, seconds } = slammed, rise = atValve(v, slam, seconds) / PSI, time = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+        // First, where they can be seen on a phone while the wave runs.
+        rows.unshift([`Rise at the valve after ${time}`, `${fmt(rise)} psi`, tag("modelled", "Simulated")], ["The wave runs both ways at", `${fmt(slam.sound * 2.23694)} mph`, tag("modelled", "Worked out")]);
+        if (slam.half) rows.splice(2, 0, ["Its front is down to half in", `${fmt(slam.half / 1609.344)} miles`, tag("modelled", "Simulated")]);
+      }
     }
     rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
     const st = station(i);
@@ -277,12 +333,14 @@ async function start() {
 <p class="nat-kind" style="--c:${PRODUCT[layer].colour}"><i></i>${PRODUCT[layer].name}${kind ? ` · ${kind}` : ""}</p>
 <h2>${esc(owner.name)}</h2><p>${long(net.miles[i]! / 1000)} drawn here${where}, of ${long(owner.miles[layer] ?? 0)} on the map</p>
 <dl>${rows.map(([k, v, t]) => `<div><dt>${k}</dt><dd>${v}</dd>${t}</div>`).join("")}</dl>
-<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
+<div class="nat-acts"><button type="button" class="btn go sm" data-do="stand"${standing ? ' aria-busy="true"' : ""}>${standing ? "Loading the ground…" : "Stand here in 3D"}</button>${i >= net.gas && ready && moves(net.company[i]!, layer) ? act("slam", slammed ? "Open the valve" : "Slam a valve shut", !!slammed) : ""}${r >= 0 && ready ? act("shut", shut ? "Open it again" : "Shut this line", shut) : ""}${place >= 0 && ready ? act("stop", stopped.has(place) ? "Start the station" : "Stop the station", stopped.has(place)) : ""}${act("whole", "Whole company")}</div>
 <p class="nat-at">${lat.toFixed(3)}° N, ${Math.abs(lon).toFixed(3)}° W</p>`);
     side.hidden = false;
   };
   const choose = (link: number, x: number, y: number) => {
     chosen = link < 0 ? null : { link, x, y };
+    slammed = undefined;
+    quiet();
     awayOn = pointOn = -1;
     if (company >= 0) {
       company = -1;
@@ -509,7 +567,19 @@ async function start() {
     else if (!chosen) return;
     else if (what === "whole") whole(net.company[chosen.link]!);
     else if (what === "stand") void stand(chosen);
-    else if (what === "shut" || what === "stop") {
+    else if (what === "slam") {
+      if (slammed) slammed = undefined;
+      else {
+        const { link, x, y } = chosen, m = moves(net.company[link]!, layerOf(link))!, v = valve(net, link, x, y, m.speed, flow.head.rough);
+        slammed = { valve: v, call: ++calls, seconds: 0 };
+        ask({ do: "wave", room: v.room, places: v.places, pieces: v.pieces, marks: v.marks, call: calls });
+        // Wide enough to see it fade, and near enough to see it move, clear of the panel.
+        go([x - 130_000, y - 130_000, x + 130_000, y + 130_000]);
+      }
+      quiet();
+      strokes();
+      facing();
+    } else if (what === "shut" || what === "stop") {
       const at = what === "shut" ? runOf(chosen.link) : pumped(chosen.link);
       if (at < 0) return;
       if (what === "shut") ask({ do: "shut", run: at, shut: flip(shutRuns, at) });

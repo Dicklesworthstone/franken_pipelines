@@ -8,11 +8,11 @@ import { bore } from "./look";
 
 /** Cubic metres in a barrel, metres in a mile. */
 const BARREL = 0.158987294928, MILE = 1609.344;
-/** A typical density, kg/m³, and viscosity, Pa·s, for each in a buried line. */
-export const LIQUID: Record<Exclude<Layer, "gas">, { rho: number; mu: number }> = {
-  crude: { rho: 850, mu: 8e-3 },
-  products: { rho: 780, mu: 1.2e-3 },
-  hgl: { rho: 510, mu: 1.3e-4 },
+/** A typical density, kg/m³, viscosity, Pa·s, and speed of sound, m/s, for each in a buried line. */
+export const LIQUID: Record<Exclude<Layer, "gas">, { rho: number; mu: number; sound: number }> = {
+  crude: { rho: 850, mu: 8e-3, sound: 1350 },
+  products: { rho: 780, mu: 1.2e-3, sound: 1250 },
+  hgl: { rho: 510, mu: 1.3e-4, sound: 800 },
 };
 /** The most API RP 14E allows a liquid in steel pipe, 15 feet a second. */
 const FASTEST = 15 * 0.3048;

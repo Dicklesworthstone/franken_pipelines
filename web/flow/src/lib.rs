@@ -10,10 +10,12 @@
 
 pub mod net;
 pub mod pipe;
+pub mod wave;
 
 use net::{Net, Refused};
 use pipe::{Gas, Run};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use wave::{Liquid, Piece, Place, Take, Wave};
 
 /// Numbers for each run and each place, in the order the page sends them.
 const RUN: usize = 8;
@@ -48,10 +50,41 @@ pub fn read(places: usize, runs: usize, v: &[f64]) -> Result<Net, Refused> {
     Ok(net)
 }
 
+/// Numbers before the pieces of a line, and for each piece.
+const LINE: usize = 8;
+const PIECE: usize = 7;
+
+/// Reads a line with a valve shutting on it, and follows the wave: rho, mu, sound, rough, then the time the valve takes, the
+/// step, the time to follow and the time between pictures. Then a, b, length, bore, pipes, speed and marks of every piece, and
+/// for every place 0 where lines meet, 1 where one goes on, 2 for a tank, 3 before the valve and 4 after it.
+pub fn shut(places: usize, pieces: usize, v: &[f64]) -> Result<Wave, Refused> {
+    if v.len() != LINE + pieces * PIECE + places {
+        return Err(format!("{} numbers don't describe {places} places and {pieces} pieces", v.len()));
+    }
+    let column = |k: usize| &v[LINE + k * pieces..LINE + (k + 1) * pieces];
+    let whole = |x: f64| if (0.0..1e6).contains(&x) && x.fract() == 0.0 { Ok(x as usize) } else { Err(format!("{x} is no count or place")) };
+    let mut list = Vec::with_capacity(pieces);
+    for i in 0..pieces {
+        let [a, b, length, bore, pipes, speed, marks] = [0, 1, 2, 3, 4, 5, 6].map(|k| column(k)[i]);
+        list.push(Piece { a: whole(a)?, b: whole(b)?, length, bore, pipes, speed, marks: whole(marks)? });
+    }
+    let stands = v[LINE + pieces * PIECE..].iter().map(|k| match whole(*k)? {
+        0 => Ok(Place::Joint),
+        1 => Ok(Place::On),
+        2 => Ok(Place::Tank),
+        3 => Ok(Place::Before),
+        4 => Ok(Place::After),
+        k => Err(format!("{k} is no kind of place")),
+    });
+    let stands = stands.collect::<Result<Vec<_>, Refused>>()?;
+    wave::follow(&Liquid { rho: v[0], mu: v[1], sound: v[2] }, v[3], &list, &stands, &Take { shut: v[4], step: v[5], length: v[6], frame: v[7] })
+}
+
 #[derive(Default)]
 struct Desk {
     room: Vec<f64>,
     net: Option<Net>,
+    wave: Option<Wave>,
     out: Vec<f64>,
     text: String,
 }
@@ -80,7 +113,7 @@ fn with(f: impl FnOnce(&mut Net) -> Result<f64, Refused>) -> f64 {
 /// The page's calls.
 #[allow(unsafe_code)]
 pub mod exports {
-    use super::{Desk, desk, net, read, with};
+    use super::{Desk, desk, net, read, shut, with};
 
     /// Space for `n` numbers, to be filled before [`fl_open`].
     #[unsafe(no_mangle)]
@@ -140,6 +173,40 @@ pub mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn fl_stop(place: usize, off: u32) -> f64 {
         with(|n| Ok(n.stop(place, off != 0) as f64))
+    }
+
+    /// Follows the wave of a valve shutting on the line in the room. See [`crate::shut`]. Returns the pictures in the film.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fl_wave(places: usize, pieces: usize) -> f64 {
+        let mut d = desk();
+        let d = d.get_or_insert_with(Desk::default);
+        let room = std::mem::take(&mut d.room);
+        match shut(places, pieces, &room) {
+            Ok(w) => {
+                let frames = w.frames as f64;
+                d.out = vec![w.jump, w.sound, w.half.unwrap_or(0.0)];
+                d.wave = Some(w);
+                frames
+            }
+            Err(why) => {
+                d.wave = None;
+                d.text = why;
+                -1.0
+            }
+        }
+    }
+
+    /// Points at the last wave: 0 its jump (Pa), its speed (m/s) and how far it goes before losing half its height (m, 0 if it
+    /// never does), 1 its film.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn fl_waved(which: u32) -> *const f64 {
+        let mut d = desk();
+        let d = d.get_or_insert_with(Desk::default);
+        match (which, d.wave.as_ref()) {
+            (_, None) => std::ptr::null(),
+            (0, _) => d.out.as_ptr(),
+            (_, Some(w)) => w.film.as_ptr(),
+        }
     }
 
     /// Scales every delivery: 1 for the year's average.

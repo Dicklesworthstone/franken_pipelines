@@ -1,5 +1,6 @@
 /** The network solver, web/flow, compiled to wasm: the gas network's flows and pressures, now and as they change. */
 import type { FlowFile } from "./data";
+import type { Slam } from "./surge";
 
 /** Viscosity of pipeline gas in the line, Pa·s. The file carries the gas's other properties. */
 const MU = 1.1e-5;
@@ -14,6 +15,8 @@ interface Exports {
   fl_need(scale: number): number;
   fl_out(which: number): number;
   fl_liquid(q: number, bore: number, rough: number, length: number, rho: number, mu: number, from: number, to: number): number;
+  fl_wave(places: number, pieces: number): number;
+  fl_waved(which: number): number;
   fl_text(): number;
   fl_text_len(): number;
 }
@@ -75,6 +78,14 @@ export class FlowNet {
       const [v, bore, rho, mu] = lines.subarray(i * 4, i * 4 + 4) as unknown as [number, number, number, number];
       return this.x.fl_liquid(v * (Math.PI / 4) * bore ** 2, bore, this.file.head.rough, 1, rho, mu, 0, 0);
     });
+  }
+  /** Follows the wave of a valve shutting on a line. `room` is what `surge.ts` packs, and `marks` its numbers a picture. */
+  wave(room: Float64Array, places: number, pieces: number, marks: number): Slam {
+    const at = this.x.fl_room(room.length);
+    new Float64Array(this.x.memory.buffer, at, room.length).set(room);
+    const frames = this.told(this.x.fl_wave(places, pieces));
+    const [jump, sound, half] = new Float64Array(this.x.memory.buffer, this.x.fl_waved(0), 3);
+    return { jump: jump!, sound: sound!, half: half!, frames, film: Float32Array.from(new Float64Array(this.x.memory.buffer, this.x.fl_waved(1), frames * marks)) };
   }
   /** Flow in each run, standard m³/s from a to b. The arrays are copies. */
   flows = () => this.out(0, this.file.runs).slice();
