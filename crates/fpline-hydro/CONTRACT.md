@@ -72,7 +72,9 @@ Single-phase gas at one temperature. Steps of up to 30 minutes with θ from 0.50
 a sudden trip; the default is 0.55, with steps of 5 minutes that start at 30 seconds after an event. `tests/adequacy.rs`
 holds that default to D-15's contract on 100 made-up days of each fixture network, against steps of a minute at most on a
 mesh four times as fine: 1% of the day's swing in linepack, 0.05 MPa on the lowest delivery and 1% of shaft work at the
-95th percentile. Up to 1,500 places. The surge check covers one level line with a tank at its start.
+95th percentile. It holds it to the same contract on the same days against the acoustic solver in `tests/acoustic` (R3 of
+GATE-PHYS-ADEQ), which follows every sound wave, keeps the convective term and shares no code with this crate. Both passed
+in the verifier's run at 0c9ca39b on 2026-12-24. Up to 1,500 places. The surge check covers one level line with a tank at its start.
 
 `Model::choose` measures the same three on the caller's own network and events, for the settled state and for steps from
 30 minutes down to 2, and names the cheapest that is accurate enough. It judges the steps and the cells, not the
@@ -89,8 +91,6 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 - Temperature along the pipe, gas composition and quality tracking.
 - Compressor maps with surge, choke and speed limits (refusal 135), and units run in parallel or in series.
 - The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
-- GATE-PHYS-ADEQ's comparison with the acoustic solver (R3, in `tests/acoustic`). It is written but hasn't completed a
-  run yet.
 - `Model::daily_change` gives the range that unsure inputs put on a day's change in stored gas. It leaves out what the
   model gets wrong, and it has no second equation of state (GERG-2008 or DETAIL) to give §13.9's `eos_model_gap`.
 - Calibration (GATE-HYD-CAL).
