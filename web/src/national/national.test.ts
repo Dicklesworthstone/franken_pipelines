@@ -193,20 +193,36 @@ test("oil moves as fast as the companies' own figures say it does", () => {
   // https://alyeska-pipe.com/?p=1290
   expect(Math.abs(volume(48, 1, 800) / 9_059_057 - 1)).toBeLessThan(0.01);
   expect(Math.abs(mph("Alyeska Pipeline", "crude") / (800 / ((9_059_057 / 462_821) * 24)) - 1)).toBeLessThan(0.01);
-  // Colonial says gasoline in its first main line makes about 4 mph. Its whole system, branches too, has to come out slower.
+  // EIA says gasoline on Colonial moves at about 5 mph, and Colonial itself says about 4. Neither is a measured average.
+  // https://www.eia.gov/todayinenergy/detail.php?id=28032
   // https://www.colpipe.com/news/in-the-news/colonial-pipeline-101-know-colonial
-  expect(mph("Colonial Pipeline Co", "products")).toBeGreaterThan(2);
-  expect(mph("Colonial Pipeline Co", "products")).toBeLessThan(4);
-  expect(average(net, of) * 2.236936).toBeCloseTo(2.3, 1);
+  const colonial = mph("Colonial Pipeline Co", "products");
+  expect(colonial).toBeGreaterThan(4);
+  expect(colonial).toBeLessThan(6);
+  // Nor can the system average more than its first main line makes when full: 1.37 million barrels a day in 40-inch pipe.
+  // https://www.spglobal.com/commodity-insights/en/news-research/latest-news/refined-products/040425-colonial-pipeline-shippers-face-off-in-gasoline-liquidity-grade-volatility-tariff-feud
+  expect(colonial).toBeLessThan(1.37e6 / volume(40, 1, 1) / 24);
+  expect(average(net, of) * 2.236936).toBeCloseTo(3.3, 1);
+});
+
+test("two pipes side by side carry twice as much, no faster", () => {
+  // 100 miles of 24-inch line. The reported flow is what each pipe carries, so doubling the pipe leaves the speed alone.
+  const line = (strands: number) => ({ ...net, gas: 0, links: 1, company: Uint16Array.of(0), layer: Uint8Array.of(1), miles: Uint32Array.of(100_000), inches: Uint8Array.of(24), strands: Uint8Array.of(strands) });
+  const said = { ...facts, companies: [{ name: "A company", miles: { crude: 100 }, barrels_a_day: { crude: 200_000 } }] };
+  const speed = (strands: number) => moving(line(strands), said).of.get(1)!.speed * 2.236936;
+  expect(speed(1)).toBeCloseTo(200_000 / volume(24, 1, 1) / 24, 3);
+  expect(speed(2)).toBeCloseTo(speed(1), 9);
 });
 
 test("a report that no pipe could match is left out, and only those", () => {
   const { of, reports, left } = moving(net, facts);
   const out = facts.companies.flatMap((c, i) => LAYERS.flatMap((l, k) => (c.barrels_a_day?.[l] && !of.has(i * LAYERS.length + k) ? [`${c.name}, ${l}`] : [])));
-  // Two would need oil at 14 and 30 mph. The third would take two and a half years to go 100 miles.
-  expect(out.sort()).toEqual(["Genesis Energy, crude", "Tallgrass Energy, crude", "Western Gas, crude"]);
-  expect([reports, left]).toEqual([77, 3]);
-  for (const { speed } of of.values()) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 5.1)) throw Error(`${speed} m/s`);
+  // Three would need it at 18, 32 and 45 mph. The fourth would take two years to go 100 miles.
+  expect(out.sort()).toEqual(["EnLink Midstream, hgl", "Genesis Energy, crude", "Tallgrass Energy, crude", "Western Gas, crude"]);
+  expect([reports, left]).toEqual([77, 4]);
+  // Oil pipelines are said to run at 3 to 8 mph. An average can be lower, but none that is kept is higher.
+  // https://s3.documentcloud.org/documents/3891297/Briefing-Paper-Page-9-Pipeline-Safety.pdf
+  for (const [at, { speed }] of of) if (!(speed * 2.236936 > 0.01 && speed * 2.236936 < 8)) throw Error(`${facts.companies[Math.floor(at / LAYERS.length)]!.name}: ${speed * 2.236936} mph`);
 });
 
 test("speeds and friction read as a person would say them", () => {

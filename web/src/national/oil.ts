@@ -20,7 +20,7 @@ const FASTEST = 15 * 0.3048;
 const SLOWEST = (100 * MILE) / (365 * 86400);
 
 export interface Moving {
-  /** The company's average flow, barrels a day, and the average speed of what it moves, m/s. */
+  /** The average flow in one of the company's pipes, barrels a day, and the average speed of what it moves, m/s. */
   barrels: number;
   speed: number;
 }
@@ -28,18 +28,19 @@ export const volume = (inches: number, strands: number, miles: number) => ((Math
 
 /** What each company moves of each liquid, by `company * LAYERS.length + layer`, and how many reports no pipe could match. */
 export function moving(net: Lines, facts: Facts): { of: Map<number, Moving>; reports: number; left: number } {
-  const holds = new Map<number, [barrels: number, miles: number]>();
+  const holds = new Map<number, [barrels: number, pipe: number]>();
   for (let i = net.gas; i < net.links; i++) {
     const at = net.company[i]! * LAYERS.length + net.layer[i]!, miles = net.miles[i]! / 1000, sum = holds.get(at) ?? [0, 0];
-    holds.set(at, [sum[0] + volume(net.inches[i]!, net.strands[i]!, miles), sum[1] + miles]);
+    // The build spread the barrel-miles over miles of pipe, and pipes side by side each have their own.
+    holds.set(at, [sum[0] + volume(net.inches[i]!, net.strands[i]!, miles), sum[1] + miles * net.strands[i]!]);
   }
   const of = new Map<number, Moving>();
   let reports = 0;
-  for (const [at, [held, miles]] of holds) {
+  for (const [at, [held, pipe]] of holds) {
     const barrels = facts.companies[Math.floor(at / LAYERS.length)]!.barrels_a_day?.[LAYERS[at % LAYERS.length]!];
     if (!barrels) continue;
     reports++;
-    const speed = (((barrels * miles) / held) * MILE) / 86400;
+    const speed = (((barrels * pipe) / held) * MILE) / 86400;
     if (speed >= SLOWEST && speed <= FASTEST) of.set(at, { barrels, speed });
   }
   return { of, reports, left: reports - of.size };

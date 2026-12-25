@@ -310,7 +310,7 @@ export async function open(spot: Spot): Promise<void> {
   if (gas && spot.flow) rows.push(["Gas moving", gasFlow(spot.flow), "modelled", "Simulated"]);
   if (gas && spot.pressure) rows.push(["Pressure", `${fmt(spot.pressure / PSI)} psi`, "modelled", "Simulated"]);
   if (gas && pace) rows.push(["Gas speed", `${fmt(Math.abs(pace) * 2.23694, 1)} mph`, "modelled", "Simulated"]);
-  if (spot.oil) rows.push(["Company’s average flow", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
+  if (spot.oil) rows.push(["In the company’s average pipe", `${fmt(spot.oil.barrels)} barrels a day`, "reported", "Reported"], ["Average speed", stroll(spot.oil.speed), "modelled", "Worked out"]);
   if (spot.loss) rows.push(["Lost to friction", drag(spot.loss), "modelled", "Simulated"]);
   rows.push(["Pipe", `${spot.inches} inches${spot.strands > 1 ? `, ${spot.strands} side by side` : ""}`, "assumed", "Estimated"], ["Soil over it", "3 feet, the usual depth", "assumed", "Assumed"], ["Ground here", `${fmt(land.sea * 3.28084)} feet above the sea`, "reported", "Surveyed"]);
   box.innerHTML = `<div class="nat-stand-top"><div><p class="nat-kind" style="--c:${PRODUCT[spot.layer].colour}"><i></i>${PRODUCT[spot.layer].name}</p><h2>${esc(spot.owner)}</h2></div><button type="button" class="nat-x" data-do="close" aria-label="Close the 3D view">×</button></div>

@@ -261,7 +261,7 @@ async function start() {
       if (p && !shut) rows.push(["Gas speed", `${fmt(speed(q, p, net.inches[i]!, net.strands[i]!, flow.gas) * 2.23694, 1)} mph`, tag("modelled", "Simulated")]);
     } else {
       const m = moves(net.company[i]!, layer), l = lost(i);
-      if (m) rows.push(["Company’s average flow", `${fmt(m.barrels)} barrels a day`, tag("reported", "Reported")], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
+      if (m) rows.push(["In the company’s average pipe", `${fmt(m.barrels)} barrels a day`, tag("reported", "Reported")], ["Average speed", stroll(m.speed), tag("modelled", "Worked out")]);
       if (l) rows.push(["Lost to friction", drag(l), tag("modelled", "Simulated")]);
     }
     rows.push(["Pipe", `${net.inches[i]} inches${net.strands[i]! > 1 ? `, ${net.strands[i]} side by side` : ""}`, tag("assumed", "Estimated")]);
