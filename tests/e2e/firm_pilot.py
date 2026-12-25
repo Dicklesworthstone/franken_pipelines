@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 import cargo_parent
 import testlog_v1 as tl
@@ -62,9 +63,23 @@ class Pilot:
         return decode(os.environ[self.prefix + key])
 
 
+class Broken(AssertionError):
+    """One of the pilots' own rules failed. Its text comes from these files, so it can be printed."""
+
+
 def require(condition, rule="V-13"):
     if not condition:
-        raise AssertionError(rule)
+        raise Broken(rule)
+
+
+# What a refusal may never show: identifiers and quantities from the filings.
+WITHHELD = (b"CTR-", b"0001250", b"000900", b"1250.50", b"00420", b"ff_", b"0000750", b"cr_", b"pev_", b"SYS-GAS-")
+
+
+def shown(line):
+    """The withheld strings in a reply. Every envelope has the flag tariff_effectiveness_claim, and that name holds "ff_"."""
+    line = line.replace(b'"tariff_effectiveness_claim":false', b"")
+    return [k.decode() for k in WITHHELD if k in line]
 
 
 def unique(pairs):
@@ -253,8 +268,8 @@ class Evidence:
             require(not data and ref["title"] == self.registries.refusals[ref["code"]]["name"], "V-09")
             code = int(ref["code"].removeprefix("FPLINE-REF-"))
             require(p.returncode == self.registries.refusals[ref["code"]]["exit"])
-            require(not any(k in p.stdout for k in (b"CTR-", b"0001250", b"000900", b"1250.50",
-                        b"00420", b"ff_", b"0000750", b"cr_", b"pev_", b"SYS-GAS-")), "V-14")
+            found = shown(p.stdout)
+            require(not found, f"V-14 the {slot} {fault} refusal shows {found}")
         else:
             require(envelope["event"] == "result" and envelope["refusal"] is None and p.returncode == 0)
         name = f"fault.{slot}_{fault}" if fault else f"exec.{slot}.{step}"
@@ -306,5 +321,8 @@ def main(spec, exercise, before=None):
     except (ArithmeticError, AssertionError, IndexError, KeyError, OSError, ValueError, TypeError,
             subprocess.SubprocessError) as e:
         match = re.search(r"\bV-\d\d\b", str(e))
-        print("log_invalid:" + (match[0] if match else "V-02"), file=sys.stderr)
+        # Other exceptions can quote what they were given, so only their place is printed.
+        print("log_invalid:" + (str(e) if isinstance(e, Broken) else match[0] if match else "V-02"), file=sys.stderr)
+        at = [f for f in traceback.extract_tb(e.__traceback__) if f.name != "require"][-1]
+        print(f"{type(e).__name__} at {Path(at.filename).name}:{at.lineno}, in {at.name}", file=sys.stderr)
         sys.exit(8)
