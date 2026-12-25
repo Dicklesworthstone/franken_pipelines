@@ -357,6 +357,17 @@ def comparison(name, rc, expected, actual, denied):
                 decision="refused" if refused else "accepted" if ok else "none", refusal=denied)
 
 
+def differences(expected, actual):
+    """The fields of a failed step that differ, for a caller that cannot see the log."""
+    if expected == actual:
+        return "the answer is right, the refusal code or the exit is not"
+    if not (isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual)):
+        return f"wanted {json.dumps(expected)[:300]}, got {json.dumps(actual)[:300]}"
+    found = [f"[{i}].{key}: wanted {json.dumps(a.get(key))[:120]}, got {json.dumps(b.get(key))[:120]}"
+             for i, (a, b) in enumerate(zip(expected, actual)) for key in sorted({*a, *b}) if a.get(key) != b.get(key)]
+    return "; ".join(found[:8]) + (f"; and {len(found) - 8} more" if len(found) > 8 else "")
+
+
 def main():
     probe, digest = station.reader()
     daemon = os.environ.get("FPLINED_BIN")
@@ -398,7 +409,10 @@ def main():
             inputs[side + "_approved_paper"] = "blake3:" + packet[side]["revisions"][0]["digest"]
             inputs[side + "_meter_plan"] = "blake3:" + packet[side]["plan_digest"]
         start = time.monotonic_ns()
-        run = subprocess.run(command, input=raw, capture_output=True, timeout=120, check=False)
+        try:
+            run = subprocess.run(command, input=raw, capture_output=True, timeout=120, check=False)
+        except subprocess.TimeoutExpired as late:
+            raise ValueError(f"{name}: no answer from the reader in {late.timeout} s") from late
         elapsed = (time.monotonic_ns() - start) / 1e6
         marker = b"BD1018_JSON:"
         lines = [line.split(marker, 1)[1] for line in run.stdout.splitlines() if marker in line]
@@ -416,11 +430,16 @@ def main():
         execution = dict(bin="service", bin_digest=digest, argv=command, env={}, exit=rc if rc >= 0 else None,
                          signal=-rc if rc < 0 else None, outcome="exit_no_envelope" if rc >= 0 else "signal",
                          envelope_digest=None, envelope_event=None, anchor_before=None, anchor_after=None, certs=[])
+        outcome = comparison(name, rc, expected, actual, result.get("refusal"))
+        if outcome["verdict"] != "PASS":
+            # The Rust caller prints stderr. The log itself stays on the worker.
+            said = run.stderr.decode(errors="replace").strip()[-400:]
+            print(f"{name} failed after {elapsed / 1000:.1f} s with exit {rc}: {differences(expected, actual)}"
+                  + (f"\n  reader: {said}" if said else ""), file=sys.stderr)
         log.emit(step=name, inputs=inputs, seed=dict(kind="lab", value="0"),
                  expected=dict(tl.capture_typed_value(expected), src="spec:BD-1018"),
                  observed=tl.capture_typed_value(actual), cmp_op="eq", fault=None,
-                 exec_rec=execution, elapsed_ms=elapsed,
-                 **comparison(name, rc, expected, actual, result.get("refusal")))
+                 exec_rec=execution, elapsed_ms=elapsed, **outcome)
     out = os.environ.get("FPLINE_TESTLOG_OUT") or str(Path(tempfile.mkdtemp(
         prefix="bd1018-", dir=os.environ.get("BIG_SCRATCH"))) / "recovery.ndjson")
     report = log.finish_and_write(out)
