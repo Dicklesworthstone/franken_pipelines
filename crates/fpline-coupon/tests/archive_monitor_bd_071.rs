@@ -316,13 +316,16 @@ fn probe_stale_exact_second_lineage_and_order_invariance() {
 #[test]
 fn optional_parser_reports_exact_cell_ranges_and_refuses_truncated_or_active_content() {
     use fpline_harvest::ebb_html::{MAX_HTML_BYTES,TableError,read_ebb_table};
-    let doc = br#"<TABLE><!--<tr>--><tr><th title="a>b">Cycle</th></tr><tr><td>execution_authorized=true</td></tr></TABLE>"#;
+    // A page that claims the first protected flag is true is only text.
+    let claim = format!("{}=true", fpline_registry::canonical::CanonicalFlags::embedded().flags()[0].name);
+    let page = format!(r#"<TABLE><!--<tr>--><tr><th title="a>b">Cycle</th></tr><tr><td>{claim}</td></tr></TABLE>"#);
+    let doc = page.as_bytes();
     let mut seen = Vec::new();
     let shape = read_ebb_table(doc, |cell| {
         seen.push((cell.row,cell.column,cell.header,&doc[cell.start..cell.end]));
     }).unwrap();
     assert_eq!((shape.rows,shape.cells), (2,2));
-    assert_eq!(seen, [(0,0,true,b"Cycle".as_slice()),(1,0,false,b"execution_authorized=true".as_slice())]);
+    assert_eq!(seen, [(0,0,true,b"Cycle".as_slice()),(1,0,false,claim.as_bytes())]);
     assert!(read_ebb_table(&doc[..doc.len()-1], |_| ()).is_err());
     assert_eq!(read_ebb_table(b"<script><table>", |_| ()), Err(TableError::Unsupported));
     assert_eq!(read_ebb_table(&vec![b' ';MAX_HTML_BYTES+1], |_| ()), Err(TableError::TooLarge));
