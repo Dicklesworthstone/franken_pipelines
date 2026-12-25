@@ -26,7 +26,8 @@ fn scratch_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let p = std::env::temp_dir().join(format!("b101_{tag}_{}_{:x}", std::process::id(), nanos & 0xFFFF));
+    // Under /tmp because it can hold a Unix socket, whose path can be 107 bytes: an rch worker's temporary folder alone is 80.
+    let p = PathBuf::from("/tmp").join(format!("b101_{tag}_{}_{:x}", std::process::id(), nanos & 0xFFFF));
     fs::create_dir_all(&p).expect("create temp dir");
     p
 }

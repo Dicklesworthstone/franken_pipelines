@@ -20,7 +20,8 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         .unwrap_or_else(|| daemon.with_file_name("fpline"));
     assert!(cli.is_file(), "supply same-candidate fpline through FPLINE_BIN");
     let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-    let dir = std::env::temp_dir().join(format!("bd{number}-{}-{}", std::process::id(), start.as_nanos()));
+    // Under /tmp because it holds a Unix socket, whose path can be 107 bytes: an rch worker's temporary folder alone is 80.
+    let dir = Path::new("/tmp").join(format!("bd{number}-{}-{}", std::process::id(), start.as_nanos()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let log = dir.join("forecast.ndjson");
     // Use the same prepublication fixture as the signed filing tests. The

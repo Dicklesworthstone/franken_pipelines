@@ -33,7 +33,8 @@ fn private_dir(name: &str) -> PathBuf {
             })
         })
     });
-    let base = if trusted { candidate } else { PathBuf::from("/tmp") };
+    // Up to 48 more bytes follow, and a Unix socket's path can be 103 on a Mac.
+    let base = if trusted && candidate.as_os_str().len() <= 55 { candidate } else { PathBuf::from("/tmp") };
     let nonce = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() & 0xffff_ffff) as u32;
     let short: String = name.chars().take(12).collect();
     let path = base.join(format!(

@@ -5546,6 +5546,7 @@ mod tests {
                     "books.trial-balance.explain" => "books.trial_balance.explain",
                     "prover.lauf-posterior.run" => "prover.lauf_posterior.run",
                     "tariff.true-up.prepare" => "tariff.true_up.prepare",
+                    "tariff.true-up.check" => "tariff.true_up.check",
                     other => other,
                 };
                 assert_eq!(inv.verb, expected, "verb routing mismatch for example {argv:?}");
