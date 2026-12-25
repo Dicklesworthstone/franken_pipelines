@@ -35,6 +35,8 @@ const ROUNDS: usize = 200;
 /// A step has settled when no flow changes by more than this share of all the gas moving, and no pressure by this share of
 /// [`TOP`]. Every round balances each place on its own, so gas is accounted for far more closely than this.
 const SETTLED: f64 = 1e-7;
+/// The most gas a solve may lose track of at any one place, as a share of all the gas moving. Past it there is no answer.
+const LOST: f64 = 1e-4;
 /// How far a station's suction may fall under what its ratio gives before it is put right within the step and not at the
 /// start of the next. At 1% halving a step halves its error; at 25% the lag of the stations swamps it.
 const BAND: f64 = 0.01;
@@ -318,12 +320,19 @@ impl Net {
                 return Err(format!("the flows hadn't settled after {round} rounds"));
             }
         }
-        report.imbalance = self.gap(&q, &put, None) / scale;
+        report.imbalance = self.accounted(&q, &put, None, scale)?;
         self.flow = q;
         Ok(report)
     }
 
-    /// The largest gap at any place between flows and what is put in, less what the place stores.
+    /// The largest gap at any place as a share of `scale`, all the gas moving. More than [`LOST`] is refused.
+    fn accounted(&self, q: &[f64], put: &[f64], stored: Option<&[f64]>, scale: f64) -> Result<f64, Refused> {
+        let lost = self.gap(q, put, stored) / scale;
+        if lost > LOST { Err(format!("the solve lost track of {:.2}% of the gas", lost * 100.0)) } else { Ok(lost) }
+    }
+
+    /// The largest gap at any place between flows and what is put in, less what the place stores. A flow that is no number
+    /// leaves no bound on it.
     fn gap(&self, q: &[f64], put: &[f64], stored: Option<&[f64]>) -> f64 {
         let mut left = put.to_vec();
         for (r, q) in self.runs.iter().zip(q) {
@@ -335,7 +344,7 @@ impl Net {
                 *l -= s;
             }
         }
-        left.iter().fold(0.0, |m: f64, v| m.max(v.abs()))
+        left.iter().fold(0.0, |m: f64, v| if v.is_nan() { f64::INFINITY } else { m.max(v.abs()) })
     }
 
     /// Every place once, each after the places its gas comes from. Where gas is driven round in a circle there is no such
@@ -592,10 +601,7 @@ impl Net {
         }
         let put: Vec<f64> = (0..n).map(|i| self.wants(i) * self.served[i]).collect();
         let stored: Vec<f64> = (0..n).map(|i| self.hold[i] * (p[i] - old[i]) / dt).collect();
-        report.imbalance = self.gap(&q, &put, Some(&stored)) / scale;
-        if report.imbalance > 1e-4 {
-            return Err(format!("a step of {dt} s lost track of {:.2}% of the gas", report.imbalance * 100.0));
-        }
+        report.imbalance = self.accounted(&q, &put, Some(&stored), scale)?;
         self.pressure = p;
         self.flow = q;
         Ok(report)
@@ -661,5 +667,23 @@ impl Net {
         let high = self.pressure[if f.way > 0.0 { self.runs[i].b } else { self.runs[i].a }];
         let ratio = (1.0 - f.now.abs() / (high * high)).max(1e-6).powf(-0.5 / f.count);
         f.count * compression(&self.gas, self.flow[i], high / ratio, high)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_that_loses_gas_or_is_no_number_is_refused() {
+        let gas = Gas { zrt: 121_398.0, rho: 0.72, mu: 1.1e-5, rough: 1.8e-5 };
+        let put = [100.0, -100.0];
+        let net = Net::new(gas, vec![Run::pipe(&gas, 0, 1, 1e5, 0.8, 1.0)], vec![0.0; 2], put.to_vec(), vec![false; 2]).unwrap();
+        let accounted = |q: f64| net.accounted(&[q], &put, None, 100.0);
+        assert_eq!(accounted(100.0), Ok(0.0));
+        // One part in 20,000 is within the limit, and one in 5,000 is not.
+        assert!(accounted(99.995).is_ok());
+        assert!(accounted(99.98).is_err());
+        assert!(accounted(f64::NAN).is_err());
     }
 }
