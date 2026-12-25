@@ -40,11 +40,15 @@ type Map = BTreeMap<String, J>;
 fn obj<const N: usize>(values: [(&str, J); N]) -> J {
     J::Object(values.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
+#[track_caller]
 fn field<'a>(v: &'a J, k: &str) -> &'a J {
-    v.get(k).unwrap()
+    v.get(k).unwrap_or_else(|| panic!("no {k}"))
 }
+#[track_caller]
 fn word<'a>(v: &'a J, k: &str) -> &'a str {
-    field(v, k).as_str().unwrap()
+    field(v, k)
+        .as_str()
+        .unwrap_or_else(|| panic!("{k} is no string"))
 }
 fn rows(v: &J) -> &[J] {
     let J::Array(rows) = v else { panic!() };
@@ -969,9 +973,10 @@ fn trace_fuel(
         } else {
             "om-transmission"
         };
+        // The month's tax receipt comes first and names no slot.
         let receipt = rows(cut.receipts)
             .iter()
-            .find(|r| word(r, "slot") == slot)
+            .find(|r| r.get("slot").and_then(J::as_str) == Some(slot))
             .unwrap();
         let body = word(receipt, "body_digest")
             .strip_prefix("blake3:")

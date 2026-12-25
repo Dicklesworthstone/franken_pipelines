@@ -1,4 +1,5 @@
 //! The registered refusals (§7.6): each code has one name and one exit, and `registries/refusals.toml` is where they live.
+#[cfg(any(feature = "m0", feature = "m3"))]
 use crate::daemon::{ServiceNode, ServiceReply};
 use fpline_envelope::ExitCode;
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -21,6 +22,7 @@ pub(crate) fn worded(code: u16, name: &str, why: &str, exit: ExitCode) -> (Strin
     }
 }
 
+#[cfg(any(feature = "m0", feature = "m3"))]
 impl ServiceNode {
     /// Refuses under the code's registered name and exit. The caller gives only its reason.
     pub(crate) fn refuse(&self, verb: &str, code: u16, why: &str) -> ServiceReply {

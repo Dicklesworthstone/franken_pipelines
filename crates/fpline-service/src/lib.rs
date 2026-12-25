@@ -24,7 +24,6 @@ mod meters;
 mod liquids;
 #[cfg(feature = "m3")]
 mod linepack;
-#[cfg(any(feature = "m0", feature = "m3"))]
 mod refusals;
 mod check_twins;
 #[cfg(feature = "m0")]
