@@ -5,8 +5,9 @@
 //! where lines join, turns back at tanks, and loses height to the friction of the liquid still moving ahead of it.
 //!
 //! The method of characteristics follows it: one time step for the whole network, and each pipe's cells a step long. A
-//! pipe is a whole number of cells, so its speed of sound is adjusted to fit. Everything here is a change from the steady
-//! flow before the valve moved.
+//! pipe is a whole number of cells, so where it ends is moved to fit, by half a cell at most. Its speed of sound is left
+//! alone: the jump is made of it, and would change with where a line is cut. Beside a tank it is the other way about (see
+//! `follow`). Everything here is a change from the steady flow before the valve moved.
 
 use crate::net::Refused;
 use crate::pipe::friction;
@@ -16,6 +17,8 @@ const STEEL: f64 = 207e9;
 const OVER_WALL: f64 = 0.975 / 0.0125;
 /// Most cells times steps: about a second's work in a browser.
 const MOST: f64 = 4e8;
+/// Metres. Anything shorter that ends at a tank is the tank itself.
+const SHORTEST: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Liquid {
@@ -72,7 +75,7 @@ pub struct Take {
 
 #[derive(Clone, Debug)]
 pub struct Wave {
-    /// The jump before the valve once it has shut, Pa, and the speed of the wave, m/s.
+    /// The largest change in pressure at the valve while it shut, on either side of it, Pa, and the speed of the wave, m/s.
     pub jump: f64,
     pub sound: f64,
     /// How far the front goes before it has lost half its height, m. None if it never does here.
@@ -82,7 +85,7 @@ pub struct Wave {
     pub film: Vec<f64>,
 }
 
-/// One piece on the grid, laid out from the end nearer the valve.
+/// One piece on the grid, laid out from the end nearer the valve, which is `start` cells away from it.
 struct Laid {
     near: usize,
     far: usize,
@@ -117,7 +120,7 @@ impl Laid {
 /// Follows the wave through `pieces`, whose ends are places in `places`.
 ///
 /// # Errors
-/// When the pieces don't describe lines with a valve on them, or would take too long to follow.
+/// When the pieces don't describe lines with a valve on them, would take too long to follow, or need a shorter step.
 pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], take: &Take) -> Result<Wave, Refused> {
     let good = |v: f64| v.is_finite() && v > 0.0;
     if ![liquid.rho, liquid.mu, liquid.sound, rough, take.step, take.length, take.frame].into_iter().all(good) || !take.shut.is_finite() || take.shut < 0.0 {
@@ -136,7 +139,48 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
         return Err(format!("{work:.0} cells and steps are more than can be followed"));
     }
 
-    // A piece shorter than half a cell is no more than a place where its neighbours meet.
+    // The way from the valve to every place, m, which side of it that place is on, and so which way the liquid was going.
+    let mut far = vec![f64::INFINITY; places.len()];
+    let mut before = vec![false; places.len()];
+    for (i, place) in places.iter().enumerate().filter(|(_, place)| **place >= Place::Before) {
+        (far[i], before[i]) = (0.0, *place == Place::Before);
+    }
+    if ![true, false].into_iter().all(|side| (0..places.len()).any(|i| far[i] == 0.0 && before[i] == side)) {
+        return Err("the valve needs a side the liquid comes from and a side it goes to".into());
+    }
+    loop {
+        let mut moved = false;
+        for p in pieces {
+            for (i, j) in [(p.a, p.b), (p.b, p.a)] {
+                if far[i] + p.length < far[j] {
+                    (far[j], before[j], moved) = (far[i] + p.length, before[i], true);
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+
+    // A place is put at the whole cell nearest its way from the valve. Rounding each piece by itself would add up along a line
+    // drawn in many short ones, and bring the wave late. Only a piece that closes a ring is rounded by itself.
+    //
+    // A tank whose echo is home before the valve has shut ends the rise (Michaud). The liquid between them slows as one, and
+    // the pressure is what its inertia asks: ρ times its length. So there each piece is rounded by itself and keeps its
+    // inertia, with a speed of sound that fits its cells. The last of it, to the tank, is a cell however short it is: without
+    // it the tank would be lost, and the rise be that of a line without one. Everywhere else the jump is ρ·c·v, and c is kept.
+    let reach = sound * take.shut / 2.0;
+    let held = [false, true].map(|side| (0..places.len()).any(|i| places[i] == Place::Tank && before[i] == side && far[i] < reach));
+    let heavy = |p: &Piece| far[p.a].max(far[p.b]) < reach && held[usize::from(before[if far[p.b] < far[p.a] { p.b } else { p.a }])];
+    let put = |i: usize| (far[i] / cell).round();
+    let cells = |p: &Piece| {
+        let ring = (far[p.a] - far[p.b]).abs() < p.length * (1.0 - 1e-9);
+        let last = p.length >= SHORTEST && [p.a, p.b].into_iter().any(|i| places[i] == Place::Tank);
+        let alone = (p.length / cell).round();
+        (if heavy(p) { alone.max(f64::from(u8::from(last))) } else if ring || far[p.a].is_infinite() { alone } else { (put(p.a) - put(p.b)).abs() }) as usize
+    };
+
+    // A piece of no cells is no more than a place where its neighbours meet.
     let mut same: Vec<usize> = (0..places.len()).collect();
     fn root(same: &[usize], mut i: usize) -> usize {
         while same[i] != i {
@@ -145,7 +189,7 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
         i
     }
     let mut kind = places.to_vec();
-    for p in pieces.iter().filter(|p| p.length < cell / 2.0) {
+    for p in pieces.iter().filter(|p| cells(p) == 0) {
         let (a, b) = (root(&same, p.a), root(&same, p.b));
         if a != b {
             if kind[a].min(kind[b]) >= Place::Before {
@@ -157,47 +201,20 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
     }
     let at = |i: usize| root(&same, i);
 
-    // The way from the valve to every place, which side of it that place is on, and so which way the liquid was going.
-    let mut far = vec![f64::INFINITY; places.len()];
-    let mut before = vec![false; places.len()];
-    for i in 0..places.len() {
-        if at(i) == i && kind[i] >= Place::Before {
-            (far[i], before[i]) = (0.0, kind[i] == Place::Before);
-        }
-    }
-    if ![true, false].into_iter().all(|side| (0..places.len()).any(|i| far[i] == 0.0 && before[i] == side)) {
-        return Err("the valve needs a side the liquid comes from and a side it goes to".into());
-    }
-    loop {
-        let mut moved = false;
-        for p in pieces {
-            let (a, b) = (at(p.a), at(p.b));
-            for (i, j) in [(a, b), (b, a)] {
-                if far[i] + p.length < far[j] {
-                    (far[j], before[j], moved) = (far[i] + p.length, before[i], true);
-                }
-            }
-        }
-        if !moved {
-            break;
-        }
-    }
-
     let mut laid: Vec<Option<Laid>> = pieces
         .iter()
         .map(|p| {
-            let (a, b) = (at(p.a), at(p.b));
-            if p.length < cell / 2.0 || !far[a].is_finite() {
+            let (a, b, cells) = (at(p.a), at(p.b), cells(p));
+            if cells == 0 || !far[p.a].is_finite() {
                 return None;
             }
-            let back = far[b] < far[a];
-            let (near, end) = if back { (b, a) } else { (a, b) };
-            let cells = (p.length / cell).round().max(1.0) as usize;
-            let hard = liquid.rho * p.length / (cells as f64 * take.step);
+            let back = far[p.b] < far[p.a];
+            let (near, end, first) = if back { (b, a, p.b) } else { (a, b, p.a) };
+            let hard = liquid.rho * if heavy(p) { p.length / (cells as f64 * take.step) } else { sound };
             let (f, _) = friction(liquid.rho * p.speed * p.bore / liquid.mu, rough / p.bore);
-            let speed = if before[near] { -p.speed } else { p.speed };
+            let speed = if before[first] { -p.speed } else { p.speed };
             let gives = std::f64::consts::PI / 4.0 * p.bore * p.bore * p.pipes / hard;
-            Some(Laid { near, far: end, back, start: far[near], cells, hard, gives, speed, drag: f / (2.0 * p.bore), p: vec![0.0; cells + 1], u: vec![0.0; cells + 1] })
+            Some(Laid { near, far: end, back, start: put(first), cells, hard, gives, speed, drag: f / (2.0 * p.bore), p: vec![0.0; cells + 1], u: vec![0.0; cells + 1] })
         })
         .collect();
 
@@ -209,7 +226,7 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
             largest[i] = largest[i].max(l.gives);
         }
         stops[l.near] -= l.speed * l.gives * l.hard;
-        if l.far == l.near || kind[l.far] >= Place::Before {
+        if kind[l.far] >= Place::Before {
             return Err("a line runs from the valve straight back to it".into());
         }
     }
@@ -224,7 +241,7 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
 
     let mut pressure = vec![0.0; places.len()];
     let mut film = Vec::new();
-    let (mut frames, mut jump, mut half) = (0, 0.0, None::<f64>);
+    let (mut frames, mut jump, mut done, mut half) = (0, 0.0_f64, false, None::<f64>);
     for n in 0..=steps {
         if n % every == 0 {
             frames += 1;
@@ -273,21 +290,26 @@ pub fn follow(liquid: &Liquid, rough: f64, pieces: &[Piece], places: &[Place], t
             }
             (l.p, l.u) = (p, u);
         }
-        if jump == 0.0 && shut >= 1.0 {
-            jump = (0..places.len()).filter(|i| at(*i) == *i && kind[*i] == Place::Before).map(|i| pressure[i]).fold(0.0, f64::max);
+        if !done {
+            jump = (0..places.len()).filter(|i| at(*i) == *i && kind[*i] >= Place::Before).map(|i| pressure[i].abs()).fold(jump, f64::max);
+            done = shut >= 1.0;
         }
         // The top of the front is now where a sound that left when the valve had shut would be.
         let gone = (now - take.shut.max(take.step)) * sound;
-        if jump > 0.0 && half.is_none() && gone >= 0.0 {
+        if done && jump > 0.0 && half.is_none() && gone >= 0.0 {
             let mut here = None::<f64>;
             for l in laid.iter().flatten() {
-                let x = (gone - l.start) / (l.hard / liquid.rho * take.step);
+                let x = gone / cell - l.start;
                 if x >= 0.0 && x <= l.cells as f64 {
                     here = Some(here.unwrap_or(0.0).max(l.p[x.round() as usize].abs()));
                 }
             }
             half = here.is_some_and(|h| h < 0.5 * jump).then_some(gone);
         }
+    }
+    // Friction is taken a step at a time, which can't hold a line whose friction would stop it within one.
+    if !film.iter().all(|p| p.is_finite()) {
+        return Err("a line here has too much friction for this step".into());
     }
     Ok(Wave { jump, sound, half, frames, film })
 }

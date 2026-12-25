@@ -27,7 +27,10 @@ export interface Valve {
   /** Six numbers for each stroke: both ends on the map, then both ends' places in a picture. */
   strokes: Float32Array;
 }
-/** What the solver found: the jump at the valve (Pa), its speed (m/s), and how far it goes before half is gone (m, 0 if it never is). */
+/**
+ * What the solver found: the jump, which is the largest change on either side of the valve while it shut (Pa), its speed (m/s),
+ * and how far it goes before half is gone (m, 0 if it never is).
+ */
 export interface Slam {
   jump: number;
   sound: number;

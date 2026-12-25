@@ -131,6 +131,7 @@ fn a_rise_and_a_fall_meet_and_cancel() {
 }
 
 /// Pieces too short for the grid are places where their neighbours meet, and a line cut into odd lengths carries the same wave.
+/// The jump is made of the liquid's own speed of sound, so it can't depend on how near the valve a line is cut.
 #[test]
 fn cutting_the_line_into_pieces_changes_nothing_much() {
     let step = 0.1;
@@ -143,6 +144,100 @@ fn cutting_the_line_into_pieces_changes_nothing_much() {
     let (a, b) = (picture(&whole, 1), picture(&parts, 1));
     for i in 0..=20 {
         assert!((a[i] - b[i]).abs() < 0.01 * whole.jump, "mark {i}: {} and {}", a[i], b[i]);
+    }
+    for near in [5e3, 700.0, 160.0, 60.0, 20.0] {
+        let cut = [piece(0, 4, near, 1), piece(4, 1, 100e3 - near, 1), piece(2, 5, near, 1), piece(5, 3, 100e3 - near, 1)];
+        let places = [Place::Before, Place::On, Place::After, Place::On, Place::Joint, Place::Joint];
+        for shut in [0.0, 10.0] {
+            let take = Take { shut, ..take };
+            let whole = follow(&CRUDE, ROUGH, &[piece(0, 1, 100e3, 1), piece(2, 3, 100e3, 1)], &places[..4], &take).unwrap();
+            close(follow(&CRUDE, ROUGH, &cut, &places, &take).unwrap().jump, whole.jump, 1e-9);
+        }
+    }
+}
+
+/// A line drawn in 600 pieces of a cell and a half: rounded one by one they would bring the wave 27 seconds late in 93. The
+/// valve takes a hundred steps, so half a cell out is half a hundredth of the jump.
+#[test]
+fn a_line_of_many_short_pieces_brings_the_wave_on_time() {
+    const MANY: usize = 600;
+    let take = Take { shut: 10.0, step: 0.1, length: 60.0, frame: 60.0 };
+    let mut places = vec![Place::Before, Place::On, Place::After, Place::On];
+    places.resize(MANY + 3, Place::Joint);
+    let whole = follow(&CRUDE, ROUGH, &[piece(0, 1, 100e3, MANY), piece(2, 3, 100e3, 1)], &places[..4], &take).unwrap();
+    let joint = |k: usize| if k == 0 { 0 } else if k == MANY { 1 } else { k + 3 };
+    let mut cut: Vec<Piece> = (0..MANY).map(|k| piece(joint(k), joint(k + 1), 100e3 / MANY as f64, 1)).collect();
+    cut.push(piece(2, 3, 100e3, 1));
+    let parts = follow(&CRUDE, ROUGH, &cut, &places, &take).unwrap();
+    close(parts.jump, whole.jump, 1e-9);
+    let (a, b) = (picture(&whole, 1), picture(&parts, 1));
+    for k in 0..MANY {
+        for (mark, got) in [(k, b[2 * k]), (k + 1, b[2 * k + 1])] {
+            assert!((a[mark] - got).abs() < 0.01 * whole.jump, "mark {mark}: {} and {got}", a[mark]);
+        }
+    }
+    // The front is on the line at that moment, with both ends of it in the picture.
+    assert!(a[0] > whole.jump && a[MANY] == 0.0);
+}
+
+/// Two joints 30 m apart fall on one place, and the longer line between them leaves it and comes back. It is part of the line
+/// like any other: the jump is as it was, and the ring fills from both its ends alike.
+#[test]
+fn a_line_may_leave_a_joint_and_come_back_to_it() {
+    let take = Take { shut: 10.0, step: 0.1, length: 60.0, frame: 60.0 };
+    let places = [Place::Before, Place::On, Place::After, Place::On, Place::Joint, Place::Joint];
+    let rest = [piece(0, 4, 19_900.0, 1), piece(4, 5, 30.0, 1), piece(5, 1, 80e3, 1), piece(2, 3, 100e3, 1)];
+    let plain = follow(&CRUDE, ROUGH, &rest, &places, &take).unwrap();
+    let ring = follow(&CRUDE, ROUGH, &[rest[0], rest[1], rest[2], rest[3], piece(4, 5, 5e3, 4)], &places, &take).unwrap();
+    close(ring.jump, plain.jump, 1e-9);
+    let (a, b) = (picture(&plain, 1), picture(&ring, 1));
+    let loop_ = &b[8..];
+    assert!(loop_[2] > 0.5 * ring.jump && (loop_[0] - loop_[4]).abs() < 1e-6 * ring.jump, "{loop_:?}");
+    // It has to be filled too, so less goes on past it.
+    assert!(b[4] < a[4], "{} and {}", b[4], a[4]);
+}
+
+/// A tank's echo that is home before the valve has shut ends the rise, so the most it comes to is what the valve stopped in the
+/// time there and back: 2ρLv/T, whatever the speed of sound (Michaud). This valve stops the liquid evenly, as that rule wants.
+/// An echo that comes too late leaves the whole of ρ·c·v. No length here is a whole number of cells.
+#[test]
+fn a_tank_close_by_holds_the_jump_to_michauds() {
+    let (liquid, speed) = slick(1e-4);
+    let take = Take { shut: 10.0, step: 0.1, length: 20.0, frame: 0.1 };
+    let p = |a, b, length| Piece { speed, ..piece(a, b, length, 1) };
+    let whole = CRUDE.rho * CRUDE.in_steel() * speed;
+    for long in [260.0, 500.0, 730.0, 1_250.0, 3_333.0, 5_600.0, 9_990.0] {
+        let slow = 2.0 * long < CRUDE.in_steel() * take.shut;
+        let most = if slow { 2.0 * CRUDE.rho * long * speed / take.shut } else { whole };
+        let places = [Place::Before, Place::Tank, Place::After, Place::Tank];
+        close(follow(&liquid, 1e-9, &[p(0, 1, long), p(2, 3, long)], &places, &take).unwrap().jump, most, 1e-3);
+        // With no tank past the valve the whole drop comes there, and it is the larger. The rise is still held.
+        let places = [Place::Before, Place::Tank, Place::After, Place::On];
+        let w = follow(&liquid, 1e-9, &[p(0, 1, long), p(2, 3, 50e3)], &places, &take).unwrap();
+        close(w.jump, whole, 1e-3);
+        let shutting = (0..=100).map(|k| picture(&w, k)[0]).fold(0.0, f64::max);
+        close(shutting, most, 1e-3);
+    }
+}
+
+/// A tank on a short narrow pipe off a wide line, 1.9 km from the valve and right beside it, as on the map. What holds the rise
+/// there is the inertia of both, and a step sixteen times finer, where every piece is nearly its own length, is the judge of it.
+#[test]
+fn a_short_branch_to_a_tank_keeps_its_weight() {
+    let places = [Place::Before, Place::Joint, Place::Tank, Place::On, Place::After, Place::On];
+    let most = |way: f64, branch: f64, step: f64| {
+        let line = [
+            Piece { bore: 0.4, pipes: 2.0, ..piece(0, 1, way, 1) },
+            Piece { bore: 0.2, ..piece(1, 2, branch, 1) },
+            Piece { bore: 0.16, ..piece(1, 3, 25_500.0, 1) },
+            piece(4, 5, 30e3, 1),
+        ];
+        let take = Take { shut: 10.0, step, length: 10.0, frame: step };
+        let w = follow(&CRUDE, ROUGH, &line, &places, &take).unwrap();
+        (0..w.frames).map(|k| picture(&w, k)[0]).fold(0.0, f64::max)
+    };
+    for (way, branch) in [(1_905.0, 72.0), (0.01, 50.0), (0.01, 27.0)] {
+        close(most(way, branch, 0.1), most(way, branch, 0.00625), 0.02);
     }
 }
 
@@ -158,6 +253,10 @@ fn what_cannot_be_followed_is_refused() {
     assert!(why(&line, &ends, &Take { step: f64::NAN, ..take }).contains("the times"));
     assert!(why(&line, &ends, &Take { step: 1e-6, ..take }).contains("more than can be followed"));
     assert!(why(&[piece(0, 2, 5e3, 1)], &ends, &take).contains("straight back"));
+    // A line all but still has a friction factor in the thousands, and a tenth of a second is too long a step for it.
+    let still = [line[0], line[1], Piece { speed: 1e-6, ..piece(1, 4, 5e3, 1) }];
+    let joined = [Place::Before, Place::Joint, Place::After, Place::On, Place::On];
+    assert!(why(&still, &joined, &Take { length: 60.0, ..take }).contains("too much friction"));
     // A valve at a tank has no line on that side.
     assert!(why(&[piece(0, 1, 0.01, 1), line[1]], &[Place::Before, Place::Tank, Place::After, Place::On], &take).contains("stops at the valve"));
     // As the page sends it: eight numbers, seven columns of the pieces, and what stands at each place.

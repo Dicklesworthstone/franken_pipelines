@@ -42,7 +42,8 @@ test("the jump at the valve is Joukowsky's and a third of what friction took, at
     // met the wave halfway through, where the line stood higher by friction over c·T/2. On its way down it crosses liquid
     // slowing evenly from u to rest, which takes a third of that back: 1/2 − 1/6 of friction over c·T is left. The wave
     // itself slows the liquid it runs into a little less than this says, so the solver comes out just under: 0.94, 0.93 and
-    // 0.96 of that third on these lines when this was written.
+    // 0.96 of that third on these lines when this was written. The jump is the largest change while the valve shuts, and with
+    // no tank near enough to send an echo back in that time, the pressure climbs until T.
     const whole = rho * held * u, taken = ((friction(liquid, d, u) * rho * u ** 2) / 2 / d) * held * TAKE.shut;
     const packed = (s.jump - whole) / (taken / 3);
     expect(packed).toBeGreaterThan(0.9);
@@ -79,6 +80,29 @@ test("the front fades with distance as friction says, on lines of any size", () 
     if (!s.half) expect(plain).toBeGreaterThan(0.7 * s.sound * TAKE.length);
     else expect(s.half).toBeLessThan(1.35 * plain);
   }
+});
+
+test("beside a tank the valve's rise is Michaud's, and no more on top than the friction the stopped oil gives back", () => {
+  // The tank's echo is home long before the valve has shut, so the rise is what the valve stops in the time there and back:
+  // 2ρLv/T. As the oil slows it also gives back the pressure friction took over that length, all of it once it is still.
+  let seen = 0;
+  for (let i = net.gas; i < net.links && seen < 40; i += 7) {
+    const u = oil.get(net.company[i]! * LAYERS.length + net.layer[i]!)?.speed, k = net.starts[i]! * 2;
+    if (!u || net.miles[i]! < 3) continue;
+    const v = valve(net, i, net.points[k]!, net.points[k + 1]!, u, file.head.rough), of = (column: number) => v.room[8 + column * v.pieces]!;
+    // Only a line that starts at a tank, 500 m before the valve.
+    if (v.room[8 + 7 * v.pieces + of(1)] !== 2) continue;
+    seen++;
+    const room = Float64Array.from(v.room);
+    [room[6], room[7]] = [TAKE.shut, TAKE.step];
+    const { film, frames } = solver.wave(room, v.places, v.pieces, v.marks);
+    const rise = Math.max(...Array.from({ length: frames }, (_, f) => film[f * v.marks]!));
+    const liquid = LIQUID[LAYERS[net.layer[i]!] as "crude" | "products" | "hgl"], long = of(2), d = of(3);
+    const michaud = (2 * liquid.rho * long * u) / TAKE.shut, taken = (friction(liquid, d, u) * long * liquid.rho * u ** 2) / 2 / d;
+    expect(rise).toBeGreaterThan(michaud);
+    expect(rise).toBeLessThan(michaud + taken);
+  }
+  expect(seen).toBe(40);
 });
 
 test("a valve at the very end of a line can be followed, whether others join there or not", () => {
