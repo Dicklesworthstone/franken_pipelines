@@ -42,10 +42,8 @@ fn e2e_bd_004_check_deps() {
         script.display()
     );
 
-    let log_out = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-004-{}.ndjson",
-        std::process::id()
-    ));
+    let log_out = common::external_temp_dir(repo_root())
+        .join(format!("fpline-e2e-bd-004-{}.ndjson", std::process::id()));
 
     let status = Command::new("bash")
         .arg(&script)
@@ -143,7 +141,8 @@ fn e2e_bd_004_check_deps() {
 #[test]
 fn live_profiles_check_actual_binary_closures_and_block_missing_features() {
     let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("fpline-bd004-live-{}-{unique}", std::process::id()));
+    let root = common::external_temp_dir(repo_root())
+        .join(format!("fpline-bd004-live-{}-{unique}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     fs::copy(repo_root().join("rust-toolchain.toml"), root.join("rust-toolchain.toml")).unwrap();
     fs::write(root.join("Cargo.toml"), r#"
@@ -334,7 +333,7 @@ fn bd004_records_signaled_xtask_as_a_signal() {
 
 #[test]
 fn wrapper_rejects_not_run_log() {
-    let tmp = std::env::temp_dir().join(format!(
+    let tmp = common::external_temp_dir(repo_root()).join(format!(
         "fpline-e2e-bd-004-not-run-neg-{}.ndjson",
         std::process::id()
     ));
@@ -375,7 +374,7 @@ fn missing_cargo_deny_fails_honestly_without_not_run() {
         "fpline-e2e-bd-004-no-cd-{}",
         std::process::id()
     );
-    let fake_bin = std::env::temp_dir().join(format!("{unique}-bin"));
+    let fake_bin = common::external_temp_dir(repo_root()).join(format!("{unique}-bin"));
     let _ = fs::create_dir_all(&fake_bin);
 
     // Populate fake_bin with required POSIX/Python/Cargo utilities ONLY — intentionally omitting `cargo-deny`.
@@ -394,7 +393,7 @@ fn missing_cargo_deny_fails_honestly_without_not_run() {
         "fake_bin must not contain cargo-deny"
     );
 
-    let log_out = std::env::temp_dir().join(format!("{unique}.ndjson"));
+    let log_out = common::external_temp_dir(repo_root()).join(format!("{unique}.ndjson"));
     let output = Command::new(fake_bin.join("bash"))
         .arg(&script)
         .current_dir(root)
