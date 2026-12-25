@@ -255,6 +255,18 @@ fn installed_agent_reopens_the_ranked_filings_at_one_cut() {
     )
     .unwrap();
     drop(file);
+    // Opening the service again published an anchor of its own. It answers there when a question names no cut.
+    let shown = s.rig.node.dispatch(fpline_service::ServiceRequest {
+        credential: cred.clone(),
+        peer_uid: uid,
+        audience: "fplined".into(),
+        verb: "anchor.show".into(),
+        args: BTreeMap::new(),
+        idempotency_key: None,
+    });
+    rpc::ok(&shown);
+    let served = shown.envelope.anchor().unwrap();
+    assert_ne!(served, s.anchor, "the reopened service must have an anchor of its own");
     let socket = UnixListener::bind(dir.join("data")).unwrap();
     socket.set_nonblocking(true).unwrap();
     let log = dir.join("persistence.ndjson");
@@ -313,7 +325,7 @@ fn installed_agent_reopens_the_ranked_filings_at_one_cut() {
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_TESTLOG_OUT", &log)
         .env("PANEL_DIR", &dir)
-        .env("PANEL_ANCHOR", &s.anchor)
+        .env("PANEL_ANCHOR", served)
         .env("PANEL_EARLY", early)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
