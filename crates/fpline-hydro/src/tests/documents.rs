@@ -111,7 +111,7 @@ fn a_document_with_a_mistake_is_refused_with_the_line() {
 fn a_fast_valve_makes_the_whole_rise_and_a_slow_one_makes_less() {
     let read = |shut: &str, limit: &str| {
         Surge::read(&format!(
-            "surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m=400 speed_m_s=2 shut_s={shut} limit_pa={limit}"
+            "surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m=400 speed_m_s=2 shut_s={shut} limit_pa={limit} vapour_pa=5e4"
         ))
         .unwrap()
         .check()
@@ -132,7 +132,7 @@ fn a_fast_valve_makes_the_whole_rise_and_a_slow_one_makes_less() {
 #[test]
 fn a_surge_that_would_part_the_liquid_has_no_peak_to_give() {
     let check = |head: f64, shut: f64, limit: &str| {
-        let text = format!("surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m={head} speed_m_s=2 shut_s={shut} limit_pa={limit}");
+        let text = format!("surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m={head} speed_m_s=2 shut_s={shut} limit_pa={limit} vapour_pa=5e4");
         Surge::read(&text).unwrap().check()
     };
     assert!(check(215.0, 0.0, "9e6").is_ok());
@@ -142,4 +142,27 @@ fn a_surge_that_would_part_the_liquid_has_no_peak_to_give() {
     // Shut slowly, the same line keeps its liquid whole. A peak already over the limit is refused for that first.
     assert!(check(200.0, 120.0, "9e6").is_ok());
     assert_eq!(check(200.0, 0.0, "3e6").unwrap_err().code(), Some(490));
+}
+
+/// Propane boils at some 750 kPa, or 132.3 m of itself above the pressure of the air. This wave falls 800 × 2 / g = 163.1 m.
+#[test]
+fn propane_parts_while_a_gauge_still_reads_a_pressure() {
+    let check = |head: f64, vapour: &str| {
+        let text = format!("surge length_m=10500 bore_m=0.5 wave_m_s=800 density_kg_m3=500 friction=0 head_m={head} speed_m_s=2 shut_s=0 limit_pa=9e6 vapour_pa={vapour}");
+        Surge::read(&text).and_then(|s| s.check())
+    };
+    // 250 m of head falls to 86.9 m: 426 kPa on a gauge, and too little to hold propane.
+    let parts = check(250.0, "7.5e5").unwrap_err();
+    assert_eq!(parts.code(), Some(230));
+    assert!(parts.to_string().contains("pull the line 45 m below the pressure at which it boils"), "{parts}");
+    assert!(check(295.0, "7.5e5").is_err());
+    assert!(check(296.0, "7.5e5").is_ok());
+    // A liquid that boils below the pressure of the air has the air's for its floor.
+    assert!(check(250.0, "5e4").is_ok());
+    assert!(check(163.0, "5e4").is_err());
+    // At 130 m it boils before the valve moves. The pressure has to be given, and it can't be nothing.
+    assert!(check(130.0, "7.5e5").unwrap_err().to_string().contains("already boil"));
+    assert!(check(250.0, "0").is_err());
+    let without = Surge::read("surge length_m=10500 bore_m=0.5 wave_m_s=800 density_kg_m3=500 friction=0 head_m=250 speed_m_s=2 shut_s=0 limit_pa=9e6");
+    assert!(without.unwrap_err().to_string().contains("vapour_pa is missing"));
 }

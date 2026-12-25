@@ -19,7 +19,7 @@ const TRIP: &str = include_str!("../../../fixtures/linepack/trip-line.net");
 const VERBS: &str = include_str!("../../fpline-cli/catalog/verbs.toml");
 const OUTPUTS: &[u8] = include_bytes!("../../fpline-cli/catalog/outputs.json");
 const WORLD: &str = "sim.wabcdef.0123abcd";
-const SURGE: &str = "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m=400 speed_m_s=2 shut_s=0";
+const SURGE: &str = "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0 head_m=400 speed_m_s=2 shut_s=0 vapour_pa=5e4";
 
 fn directory(label: &str) -> PathBuf {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();

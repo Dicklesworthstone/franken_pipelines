@@ -994,8 +994,8 @@ output_schema = "urn:fpline:linepack.surge.check:output:1"
 refusals = [132, 133, 201, 230, 305, 306, 490]
 idempotency = "none"
 examples = [
-  { description = "Check a valve that closes over a minute.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=60 limit_pa=6e6"] },
-  { description = "Check the same valve closing over three minutes.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=180 limit_pa=6e6"] },
+  { description = "Check a valve that closes over a minute.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=60 limit_pa=6e6 vapour_pa=5e4"] },
+  { description = "Check the same valve closing over three minutes.", argv = ["fpline", "linepack", "surge", "check", "--line", "length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=180 limit_pa=6e6 vapour_pa=5e4"] },
 ]
 mcp_cluster = "linepack"
 tui_view = "linepack"

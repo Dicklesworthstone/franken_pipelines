@@ -23,7 +23,8 @@ in SI units and each name says which. A misspelt name, a missing value or a repe
 - Every connected part of the network needs a place whose pressure is held.
 - A pipe has a roughness or one Darcy friction factor. Its bore is the inside diameter.
 - A station needs at least one of an outlet pressure, a pressure ratio and a shaft power. It works to the tightest.
-- `Surge::read` takes one `surge` line: a tank, a level liquid line, and a valve that closes evenly.
+- `Surge::read` takes one `surge` line: a tank, a level liquid line, and a valve that closes evenly. It needs the pressure
+  at which the liquid boils (`vapour_pa`, counted from a vacuum), and has no default for it.
 
 ## Outputs
 
@@ -52,7 +53,7 @@ The plan's §7.6 defines each code. This crate answers with:
 - a step within a day above 30 minutes, or a wave that crosses more than one cell in a step (`FPLINE-REF-133`);
 - a station that keeps switching between two limits within one step (`FPLINE-REF-134`);
 - a wave window that used its budget of steps before its end, or a wave that would take a liquid line below the pressure of
-  the air, where the liquid can boil and part (`FPLINE-REF-230`);
+  the air or the pressure at which it boils, whichever is higher, where the liquid can part (`FPLINE-REF-230`);
 - a setpoint above the limit where it delivers, or a surge above its limit (`FPLINE-REF-490`).
 
 A document or option that cannot be used is a usage error and carries no code.

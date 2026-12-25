@@ -585,12 +585,16 @@ pub struct CapacityReport {
 /// A valve closing at the end of one liquid line that a tank feeds (§13.10). It is written on one line:
 ///
 /// `surge length_m=10500 bore_m=0.5 wave_m_s=1050 density_kg_m3=850 friction=0.02 head_m=400 speed_m_s=2 shut_s=30
-/// limit_pa=5.0e6`
+/// limit_pa=5.0e6 vapour_pa=5.0e4`
+///
+/// `limit_pa` is above the pressure of the air, as a gauge reads it. `vapour_pa` is the pressure at which the liquid boils
+/// as warm as it is, counted from a vacuum: under 1e5 for crude and motor fuels, and 7e5 or more for propane.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surge {
     line: Line,
     shut: f64,
     limit: f64,
+    vapour: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -627,19 +631,22 @@ impl Surge {
             },
             shut: p.need("shut_s")?,
             limit: p.need("limit_pa")?,
+            vapour: p.need("vapour_pa")?,
         };
         p.done()?;
-        if surge.shut < 0.0 || surge.limit <= 0.0 {
-            return Err(bad(format!("shut_s can't be negative and limit_pa must be positive: {line}")));
+        if surge.shut < 0.0 || surge.limit <= 0.0 || surge.vapour <= 0.0 {
+            return Err(bad(format!("shut_s can't be negative, and limit_pa and vapour_pa must be positive: {line}")));
         }
         Ok(surge)
     }
 
     /// Follows the wave, the valve closing evenly over its time. A peak above the limit is refused (FPLINE-REF-490), and so
-    /// is a wave that would take the line below the pressure of the air (FPLINE-REF-230). The liquid can boil there and part,
-    /// and the blow when it closes up again can pass any peak found here.
+    /// is a wave that would take the line below the pressure of the air, or below the pressure at which the liquid boils if
+    /// that is higher, as it is for propane (FPLINE-REF-230). The liquid can part there, and the blow when it closes up again
+    /// can pass any peak found here.
     pub fn check(&self) -> Result<SurgeReport, Refused> {
         const CELLS: u32 = 200;
+        const AIR: f64 = 101_325.0;
         let line = &self.line;
         let echo = 2.0 * line.length / line.wave;
         // The pressure peaks while the valve closes or within the next echo.
@@ -651,15 +658,21 @@ impl Surge {
             budget: 2_000_000,
         };
         let h = window.run(line, |t| if self.shut > 0.0 { 1.0 - t / self.shut } else { 0.0 })?;
+        // Heads count from the pressure of the air. A liquid that boils above it parts while a gauge still reads a pressure.
+        let boils = (self.vapour - AIR) / (line.density * crate::GRAVITY);
+        let (floor, what) = if boils > 0.0 { (boils, "at which it boils") } else { (0.0, "of the air") };
+        if h.valve[0] < floor {
+            return Err(bad("the liquid would already boil at the valve before it shuts"));
+        }
         let before = h.valve[0] * line.density * crate::GRAVITY;
         let peak = before + h.rise;
         if peak > self.limit {
             return Err(Refused::AboveLimit(Binding { at: "the valve".into(), limit: "surge pressure".into(), wants: self.limit, gets: peak }));
         }
-        if h.low < 0.0 {
+        if h.low < floor {
             return Err(Refused::Unvalidated(format!(
-                "the wave coming back would pull the line {:.0} m below the pressure of the air, where the liquid can boil and part. The blow when it closes up isn't worked out here",
-                -h.low
+                "the wave coming back would pull the line {:.0} m below the pressure {what}, where the liquid can boil and part. The blow when it closes up isn't worked out here",
+                floor - h.low
             )));
         }
         Ok(SurgeReport {

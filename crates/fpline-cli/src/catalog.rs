@@ -1095,7 +1095,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "linepack.surge.check",
         "linepack_surge_check",
         "Follow the pressure wave of a valve closing on a level liquid line and check its peak against the limit.",
-        vec![str_arg("line", "The line and its valve: length_m, bore_m, wave_m_s, density_kg_m3, friction, head_m, speed_m_s, shut_s and limit_pa, each as name=value.", true)],
+        vec![str_arg("line", "The line and its valve: length_m, bore_m, wave_m_s, density_kg_m3, friction, head_m, speed_m_s, shut_s, limit_pa and vapour_pa (the pressure at which the liquid boils, from a vacuum), each as name=value.", true)],
         None,
     );
     add_daemon(
