@@ -3,7 +3,8 @@
 //! [`Model::read`] takes a network written one item to a line. Then [`Model::steady`] finds where it settles,
 //! [`Model::day`] runs it through its events, [`Model::capacity`] finds the most a place can take and what stops it taking
 //! more, and [`Surge::read`] follows the pressure wave of a valve closing on a liquid line. [`Model::choose`] measures which
-//! steps are the cheapest that work the day out accurately enough.
+//! steps are the cheapest that work the day out accurately enough, and [`Model::daily_change`] how well a day's change in
+//! stored gas is known when the inputs are only known roughly.
 //!
 //! The steady state and the day use the same equations: the steady state is the step with its storage and inertia terms
 //! removed (INV-HYD-02). Everything is in SI units, and every public number names its unit. The numbers are a model's, not a
@@ -24,11 +25,13 @@ mod run;
 mod solve;
 #[cfg(test)]
 mod tests;
+mod unsure;
 
 pub use choice::{Accuracy, Choice, Way};
 pub use model::{
     CapacityReport, DayReport, Event, Excursion, LinkReading, Low, Model, PlaceReading, Receipt, Snapshot, StationDay, Surge, SurgeReport,
 };
+pub use unsure::DailyChange;
 
 /// The evidence class of every number this crate computes, until a named system passes GATE-HYD-CAL.
 pub const EVIDENCE: &str = "ModelledUncalibrated";

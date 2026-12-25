@@ -25,7 +25,7 @@ use crate::moc::{Line, Window};
 use crate::network::{Boundary, Device, Link, Network, Pipe, Place, Relief, Station};
 use crate::run::{Change, Plan, day};
 use crate::solve::{Mode, Solver, State};
-use crate::{Binding, Refused, capacity, choice, run};
+use crate::{Binding, Refused, capacity, choice, run, unsure};
 use fpline_core::numeric::CanonicalF64;
 use std::collections::BTreeMap;
 
@@ -400,6 +400,33 @@ impl Model {
         p.done()?;
         let events: Vec<run::Event> = self.events.iter().map(|e| e.inner).collect();
         choice::choose(&self.net, &events, self.plan, allowed)
+    }
+
+    /// How well the day's change in stored gas is known, and whether a day's lost gas would show in it.
+    ///
+    /// `how` gives half the width of the range each kind of input lies in nine times out of ten, as `pressure_pa=20000
+    /// drift_pa=50000 take_percent=1 efficiency_percent=5 temperature_k=2`: every held pressure all day, how far it has moved
+    /// by the end of the day, what every customer takes, every pipe's efficiency and the gas temperature. One left out is
+    /// taken as exact. The range is of this model's inputs alone. It leaves out what the model itself gets wrong.
+    pub fn daily_change(&self, how: &str) -> Result<unsure::DailyChange, Refused> {
+        let words: Vec<&str> = how.split_whitespace().collect();
+        let mut p = Pairs::of(how, &words)?;
+        let mut half = |name: &str, scale: f64| -> Result<f64, Refused> {
+            match p.maybe(name)? {
+                Some(v) if v < 0.0 => Err(bad(format!("{name} can't be less than nothing in: {how}"))),
+                v => Ok(v.unwrap_or(0.0) / scale),
+            }
+        };
+        let unsure = unsure::Unsure {
+            pressure: half("pressure_pa", 1.0)?,
+            drift: half("drift_pa", 1.0)?,
+            take: half("take_percent", 100.0)?,
+            efficiency: half("efficiency_percent", 100.0)?,
+            temperature: half("temperature_k", 1.0)?,
+        };
+        p.done()?;
+        let events: Vec<run::Event> = self.events.iter().map(|e| e.inner).collect();
+        unsure::judge(&self.net, &events, self.plan, &unsure)
     }
 
     /// The most `place` can take while every customer keeps their floor, and what stops it taking more.

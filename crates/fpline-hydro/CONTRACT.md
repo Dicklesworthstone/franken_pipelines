@@ -27,7 +27,7 @@ in SI units and each name says which. A misspelt name, a missing value or a repe
 
 ## Outputs
 
-`Snapshot`, `DayReport`, `CapacityReport`, `SurgeReport` and `Choice`. Every number is a `CanonicalF64` whose field name ends in its
+`Snapshot`, `DayReport`, `CapacityReport`, `SurgeReport`, `Choice` and `DailyChange`. Every number is a `CanonicalF64` whose field name ends in its
 unit. A day carries a receipt: the digest of the network, θ, the step sizes, how many steps and iterations it took, steps
 shortened after events counted apart from steps halved for the solver, what held each station before and after every event,
 and the worst gain or loss of gas in any step.
@@ -91,5 +91,7 @@ tests in `src/tests/` compare against them. The wave check is Joukowsky's ρ·a�
 - The compiled route graph of `alignment` as the only way in (INV-HYD-06). Documents are written by hand for now.
 - GATE-PHYS-ADEQ's comparison with the acoustic solver (R3, in `tests/acoustic`). It is written but hasn't completed a
   run yet.
+- `Model::daily_change` gives the range that unsure inputs put on a day's change in stored gas. It leaves out what the
+  model gets wrong, and it has no second equation of state (GERG-2008 or DETAIL) to give §13.9's `eos_model_gap`.
 - Calibration (GATE-HYD-CAL).
 - Pumps, slack flow and column separation on liquid lines.

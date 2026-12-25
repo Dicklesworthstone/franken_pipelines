@@ -119,6 +119,11 @@ pub(crate) struct Day {
 }
 
 impl Day {
+    /// The network at the end of the run. A run starts with one moment and only adds more.
+    pub(crate) fn last_moment(&self) -> &Moment {
+        &self.moments[self.moments.len() - 1]
+    }
+
     /// The most gas in the pipes less the least, kg.
     pub(crate) fn swing(&self) -> f64 {
         let packs = || self.moments.iter().map(|m| m.linepack);
